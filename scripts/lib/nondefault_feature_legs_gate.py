@@ -251,6 +251,22 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    # What the session tells a link that paces its own fragments, which the cooperative engine
+    # forwards its `fragment-pacing` to; the engine's leg with it puts a paced session's fragments
+    # on the world's network and reads their times.
+    ("wz-session-core", "fragment-pacing"): Exemption(
+        "lane",
+        "the time a session tells a link that paces its fragments, and the due it folds from "
+        "each, which the cooperative engine forwards its `fragment-pacing` to; the engine's leg "
+        "with it runs the pacing tests on the wire",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-session-core/fragment-pacing"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:*:b95a81a2 fragment-pacing" = ""',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "key-wire-forms"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "

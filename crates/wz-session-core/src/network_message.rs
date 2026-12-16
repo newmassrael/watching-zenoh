@@ -5307,6 +5307,32 @@ mod record_walk_tests {
         assert_eq!(seen.last(), Some(&('o', RECORDS - 1)), "in wire order");
     }
 
+    /// A Push in a build that writes Pushes and reads none off the wire (`codec-push` without
+    /// `rx-push`) is no record the walk hands over: it and what follows it are one skipped record,
+    /// as a tag no arm of the build names is, after the records before it were handed over. Turned
+    /// red by a walk that reads the Push, passes it and reads on, or ends before it.
+    #[cfg(all(feature = "codec-push", not(feature = "rx-push")))]
+    #[test]
+    fn a_push_is_skipped_with_the_rest_where_the_build_reads_none() {
+        let push = crate::push_build::build_push_literal("a/b", b"v")
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec();
+        let payload = [oam_record(4), push, oam_record(5)].concat();
+        let (seen, read) = walk_read(&payload);
+        assert_eq!(
+            seen,
+            vec![('o', 4), ('-', 0)],
+            "the Push begins the skipped tail"
+        );
+        assert_eq!(
+            read.ok(),
+            Some(payload.len()),
+            "the tail is read past whole"
+        );
+    }
+
     /// A Push record as a peer sends it, on `key`.
     #[cfg(all(feature = "codec-push", feature = "rx-push"))]
     fn push_record(key: &str) -> Vec<u8> {

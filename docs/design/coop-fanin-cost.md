@@ -541,7 +541,7 @@ are of samples, not times.
 - **Why one reader.** The faces go to the pool's owners only where the session admits more than one
   reader (`CoopEngine::give_owner`, `engine/direct.rs`: `sole_reader`), which is the
   `concurrent-reads` policy; its default is `off` (`ConcurrentReads::DEFAULT`,
-  `wz-session-core/src/policy_generated.rs`), as in the profiles `standard` and `fixed-keys` of
+  `wz-session-core/src/policy_generated.rs`), as in the profile `standard` of
   `deploy/wz-config.toml` (`on` in `extended`), and the zenoh-c ABI's open selects nothing else. So 4.3 and 4.4 are built into arm W and never reached:
   its read is the seat's pass (`lead_read`) over every face.
 - **The subscriber's read task, one publisher** (40 stacks): `recv` 10, `poll` 9, `memcpy` 5 and

@@ -17435,23 +17435,29 @@ mod face_reception_tests {
         .await;
     }
 
-    /// Under the policies of a deployment of fixed key ids, whose declarations are replayed paced.
+    /// Under the policies of a deployment whose nodes share one dictionary of key ids and whose
+    /// declarations are replayed paced.
     #[cfg(feature = "shared-key-ids")]
     #[tokio::test(start_paused = true)]
-    async fn both_subscriptions_are_told_to_an_accepted_face_under_fixed_keys() {
+    async fn both_subscriptions_are_told_to_an_accepted_face_under_a_shared_dictionary() {
         use wz_session_core::policy::POLICIES;
-        use wz_session_core::policy_document::Profile;
         let mut policy = SessionPolicy::defaults();
-        let profile =
-            Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
-        for statement in profile.statements {
+        for (id, value) in [
+            ("key-wire-form", "shared"),
+            ("handshake-cookie", "fixed"),
+            ("link-tie-order", "zid-bytes"),
+            ("declaration-sync-pacing", "on"),
+            ("query-unanswerable-final", "empty-final"),
+            ("zid-derivation", "address-ports"),
+            ("write-filter-scope", "off"),
+        ] {
             let entry = POLICIES
                 .iter()
-                .find(|entry| entry.id() == statement.policy)
+                .find(|entry| entry.id() == id)
                 .expect("declared");
             entry
-                .select(&mut policy, statement.value)
-                .expect("the test build keeps every value the profile states");
+                .select(&mut policy, value)
+                .expect("the test build keeps every value of every policy");
         }
         both_subscriptions_are_told_under(policy).await;
     }

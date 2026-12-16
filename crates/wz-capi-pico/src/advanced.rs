@@ -2000,6 +2000,10 @@ unsafe fn declare_miss_row(
 pub unsafe extern "C" fn ze_internal_sample_miss_listener_null(
     listener: *mut ze_owned_sample_miss_listener_t,
 ) {
+    crate::abi::owned_row!(
+        null ze_owned_sample_miss_listener_t,
+        ze_internal_sample_miss_listener_null,
+    );
     if !listener.is_null() {
         *listener = ze_owned_sample_miss_listener_t::null_value();
     }
@@ -2010,6 +2014,10 @@ pub unsafe extern "C" fn ze_internal_sample_miss_listener_null(
 pub unsafe extern "C" fn ze_internal_sample_miss_listener_check(
     listener: *const ze_owned_sample_miss_listener_t,
 ) -> bool {
+    crate::abi::owned_row!(
+        check ze_owned_sample_miss_listener_t,
+        ze_internal_sample_miss_listener_check,
+    );
     guard_val(|| !listener.is_null() && !(*listener).handle.is_null())
 }
 

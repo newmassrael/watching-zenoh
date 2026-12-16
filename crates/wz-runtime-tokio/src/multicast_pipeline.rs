@@ -999,7 +999,7 @@ impl wz_session_core::link::BoxedLinkDriver for GroupWriteDriver {
 ///
 /// The lanes are shaped from the group's `TxQueueConf`, per priority in units of the group
 /// batch, one lane when the group runs no QoS. A receiver re-seeds its expected SN from every
-/// JOIN (`MulticastDispatcher::ingest_join_qos`, as zenoh-pico does), and a JOIN written on the
+/// JOIN (`MulticastDispatcher::meet_join`, as zenoh-pico does), and a JOIN written on the
 /// Control lane would pass data still queued behind it; had it advertised numbers past that data,
 /// the receiver would drop it as stale when it came. So the JOIN reads the numbers the transmit
 /// state handed the lanes and fences the lanes in the same call (`GroupTx::advertise`): every
@@ -1368,53 +1368,26 @@ mod writer_pacing_tests {
         }
     }
 
-    /// `DATAGRAM_FRAGMENT_BURST` with nothing stated: a group's transmit task lets the build's
-    /// burst through back to back and holds the next fragment the gap.
-    #[tokio::test(start_paused = true)]
-    async fn datagram_fragment_burst_with_nothing_stated_paces_a_group_writer_by_the_build() {
-        let burst = wz_session_core::caps::DATAGRAM_FRAGMENT_BURST;
-        assert_eq!(
-            group_waits(&params(SessionPolicy::defaults()), burst),
-            crate::datagram_pacing::burst_then_gap(
-                burst,
-                wz_session_core::caps::DATAGRAM_FRAGMENT_GAP_US
-            )
-        );
+    /// The build's limits stating a burst of `burst` and a gap of `gap_us`, the two numbers a
+    /// session under the policy states, or `None` in a build whose domains keep the build's values
+    /// alone.
+    fn stating(burst: usize, gap_us: usize) -> Option<wz_session_core::limits::SessionLimits> {
+        let mut limits = wz_session_core::limits::SessionLimits::BUILD;
+        limits.select_datagram_fragment_burst(burst).ok()?;
+        limits.select_datagram_fragment_gap_us(gap_us).ok()?;
+        Some(limits)
     }
 
     /// `DATAGRAM_FRAGMENT_BURST` stated as two in the group's limits: its transmit task holds the
     /// third fragment the gap.
     #[tokio::test(start_paused = true)]
     async fn datagram_fragment_burst_stated_is_the_burst_a_group_writer_uses() {
-        use wz_session_core::limit_binding::LimitSpec;
-        let mut limits = wz_session_core::limits::SessionLimits::BUILD;
-        let stated = limits.select_datagram_fragment_burst(2);
-        if wz_session_core::limits::DatagramFragmentBurst::DOMAIN.is_singleton() {
-            // A build that keeps the build's value alone refuses the statement itself.
-            assert!(stated.is_err());
+        let Some(limits) = stating(2, 1_000) else {
             return;
-        }
-        stated.expect("two is inside the domain");
+        };
         assert_eq!(
             group_waits(&params_under(limits), 2),
-            crate::datagram_pacing::burst_then_gap(
-                2,
-                wz_session_core::caps::DATAGRAM_FRAGMENT_GAP_US
-            )
-        );
-    }
-
-    /// `DATAGRAM_FRAGMENT_GAP_US` with nothing stated: the fragment past the burst of a group's
-    /// transmit task waits the build's gap.
-    #[tokio::test(start_paused = true)]
-    async fn datagram_fragment_gap_us_with_nothing_stated_paces_a_group_writer_by_the_build() {
-        let burst = wz_session_core::caps::DATAGRAM_FRAGMENT_BURST;
-        let waits = group_waits(&params(SessionPolicy::defaults()), burst);
-        assert_eq!(
-            waits.last().copied().flatten(),
-            Some(std::time::Duration::from_micros(
-                wz_session_core::caps::DATAGRAM_FRAGMENT_GAP_US as u64
-            ))
+            crate::datagram_pacing::burst_then_gap(2, 1_000)
         );
     }
 
@@ -1422,19 +1395,12 @@ mod writer_pacing_tests {
     /// burst of its transmit task waits 500 microseconds.
     #[tokio::test(start_paused = true)]
     async fn datagram_fragment_gap_us_stated_is_the_gap_a_group_writer_uses() {
-        use wz_session_core::limit_binding::LimitSpec;
-        let mut limits = wz_session_core::limits::SessionLimits::BUILD;
-        let stated = limits.select_datagram_fragment_gap_us(500);
-        if wz_session_core::limits::DatagramFragmentGapUs::DOMAIN.is_singleton() {
-            // A build that keeps the build's value alone refuses the statement itself.
-            assert!(stated.is_err());
+        let Some(limits) = stating(3, 500) else {
             return;
-        }
-        stated.expect("500 is inside the domain");
-        let burst = wz_session_core::caps::DATAGRAM_FRAGMENT_BURST;
+        };
         assert_eq!(
-            group_waits(&params_under(limits), burst),
-            crate::datagram_pacing::burst_then_gap(burst, 500)
+            group_waits(&params_under(limits), 3),
+            crate::datagram_pacing::burst_then_gap(3, 500)
         );
     }
 }

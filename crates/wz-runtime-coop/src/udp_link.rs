@@ -47,12 +47,14 @@ use wz_session_core::byte_cells::LentByteCells;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
+#[cfg(feature = "fragment-pacing")]
+use wz_session_core::fragment_pacing::FragmentPacer;
 use wz_session_core::link::records::TxLane;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxLent, TxSlot, DEFAULT_LINK_MTU,
     UDP_LINK_MTU,
 };
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -221,6 +223,25 @@ pub trait DatagramSocket: Sized {
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         let _ = ms;
         false
+    }
+
+    /// Whether [`Self::hold_for`] holds its caller. A constant, so a build can refuse at its open
+    /// a session whose senders would wait in place on a link over a socket that cannot
+    /// (`fragment-pacing`).
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = false;
+
+    /// Hold the caller up to `timeout_us` microseconds, and answer whether the socket could and
+    /// how many microseconds the hold took, measured on the socket's platform: the wait of a
+    /// sender that waits in place for room on a link that paces its fragments, whose ring frees at
+    /// the due of the fragment it keeps first (`fragment-pacing`). The same contract as a
+    /// stream's wait for its room (`StreamSocket::wait_writable`): the socket waits and measures,
+    /// and the link reads the time only as what the hold took. The provided answer is
+    /// `(false, 0)`, a socket that cannot hold, over which a full ring answers congestion at once.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        let _ = timeout_us;
+        (false, 0)
     }
 
     /// Whether `error`, from a receive, says the link over the socket ended, and why: what
@@ -672,6 +693,89 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// yet.
     #[cfg(feature = "link-interfaces")]
     subject: wz_session_core::link::LinkSubject,
+    /// The frames the link keeps for the pacing of its fragments (`fragment-pacing`).
+    #[cfg(feature = "fragment-pacing")]
+    paced: Paced,
+}
+
+/// How many frames a link that paces its fragments keeps at once, at most: as many as its ring
+/// holds records, each kept frame lying in the record it was lent, so the ring is the writer's
+/// queue and a sender waits for room only while the ring is full (`fragment-pacing`).
+#[cfg(feature = "fragment-pacing")]
+pub const PACED_FRAMES: usize = wz_session_core::tx_ring::RING_RECORDS;
+
+/// A frame a link that paces its fragments keeps: the slot it lies in and where in it.
+#[cfg(feature = "fragment-pacing")]
+#[derive(Clone, Copy)]
+struct KeptFrame {
+    slot: TxSlot,
+    start: u32,
+    len: u32,
+}
+
+/// The queue of a datagram link's writer under the `datagram-fragment-pacing` policy: the frames
+/// handed to it that are not due yet, in the order they were handed, each still in the slot it
+/// was encoded in, and the time its session told it last. The link reads no clock: a frame comes
+/// due by the time its session tells it (`BoxedLinkDriver::pace_to`), or that a hold of its
+/// socket took.
+#[cfg(feature = "fragment-pacing")]
+struct Paced {
+    /// The pacer, where the link's session paces; `None` paces nothing.
+    pacer: Cell<Option<FragmentPacer>>,
+    /// The time the session told last, in its microseconds, moved on by each hold.
+    told_us: Cell<u64>,
+    kept: [Cell<Option<KeptFrame>>; PACED_FRAMES],
+    /// Where the first kept frame lies in `kept`, and how many there are.
+    first: Cell<usize>,
+    count: Cell<usize>,
+    /// Whether a kept frame's write ended the link's writer: every later send is answered so.
+    gone: Cell<bool>,
+}
+
+#[cfg(feature = "fragment-pacing")]
+impl Paced {
+    const fn new() -> Self {
+        Self {
+            pacer: Cell::new(None),
+            told_us: Cell::new(0),
+            kept: [const { Cell::new(None) }; PACED_FRAMES],
+            first: Cell::new(0),
+            count: Cell::new(0),
+            gone: Cell::new(false),
+        }
+    }
+
+    fn front(&self) -> Option<KeptFrame> {
+        if self.count.get() == 0 {
+            return None;
+        }
+        self.kept.get(self.first.get()).and_then(Cell::get)
+    }
+
+    fn pop(&self) {
+        if let Some(cell) = self.kept.get(self.first.get()) {
+            cell.set(None);
+        }
+        self.first
+            .set(self.first.get().wrapping_add(1) % PACED_FRAMES);
+        self.count.set(self.count.get().saturating_sub(1));
+    }
+
+    /// Keep `frame` behind the others; `false` where the queue is full.
+    fn push(&self, frame: KeptFrame) -> bool {
+        let count = self.count.get();
+        if count >= PACED_FRAMES {
+            return false;
+        }
+        if let Some(cell) = self
+            .kept
+            .get(self.first.get().wrapping_add(count) % PACED_FRAMES)
+        {
+            cell.set(Some(frame));
+        }
+        self.count.set(count.saturating_add(1));
+        true
+    }
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -838,6 +942,8 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
                 owner_waits: _,
                 #[cfg(feature = "link-interfaces")]
                     subject: _,
+                #[cfg(feature = "fragment-pacing")]
+                    paced: _,
             } = driver;
         };
         #[cfg(feature = "link-interfaces")]
@@ -894,6 +1000,8 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
             #[cfg(feature = "link-interfaces")]
             core::ptr::addr_of_mut!((*at).subject).write(subject);
+            #[cfg(feature = "fragment-pacing")]
+            core::ptr::addr_of_mut!((*at).paced).write(Paced::new());
         }
         // SAFETY: every field of the driver was written above.
         unsafe { place.assume_init_mut() }
@@ -1213,6 +1321,10 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         _reliability: Reliability,
         _priority: Priority,
     ) -> LinkSendOutcome {
+        #[cfg(feature = "fragment-pacing")]
+        if let Some(outcome) = self.keep_paced(slot, start, len) {
+            return outcome;
+        }
         self.tx
             .send_now(slot, start, len, |frame| self.send_datagram(frame))
             .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
@@ -1225,24 +1337,39 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
 
     // The socket takes a datagram whole and at once, so the link's ring holds only the frames the
     // session holds lent, which the session's own sends settle: the link always has room, and never
-    // waits under the session's lock.
-    #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
+    // waits under the session's lock. A link that paces its fragments keeps a fragment not due yet
+    // in the record it was lent: its sender waits only while those fill the ring.
+    #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
+    pub(crate) fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+        #[cfg(feature = "fragment-pacing")]
+        if self.paced.pacer.get().is_some() {
+            return self.wait_paced(wait, || self.tx.has_room());
+        }
+        let _ = wait;
         RoomAnswer::at_once(LinkRoom::Free)
     }
 
     // The room is the reservation itself where the ring has one now; where the session's own lends
     // fill it, the room is still there, and the frame is lent once the session settles them.
-    #[cfg(feature = "session-unicast-accept")]
+    #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
     pub(crate) fn wait_for_room_lent(
         &self,
         _class: Reliability,
         priority: Priority,
-        _wait: RoomWait,
+        wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
+        #[cfg(feature = "fragment-pacing")]
+        if self.paced.pacer.get().is_some() {
+            let answer = self.wait_paced(wait, || self.tx.has_room());
+            if answer.room != LinkRoom::Free {
+                return (answer, None);
+            }
+            return (answer, self.tx_lend(usize::MAX, priority));
+        }
+        let _ = wait;
         (
             RoomAnswer::at_once(LinkRoom::Free),
-            self.tx.lend_for(usize::MAX, 0, TxLane::of(priority)),
+            self.tx_lend(usize::MAX, priority),
         )
     }
 
@@ -1251,6 +1378,186 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
     pub(crate) fn shape_tx_queue(&self, shape: wz_session_core::link::TxQueueShape) {
         self.tx.shape(&shape, Some(shape.batch_bytes));
+    }
+
+    /// Pace the link's fragments as `pacer` says (`BoxedLinkDriver::pace_fragments`): a datagram
+    /// link does, as its session tells it the time.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn pace_fragments(&self, pacer: FragmentPacer) -> bool {
+        self.paced.pacer.set(Some(pacer));
+        true
+    }
+
+    /// The session's time is `now_us` (`BoxedLinkDriver::pace_to`): the frames kept that are due
+    /// by then are written. A time earlier than one told before moves nothing back.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn pace_to(&self, now_us: u64) {
+        let told_us = self.paced.told_us.get().max(now_us);
+        self.paced.told_us.set(told_us);
+        self.write_due();
+    }
+
+    /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`).
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn paced_due_us(&self) -> Option<u64> {
+        let mut pacer = self.paced.pacer.get()?;
+        let first = self.paced.front()?;
+        let head = self.kept_head(first);
+        let told_us = self.paced.told_us.get();
+        Some(told_us.saturating_add(pacer.wait_before(&head, told_us)))
+    }
+
+    /// The first byte of the kept frame `frame`, the header that names it a fragment or not:
+    /// none for a frame of no bytes, which is no fragment.
+    #[cfg(feature = "fragment-pacing")]
+    fn kept_head(&self, frame: KeptFrame) -> [u8; 1] {
+        let at = usize::try_from(frame.start).unwrap_or(usize::MAX);
+        [self.tx.byte(frame.slot, at).unwrap_or(0)]
+    }
+
+    /// Write the kept frames due by the time told, in the order they were handed: the first one
+    /// not due yet stops the walk, and every frame behind it waits for it, as a writer's queue
+    /// keeps its order.
+    #[cfg(feature = "fragment-pacing")]
+    fn write_due(&self) {
+        let Some(mut pacer) = self.paced.pacer.get() else {
+            return;
+        };
+        let told_us = self.paced.told_us.get();
+        while let Some(first) = self.paced.front() {
+            let mut asked = pacer;
+            if asked.wait_before(&self.kept_head(first), told_us) > 0 {
+                break;
+            }
+            pacer = asked;
+            self.paced.pop();
+            self.write_kept(first);
+            pacer.wrote(told_us);
+        }
+        self.paced.pacer.set(Some(pacer));
+    }
+
+    /// Write every kept frame now, the pacing set aside: what a link does before its Close, after
+    /// which no time is told it.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn write_kept_now(&self) {
+        while let Some(first) = self.paced.front() {
+            self.paced.pop();
+            self.write_kept(first);
+        }
+    }
+
+    /// Write the kept frame `frame` to the socket. The session was answered when it handed the
+    /// frame over; a write that ends the link's writer is answered to its next send instead.
+    #[cfg(feature = "fragment-pacing")]
+    fn write_kept(&self, frame: KeptFrame) {
+        let (start, len) = (frame.start as usize, frame.len as usize);
+        let written = self
+            .tx
+            .send_now(frame.slot, start, len, |bytes| self.send_datagram(bytes));
+        if written == Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone)) {
+            self.paced.gone.set(true);
+        }
+    }
+
+    /// The answer to a frame handed back in slot `slot` at `start .. start + len`, on a link
+    /// that paces its fragments: `None` to write it now, as a link that paces nothing does, where
+    /// nothing is kept and the frame is due; else it is kept behind what is, and answered as
+    /// sent, or refused as a frame outside its slot is.
+    #[cfg(feature = "fragment-pacing")]
+    fn keep_paced(&self, slot: TxSlot, start: usize, len: usize) -> Option<LinkSendOutcome> {
+        let mut pacer = self.paced.pacer.get()?;
+        if self.paced.gone.get() {
+            self.tx.abort(slot);
+            return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
+        }
+        let (Ok(at), Ok(long)) = (u32::try_from(start), u32::try_from(len)) else {
+            self.tx.abort(slot);
+            return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
+        };
+        let frame = KeptFrame {
+            slot,
+            start: at,
+            len: long,
+        };
+        let told_us = self.paced.told_us.get();
+        if self.paced.front().is_none() && pacer.wait_before(&self.kept_head(frame), told_us) == 0 {
+            // Written now: the pacer's run counts it.
+            pacer.wrote(told_us);
+            self.paced.pacer.set(Some(pacer));
+            return None;
+        }
+        // A frame past its slot would be refused only at its write, after the session was told
+        // it was sent: it is refused now, as a frame written at once is.
+        let fits = start
+            .checked_add(len)
+            .and_then(|end| end.checked_sub(1))
+            .is_some_and(|last| self.tx.byte(slot, last).is_some());
+        if !fits {
+            self.tx.abort(slot);
+            return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
+        }
+        if !self.paced.push(frame) {
+            // Each kept frame lies in a record of the ring, which holds no more than the queue,
+            // so a frame handed back finds room; one that does not is written now, not lost.
+            return None;
+        }
+        Some(LinkSendOutcome::Sent)
+    }
+
+    /// The room `room` says the link has, waited for within `wait` on a link that paces its
+    /// fragments: the first kept frame's due ends a wait for room its write frees, and the socket
+    /// holds the sender until then (`DatagramSocket::hold_for`), each hold moving the time told
+    /// on by what it took. A ring full of frames the session holds lent waits for none of its own:
+    /// the session's own sends settle them. A socket that cannot hold answers congestion at once.
+    #[cfg(feature = "fragment-pacing")]
+    fn wait_paced(&self, wait: RoomWait, room: impl Fn() -> bool) -> RoomAnswer {
+        let budget_us = match wait {
+            RoomWait::Drop { wait_us } | RoomWait::Block { wait_us } => wait_us,
+        };
+        let mut waited_us = 0u64;
+        loop {
+            self.write_due();
+            if self.paced.gone.get() {
+                return RoomAnswer {
+                    room: LinkRoom::Gone,
+                    waited_us,
+                };
+            }
+            if room() {
+                return RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us,
+                };
+            }
+            let Some(due_us) = self.paced_due_us() else {
+                return RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us,
+                };
+            };
+            let left_us = budget_us.saturating_sub(waited_us);
+            let step_us = left_us.min(due_us.saturating_sub(self.paced.told_us.get()));
+            if step_us == 0 {
+                return RoomAnswer {
+                    room: LinkRoom::Congested,
+                    waited_us,
+                };
+            }
+            let (held, took_us) = self.socket.hold_for(step_us);
+            if !held {
+                return RoomAnswer {
+                    room: LinkRoom::Congested,
+                    waited_us,
+                };
+            }
+            // A hold that took no time is counted a microsecond, so the wait always ends.
+            let took_us = took_us.max(1);
+            waited_us = waited_us.saturating_add(took_us);
+            self.paced
+                .told_us
+                .set(self.paced.told_us.get().saturating_add(took_us));
+        }
     }
 
     pub(crate) fn open_blocking(&self) {}
@@ -1375,16 +1682,18 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         self.socket.can_set_receive_timeout() && self.idle_wait_ms > SERVICE_WAIT_MS as u32
     }
 
-    pub(crate) fn service_within(&self, max_wait_ms: u64) {
+    pub(crate) fn service_within(&self, max_wait_us: u64) {
         // Something is due now (a deadline, a query left for the application's layer): a wait
         // of the tick would be the whole of what the thing costs. The receive that follows reads
         // what is queued without waiting. A link its owner waits on never waits here.
-        if max_wait_ms == 0 || self.owner_waits_input() {
+        if max_wait_us == 0 || self.owner_waits_input() {
             return;
         }
         // The most this link may wait: what its session has due, and what its image allows. At
         // or below the tick it is the tick, which is every link that has not been given more.
-        let want = max_wait_ms.min(u64::from(self.idle_wait_ms));
+        // The socket's receive timeout is said in milliseconds, so the time due is rounded down
+        // to them here, where it is armed: the wait never ends after what is due.
+        let want = (max_wait_us / 1000).min(u64::from(self.idle_wait_ms));
         if want > SERVICE_WAIT_MS as u64 && self.socket.times_out() {
             // The timeout is armed at the largest power of two not above `want`, so a wait never
             // ends after the deadline it was computed from, and re-arming (a system call) happens
@@ -2343,6 +2652,15 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         false
     }
 
+    // A hold takes nothing off the port's socket, so a share holds as that socket does.
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = S::HOLDS;
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.port.socket.hold_for(timeout_us)
+    }
+
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
         self.try_recv(buf)
     }
@@ -2488,6 +2806,17 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         match self {
             Self::Own(socket) => socket.times_out(),
             Self::Port(share) => share.times_out(),
+        }
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = S::HOLDS;
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        match self {
+            Self::Own(socket) => socket.hold_for(timeout_us),
+            Self::Port(share) => share.hold_for(timeout_us),
         }
     }
 
@@ -3654,6 +3983,11 @@ mod tests {
         local: Option<SocketAddr>,
         /// What every send is refused with while set.
         refusing: Cell<Option<Refused>>,
+        /// Whether the socket holds its caller (`hold_for`), and each hold it was asked for.
+        #[cfg(feature = "fragment-pacing")]
+        can_hold: bool,
+        #[cfg(feature = "fragment-pacing")]
+        holds: core::cell::RefCell<Vec<u64>>,
     }
 
     impl From<LoopState> for Loop {
@@ -3754,6 +4088,19 @@ mod tests {
 
         fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
             Ok(self.take(buf))
+        }
+
+        #[cfg(feature = "fragment-pacing")]
+        const HOLDS: bool = true;
+
+        // A hold takes exactly what it was asked, on no clock: the test tells the time.
+        #[cfg(feature = "fragment-pacing")]
+        fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+            if !self.can_hold {
+                return (false, 0);
+            }
+            self.holds.borrow_mut().push(timeout_us);
+            (true, timeout_us)
         }
     }
 
@@ -4637,6 +4984,241 @@ mod tests {
         assert!(link.tx_lend(4, Priority::Data).is_some());
     }
 
+    /// The pacing of a datagram link's fragments (`fragment-pacing`), on the time the test tells
+    /// the link and the holds its socket is asked for.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "fragment-pacing"
+    ))]
+    mod paced {
+        use super::*;
+        use wz_session_core::fragment_pacing::FragmentPacer;
+        use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
+
+        /// The header of a transport Fragment (its message id), and of a Frame.
+        const FRAGMENT: u8 = 0x06;
+        const FRAME: u8 = 0x05;
+
+        /// A link over a socket of `state` whose ring holds `records` slots, pacing `burst`
+        /// fragments then `gap_us`, told the time 10 000 us.
+        fn paced(state: LoopState, records: usize, burst: u32, gap_us: u64) -> DatagramFlow {
+            let link = DatagramFlow::initiator_with_buffers(
+                Loop::from(state),
+                PEER,
+                64,
+                TxRegion::heap(records, 32),
+            );
+            assert!(link.pace_fragments(FragmentPacer::new(burst, gap_us)));
+            link.pace_to(10_000);
+            link
+        }
+
+        /// Write a datagram of `header` and `tag` into the slot `lent` and hand it back.
+        fn hand_in(link: &DatagramFlow, lent: TxLent, header: u8, tag: u8) -> LinkSendOutcome {
+            // SAFETY: the slot was lent to this test alone and is 32 bytes long.
+            unsafe { core::slice::from_raw_parts_mut(lent.base, 2) }
+                .copy_from_slice(&[header, tag]);
+            link.tx_slot_send(lent.grant.slot, 0, 2, Reliability::Reliable, Priority::Data)
+        }
+
+        /// Hand the link a datagram of `header` and `tag` in a slot it lends.
+        fn hand(link: &DatagramFlow, header: u8, tag: u8) -> LinkSendOutcome {
+            let lent = link.tx_lend(32, Priority::Data).expect("a slot");
+            hand_in(link, lent, header, tag)
+        }
+
+        /// The tags of the datagrams on the wire, in the order they were written.
+        fn tags(link: &DatagramFlow) -> Vec<u8> {
+            link.looped()
+                .sent
+                .borrow()
+                .iter()
+                .map(|(_, bytes)| bytes[1])
+                .collect()
+        }
+
+        /// Of a run of fragments, a burst leaves back to back and the next is answered sent and
+        /// kept until the gap has passed since the last write: no fragment is on the wire before
+        /// the time the link is told reaches its due. Turned red by a link that writes a fragment
+        /// whose wait is not 0 (`keep_paced`'s test of the pacer), or one that writes it before
+        /// its due (`write_due`'s).
+        #[test]
+        fn a_burst_leaves_at_once_and_the_next_fragment_waits_for_the_gap() {
+            let link = paced(LoopState::default(), 4, 2, 1_000);
+            assert_eq!(hand(&link, FRAGMENT, 1), LinkSendOutcome::Sent);
+            assert_eq!(hand(&link, FRAGMENT, 2), LinkSendOutcome::Sent);
+            assert_eq!(
+                hand(&link, FRAGMENT, 3),
+                LinkSendOutcome::Sent,
+                "answered sent, and kept"
+            );
+            assert_eq!(
+                tags(&link),
+                [1, 2],
+                "no fragment past the burst before the gap"
+            );
+            assert_eq!(link.paced_due_us(), Some(11_000));
+            link.pace_to(10_999);
+            assert_eq!(tags(&link), [1, 2], "a microsecond before its due");
+            link.pace_to(11_000);
+            assert_eq!(tags(&link), [1, 2, 3], "written at its due");
+            assert_eq!(link.paced_due_us(), None, "nothing kept");
+        }
+
+        /// A frame handed behind a kept fragment waits for it, as a writer's queue keeps its order,
+        /// and leaves with it at its due; a frame that is not a fragment, with nothing kept, leaves
+        /// at once and ends the run of fragments before it. Turned red by a link that writes a
+        /// frame past a kept one (`keep_paced`'s `front().is_none()`), or that holds a
+        /// frame that is not a fragment.
+        #[test]
+        fn a_frame_behind_a_kept_fragment_leaves_after_it() {
+            let link = paced(LoopState::default(), 4, 1, 1_000);
+            assert_eq!(hand(&link, FRAGMENT, 1), LinkSendOutcome::Sent);
+            assert_eq!(hand(&link, FRAME, 2), LinkSendOutcome::Sent);
+            assert_eq!(hand(&link, FRAGMENT, 3), LinkSendOutcome::Sent);
+            assert_eq!(tags(&link), [1, 2, 3], "a frame ends the run before it");
+            assert_eq!(hand(&link, FRAGMENT, 4), LinkSendOutcome::Sent);
+            assert_eq!(hand(&link, FRAME, 5), LinkSendOutcome::Sent);
+            assert_eq!(
+                tags(&link),
+                [1, 2, 3],
+                "the frame waits behind the kept fragment"
+            );
+            link.pace_to(11_000);
+            assert_eq!(
+                tags(&link),
+                [1, 2, 3, 4, 5],
+                "both in the order they were handed"
+            );
+        }
+
+        /// A sender asks for room: answered at once while the ring has a slot beside the kept
+        /// fragment, with no hold; held by the socket until the kept fragment's due once the ring
+        /// is full, which writes it and frees its slot, the wait it took answered. Turned red by
+        /// a link that holds its sender while it has room (`wait_paced`'s `room()` first), or
+        /// that answers a full ring with room before its due.
+        #[test]
+        fn a_sender_waits_only_while_the_paced_ring_is_full() {
+            let link = paced(
+                LoopState {
+                    can_hold: true,
+                    ..LoopState::default()
+                },
+                2,
+                1,
+                1_000,
+            );
+            assert_eq!(hand(&link, FRAGMENT, 1), LinkSendOutcome::Sent);
+            assert_eq!(hand(&link, FRAGMENT, 2), LinkSendOutcome::Sent);
+            assert_eq!(tags(&link), [1]);
+            let (answer, lent) = link.wait_for_room_lent(
+                Reliability::Reliable,
+                Priority::Data,
+                RoomWait::Block { wait_us: 5_000 },
+            );
+            assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+            assert!(
+                link.looped().holds.borrow().is_empty(),
+                "no hold while there is room"
+            );
+            let lent = lent.expect("the ring's second slot");
+            assert_eq!(hand_in(&link, lent, FRAGMENT, 3), LinkSendOutcome::Sent);
+            assert!(
+                link.tx_lend(32, Priority::Data).is_none(),
+                "both slots hold kept fragments"
+            );
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Block { wait_us: 5_000 });
+            assert_eq!(
+                answer,
+                RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: 1_000,
+                }
+            );
+            assert_eq!(*link.looped().holds.borrow(), [1_000], "held until the due");
+            assert_eq!(
+                tags(&link),
+                [1, 2],
+                "the first kept fragment left at its due"
+            );
+            assert!(
+                link.tx_lend(32, Priority::Data).is_some(),
+                "its slot is free"
+            );
+        }
+
+        /// A full ring whose first kept frame is due past the sender's wait holds the sender for
+        /// the wait and answers congestion, nothing written; over a socket that cannot hold, it
+        /// answers congestion at once. Turned red by a wait past its budget (`wait_paced`'s
+        /// `left_us`), or one that answers room on a socket that did not hold.
+        #[test]
+        fn a_full_ring_past_the_wait_or_over_a_socket_that_cannot_hold_is_congested() {
+            for can_hold in [true, false] {
+                let link = paced(
+                    LoopState {
+                        can_hold,
+                        ..LoopState::default()
+                    },
+                    2,
+                    1,
+                    1_000,
+                );
+                assert_eq!(hand(&link, FRAGMENT, 1), LinkSendOutcome::Sent);
+                assert_eq!(hand(&link, FRAGMENT, 2), LinkSendOutcome::Sent);
+                assert_eq!(hand(&link, FRAGMENT, 3), LinkSendOutcome::Sent);
+                let answer = link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 400 });
+                let (waited_us, holds) = if can_hold {
+                    (400, std::vec![400])
+                } else {
+                    (0, Vec::new())
+                };
+                assert_eq!(
+                    answer,
+                    RoomAnswer {
+                        room: LinkRoom::Congested,
+                        waited_us,
+                    },
+                    "a socket that can hold: {can_hold}"
+                );
+                assert_eq!(*link.looped().holds.borrow(), holds);
+                assert_eq!(tags(&link), [1], "nothing written before the due");
+            }
+        }
+
+        /// A paced link keeps a fragment not due yet in the record it was lent, so its ring is its
+        /// writer's queue: once the kept fragments fill it no slot is lent; and its Close writes all
+        /// it keeps, in order, the pacing set aside, which gives the records back. Turned red by a
+        /// link that keeps a frame outside its record, or a close that leaves kept frames behind
+        /// (`write_kept_now`).
+        #[test]
+        fn a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all() {
+            let link = paced(LoopState::default(), PACED_FRAMES, 1, 1_000);
+            assert_eq!(hand(&link, FRAGMENT, 0), LinkSendOutcome::Sent);
+            let mut tag = 1u8;
+            while let Some(lent) = link.tx_lend(32, Priority::Data) {
+                assert!(
+                    usize::from(tag) <= PACED_FRAMES,
+                    "no more kept than the ring holds records"
+                );
+                assert_eq!(hand_in(&link, lent, FRAGMENT, tag), LinkSendOutcome::Sent);
+                tag += 1;
+            }
+            assert!(tag > 1, "CONTROL: a fragment was kept");
+            assert_eq!(tags(&link), [0], "every later fragment kept");
+            link.write_kept_now();
+            assert_eq!(
+                tags(&link),
+                (0..tag).collect::<Vec<u8>>(),
+                "all written at the close, in order"
+            );
+            assert!(
+                link.tx_lend(32, Priority::Data).is_some(),
+                "their records are given back"
+            );
+        }
+    }
+
     /// A datagram handed over as bytes is copied into a slot the link lends and sent from there:
     /// refused as one the link lends no slot for while the session holds every slot, refused as
     /// oversize past a slot with the slot given back, and sent once a slot is free. Turned red by a
@@ -4827,11 +5409,11 @@ mod tests {
             (100, 64),
             (3, 2),
         ] {
-            link.service_within(due);
+            link.service_within(due * 1000);
             assert_eq!(link.armed_wait_ms.get(), armed, "due in {due} ms");
         }
         // A deadline at the tick puts the tick back.
-        link.service_within(1);
+        link.service_within(1_000);
         assert_eq!(link.armed_wait_ms.get(), SERVICE_WAIT_MS);
         // Each power of two was asked of the socket once, in the order the deadline came in: 700
         // and 1000 found 512 already armed.
@@ -4847,7 +5429,7 @@ mod tests {
     fn a_wait_never_ends_after_the_deadline_it_came_from_and_is_more_than_half_of_it() {
         for due in 2..=1000u64 {
             let link = driver(arming_socket()).with_idle_wait_ms(1000);
-            link.service_within(due);
+            link.service_within(due * 1000);
             let armed = link.armed_wait_ms.get() as u64;
             assert!(
                 armed <= due,
@@ -4860,15 +5442,41 @@ mod tests {
         }
     }
 
+    /// The time due comes in microseconds and the socket's timeout is armed in milliseconds: the
+    /// part of a millisecond is dropped, so a wait never ends after what is due, and what is due
+    /// in less than two milliseconds is waited on for the tick. Turned red by a conversion that
+    /// rounds up, which arms 4 ms for a deadline 3,999 us away.
+    #[test]
+    fn a_wait_due_in_microseconds_is_armed_at_the_milliseconds_below_it() {
+        let link = driver(arming_socket()).with_idle_wait_ms(1000);
+        link.service_within(3_999);
+        assert_eq!(link.armed_wait_ms.get(), 2, "3,999 us is 3 whole ms, so 2");
+        link.service_within(8_500);
+        assert_eq!(link.armed_wait_ms.get(), 8, "8,500 us is 8 whole ms");
+        link.service_within(1_999);
+        assert_eq!(
+            link.armed_wait_ms.get(),
+            SERVICE_WAIT_MS,
+            "under 2 ms: the tick"
+        );
+        link.service_within(999);
+        assert_eq!(
+            link.armed_wait_ms.get(),
+            SERVICE_WAIT_MS,
+            "under 1 ms: the tick"
+        );
+        assert_eq!(*link.looped().arms.borrow(), [2, 8, 1]);
+    }
+
     #[test]
     fn the_image_caps_the_wait_and_without_its_leave_a_link_waits_the_tick() {
         let capped = driver(arming_socket()).with_idle_wait_ms(100);
-        capped.service_within(60_000);
+        capped.service_within(60_000_000);
         assert_eq!(capped.armed_wait_ms.get(), 64, "capped at 100 ms, so 64");
 
         // The default is the tick: a deadline an hour away does not make this link wait.
         let default = driver(arming_socket());
-        default.service_within(3_600_000);
+        default.service_within(3_600_000_000);
         assert!(default.looped().arms.borrow().is_empty(), "no re-arming");
         assert_eq!(default.armed_wait_ms.get(), SERVICE_WAIT_MS);
         assert_eq!(default.looped().waiting_reads.get(), 1, "one tick's read");
@@ -4887,14 +5495,14 @@ mod tests {
         assert!(link.recv_with(&mut |bytes| got.extend_from_slice(bytes)));
         assert_eq!(got, b"queued", "what was queued is still read");
         // The control: a budget of one tick or more does wait.
-        link.service_within(5);
+        link.service_within(5_000);
         assert_eq!(link.looped().waiting_reads.get(), 1);
     }
 
     #[test]
     fn a_service_asked_for_after_a_long_wait_puts_the_tick_back() {
         let link = driver(arming_socket()).with_idle_wait_ms(1000);
-        link.service_within(1000);
+        link.service_within(1_000_000);
         assert_eq!(link.armed_wait_ms.get(), 512);
         link.service();
         assert_eq!(link.armed_wait_ms.get(), SERVICE_WAIT_MS);
@@ -4909,7 +5517,7 @@ mod tests {
             ..LoopState::default()
         });
         let link = driver(socket).with_idle_wait_ms(1000);
-        link.service_within(1000);
+        link.service_within(1_000_000);
         assert_eq!(
             link.armed_wait_ms.get(),
             SERVICE_WAIT_MS,
@@ -4925,7 +5533,7 @@ mod tests {
     #[test]
     fn a_socket_with_no_read_timeout_is_polled_for_the_tick_whatever_is_due() {
         let link = driver(Loop::default()).with_idle_wait_ms(1000);
-        link.service_within(1000);
+        link.service_within(1_000_000);
         assert_eq!(link.looped().waits.get(), 1);
         assert!(link.looped().arms.borrow().is_empty());
     }
@@ -5139,7 +5747,7 @@ mod tests {
         .with_idle_wait_ms(1000)
         .waited_by_owner();
         waited.service();
-        waited.service_within(1000);
+        waited.service_within(1_000_000);
         assert_eq!(
             waited.held::<Named>().0.waits.get(),
             0,

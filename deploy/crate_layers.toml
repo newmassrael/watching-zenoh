@@ -53,6 +53,8 @@ members = [
   "wz-tls-pem",
   "wz-plugin-abi",
   "wz-volume-abi",
+  "wz-package-face",
+  "wz-package-slot",
   "wz-platform",
   "zenoh-result",
 ]
@@ -341,6 +343,10 @@ on = [
   "wz-router-core",
   "wz-routing-graph",
 ]
+
+[[peer]]
+crate = "wz-package-slot"
+on = ["wz-package-face"]
 
 [[peer]]
 crate = "wz-router-core"

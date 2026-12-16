@@ -935,6 +935,39 @@ packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections"
 decl = ["docs/z8-expected-coop.tsv"]
 
 [[lane]]
+id = "Irg"
+fn = "layer_irg_opcount_get"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "it counts under the machine's valgrind, C library and C compiler, which the key does not hold"
+# The library is built by perf_matrix.py preset-arm, whose cargo argv list the lane's reader cannot follow: zenoh-pico's
+# preset in the release's form. The earlier commit it is read beside is named by deploy/opcount_ratchet.json, and
+# zenoh-pico and Mbed TLS are built from their submodules by cmake for the headers the programs are compiled over.
+packages = ["crates:wz-capi-pico-lib"]
+decl = ["deploy/opcount_ratchet.json", "deploy/opcount-ratchet/lowered.json", "scripts/host-bench/bench_api.h", "scripts/host-bench/bench_window.h", "scripts/host-bench/count_sub.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_probe.c", "crates/wz-capi-pico/link/run-text.ld", "crates/.cargo/capi-nostd.toml", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*", "deploy/wz-config.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
+
+[[lane]]
+id = "Irs"
+fn = "layer_irs_opcount_send"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "it counts under the machine's valgrind, C library and C compiler, which the key does not hold"
+packages = ["crates:wz-capi-pico-lib"]
+decl = ["deploy/opcount_ratchet.json", "deploy/opcount-ratchet/lowered.json", "scripts/host-bench/bench_api.h", "scripts/host-bench/bench_window.h", "scripts/host-bench/count_sub.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_probe.c", "crates/wz-capi-pico/link/run-text.ld", "crates/.cargo/capi-nostd.toml", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*", "deploy/wz-config.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
+
+[[lane]]
+id = "Ird"
+fn = "layer_ird_opcount_declare"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "it counts under the machine's valgrind, C library and C compiler, which the key does not hold"
+packages = ["crates:wz-capi-pico-lib"]
+decl = ["deploy/opcount_ratchet.json", "deploy/opcount-ratchet/lowered.json", "scripts/host-bench/bench_api.h", "scripts/host-bench/bench_window.h", "scripts/host-bench/count_sub.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_probe.c", "crates/wz-capi-pico/link/run-text.ld", "crates/.cargo/capi-nostd.toml", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*", "deploy/wz-config.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
+
+[[lane]]
 id = "Zpu"
 fn = "layer_zpu_pico_upstream_linux"
 class = "E"

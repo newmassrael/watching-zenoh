@@ -102,6 +102,15 @@ pub trait PlaceWire {
     /// Whether the transport's session ended, after which nothing drains its link.
     fn ended(&self) -> bool;
 
+    /// When the link's pacing of its fragments (`datagram-fragment-pacing`) next lets the
+    /// fragment it refused leave, on the host's clock in microseconds: what the place's holder
+    /// wakes on to offer what it keeps again. `None` for a link that refused nothing for its
+    /// pacing, which is the provided answer.
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        None
+    }
+
     /// A datagram of `bytes` bytes the place gave up on: the link had no room for it within
     /// the wait it was allowed, failed it, or was closed. What its holder counts as the
     /// transport's drop.

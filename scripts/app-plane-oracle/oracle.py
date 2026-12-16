@@ -44,6 +44,9 @@ SHAPE_POLICY = "WZ_POLICY_REPLAY_REPLY_SHAPE"
 ZID_POLICY = "WZ_POLICY_ZID_DERIVATION"
 # The policy that names the session's key-wire form in wz's build.
 KEY_WIRE_POLICY = "WZ_POLICY_KEY_WIRE_FORM"
+# The variable of wz's build that names the file of the session profiles the build declares
+# (crates/wz-session-core/src/profile_table.rs): the lane hands it the file wz.session_profiles names.
+SESSION_PROFILES_ENV = "WZ_SESSION_PROFILES_FILE"
 # The deployment's party's cache variables the lane binds to the lane file: the key-wire form
 # the party is built with, and the file holding the dictionary it compiles in.
 PARTY_KEY_WIRE = "WZ_ORACLE_KEY_WIRE"
@@ -148,9 +151,10 @@ def _count(check: dict, field: str, default: int) -> int:
     return value
 
 
-def read_lane(text: str) -> dict:
+def read_lane(text: str, base: Path) -> dict:
     """The lane file, checked for the lane's own shape; the documents it carries are the
-    parties' to read."""
+    parties' to read. `base` is the lane file's directory, which a path the file states is read
+    from."""
     try:
         lane = json.loads(text)
     except json.JSONDecodeError as err:
@@ -199,7 +203,7 @@ def read_lane(text: str) -> dict:
     if "owned_address" in session:
         read_owned_address(session["owned_address"], features)
     if "profile" in session:
-        read_profile(session["profile"], features)
+        read_profile(session["profile"], features, lane_profiles(lane, base))
     # wz's party dials in one direction of every check, and a node that only dials has no
     # listener to derive its zid from: under address-ports it opens only with its own address.
     if env.get(ZID_POLICY) == "address-ports" and "owned_address" not in session:
@@ -262,20 +266,19 @@ def read_owned_address(text: object, features: str) -> str:
     return text
 
 
-def read_profile(name: object, features: str) -> dict[str, str]:
+def read_profile(name: object, features: str, profiles: dict[str, dict[str, str]]) -> dict[str, str]:
     """The values of the profile wz's party names in every role (`zext/profile`), checked; refused
     by name.
 
     wz's party states it in the document it hands its config, so the build needs the document
-    door; the name is one the build declaration states. The session's own door judges it again at
-    open, against what the build's domains allow.
+    door; the name is one of `profiles`, those wz's build holds (`lane_profiles`). The session's
+    own door judges it again at open, against what the build's domains allow.
     """
     if "config-document" not in features.split(","):
         raise Refused("session.profile is given but wz.features does not name config-document, "
                       "so wz's build would have no door to state it through")
     if not isinstance(name, str):
         raise Refused("session.profile is not a string")
-    profiles = profiles_declared()
     if name not in profiles:
         raise Refused(f"session.profile {name!r} is not a profile the build declares "
                       f"({', '.join(sorted(profiles))})")
@@ -344,8 +347,8 @@ def _segment(check: dict, base: Path, out: Path, params: dict) -> None:
 
 def prepare(lane_path: Path, scratch: Path) -> list[str]:
     """Write the check directories and the lane's lists; the lines of checks.tsv."""
-    lane = read_lane(lane_path.read_text(encoding="utf-8"))
     base = lane_path.parent
+    lane = read_lane(lane_path.read_text(encoding="utf-8"), base)
     rows: list[str] = []
     checks_dir = scratch / "checks"
     if checks_dir.exists():
@@ -354,7 +357,7 @@ def prepare(lane_path: Path, scratch: Path) -> list[str]:
     forms: dict[str, str] = {}
     if "key_ids" in lane:
         dictionary, forms = read_key_ids(lane["key_ids"], lane.get("wz", {}).get("features", ""))
-    party_form = party_key_wire(lane, dictionary, forms)
+    party_form = party_key_wire(lane, dictionary, forms, lane_profiles(lane, base))
     owned = lane.get("session", {}).get("owned_address")
     profile = lane.get("session", {}).get("profile")
     for check in lane["checks"]:
@@ -417,7 +420,9 @@ def prepare(lane_path: Path, scratch: Path) -> list[str]:
     (scratch / "checks.tsv").write_text("".join(r + "\n" for r in rows), encoding="utf-8")
     wz = lane.get("wz", {})
     (scratch / "wz-features").write_text(wz.get("features", "") + "\n", encoding="utf-8")
-    env = wz.get("build_env", {})
+    env = dict(wz.get("build_env", {}))
+    if "session_profiles" in wz:
+        env[SESSION_PROFILES_ENV] = str((base / wz["session_profiles"]).resolve())
     (scratch / "wz-build-env").write_text("".join(f"{k}={v}\n" for k, v in sorted(env.items())),
                                           encoding="utf-8")
     mode = lane.get("session", {}).get("connect_mode", "client")
@@ -456,14 +461,89 @@ def profiles_declared() -> dict[str, dict[str, str]]:
     return {profile["id"]: dict(profile["policies"]) for profile in wz_config.load_decl()["profiles"]}
 
 
-def party_key_wire(lane: dict, dictionary: list[tuple[int, str]], forms: dict[str, str]) -> str:
+def _wz_config():
+    """scripts/lib's `wz_config`, the one reader of the build declaration and of its TOML."""
+    if str(LIB) not in sys.path:
+        sys.path.insert(0, str(LIB))
+    import wz_config
+
+    return wz_config
+
+
+def read_session_profiles(path: object, base: Path, declared: dict[str, dict[str, str]]
+                          ) -> dict[str, dict[str, str]]:
+    """The profiles `wz.session_profiles` names, a path from the lane file's directory, by id, in
+    the order wz's build declares them, with the policies each states: the `[[profile]]` rows a
+    package hands its build (`SESSION_PROFILES_ENV`), which the lane hands wz's build. The path
+    names a file, or a directory whose files of profiles are each file in it whose name ends in
+    `.toml`, read in the byte order of their names, as wz's build reads them. Refused by name: a
+    path that names neither, a directory that holds no file of profiles, a file the declaration's
+    reader refuses, a file that states no profile, a row with no id, a row whose policies are not
+    a table, an id of a profile of wz's core (one the declaration states or an original's), and an
+    id an earlier row of any file has, as wz's build refuses each.
+    """
+    if not isinstance(path, str) or not path:
+        raise Refused("wz.session_profiles is not a path")
+    place = base / path
+    if place.is_dir():
+        files = sorted((entry for entry in place.iterdir()
+                        if entry.is_file() and entry.name.endswith(".toml")),
+                       key=lambda entry: entry.name.encode())
+        if not files:
+            raise Refused(f"wz.session_profiles names {path}, a directory that holds no .toml file "
+                          "of profiles")
+    elif place.is_file():
+        files = [place]
+    else:
+        raise Refused(f"wz.session_profiles names {path}, which is no file or directory")
+    core = set(declared) | set(_wz_config().BASE_ABI)
+    out: dict[str, dict[str, str]] = {}
+    where: dict[str, str] = {}
+    for one in files:
+        named = path if one == place else f"{path}/{one.name}"
+        try:
+            rows = _wz_config().read_decl_toml(one.read_text(encoding="utf-8")).get("profile", [])
+        except ValueError as err:
+            raise Refused(f"wz.session_profiles {named}: {err}") from err
+        if not rows:
+            raise Refused(f"wz.session_profiles {named} states no profile")
+        for row in rows:
+            ident = row.get("id")
+            if not isinstance(ident, str) or not ident:
+                raise Refused(f"wz.session_profiles {named}: a profile has no id")
+            if ident in core:
+                raise Refused(f"wz.session_profiles {named}: the profile {ident!r} is a profile of "
+                              "wz's core")
+            if ident in out:
+                raise Refused(f"wz.session_profiles {named}: the profile {ident!r} is declared in "
+                              f"{where[ident]} too")
+            policies = row.get("policies", {})
+            if not isinstance(policies, dict):
+                raise Refused(f"wz.session_profiles {named}: the policies of {ident!r} are not a table")
+            out[ident] = {str(policy): str(value) for policy, value in policies.items()}
+            where[ident] = named
+    return out
+
+
+def lane_profiles(lane: dict, base: Path) -> dict[str, dict[str, str]]:
+    """The profiles wz's build holds for the lane, by id: those the build declaration states and
+    those of the file `wz.session_profiles` names, when it names one."""
+    declared = profiles_declared()
+    wz = lane.get("wz", {})
+    if "session_profiles" not in wz:
+        return declared
+    return {**declared, **read_session_profiles(wz["session_profiles"], base, declared)}
+
+
+def party_key_wire(lane: dict, dictionary: list[tuple[int, str]], forms: dict[str, str],
+                   profiles: dict[str, dict[str, str]]) -> str:
     """The key-wire form the deployment's party is built with.
 
     The party is one build, and it listens in one direction of a check and dials in the
     other, so it takes the form wz's party names keys in on both sides: a side's form from
-    key_ids.forms, else the session's, which is the named profile's (session.profile), else
-    wz.build_env's, else the declaration's default, as wz's open composes a profile over the
-    build's defaults.
+    key_ids.forms, else the session's, which is the named profile's (session.profile, one of
+    `profiles`), else wz.build_env's, else the declaration's default, as wz's open composes a
+    profile over the build's defaults.
     """
     values, default = key_wire_declared()
     session = lane.get("wz", {}).get("build_env", {}).get(KEY_WIRE_POLICY, default)
@@ -471,7 +551,7 @@ def party_key_wire(lane: dict, dictionary: list[tuple[int, str]], forms: dict[st
         raise Refused(f"wz.build_env {KEY_WIRE_POLICY} = {session!r} is not one of {', '.join(values)}")
     named = lane.get("session", {}).get("profile")
     if named is not None:
-        session = profiles_declared().get(named, {}).get("key-wire-form", session)
+        session = profiles.get(named, {}).get("key-wire-form", session)
     listen = forms.get("listen", session)
     connect = forms.get("connect", session)
     if listen != connect:
@@ -777,6 +857,17 @@ def _lane(**over) -> dict:
     return lane
 
 
+# A file of session profiles as a package hands its build: one profile whose key wire is shared.
+SELFTEST_PROFILES = """[[profile]]
+id = "selftest-shared"
+help = '''
+A profile of the selftest whose keys go on the wire by the shared dictionary.
+'''
+
+[profile.policies]
+key-wire-form = "shared"
+"""
+
 KEY_IDS = {"dictionary": [{"id": 7, "key": "lane/small"}, {"id": 9, "key": "lane/pieced"}],
            "forms": {"connect": "shared"}}
 
@@ -914,28 +1005,61 @@ def selftest() -> int:
             for n in ("small", "answers", "pieced")))
 
         # A profile wz's party names: refused without the document door and when the build
-        # declares no such profile; its key-wire form is the session's, over the build's.
+        # holds no such profile; its key-wire form is the session's, over the build's. The build
+        # holds the declaration's profiles and those of the file wz.session_profiles names.
         refused(_lane(session={"profile": "standard"}), "a profile for a build without config-document")
         refused(_lane(wz=documented, session={"profile": "no-such-profile"}), "a profile the build lacks")
         refused(_lane(wz=documented, session={"profile": 1}), "a profile that is not a string")
-        expect("the declaration states the standard and fixed-keys profiles",
-               {"standard", "fixed-keys"} <= set(profiles_declared()))
-        fixed = {"features": "config-document,shared-key-ids"}
-        refused(_lane(wz=fixed, session={"profile": "fixed-keys"}),
-                "fixed-keys, whose key wire is shared, with no dictionary")
+        expect("the declaration states the standard profile", "standard" in profiles_declared())
+        (root / "profiles.toml").write_text(SELFTEST_PROFILES)
+        (root / "standard.toml").write_text('[[profile]]\nid = "standard"\n')
+        (root / "empty.toml").write_text("# no profile\n")
+        (root / "unread.toml").write_text("[[profile]]\nid = \"x\"\nwhat is this\n")
+        keyed = {"features": "config-document,shared-key-ids"}
+        filed = dict(keyed, session_profiles="profiles.toml")
+        refused(_lane(wz=keyed, session={"profile": "selftest-shared"}),
+                "a profile neither the declaration nor a file of the lane states")
+        refused(_lane(wz=dict(keyed, session_profiles="missing.toml")), "a profiles file that is not there")
+        refused(_lane(wz=dict(keyed, session_profiles=7)), "a profiles file that is not a path")
+        refused(_lane(wz=dict(keyed, session_profiles="standard.toml")), "a declared profile's id again")
+        refused(_lane(wz=dict(keyed, session_profiles="empty.toml")), "a profiles file that states none")
+        refused(_lane(wz=dict(keyed, session_profiles="unread.toml")), "a profiles file the reader refuses")
+        (root / "original.toml").write_text('[[profile]]\nid = "zenoh-pico"\n')
+        refused(_lane(wz=dict(keyed, session_profiles="original.toml")), "an original's profile id")
+        (root / "profiles.d").mkdir()
+        (root / "profiles.d" / "b.toml").write_text(
+            '[[profile]]\nid = "selftest-b"\n[profile.policies]\nkey-wire-form = "declared"\n')
+        (root / "profiles.d" / "a.toml").write_text(SELFTEST_PROFILES)
+        (root / "profiles.d" / "notes.md").write_text("not a file of profiles\n")
+        expect("a directory's files of profiles are read in the byte order of their names",
+               list(lane_profiles(_lane(wz=dict(keyed, session_profiles="profiles.d")), root))[-2:]
+               == ["selftest-shared", "selftest-b"])
+        (root / "twice.d").mkdir()
+        (root / "twice.d" / "a.toml").write_text(SELFTEST_PROFILES)
+        (root / "twice.d" / "b.toml").write_text(SELFTEST_PROFILES)
+        refused(_lane(wz=dict(keyed, session_profiles="twice.d")), "a profile two files declare")
+        (root / "none.d").mkdir()
+        (root / "none.d" / "notes.md").write_text("not a file of profiles\n")
+        refused(_lane(wz=dict(keyed, session_profiles="none.d")), "a directory with no file of profiles")
+        refused(_lane(wz=filed, session={"profile": "selftest-shared"}),
+                "a profile whose key wire is shared, with no dictionary")
         lane_file.write_text(json.dumps(_lane(
-            wz=fixed, session={"profile": "fixed-keys", "owned_address": "127.0.0.1"},
+            wz=filed, session={"profile": "selftest-shared", "owned_address": "127.0.0.1"},
             key_ids={"dictionary": KEY_IDS["dictionary"]})))
         prepare(lane_file, root / "fixed")
         expect("the profile reaches every check's params", all(
-            _params(root / "fixed" / "checks" / n).get("profile") == "fixed-keys"
+            _params(root / "fixed" / "checks" / n).get("profile") == "selftest-shared"
             for n in ("small", "answers", "pieced")))
         expect("the profile's key wire binds the party",
                (root / "fixed" / "party-key-wire").read_text() == "shared\n")
+        expect("the build is handed the profiles file",
+               (root / "fixed" / "wz-build-env").read_text()
+               == f"{SESSION_PROFILES_ENV}={(root / 'profiles.toml').resolve()}\n")
         expect("the profile's key wire is the session's over the build's",
                party_key_wire(_lane(wz={"build_env": {KEY_WIRE_POLICY: "literal"}},
-                                    session={"profile": "fixed-keys"}),
-                              [(7, "lane/small")], {}) == "shared")
+                                    session={"profile": "selftest-shared"}),
+                              [(7, "lane/small")], {},
+                              lane_profiles(_lane(wz=filed), root)) == "shared")
 
         lane_file.write_text(json.dumps(_lane(wz={"features": "message-catalog,shared-key-ids",
                                                     "build_env": {"WZ_POLICY_X": "on",
@@ -986,7 +1110,7 @@ def selftest() -> int:
                json.loads((scratch / "party-key-ids.json").read_text()) == {"dictionary": KEY_IDS["dictionary"]})
         expect("the sides' form over the session's", party_key_wire(
             _lane(wz={"build_env": {KEY_WIRE_POLICY: "shared"}}), [(7, "lane/small")],
-            {"listen": "literal", "connect": "literal"}) == "literal")
+            {"listen": "literal", "connect": "literal"}, profiles_declared()) == "literal")
 
         binding = party_binding(scratch)
         ids_path = str((scratch / "party-key-ids.json").resolve())

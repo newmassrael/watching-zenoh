@@ -164,6 +164,7 @@
 # `pub mod auth`, gated on either, which the second clause reads. `transport-multilink` joins
 # the same way: its site is the crate-root `pub mod peer_links`, gated by the feature alone.
 "axis_reachable wz-runtime-coop auth-usrpwd" = ""
+"axis_reachable wz-runtime-coop fragment-pacing" = ""
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
@@ -282,6 +283,7 @@
 "axis_reachable wz-session-mcu codec-response" = ""
 "axis_reachable wz-session-mcu codec-response-final" = ""
 "axis_reachable wz-session-mcu dial" = ""
+"axis_reachable wz-session-mcu fragment-pacing" = ""
 "axis_reachable wz-session-mcu lifecycle-reset" = ""
 "axis_reachable wz-session-mcu lifecycle-status" = ""
 "axis_reachable wz-session-mcu lifecycle-verbs" = ""
@@ -459,6 +461,7 @@
 "off_axis wz-capi-coop entity-change" = "`entity-change` gates `Session::entity_settings` and `Session::change_entity`, a standing subscriber's or queryable's origin and completeness read and changed in place, which the pico ABI's `entity-settings` turns on for its doors and the crate's own `tests::entity_change` runs"
 "off_axis wz-capi-coop filter-listeners" = "`filter-listeners` gates `Session::reserve_matching_listeners` and `Session::reserved_matching_listeners`, the matching listeners reserved for a write filter's entity, which the pico ABI's `publisher-metadata` turns on for what a publisher is declared with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
 "off_axis wz-capi-coop filter-room" = "`filter-room` gates `Session::keep_filter_room` and `Session::filter_room`, the bytes a write filter's row keeps for the C ABI that declared its entity, which the pico ABI's `publisher-settings` turns on for what a live publisher is changed to send with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
+"off_axis wz-capi-coop fragment-pacing" = "`fragment-pacing` gates `PacingRefused` and `OpenError::FragmentPacing`, the open's refusal by name of the `datagram-fragment-pacing` policy where the build or the stack cannot pace, which the crate's own `tests::fragment_pacing` and `open_plan`'s unit tests run"
 "off_axis wz-capi-coop gossip" = "`gossip` gates `GossipAsk`, the policy the session gossips under, which the pico ABI's open resolves from the config's document and hands the engine, and which the crate's own `tests::gossip` and the pico ABI's `coop_gossip_mesh` run between peers that each dial a third"
 "off_axis wz-capi-coop group" = ""
 "off_axis wz-capi-coop group-host" = "`group-host` gates `host_group::HostGroups`, the groups a session joins on the host's own sockets, which `host_group`'s unit tests run and Layer M runs over a real group"
@@ -1122,7 +1125,7 @@
 # `faces::MessageCount` and the faces' `message_reading`: both have module-level sites
 # the derivation reads. `group` gates `transport::GroupHalves`, a module-level site of
 # `pub mod transport` the derivation probes, and the group methods of `TransportState`
-# (`open_group`, `add_group`, `groups_due_ms` and the rest), `queryable` the faces a
+# (`open_group`, `add_group` and the rest), `queryable` the faces a
 # reply is routed over (`write_answers`, `group_answer_sink`), and `key-wire-forms` the key-wire form of a
 # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
 # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
@@ -1153,6 +1156,7 @@
 # now gated on either method. `transport-multilink` joins the same way: the multilink
 # extension of a session's links (`pub mod peer_links`, `TransportState::peer_links`).
 "off_axis wz-runtime-coop auth-usrpwd" = ""
+"off_axis wz-runtime-coop fragment-pacing" = ""
 "off_axis wz-runtime-coop group" = ""
 
 # `growing-chains` joins: chains whose buffers grow to the session's bound
@@ -1423,6 +1427,7 @@
 "off_axis wz-session-mcu codec-response" = ""
 "off_axis wz-session-mcu codec-response-final" = ""
 "off_axis wz-session-mcu dial" = ""
+"off_axis wz-session-mcu fragment-pacing" = ""
 
 # The verbs that machinery serves, each a capability of the build: `reset` gates
 # `NodeDesk::take_generation` and `ConnectManager::reset_node` (and the record of
