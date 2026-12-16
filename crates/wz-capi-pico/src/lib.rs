@@ -957,6 +957,19 @@ mod sim_world_surface;
     feature = "time-base"
 ))]
 mod redial_world;
+// Writes of a client of the simulated world whose one link fails their send, or was told closed
+// before them: each answers the failed send.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query"
+))]
+mod send_failure_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
