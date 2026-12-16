@@ -4966,7 +4966,6 @@ pub(crate) unsafe fn write_family(
             WriteSource::Session { zs, keyexpr, .. } => send_on_session(
                 zs,
                 keyexpr,
-                write.kind,
                 payload,
                 &mut opts,
                 retry,
@@ -5002,7 +5001,6 @@ pub(crate) unsafe fn write_family(
 unsafe fn send_on_session<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
-    kind: SampleKind,
     payload: &[u8],
     opts: &mut PublishOptions<'a>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
@@ -5095,7 +5093,7 @@ unsafe fn send_on_session<'a>(
     let wire = wire_key_of(keyexpr, engine);
     // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
-    if kind == SampleKind::Put {
+    if opts.kind == SampleKind::Put {
         if let Some(judge) = engine.sample_judge() {
             return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
                 let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
@@ -5104,8 +5102,6 @@ unsafe fn send_on_session<'a>(
             });
         }
     }
-    #[cfg(not(feature = "config-e2e"))]
-    let _ = kind;
     let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
