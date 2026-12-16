@@ -1441,8 +1441,8 @@ pub fn parse_dscp_value(value: &str) -> Option<u32> {
 mod tests {
     use super::{
         read_serial_locator, read_unixpipe_locator, write_serial_address_with_config,
-        write_unixpipe_path_with_config, SerialAddress, SerialLocatorText, SerialOptions,
-        SerialTextError, UnixpipeLocatorText, UnixpipeTextError, SERIAL_DEFAULT_BAUDRATE,
+        write_unixpipe_path_with_config, SerialLocatorText, SerialOptions, SerialTextError,
+        UnixpipeLocatorText, UnixpipeTextError,
     };
     use crate::text_out::FixedText;
 
@@ -1956,6 +1956,7 @@ mod tests {
     #[test]
     #[cfg(feature = "transport-link-serial")]
     fn the_reader_takes_the_address_baudrate_and_options_apart() {
+        use super::{SerialAddress, SERIAL_DEFAULT_BAUDRATE};
         assert_eq!(
             zenoh_serial("serial//dev/ttyUSB0?prio=1#baudrate=115200;tout=7"),
             Ok(SerialLocatorText {
