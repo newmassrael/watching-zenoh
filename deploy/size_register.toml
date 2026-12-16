@@ -2751,7 +2751,7 @@ families = ["declare", "peers", "interest-replay", "lease", "rest"]
 cases = ["*"]
 owner = "ws-conn-1216"
 estimate = [9000, 12000]
-deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets", "OtherSets", "Declarations", "LinkPlan", "Groups", "FaceWires", "Timing", "Ending", "FaceLinks", "Replays", "SendTo", "MemberReplies", "AddedFaces", "Telling", "GroupFaces", "LegAfterTake"]
+deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets", "OtherSets", "LinkPlan", "Groups", "FaceWires", "Timing", "Ending", "FaceLinks", "Replays", "SendTo", "MemberReplies", "AddedFaces", "Telling", "GroupFaces", "LegAfterTake"]
 
 [[step]]
 id = "OL-2a"
@@ -2765,6 +2765,7 @@ families = ["declare", "matching"]
 cases = ["*"]
 owner = "l3-decl"
 estimate = [500, 1500]
+deletes = ["Session::declare_matching"]
 
 [[step]]
 id = "OL-2b"
