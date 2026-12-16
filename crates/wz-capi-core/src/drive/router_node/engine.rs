@@ -341,16 +341,9 @@ fn plane_of(plane: FilterPlane) -> MatchPlane {
 }
 
 impl wz_capi_port::KeyHolds for RouterState {
-    fn release_keyexpr(&self, _row: wz_session_core::session_tables::KeyexprHandle) {}
-
     /// The node holds no declaration: `acquire_keyexpr` refuses every key, so no hold reaches
-    /// here and there is nothing to count.
-    fn retain_keyexpr(
-        &self,
-        _row: wz_session_core::session_tables::KeyexprHandle,
-    ) -> Result<(), wz_capi_port::HoldRefused> {
-        Err(wz_capi_port::HoldRefused::Gone)
-    }
+    /// here and there is nothing to give back.
+    fn release_keyexpr(&self, _row: wz_session_core::session_tables::KeyexprHandle) {}
 
     // No row is the node's: every key is named whole.
     fn declared_prefix(

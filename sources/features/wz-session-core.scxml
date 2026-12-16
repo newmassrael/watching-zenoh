@@ -103,6 +103,7 @@
   <sce:feature name="face-departures"/>
   <sce:feature name="filter-listeners"/>
   <sce:feature name="filter-room"/>
+  <sce:feature name="fragment-pacing"/>
   <sce:feature name="group-role" requires="link-dial-walk"/>
   <sce:feature name="growing-chains" requires="alloc reassembly"/>
   <sce:feature name="handshake-regions"/>

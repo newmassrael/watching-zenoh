@@ -134,7 +134,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::session_tables::{
-    KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
+    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(any(
@@ -186,8 +186,8 @@ mod shm_owner_release_tests;
 // (docs/capi-pico-on-coop-engine.md). It is re-exported here, so every path into
 // this module keeps resolving. What stays is what names this engine's sessions.
 pub use wz_capi_port::{
-    FanoutError, FilterId, FilterPlane, FilteredPut, HoldRefused, KeyHold, MatchId, MatchingSink,
-    QblId, StatementNotHonoured, SubId, TokenId, WireKey,
+    FanoutError, FilterId, FilterPlane, FilteredPut, KeyHold, MatchId, MatchingSink, QblId,
+    StatementNotHonoured, SubId, TokenId, WireKey,
 };
 
 /// Mints one liveliness-subscriber callback per face: each face's leg keeps what it was told of
@@ -6277,7 +6277,7 @@ impl SharedSession {
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
-        Some(unsafe { KeyHold::taken(declared.id, declared.handle).placed_at(declared.count()) })
+        Some(unsafe { KeyHold::taken(declared.id, declared.handle, declared.count()) })
     }
 
     /// Let go of one holder of the declaration in row `row` ([`Self::acquire_keyexpr`]),
@@ -6295,23 +6295,9 @@ impl SharedSession {
         let mut guard = self.lock();
         // The links it was told to are read while the row stands: the last hold removes it.
         let links = keyexpr_links(&guard.tables, row);
-        if let Some(mapping_id) = guard.tables.undeclare_keyexpr(row) {
-            self.retract_keyexpr_locked(&mut guard, mapping_id, links);
-        }
-    }
-
-    /// One more holder of the declaration in row `row`, which a holder already holds: it stays
-    /// declared until this holder lets go too ([`Self::release_keyexpr`]), and nothing goes on
-    /// the wire. Refused, taking none, for a count that holds as many as it can
-    /// ([`HoldRefused::Full`]) or a row that went ([`HoldRefused::Gone`]).
-    pub fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused> {
-        let guard = self.lock();
-        if guard.tables.retain_keyexpr(row) {
-            Ok(())
-        } else if guard.tables.keyexpr(row).is_some() {
-            Err(HoldRefused::Full)
-        } else {
-            Err(HoldRefused::Gone)
+        let gone = guard.tables.let_go_of_keyexpr(row, KeyGoes::WithRow);
+        if let Some(gone) = gone.filter(|gone| gone.told) {
+            self.retract_keyexpr_locked(&mut guard, gone.id, links);
         }
     }
 
@@ -17435,23 +17421,29 @@ mod face_reception_tests {
         .await;
     }
 
-    /// Under the policies of a deployment of fixed key ids, whose declarations are replayed paced.
+    /// Under the policies of a deployment whose nodes share one dictionary of key ids and whose
+    /// declarations are replayed paced.
     #[cfg(feature = "shared-key-ids")]
     #[tokio::test(start_paused = true)]
-    async fn both_subscriptions_are_told_to_an_accepted_face_under_fixed_keys() {
+    async fn both_subscriptions_are_told_to_an_accepted_face_under_a_shared_dictionary() {
         use wz_session_core::policy::POLICIES;
-        use wz_session_core::policy_document::Profile;
         let mut policy = SessionPolicy::defaults();
-        let profile =
-            Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
-        for statement in profile.statements {
+        for (id, value) in [
+            ("key-wire-form", "shared"),
+            ("handshake-cookie", "fixed"),
+            ("link-tie-order", "zid-bytes"),
+            ("declaration-sync-pacing", "on"),
+            ("query-unanswerable-final", "empty-final"),
+            ("zid-derivation", "address-ports"),
+            ("write-filter-scope", "off"),
+        ] {
             let entry = POLICIES
                 .iter()
-                .find(|entry| entry.id() == statement.policy)
+                .find(|entry| entry.id() == id)
                 .expect("declared");
             entry
-                .select(&mut policy, statement.value)
-                .expect("the test build keeps every value the profile states");
+                .select(&mut policy, value)
+                .expect("the test build keeps every value of every policy");
         }
         both_subscriptions_are_told_under(policy).await;
     }

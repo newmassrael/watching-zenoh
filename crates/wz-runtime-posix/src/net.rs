@@ -1160,6 +1160,16 @@ impl DatagramSocket for PosixUdpSocket {
         set_receive_timeout_ms(self.fd, ms).is_ok()
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
+    // The thread's sleep for the time, measured on the host's monotonic clock: a wait on the socket
+    // would end at each datagram queued for it, which the held sender does not read.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
+    }
+
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, 0)
     }
