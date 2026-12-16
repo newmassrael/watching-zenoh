@@ -224,7 +224,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
     // How many rounds filled the stream, how many had the slow peer read, and how many tries the
     // kernel ended by giving the slow stream room before the blocking publish waited.
     let (mut rounds, mut nudged, mut lost) = (0usize, 0usize, 0usize);
-    let mut drops = Vec::new();
+    let mut sent = Vec::new();
     let mut held = None;
     for attempt in 0..TRIES {
         // The stream is filled until the slow link owes a frame, then the publisher's read task
@@ -309,7 +309,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
                 );
             }
         }
-        drops.push(dropped);
+        sent.push(dropped);
         if publisher.links_owing() == 0 {
             // Its send on the slow face wrote the rest of the frame first, into room the kernel
             // gave the stream meanwhile: the ring is free, and the stream is filled again.
@@ -372,7 +372,10 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
             );
         }
         // Where the send waits in its call, the good face was sent the publish before the slow
-        // one is asked for room, so its hearing it is the witness that the wait began.
+        // one is asked for room, so its hearing it is the witness that the wait began. Each look of
+        // that wait writes what the link owes as far as the stream takes it, which is sooner than
+        // the stack reports room: a send whose frame fits in the ring behind the rest is answered
+        // while the link still owes, and the stream is filled again.
         #[cfg(not(wz_send_waits))]
         eventually(
             "the good peer to hear the blocking publish, or it to end",
@@ -388,11 +391,19 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
             1,
             "the blocking publish still waits once the session answered"
         );
+        // One that has not ended by now waited while the session answered.
         #[cfg(not(wz_send_waits))]
-        assert!(
-            !blocking.is_finished(),
-            "the blocking publish still waits once the session answered"
-        );
+        if blocking.is_finished() {
+            assert_eq!(
+                blocking.join().expect("the blocking publisher"),
+                Ok(0),
+                "a blocking publish that ended was sent"
+            );
+            sent.push(kept);
+            lost += 1;
+            SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
+            continue;
+        }
         assert_eq!(up, 2, "the session answers while a publish waits");
         held = Some((kept, blocking));
         break;
@@ -405,13 +416,13 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
     };
 
     // The slow peer has read nothing since the blocking publish was made, so the good peer hears
-    // it, and every droppable one, through the good link's own ring.
+    // it, and every one made before it, through the good link's own ring.
     eventually("the good peer to hear the blocking publish", || {
         holds(&heard, &kept)
     });
-    for dropped in &drops {
-        eventually("the good peer to hear a droppable publish", || {
-            holds(&heard, dropped)
+    for earlier in &sent {
+        eventually("the good peer to hear a publish made before it", || {
+            holds(&heard, earlier)
         });
     }
     SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
