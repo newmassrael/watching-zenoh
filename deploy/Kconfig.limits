@@ -1117,12 +1117,15 @@ config WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES
 config WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US
 	int "TX_NO_PROGRESS_WINDOW_US"
 	range 1 5000000
-	default 1000000
+	default 5000000
 	help
 	  How long, in microseconds, a blocking message may wait with no progress
 	  when the tx-no-progress-deadline policy is on: no fragment of it going out.
 	  It is read only when that policy is on, and must be at least 1 and no more
 	  than the total wait before the session is closed, which is set as before.
+	  By default it is that whole wait, upstream's wait_before_close, so a
+	  session that states no window gives a message up when upstream would; the
+	  shorter stretch a deployment allows is a value it states.
 
 config WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER
 	int "TX_EXPIRY_CLOSE_AFTER"
