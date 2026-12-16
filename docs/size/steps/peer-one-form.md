@@ -66,7 +66,24 @@ deleting its second body saves if only the bodies named go; its high end, if the
 they call go with them. Which end each step reaches is measured as it lands, and a step that does
 not move the peer's image by its low end is read again before the next is designed.
 
-## 4. Order
+## 4. Where each step is counted
+
+The sessions area's design (`docs/size/win-design/sessions-one-layer.md`, steps OL-1 to OL-7)
+deletes the same bodies on the `pico-api-coop-nostd` image. A step here is not added to its
+estimate: it is the reading, on the peer's image, of what an OL step deletes there that only a
+session of many faces holds, and the rule that the body kept is the client's.
+
+| step | counted in | the part of it here |
+|---|---|---|
+| O1 pools | OL-2b, the remote job's match and hand-out (perf-rx) | the rows a peer writes, kept as the client keeps its one peer's |
+| O2 one add | OL-3, the open | the second path of a face dialled beside the others |
+| O3 one pass | OL-3, the read (the read lane); `face_read`'s part moves with OL-6 | the look of several faces |
+| O4 one writer | OL-3, the put (perf-tx); `send_place`'s part moves with OL-6 | the fan-out's own decide and legs |
+| O5 port rows | OL-2d, the engine's row view, for the connectivity job, for the engine's ports and the accept; OL-7 for the address and endpoint texts | the runtime's listener and stream are the transport's and driver's areas, outside the sessions area |
+| O6 lock | OL-5, the threadless image's atomics, counted only once its measurement finds the peer's image threadless | the host lock where the peer's case alone threads |
+| scout | WS-3 and OL-7's WS-2a (`ws-text-scout`) | the 9,462 B are that lane's, not a step here |
+
+## 5. Order
 
 O1 first, on its probe: it decides whether the one form of the peer's side holds at no cost to the
 client, which every later step assumes of its own table. O3 is the read lane's and lands with it;
