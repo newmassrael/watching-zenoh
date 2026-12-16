@@ -174,6 +174,31 @@ fn wz_link(endpoint: &str, side: OpenSide, joins: bool) -> Link {
     }
 }
 
+/// Whether this build reads a group's socket keys (`ttl`, `bind`, `dscp`) as keys of its `udp/`
+/// link (`multicast-locator-keys`), which zenoh-pico's link does not know.
+fn reads_socket_keys() -> bool {
+    wz_session_core::group_locator::read_udp_endpoint("udp/224.0.0.224:7447#ttl=1", PairRule::PICO)
+        .is_ok_and(|read| read.words.get(LinkKey::Ttl).is_some())
+}
+
+/// The row zenoh-pico is asked in place of `endpoint`, to answer what this build answers of it: the
+/// row without its socket key pairs where the build reads them, as pico reads past no key its link
+/// does not know.
+fn as_pico_is_asked(endpoint: &str) -> String {
+    let Some((head, config)) = endpoint.split_once('#').filter(|_| reads_socket_keys()) else {
+        return endpoint.to_owned();
+    };
+    let kept: Vec<&str> = config
+        .split(';')
+        .filter(|pair| !matches!(pair.split('=').next(), Some("ttl" | "bind" | "dscp")))
+        .collect();
+    if kept.is_empty() {
+        head.to_owned()
+    } else {
+        format!("{head}#{}", kept.join(";"))
+    }
+}
+
 /// The table: each scheme, address and place of the `iface` key.
 fn endpoints() -> Vec<String> {
     let mut rows = Vec::new();
@@ -229,7 +254,8 @@ fn group_address(endpoint: &str) -> bool {
 /// the interface it names, an endpoint to listen on that names an interface before the first key
 /// its link does not know is a group whatever its address, and a text pico's parser refuses is
 /// refused. wz goes past pico only where it listens on a unicast address whose text pico reads,
-/// and so dials. The CONTROLS count the rows pico itself answers with each link, so a pico build
+/// and so dials, and, in a build that reads a group's socket keys, pico is asked the row without
+/// them ([`as_pico_is_asked`]). The CONTROLS count the rows pico itself answers with each link, so a pico build
 /// that refuses every row cannot agree with wz by refusing. Turned red by a dialled endpoint read
 /// as a group, by an interface read off the metadata span or past a key the link does not know, by
 /// a config or a metadata span pico refuses read as one it takes, and by a listened unicast address
@@ -240,7 +266,7 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
     let mut seen = Vec::new();
     for endpoint in endpoints() {
         for side in [OpenSide::Connect, OpenSide::Listen] {
-            let pico = pico_link(&endpoint, side);
+            let pico = pico_link(&as_pico_is_asked(&endpoint), side);
             let wz = wz_link(&endpoint, side, false);
             seen.push(pico);
             if listens_past_pico(side, pico, wz) {
@@ -264,8 +290,8 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
         .filter(|endpoint| {
             endpoint.starts_with("udp/")
                 && !group_address(endpoint)
-                && pico_link(endpoint, OpenSide::Connect) == Link::UdpUnicast
-                && pico_link(endpoint, OpenSide::Listen) == Link::Refused
+                && pico_link(&as_pico_is_asked(endpoint), OpenSide::Connect) == Link::UdpUnicast
+                && pico_link(&as_pico_is_asked(endpoint), OpenSide::Listen) == Link::Refused
         })
         .collect();
     assert_eq!(
@@ -287,11 +313,13 @@ fn joining_dialled_groups_parts_from_zenoh_pico_only_at_a_dialled_group_naming_i
     let mut parted = Vec::new();
     let mut named = Vec::new();
     for endpoint in endpoints() {
-        if group_address(&endpoint) && pico_link(&endpoint, OpenSide::Listen) == Link::UdpGroup {
+        if group_address(&endpoint)
+            && pico_link(&as_pico_is_asked(&endpoint), OpenSide::Listen) == Link::UdpGroup
+        {
             named.push(endpoint.clone());
         }
         for side in [OpenSide::Connect, OpenSide::Listen] {
-            let pico = pico_link(&endpoint, side);
+            let pico = pico_link(&as_pico_is_asked(&endpoint), side);
             let wz = wz_link(&endpoint, side, true);
             if wz != pico && !listens_past_pico(side, pico, wz) {
                 assert_eq!(
@@ -353,7 +381,7 @@ fn every_endpoint_zenoh_pico_refuses_unread_is_one_wz_reads_as_unread() {
     for endpoint in endpoints() {
         for side in [OpenSide::Connect, OpenSide::Listen] {
             // A row a validator takes would make a link: its code is the link's, not the reading's.
-            if pico_link(&endpoint, side) != Link::Refused {
+            if pico_link(&as_pico_is_asked(&endpoint), side) != Link::Refused {
                 continue;
             }
             asked += 1;

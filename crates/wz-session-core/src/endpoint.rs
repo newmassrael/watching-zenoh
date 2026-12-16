@@ -438,7 +438,7 @@ mod tests {
     fn kept(written: &str) -> alloc::string::String {
         let view = read_endpoint(written);
         let read = pico_read(written);
-        let mut out: FixedText<64> = FixedText::new();
+        let mut out: FixedText<256> = FixedText::new();
         EndpointText {
             scheme: "",
             address: AddressText::Text(view.locator),
@@ -450,7 +450,7 @@ mod tests {
             },
         }
         .write(&mut out);
-        alloc::string::String::from(out.finish().expect("64 bytes hold the text"))
+        alloc::string::String::from(out.finish().expect("256 bytes hold the text"))
     }
 
     /// Whether zenoh-pico's reading refuses `written`, its metadata or its config.

@@ -979,8 +979,10 @@ mod tests {
         );
     }
 
-    /// An endpoint of `MAX_GROUP_ENDPOINT_LEN` bytes is read, one byte longer is refused by that
-    /// name before anything else is read.
+    /// An endpoint whose text the reading keeps is of `MAX_GROUP_ENDPOINT_LEN` bytes is read, one
+    /// byte longer is refused by that name, and one whose config past the bound the rule does not
+    /// read is read as far as the rule reads it; a text no reading takes is no group. Turned red by
+    /// a bound held to the text as written, or not held at all.
     #[test]
     fn an_endpoint_past_the_bound_is_refused_by_it() {
         let head = "udp/239.1.2.3:7447#x=";
@@ -998,8 +1000,11 @@ mod tests {
         );
         assert_eq!(
             zenoh(&"x".repeat(MAX_GROUP_ENDPOINT_LEN + 1)),
-            Err(GroupLocatorError::TooLong)
+            Err(GroupLocatorError::NotAGroup)
         );
+        let past = fill(MAX_GROUP_ENDPOINT_LEN + 1);
+        let read = parse_group_locator(&past, PairRule::PICO).expect("pico reads no `x`");
+        assert_eq!(read.endpoint(), "udp/239.1.2.3:7447");
     }
 
     /// The fields are sized for the longest endpoint the bound lets in: an interface name and a
