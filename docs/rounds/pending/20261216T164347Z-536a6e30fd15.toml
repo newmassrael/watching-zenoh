@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Push whose kind the build does not read is skipped to the tail that follows it, held by a test on the leg that builds that form.
+'''
+changes = '''
+A test of wz-session-core network_message, its leg rows and the census shard count.
+'''
+verification = '''
+The named test ran once and passed at 0ea390e05c; clippy of the form rc 0; 14 static gates rc 0. Test only, no image changes.
+'''
+carry = '''
+None.
+'''
