@@ -52,6 +52,19 @@ fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `zext_conformance_digest` hands out (`src/conformance.rs`).
     wz_conformance_build::emit("pico");
+    // The features of the build by name, for the test that reads the headers a program of this
+    // build compiles against (`src/owned_rows.rs`): a feature's variable is its name in capitals.
+    let mut features: Vec<String> = std::env::vars()
+        .filter_map(|(name, _)| {
+            let feature = name.strip_prefix("CARGO_FEATURE_")?;
+            Some(feature.to_ascii_lowercase().replace('_', "-"))
+        })
+        .collect();
+    features.sort();
+    println!(
+        "cargo:rustc-env=WZ_CAPI_PICO_FEATURES={}",
+        features.join(",")
+    );
     // The core alone, without the doors of the additional features, which a library of their own
     // carries (`wz-capi-pico-ext`): set by the build of that form on this crate's own compile
     // (`cargo rustc -- --cfg wz_additional_apart`), never by a feature, since it takes doors out.

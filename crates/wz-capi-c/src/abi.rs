@@ -202,7 +202,10 @@ pub(crate) unsafe fn retire<M: Moved, R>(
 
 /// The [`Owned`] and [`Moved`] of a family the opaque macros below do not declare, whose
 /// gravestone is its `null_value()`: `$holds` reads whether the value `$v` holds anything,
-/// `handle` a family whose handle is the value, `closure` a closure, which holds its `drop`.
+/// `handle` a family whose handle is the value, `closure` a closure, which holds something when
+/// any of its three words is set, as zenoh-c reads one (`~/zenoh-c-ref/src/closures/sample_closure.rs`
+/// @ `self._call.is_none() && self._drop.is_none() && self._context.is_null()`): a closure made
+/// with a drop and no call is checked as one that holds, and its drop runs.
 macro_rules! owned_type {
     ($Owned:ty, $Moved:ty, |$v:ident| $holds:expr) => {
         impl $crate::abi::Owned for $Owned {
@@ -227,11 +230,23 @@ macro_rules! owned_type {
         $crate::abi::owned_type!($Owned, $Moved, |v| !v.handle.is_null());
     };
     (closure $Owned:ty, $Moved:ty) => {
-        $crate::abi::owned_type!($Owned, $Moved, |v| v.drop.is_some());
+        $crate::abi::owned_type!($Owned, $Moved, |v| {
+            v.call.is_some() || v.drop.is_some() || !v.context.is_null()
+        });
     };
 }
 
 pub(crate) use owned_type;
+
+/// The body of an owned type's C check door: whether the value at `this_` holds anything, by the
+/// one reading its drop reads too ([`Owned::holds`]).
+///
+/// # Safety
+/// `this_` null or a valid owned value.
+pub(crate) unsafe fn check_owned<T: Owned>(this_: *const T) -> bool {
+    // SAFETY: the caller's contract.
+    !this_.is_null() && unsafe { &*this_ }.holds()
+}
 
 /// The release of every closure's drop door: the closure's C `drop(context)`, where it has one.
 /// An unwind out of it is caught, as one across `extern "C"` is undefined.
@@ -242,8 +257,8 @@ pub(crate) fn release_closure(context: *mut c_void, drop: z_closure_drop_callbac
     }
 }
 
-/// The gravestone test's row of an owned type (`type`), or of its null and drop doors (`drop`),
-/// entered before `main` into `crate::owned_rows`. A test build's alone.
+/// The gravestone test's row of an owned type (`type`), or of its null, check and drop doors
+/// (`drop`), entered before `main` into `crate::owned_rows`. A test build's alone.
 macro_rules! owned_row {
     (@enter $row:expr) => {
         #[cfg(test)]
@@ -272,7 +287,7 @@ macro_rules! owned_row {
             $crate::owned_rows::Door::Type,
         ));
     };
-    (drop $Owned:ty, $Moved:ty, $null:path, $drop:path $(,)?) => {
+    (drop $Owned:ty, $Moved:ty, $null:path, $check:path, $drop:path $(,)?) => {
         $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
             ::core::stringify!($Owned),
             $crate::owned_rows::Door::Drop($crate::owned_rows::Doors {
@@ -293,6 +308,11 @@ macro_rules! owned_row {
                     let door: unsafe extern "C" fn(*mut $Owned) = $null;
                     let _: unsafe extern "C" fn(*mut <$Moved as $crate::abi::Moved>::Owned) = $null;
                     // SAFETY: the test hands a block of the type.
+                    unsafe { door(at.cast()) }
+                }),
+                check: (::core::stringify!($check), |at: *const u8| {
+                    let door: unsafe extern "C" fn(*const $Owned) -> bool = $check;
+                    // SAFETY: the test hands a block of the type, or a null pointer.
                     unsafe { door(at.cast()) }
                 }),
                 drop: (::core::stringify!($drop), |at: *mut u8| {
