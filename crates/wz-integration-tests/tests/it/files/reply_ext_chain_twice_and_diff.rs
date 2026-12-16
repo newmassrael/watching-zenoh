@@ -326,7 +326,7 @@ fn request_id(stream: &mut TcpStream, arm: &str) -> u64 {
         };
         for record in records {
             if let NetworkMessage::Request(request) = record {
-                return u64::from(request.request_id);
+                return u64::from(request.rid);
             }
         }
     }
