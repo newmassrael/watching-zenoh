@@ -884,6 +884,9 @@ tls-mbedtls = ["link-tls"]
 # default), over the cooperative engine's Mbed TLS channel alone: it turns nothing on here but
 # that channel.
 link-tls-psk = ["tls-mbedtls"]
+# The dtls/ link, DTLS sessions of a pre-shared key over UDP (`deploy/wz-config.toml`, off by
+# default), over the cooperative engine's Mbed TLS alone: it turns nothing on here but that key.
+link-dtls = ["link-tls-psk"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
 link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]

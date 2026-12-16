@@ -52,7 +52,7 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk"] },
+    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk", "link-dtls"] },
     { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
@@ -70,6 +70,7 @@ feature-sets = [
         "event-ring",
         "instance-key",
         "link-tls",
+        "link-dtls",
         "tls-material-at-link",
         "tls-empty-roots-refused",
         "message-catalog",
@@ -1812,6 +1813,16 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
 # it the two keys are keys the link does not know, which end its reading as pico's does.
 link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
+# The `dtls/` link, dial and listen: a session's batches as datagrams of a DTLS 1.2 session
+# (RFC 6347) over the host's UDP sockets, one record each, under the endpoint's pre-shared key
+# (`psk` and `psk_identity`, read as a `tls/` endpoint's are, with `link-tls-psk`). The link is
+# unreliable, its datagrams at most 1024 bytes, and a listener answers a peer's first hello with a
+# cookie it must return (HelloVerifyRequest). A `dtls/` endpoint that states no key, half of one,
+# or one beside mutual TLS or a certificate or key is refused at `z_open` with
+# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built
+# on Linux and QNX alone (`wz-tls-mbedtls` refuses any other target by name): without it a
+# `dtls/` endpoint is a scheme the build has no link for.
+link-dtls = ["link-tls-psk", "wz-capi-coop/link-dtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds: WebSocket links over the host's TCP
@@ -2011,6 +2022,7 @@ pinning-lock = [
     "tls-empty-roots-refused",
     "tls-mbedtls",
     "link-tls-psk",
+    "link-dtls",
     "transport-link-ws",
     "transport-link-serial",
 ]

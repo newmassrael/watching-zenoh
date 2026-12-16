@@ -87,10 +87,16 @@ const KEYS: [(u8, &str); 12] = [
 #[cfg(feature = "link-tls-psk")]
 pub(crate) const PSK_KEYS: [&str; 2] = ["psk", "psk_identity"];
 
-/// Whether `endpoint` names pico's `tls/` link.
+/// Whether `endpoint` names a link whose config is TLS material: pico's `tls/` link, and with
+/// `link-dtls` wz's `dtls/` link, whose material is a pre-shared key alone.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-fn is_tls(endpoint: &str) -> bool {
-    read_endpoint(endpoint).scheme == Scheme::Tls
+fn reads_tls_keys(endpoint: &str) -> bool {
+    let scheme = read_endpoint(endpoint).scheme;
+    #[cfg(feature = "link-dtls")]
+    if scheme == Scheme::Dtls {
+        return true;
+    }
+    scheme == Scheme::Tls
 }
 
 /// What a `tls/` endpoint's `#` config states of the twelve keys, as pico's link reads it: the
@@ -113,6 +119,9 @@ pub(crate) struct LocatorTls<'a> {
     /// The value the locator states of each of [`PSK_KEYS`].
     #[cfg(feature = "link-tls-psk")]
     psk_values: [Option<&'a str>; PSK_KEYS.len()],
+    /// The locator names a `dtls/` link, whose material is its pre-shared key or nothing.
+    #[cfg(feature = "link-dtls")]
+    dtls: bool,
     /// A pair with no `=` was met before the first unknown key: pico refuses the endpoint.
     malformed: bool,
 }
@@ -129,6 +138,8 @@ impl<'a> LocatorTls<'a> {
             buffers: [None; 2],
             #[cfg(feature = "link-tls-psk")]
             psk_values: [None; PSK_KEYS.len()],
+            #[cfg(feature = "link-dtls")]
+            dtls: parts.scheme == Scheme::Dtls,
             malformed: false,
         };
         for pair in pairs(parts.config) {
@@ -180,6 +191,18 @@ impl<'a> LocatorTls<'a> {
             return true;
         }
         self.values.iter().any(Option::is_some)
+    }
+
+    /// Whether the locator names a `dtls/` link, which is made of a pre-shared key or not at all.
+    fn is_dtls(&self) -> bool {
+        #[cfg(feature = "link-dtls")]
+        {
+            self.dtls
+        }
+        #[cfg(not(feature = "link-dtls"))]
+        {
+            false
+        }
     }
 
     /// Whether the locator states either key of a pre-shared key, so that its link is made of one
@@ -506,9 +529,9 @@ fn resolve(
     })
 }
 
-/// Each `tls/` endpoint `open` states whose locator states keys of its own, with its role, its
-/// row among the endpoints of that role the engine is handed, and what its locator states: the
-/// endpoints whose links are made of material of their own.
+/// Each `tls/` endpoint `open` states whose locator states keys of its own, and each `dtls/`
+/// one, with its role, its row among the endpoints of that role the engine is handed, and what
+/// its locator states: the endpoints whose links are made of material of their own.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn own_endpoints<'a>(
     open: &crate::session::OpenConfig<'a>,
@@ -518,9 +541,9 @@ fn own_endpoints<'a>(
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
         .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
-        .filter(|(_, _, endpoint)| is_tls(endpoint))
+        .filter(|(_, _, endpoint)| reads_tls_keys(endpoint))
         .map(|(role, row, endpoint)| (role, row, LocatorTls::read(endpoint)))
-        .filter(|(_, _, own)| own.states_any())
+        .filter(|(_, _, own)| own.states_any() || own.is_dtls())
 }
 
 /// The connect locators of `connect` the open hands its engine, in the rows it writes them in:
@@ -582,6 +605,11 @@ fn endpoint_material(
             ..Default::default()
         });
     }
+    // A `dtls/` link has no certificate to be made of: one that states no key is refused as
+    // one that states half of one is.
+    if own.is_dtls() {
+        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
     resolve(&Keys::of_endpoint(cfg, own))
 }
 
@@ -605,9 +633,10 @@ pub(crate) fn tls_files_named(
     files_of(&Keys::of_session(cfg), &mut files);
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     for (_, _, own) in own_endpoints(open) {
-        // A link of a pre-shared key reads no file, of its own or of the session's.
+        // A link of a pre-shared key reads no file, of its own or of the session's, and a
+        // `dtls/` link is of one or refused.
         #[cfg(feature = "link-tls-psk")]
-        if own.states_psk() {
+        if own.states_psk() || own.is_dtls() {
             continue;
         }
         files_of(&Keys::of_endpoint(cfg, &own), &mut files);
@@ -1132,6 +1161,98 @@ mod tests {
             assert_eq!(hex_bytes("abc"), None);
             assert_eq!(hex_bytes("0g"), None);
             assert_eq!(hex_bytes("+1"), None);
+        }
+    }
+
+    /// A `dtls/` endpoint's material: its pre-shared key, read as a `tls/` endpoint's is, or a
+    /// refused open.
+    #[cfg(feature = "link-dtls")]
+    mod dtls {
+        use super::*;
+        use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+
+        const KEY_16: &str = "000102030405060708090a0b0c0d0e0f";
+
+        /// The session material of a dial of `dtls/127.0.0.1:7447` whose config is `own`, none
+        /// when `own` is empty, beside the session's own `session` keys.
+        fn dial(own: &str, session: &[(u8, &str)]) -> Result<SessionTls, crate::result::ZResult> {
+            let endpoint = if own.is_empty() {
+                String::from("dtls/127.0.0.1:7447")
+            } else {
+                format!("dtls/127.0.0.1:7447#{own}")
+            };
+            let mut keys = session.to_vec();
+            keys.push((Z_CONFIG_CONNECT_KEY, endpoint.as_str()));
+            session_tls(&config(&keys))
+        }
+
+        /// A dial and a listen stating a key and its identity are each made of that key alone,
+        /// under their locators, and the session's roots are not laid under it. Turned red by
+        /// `reads_tls_keys` leaving `dtls/` out, which leaves the link without its key.
+        #[test]
+        fn a_dtls_endpoints_key_makes_its_material_alone() {
+            let tls = dial(
+                &format!("psk={KEY_16};psk_identity=wz-node"),
+                &[(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64)],
+            )
+            .expect("a key and its identity");
+            let own =
+                material_of(&tls, TlsRole::Dial, "dtls/127.0.0.1:7447").expect("its own material");
+            let psk = own.tls.psk.get().expect("a pre-shared key");
+            assert_eq!(psk.key, (0u8..16).collect::<Vec<_>>());
+            assert_eq!(psk.identity, b"wz-node");
+            assert_eq!(own.tls.root_ca_pem, None, "nothing of the session's");
+
+            let tls = session_tls(&config(&[(
+                Z_CONFIG_LISTEN_KEY,
+                "dtls/0.0.0.0:7447#psk_identity=n;psk=000102030405060708090a0b0c0d0e0f",
+            )]))
+            .expect("a key and its identity");
+            let own = material_of(&tls, TlsRole::Listen, "dtls/0.0.0.0:7447").expect("its own");
+            assert_eq!(own.tls.psk.get().map(|psk| psk.key.len()), Some(16));
+        }
+
+        /// A `dtls/` endpoint that states no key, a certificate in place of one, half of one, or
+        /// one beside mutual TLS or any of the ten certificate and key keys refuses the open with
+        /// pico's invalid-value code. Turned red by [`endpoint_material`] letting a `dtls/`
+        /// endpoint of no key through, or by `own_endpoints` passing over one that states none.
+        #[test]
+        fn a_dtls_endpoint_of_no_key_refuses_the_open() {
+            let mut refused = vec![
+                String::new(),
+                String::from("verify_name_on_connect=0"),
+                String::from("root_ca_certificate_base64=T1dO"),
+                format!("psk={KEY_16}"),
+                String::from("psk_identity=n"),
+                format!("psk={KEY_16};psk_identity=n;enable_mtls=1"),
+            ];
+            for &(_, name) in KEYS
+                .iter()
+                .filter(|(own, _)| CERTIFICATE_KEYS.contains(own))
+            {
+                refused.push(format!("psk={KEY_16};psk_identity=n;{name}=T1dO"));
+            }
+            assert_eq!(refused.len(), 6 + 10, "each of the ten is stated");
+            for own in &refused {
+                assert_eq!(
+                    dial(own, &[]).map(|_| ()),
+                    Err(Z_ERR_CONFIG_INVALID_VALUE),
+                    "{own:?}"
+                );
+            }
+        }
+
+        /// A `dtls/` endpoint names no file the open reads, whatever certificate path it states.
+        /// Turned red by [`tls_files_named`] reading a `dtls/` endpoint's keys as a `tls/` one's.
+        #[cfg(feature = "device-requires")]
+        #[test]
+        fn a_dtls_endpoint_names_no_file() {
+            let cfg = config(&[(
+                Z_CONFIG_CONNECT_KEY,
+                "dtls/127.0.0.1:7447#root_ca_certificate=/a/ca.pem",
+            )]);
+            let open = crate::session::open_config(&cfg).unwrap();
+            assert!(tls_files_named(&cfg, &open).is_empty());
         }
     }
 
