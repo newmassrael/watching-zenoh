@@ -8822,6 +8822,7 @@ mod tests {
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
             peer_closed: true,
+            datagrams: false,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
