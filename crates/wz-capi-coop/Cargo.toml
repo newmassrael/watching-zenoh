@@ -886,6 +886,7 @@ fragment-pacing = [
     "wz-runtime-coop/fragment-pacing",
     "wz-session-mcu/fragment-pacing",
     "wz-runtime-posix?/fragment-pacing",
+    "wz-tls-mbedtls?/fragment-pacing",
 ]
 # `close-tells-peers`: sessions that tell each link's peer their end
 # (`TxQueueConf::tells_its_end`, as zenoh's dialect does) in a build whose links hold one record

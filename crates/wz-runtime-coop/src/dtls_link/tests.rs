@@ -78,6 +78,9 @@ impl DatagramSocket for Session {
         false
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
         self.try_recv(buf)
     }
@@ -303,5 +306,45 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
     assert_eq!(
         open.0.from_port.borrow_mut().pop_front(),
         Some((DIALLER, b"ack".to_vec()))
+    );
+}
+
+/// A host whose dials run over `D` and whose ports over `P`, which opens nothing.
+#[cfg(feature = "fragment-pacing")]
+struct Over<D, P>(core::marker::PhantomData<(D, P)>);
+
+#[cfg(feature = "fragment-pacing")]
+impl<D: DatagramSocket + 'static, P: DatagramSocket + 'static> DtlsOpen for Over<D, P> {
+    type Session = D;
+    type Port = P;
+
+    fn dial(&self, _at: SocketAddr, _peer: DialPeer<'_>) -> Result<D, LinkOpenError> {
+        Err(LinkOpenError::Unsupported)
+    }
+
+    fn connected(_session: &D) -> Result<bool, LinkOpenError> {
+        Err(LinkOpenError::Unsupported)
+    }
+
+    fn listen(&self, _at: SocketAddr) -> Result<P, LinkOpenError> {
+        Err(LinkOpenError::Unsupported)
+    }
+}
+
+/// The stack says its datagram links hold a sender, which an open under the
+/// `datagram-fragment-pacing` policy asks, only where the socket of its `dtls/` dials and the one
+/// of its ports both do. Turned red by a stack that answers for the links it wraps alone, or with
+/// the provided answer (`DtlsLinks`'s `DATAGRAMS_HOLD`).
+#[cfg(feature = "fragment-pacing")]
+#[test]
+fn the_links_hold_a_sender_only_where_a_dial_and_a_port_both_do() {
+    type Holding<D, P> = DtlsLinks<Stack, Over<D, P>>;
+    assert_eq!(
+        [
+            <Holding<Session, Session> as SessionLinks>::DATAGRAMS_HOLD,
+            <Holding<NoDatagram, Session> as SessionLinks>::DATAGRAMS_HOLD,
+            <Holding<Session, NoDatagram> as SessionLinks>::DATAGRAMS_HOLD,
+        ],
+        [true, false, false]
     );
 }

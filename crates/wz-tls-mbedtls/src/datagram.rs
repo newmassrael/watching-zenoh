@@ -472,6 +472,15 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         self.below.socket.times_out()
     }
 
+    // A hold takes nothing off the socket below, so a sealed socket holds as that one does.
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = S::HOLDS;
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.below.socket.hold_for(timeout_us)
+    }
+
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         self.below.socket.set_receive_timeout(ms)
     }
@@ -821,6 +830,15 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
         self.below.socket.times_out()
     }
 
+    // A hold takes nothing off the socket below, so a sealed socket holds as that one does.
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = S::HOLDS;
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.below.socket.hold_for(timeout_us)
+    }
+
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         self.below.socket.set_receive_timeout(ms)
     }
@@ -974,6 +992,13 @@ mod tests {
         }
         fn times_out(&self) -> bool {
             false
+        }
+        #[cfg(feature = "fragment-pacing")]
+        const HOLDS: bool = true;
+        // A hold takes one microsecond more than it was asked.
+        #[cfg(feature = "fragment-pacing")]
+        fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+            (true, timeout_us + 1)
         }
         fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
             self.try_recv(buf)
@@ -1155,6 +1180,29 @@ mod tests {
             assert_eq!(port.try_recv(&mut buf), Ok(None), "a handshake's records");
         }
         panic!("the handshake is done within a few turns")
+    }
+
+    /// A sealed socket and a port hold a sender that waits for its paced fragments as the socket
+    /// below does, and answer what that hold took. Turned red by either left with the provided
+    /// hold, which holds nobody (`DatagramSocket::hold_for`).
+    #[cfg(feature = "fragment-pacing")]
+    #[test]
+    fn a_sealed_socket_and_a_port_hold_a_sender_as_the_socket_below_does() {
+        let _library = library();
+        assert_eq!(
+            [
+                <Sealed as DatagramSocket>::HOLDS,
+                <Port as DatagramSocket>::HOLDS
+            ],
+            [true; 2]
+        );
+        let (client, server, _to_client, _to_server) = pair();
+        let wall = Wall(Instant::now());
+        let port = port(server, wall.clone());
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall, 5_000).expect("a dial");
+        assert_eq!(dial.hold_for(40), (true, 41));
+        assert_eq!(port.hold_for(70), (true, 71));
     }
 
     /// A hello without the cookie the port made for its address is answered with a cookie request

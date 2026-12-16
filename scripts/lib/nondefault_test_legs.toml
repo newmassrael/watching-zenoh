@@ -6377,10 +6377,12 @@
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b ws" = ""
 
 # The `dtls/` links of the cooperative runtime (`dtls`): a dial stepped to its link, a port
-# listened over the stack's datagram port, and a refused dial.
-"wz-runtime-coop:dtls_link:::8b6e4190" = "wz-runtime-coop|hook|dtls_link::|"
-"wz-runtime-coop:dtls_link:::8b6e4190 dtls" = ""
-"wz-runtime-coop:dtls_link:::8b6e4190 udp-listen" = ""
+# listened over the stack's datagram port, a refused dial, and whether the links hold a sender that
+# waits for its paced fragments (`fragment-pacing`).
+"wz-runtime-coop:dtls_link:::1b1236a8" = "wz-runtime-coop|hook|dtls_link::|"
+"wz-runtime-coop:dtls_link:::1b1236a8 dtls" = ""
+"wz-runtime-coop:dtls_link:::1b1236a8 fragment-pacing" = ""
+"wz-runtime-coop:dtls_link:::1b1236a8 udp-listen" = ""
 
 # Either stack and both at once (`link-settings`: the program's transport beside the system's
 # sockets), each link opened over the stack its endpoint states (`either_links::`).
@@ -9715,11 +9717,13 @@
 
 # DTLS as the datagram socket of the cooperative runtime (`dtls`): a dial and an accept over two
 # sockets carry one datagram for each the link sends, a datagram past the MTU is lost alone, another
-# source never reaches the link, and a dial no peer answers is refused (`datagram::tests::`).
-"wz-tls-mbedtls:datagram::tests:::130c0c15" = "wz-tls-mbedtls|hook|datagram::tests::|"
-"wz-tls-mbedtls:datagram::tests:::130c0c15 dtls" = ""
-"wz-tls-mbedtls:datagram::tests:::130c0c15 host-lock" = ""
-"wz-tls-mbedtls:datagram::tests:::130c0c15 vendored" = ""
+# source never reaches the link, and a dial no peer answers is refused (`datagram::tests::`). The
+# hold of a sender that waits for its paced fragments (`fragment-pacing`) rides it.
+"wz-tls-mbedtls:datagram::tests:::75d8c82e" = "wz-tls-mbedtls|hook|datagram::tests::|"
+"wz-tls-mbedtls:datagram::tests:::75d8c82e dtls" = ""
+"wz-tls-mbedtls:datagram::tests:::75d8c82e fragment-pacing" = ""
+"wz-tls-mbedtls:datagram::tests:::75d8c82e host-lock" = ""
+"wz-tls-mbedtls:datagram::tests:::75d8c82e vendored" = ""
 
 # QUIC's packet protection over the library's PSA Crypto (`quic`): RFC 9001 appendix A, a
 # forged payload, the refused lengths, the key store given back (`tests::quic::`), and every

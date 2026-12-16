@@ -214,6 +214,16 @@ where
 
     const IPV6: bool = S::IPV6;
 
+    // A `dtls/` link is a datagram link over the host's sockets, beside the wrapped stack's own.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD
+        && <O::Session as DatagramSocket>::HOLDS
+        && <O::Port as DatagramSocket>::HOLDS;
+
+    // The groups are the wrapped stack's.
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = S::GROUPS_HOLD;
+
     // A name is resolved by the network the stack's IP links are opened on, a `dtls/` one's too.
     const RESOLVES: bool = S::RESOLVES;
 
