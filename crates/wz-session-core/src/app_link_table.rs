@@ -3162,11 +3162,21 @@ mod tests {
             let sent = ticket(&mut table, link);
             let _ = table.send_answered(sent, 4, answer);
             assert_eq!(table.end_cause(link), Some(end), "{answer:?}");
+            assert!(
+                !table.end_cause(link).is_some_and(LostCause::may_tell_peer),
+                "{answer:?}: the program's stack ended the link, which takes no Close"
+            );
         }
         let closed = open_stream(&mut table);
         let out = ticket(&mut table, closed);
         let _ = table.event(closed, ProgramEvent::Closed).expect("open");
         assert_eq!(table.end_cause(closed), Some(LostCause::PeerClosed));
+        assert!(
+            !table
+                .end_cause(closed)
+                .is_some_and(LostCause::may_tell_peer),
+            "a link the program closed takes no Close"
+        );
         let _ = table.send_answered(out, 4, ProgramSend::Failed);
         assert_eq!(
             table.end_cause(closed),
