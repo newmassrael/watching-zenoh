@@ -1135,6 +1135,10 @@ impl FaceWatch {
 /// that joined a face that stands, or left it, by its link's row alone.
 impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
     type Making = FaceWatchMaking;
+    // The listeners of either plane and the Rust parts' sinks each keep the rows they held when
+    // the listeners had a table of their own beside the plane's sinks.
+    type Rows =
+        wz_session_core::face_plane::RowCount<{ wz_session_core::face_plane::MAX_RANKED_WATCHERS }>;
 
     fn of_sink(sink: FaceRowSink) -> FaceWatchMaking {
         FaceWatchMaking::Sink(sink)
@@ -3717,6 +3721,105 @@ mod session_row_tests {
         );
     }
 
+    /// The rows of listeners `session` admits, each declared until one is refused: the transport
+    /// listeners' count, in the background, and the link listeners' handles, to be undeclared.
+    fn listeners_to_the_limit(
+        session: &z_owned_session_t,
+        drops: &'static AtomicUsize,
+    ) -> (usize, Vec<z_owned_link_events_listener_t>) {
+        let mut transports = 0_usize;
+        while declare_background(session, drops) == Z_OK {
+            transports = transports.saturating_add(1);
+            assert!(
+                transports <= wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+                "a session's transport listeners are bounded by the build's"
+            );
+        }
+        let mut links = Vec::new();
+        while let Ok(listener) = declare_link(session) {
+            links.push(listener);
+            assert!(
+                links.len() <= wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
+                "a session's link listeners are bounded by the build's"
+            );
+        }
+        (transports, links)
+    }
+
+    /// Undeclare each link listener of `links`.
+    fn undeclare_links(links: Vec<z_owned_link_events_listener_t>) {
+        for mut listener in links {
+            // SAFETY: each handle written by a declare, let go of once.
+            let undeclared = unsafe {
+                z_undeclare_link_events_listener(z_link_events_listener_move(&mut listener))
+            };
+            assert_eq!(undeclared, Z_OK);
+        }
+    }
+
+    /// Sinks watching the rows of `session`'s face plane, as the session's Rust parts watch them
+    /// (an advanced subscriber its links), each written until one is refused: how many were.
+    fn sinks_to_the_limit(session: &z_owned_session_t) -> usize {
+        // SAFETY: a live session of the caller's.
+        let handle = unsafe { session_handle(z_session_loan(session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        let mut sinks = 0_usize;
+        while wz_capi_port::SessionApi::watch_face_rows(
+            &*engine,
+            FaceRowSink::of_arc(std::sync::Arc::new(|_: FaceEventKind, _: &NumberedRow| {})),
+        )
+        .is_ok()
+        {
+            sinks = sinks.saturating_add(1);
+            assert!(
+                sinks <= wz_session_core::face_plane::MAX_WATCHERS,
+                "a session's sinks are bounded by the plane's share of them"
+            );
+        }
+        sinks
+    }
+
+    /// A session's listeners and the sinks of its Rust parts keep the rows each held while the
+    /// listeners had a table of their own: a session whose sinks hold every row of their share
+    /// admits as many listeners of the transports and of the links as one holding none, and one
+    /// whose listeners are at their limit still admits every sink. The CONTROL is the session
+    /// holding no sink. Turned red by a plane of listeners with no more rows than a plane of sinks
+    /// (`FaceWatch`'s `Rows`), where the two crowd each other out.
+    #[test]
+    fn a_sessions_listeners_and_sinks_keep_their_rows() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        let mut alone = listening_on_loopback();
+        let (transports, links) = listeners_to_the_limit(&alone, &DROPS);
+        let link_count = links.len();
+        assert!(
+            transports > 0 && link_count > 0,
+            "CONTROL: the session admits listeners of both planes"
+        );
+        assert_eq!(
+            sinks_to_the_limit(&alone),
+            wz_session_core::face_plane::MAX_WATCHERS,
+            "the listeners at their limit leave every sink its row"
+        );
+        undeclare_links(links);
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut alone)) };
+
+        let mut crowded = listening_on_loopback();
+        assert_eq!(
+            sinks_to_the_limit(&crowded),
+            wz_session_core::face_plane::MAX_WATCHERS
+        );
+        let (beside, links) = listeners_to_the_limit(&crowded, &DROPS);
+        assert_eq!(
+            (beside, links.len()),
+            (transports, link_count),
+            "the sinks took no listener's row"
+        );
+        undeclare_links(links);
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut crowded)) };
+    }
+
     /// A link events listener holds a row of its session's face plane, which its undeclare frees:
     /// with the session's link listeners at their limit, one undeclared makes room for the next.
     /// Turned red by a link listener's block whose drop releases nothing (its type's facts naming
@@ -4448,19 +4551,22 @@ mod row_size_tests {
 
     /// A plane row's watcher is no larger than the listener the hub kept in its row and the
     /// plane's entry of a sink, and the hub's table and lock are gone with it; the sizes are
-    /// printed for the record (`--nocapture`). Turned red by a watcher that keeps a sink and a
-    /// listener's parts side by side rather than one or the other (`Watched`).
+    /// printed for the record (`--nocapture`): the plane's rows, one for each listener and each
+    /// sink, against the hub's rows of listeners and the plane's entries of sinks. Turned red by a
+    /// watcher that keeps a sink and a listener's parts side by side rather than one or the other
+    /// (`Watched`).
     #[test]
     fn a_plane_row_against_the_hub() {
         let watch = core::mem::size_of::<FaceWatch>();
         let listener = core::mem::size_of::<(Delivery, Option<([u8; 16], bool)>)>();
         let entry = core::mem::size_of::<(u64, FaceRowSink)>();
-        let rows = wz_session_core::face_plane::MAX_WATCHERS;
+        let rows = wz_session_core::face_plane::MAX_RANKED_WATCHERS;
+        let before = wz_session_core::face_plane::MAX_WATCHERS;
         std::println!(
-            "face watch {watch} B a row, hub listener {listener} B + plane entry {entry} B, \
-             {rows} rows: {} B against {} B",
+            "face watch {watch} B a row, {rows} rows: {} B; hub listener {listener} B + plane \
+             entry {entry} B, {before} rows each: {} B",
             watch.saturating_mul(rows),
-            listener.saturating_add(entry).saturating_mul(rows)
+            listener.saturating_add(entry).saturating_mul(before)
         );
         #[cfg(feature = "link-accessors")]
         let engine = core::mem::size_of::<crate::session::EngineHandle>();
