@@ -102,8 +102,12 @@ counts here.
     counted in driver and transport since `0a76673413`. It keeps no session work: no session
     method, no row view, no seam.
 - **S1. One relation of rows.**
-  - Every entity kind is a row of one table: subscriber, queryable, liveliness subscriber,
+  - Every entity kind is a row of one relation: subscriber, queryable, liveliness subscriber,
     token, publisher filter, matching listener, querier, face watcher and get.
+  - The relation is one index and one body per operation over per-kind slot tables, each
+    sized to its own row, not one row type. One row type sized to the largest kind costs RAM
+    in every slot of the smaller kinds; the face plane showed it (a sink in a listener's row
+    was 152 B where its own entry is 40 B).
   - The row's kind is a column of static facts: callback kind, wire declaration, Interest
     answer, key policy. Declare, undeclare, match, pin and end are one body each for every kind.
   - A received message is matched by one dispatcher, pico's `_z_handle_network_message`,
@@ -151,16 +155,31 @@ step that crosses several lanes names each lane's part.
 | step | deletes (whole) | replaced by | jobs | owner | estimate, image | estimate, place |
 |---|---|---|---|---|---:|---:|
 | **OL-1 the seam out** (WS-F, taken to its end) | the seam traits and every order value built to cross them (`NameAsk`, `RowOrder`, `FilterAsk`, ...); `SessionApi` forwards of the coop engine | doors calling S0's methods | all | ws-conn (seam); L3-1 for the declarations' traits | 9,000 to 12,000 | - |
-| **OL-2 one relation** (WS-R) | the core's per-kind planes and hand-out copies (`query_rows`, `declare::*`, `*::in_place`, `slot_observer`, `row_callback`, `reply_hold`) and the engine's row view (`registry`, `pinned`, `deliveries`, `reach`, `hold`, `column`, `ledger`, `filter_scope`) | S1: one table, one declare, undeclare, match, pin and end | DECL, REMOTE, DELIVER, FILTER, CONN, part of QUERY | L3-1 (declare), perf-rx (match, deliver), sz-get (gets) | 16,000 to 22,000 | - |
+| **OL-2a one relation: declare** (WS-R) | the declarations' per-kind bodies (`declare::*`, `*::in_place`) | S1: one index, one declare and undeclare | DECL, FILTER | L3-1 | 500 to 1,500 | - |
+| **OL-2b one relation: match and deliver** | the core's hand-out copies (`slot_observer`, `row_callback`) and the second dispatcher | S1: one dispatcher, one hand-out | REMOTE, DELIVER | perf-rx | 8,000 to 11,000 | - |
+| **OL-2c one relation: gets** | `query_rows`, `reply_hold` | S1: a get a row | part of QUERY | sz-get | 1,500 to 3,000 | - |
+| **OL-2d one relation: the engine's row view** (after OL-1) | `registry`, `pinned`, `deliveries`, `reach`, `hold`, `column`, `ledger`, `filter_scope` | S1: the relation the one index | CONN, DECL | ws-conn | 5,000 to 7,000 | - |
 | **OL-3 the op once** | the engine's half of each op (`put_on_faces`, `decide_put`, `get_on`, `retire_gets_by`, `hand_reply`, `run_peer_queryable`, `assemble`, `lend_session`, `Session::close`, `Session::look`, `session_turn`, `declare_row`, `declare_entity`) | S3: one method each | PUT, QUERY, OPEN, READ, DECL | perf-tx (PUT), sz-get / edge-doors (QUERY), session-open (OPEN), readturn (READ), L3-1 (DECL) | 18,000 to 26,000 | - |
 | **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), ws-conn (cells) | 4,000 to 6,000 | - |
 | **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 4,000 to 8,000 | - |
 | **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 22,000 to 27,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
-| **sum** | | | | | **57,100 to 83,700** | **24,600 to 30,900** |
+| **sum** | | | | | **56,100 to 84,200** | **24,600 to 30,900** |
 
-The low ends sum to 81,700, and the high ends exceed the gap.
+The low ends sum to 80,700, and the high ends exceed the gap.
+
+The register (`deploy/size_register.toml`) holds each part as a step of its owner. OL-1
+folds WS-F, OL-2a to OL-2d fold WS-R, and OL-7 is folded into WS-2. OL-3 is split by job:
+
+- OL-3a PUT, perf-tx, 6,000 to 9,000
+- OL-3b READ, readturn, 5,000 to 7,000
+- OL-3c QUERY, sz-get, 3,000 to 5,000
+- OL-3d OPEN, session-open, 2,500 to 3,500
+- OL-3e DECL, L3-1, 500 to 1,500
+
+OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn), 2,000 to 3,000 each.
+OL-6 is split into OL-6a (readturn), OL-6b (perf-tx) and OL-6c (l3-group).
 
 **Cross-check by job.** Under S0 to S3 each over-bound job is one body over one table. By section 1
 it lands between 0.9 and 1.3 times zenoh-pico's same job. The over-bound jobs' bounds sum to
@@ -209,8 +228,8 @@ behaviour. A behaviour that moves names its test in the step that moves it.
   subscriber's rows) before it is registered. Two facts are still to be read: which image cases
   are built without threads, and whether the atomics of `api-coop-nostd` are on a path a second
   thread reaches.
-- **OL-2's split between the lanes** is decided with L3-1's owner. L3-1 (b) and (c) may already
-  delete part of the core's declaration half.
+- **OL-2's split between the lanes** was decided with L3-1's owner (the four rows OL-2a to
+  OL-2d above). OL-2a goes first. OL-2d follows OL-1.
 - **The peer case** (61,314 against 29,888) is read by module only. Its JSON is needed to split the
   engine module by job.
 - **OL-6 moves bytes to the transport area.** That area has its own bound against zenoh-pico. The

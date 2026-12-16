@@ -2721,10 +2721,11 @@ id = "WS-F"
 title = "the session engine no layer: the doors call the core through one guard"
 design = "docs/size/win-design/win-sessions.md"
 section = "4.5"
-status = "not-started"
+status = "folded"
+into = ["OL-1"]
 families = ["declare", "peers", "interest-replay", "lease", "rest"]
 cases = ["*"]
-owner = "unowned"
+owner = "ws-conn-1216"
 estimate = [4000, 9000]
 deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets"]
 
@@ -2733,11 +2734,214 @@ id = "WS-R"
 title = "one relation of the session's rows, the kind a column of static facts"
 design = "docs/size/win-design/win-sessions.md"
 section = "5"
+status = "folded"
+into = ["OL-2a", "OL-2b", "OL-2c", "OL-2d"]
+families = ["declare", "query", "matching", "publish-tx"]
+cases = ["*"]
+owner = "ws-conn-1216"
+after = ["WS-F"]
+
+[[step]]
+id = "OL-1"
+title = "the seam out: the doors call the core, no seam trait and no order value"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare", "peers", "interest-replay", "lease", "rest"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [9000, 12000]
+deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets", "OtherSets", "Declarations", "LinkPlan", "Groups", "FaceWires", "Timing", "Ending", "FaceLinks", "Replays", "SendTo", "MemberReplies", "AddedFaces", "Telling", "GroupFaces", "LegAfterTake"]
+
+[[step]]
+id = "OL-2a"
+title = "one relation: one declare and undeclare over the per-kind slot tables"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "branch"
+branch = "l3-decl-c"
+change = "Icd0407d13938894ae2c45ce76824cdd46a434516"
+families = ["declare", "matching"]
+cases = ["*"]
+owner = "l3-decl"
+estimate = [500, 1500]
+
+[[step]]
+id = "OL-2b"
+title = "one relation: one dispatcher and one hand-out of what a peer declared"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare", "inbound", "interest-replay"]
+cases = ["*"]
+owner = "perf-rx"
+estimate = [8000, 11000]
+after = ["OL-2a"]
+
+[[step]]
+id = "OL-2c"
+title = "one relation: a get a row of the relation"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["*"]
+owner = "sz-get"
+estimate = [1500, 3000]
+after = ["OL-2a"]
+
+[[step]]
+id = "OL-2d"
+title = "one relation: the engine's row view out"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
 status = "not-started"
 families = ["declare", "query", "matching", "publish-tx"]
 cases = ["*"]
-owner = "unowned"
-after = ["WS-F"]
+owner = "ws-conn-1216"
+estimate = [5000, 7000]
+after = ["OL-1", "OL-2a"]
+
+[[step]]
+id = "OL-3a"
+title = "the op once: a put one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [6000, 9000]
+after = ["OL-1"]
+
+[[step]]
+id = "OL-3b"
+title = "the op once: the read one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["read-turn", "inbound"]
+cases = ["*"]
+owner = "readturn"
+estimate = [5000, 7000]
+after = ["OL-1"]
+
+[[step]]
+id = "OL-3c"
+title = "the op once: a get and its replies one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["*"]
+owner = "sz-get"
+estimate = [3000, 5000]
+after = ["OL-1", "OL-2c"]
+
+[[step]]
+id = "OL-3d"
+title = "the op once: the open and the close one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "session-open"
+estimate = [2500, 3500]
+after = ["OL-1"]
+
+[[step]]
+id = "OL-3e"
+title = "the op once: a declaration one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare"]
+cases = ["*"]
+owner = "l3-decl"
+estimate = [500, 1500]
+after = ["OL-1", "OL-2a"]
+
+[[step]]
+id = "OL-4a"
+title = "fields, not cells: the open's regions and places"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "session-open"
+estimate = [2000, 3000]
+after = ["OL-3d"]
+
+[[step]]
+id = "OL-4b"
+title = "fields, not cells: the runtime cells and the state places"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [2000, 3000]
+after = ["OL-1"]
+
+[[step]]
+id = "OL-5"
+title = "rows proven by their handle: no per-access check, no atomic of a threadless image"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest", "language"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [4000, 8000]
+after = ["OL-2d"]
+
+[[step]]
+id = "OL-6a"
+title = "transport in the transport: the read's turn and the face table (a move)"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["read-turn", "transport"]
+cases = ["*"]
+owner = "readturn"
+estimate = [9000, 11000]
+
+[[step]]
+id = "OL-6b"
+title = "transport in the transport: the put's send place (a move)"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx", "transport"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [7000, 9000]
+
+[[step]]
+id = "OL-6c"
+title = "transport in the transport: the group's session (a move)"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["multicast"]
+cases = ["*"]
+owner = "l3-group"
+estimate = [6000, 7600]
+
+[[step]]
+id = "OL-7"
+title = "text once: a locator read in the driver"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "folded"
+into = ["WS-2"]
+families = ["text"]
+cases = ["*"]
+owner = "ws-text-scout"
+estimate = [2500, 4000]
 
 
 [[document]]
@@ -2975,6 +3179,10 @@ about = "what the Windows rows measured, x86 against x64, and the same-feature r
 [[document]]
 path = "docs/size/win-design/win-sessions.md"
 about = "The sessions area won by structure: every job at or under zenoh-pico's same job"
+
+[[document]]
+path = "docs/size/win-design/sessions-one-layer.md"
+about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
 
 # ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----
 
