@@ -527,8 +527,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.service();
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        self.0.service_within(max_wait_ms);
+    fn service_within(&self, max_wait_us: u64) {
+        self.0.service_within(max_wait_us);
     }
 
     fn uses_wake_budget(&self) -> bool {

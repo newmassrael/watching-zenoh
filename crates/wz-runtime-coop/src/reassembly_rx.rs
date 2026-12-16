@@ -354,15 +354,18 @@ pub type SessionFaceRejoin<S = SessionChains> =
 pub type SessionMemberRejoin<S = SessionChains> =
     wz_session_core::face_rejoin::MemberRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
 
-/// A row of a group's member table whose member's gates are kept in `W` and which holds its
-/// member's two buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in.
+/// A row of a group's member table whose member's gates are kept in `W`, which holds its
+/// member's two buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in,
+/// and whose told column is `T` (`wz_session_core::member_row::MemberTold`).
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRow<W, S = SessionChains> = wz_session_core::member_row::RowWithChains<
-    W,
-    wz_session_core::face_rejoin::RejoinPair<
-        <S as ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>>::Chain,
-    >,
->;
+pub type SessionMemberRow<W, S = SessionChains, T = ()> =
+    wz_session_core::member_row::RowWithChains<
+        W,
+        wz_session_core::face_rejoin::RejoinPair<
+            <S as ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>>::Chain,
+        >,
+        T,
+    >;
 
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
