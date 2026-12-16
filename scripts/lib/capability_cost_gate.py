@@ -1581,7 +1581,13 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,788 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
-         "os-host,link-udp,link-tcp,peer,scout", 1_208_400,
+         # Its threading arm is stated (`single-thread`), as the client's is: its zenoh-pico
+         # reference is the single-threaded arm (`Z_FEATURE_MULTI_THREAD` is on only with
+         # `multi-thread`, deploy/wz-config.toml), and the case requires that arm's doors
+         # (`SINGLE_THREADED`). Unstated, the host's locks were built in their threaded form, a
+         # contended path and a futex wait that a library of one thread never takes, which the
+         # client's case has not.
+         "os-host,link-udp,link-tcp,peer,scout,single-thread", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
