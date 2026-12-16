@@ -163,14 +163,22 @@ The principle: a declared key's text is held in one place, its row, by the row's
 a key the declaration covers whole names the row's text and keeps no copy of it.
 
 - A key its declaration covers whole (`covers` equal to the length of its text, not `0`)
-  keeps no text of its own: words 0 and 1 name the row's key. The row's key is read at the
-  row's count, lock-free, by the one reader `SessionTables::key_at`: the head, whose first
-  field is the count, lies in its `KeyexprRow` beside the key at an offset fixed by the
-  table's policy, and the key is not written while the row stands. In the cooperative engine
-  a row stands while a hold counts it and after the close (`close_keyexpr_counts` leaves the
-  rows where they lie), and a key keeps the engine its tables lie in (word 3), so the text
-  stands as long as the key. `retract_keyexpr`, which removes a held row, is
-  `wz-capi-core`'s and is never reached by these keys.
+  keeps no text of its own: words 0 and 1 name the row's key, read at the row's count, lock-free,
+  by the one reader `SessionTables::key_held`. The head, whose first field is the count, lies
+  in its `KeyexprRow` beside the key at an offset the table's policy fixes, and the key is not
+  written while the row stands.
+- The invariant the read stands on is held by a type. `KeyexprCount::retain` answers a proof of
+  the hold it took, `RowHeld`, which borrows the count; a declaration's hold lends one while it
+  lives (`KeyHold::row_held`). `key_held` takes that proof, so the text is read only while a
+  hold of the row is counted. A row whose count holds a hold is not moved (rows stay where they
+  lie on every policy, section `KeyexprHead`), not removed (only its last holder's going removes
+  it in the cooperative engine; `retract_keyexpr`, which removes a held row, is
+  `wz-capi-core`'s and no key of this door reaches it) and so not taken again (a slot is taken
+  only once its row is removed). A key keeps the text past the read in its words, valid while its
+  own hold counts the row; at the close the counts are retracted and the rows left where they lie
+  until the tables go with the engine, which the key holds (word 3).
+- A copy that takes no hold (`Released`, after the close) is handed no proof and keeps its text
+  as a key not covered whole does.
 - Declaring a whole key (`declare_up_to` with the prefix the key) keeps no text before the
   declaration: it reads the text at the row the declaration answers. A key the arena or the
   table has no room for is refused by the declaration before anything is sent, with the code
@@ -181,8 +189,8 @@ a key the declaration covers whole names the row's text and keeps no copy of it.
   other key keeps its text by `text_for` (`KeyAsk::Hold`, the block a text the arena keeps
   already, found by content; on use a copy of its own). The branch for the same text, and with
   it `KeyAsk::Share`, `HeldKey::share` and `HeldKey::uncounted`, go.
-- `Covering::take` takes the hold at the row's count: `Full` is refused with
-  `Z_ERR_OVERFLOW`, and `Released` makes a copy that holds nothing, as now.
+- `Covering::take` takes the hold at the row's count and keeps its proof for the text: `Full` is
+  refused with `Z_ERR_OVERFLOW`, and `Released` makes a copy that holds nothing, as now.
   `KeyHold::share` goes; its tests take the hold at the count.
 - The drop gives back the hold and, for a key not covered whole, the text; a whole key's text
   goes with its row.
@@ -190,7 +198,9 @@ a key the declaration covers whole names the row's text and keeps no copy of it.
   holders at its row (`KeyexprCount::holds`), not by a tally the engine is told of.
 
 Deletes: `KeyAsk::Share`, `HeldKey::share`, `HeldKey::uncounted`, `KeyHold::share`,
-`KeyHolds::counted_at_row`, and `kept_with`'s branch for the same text.
+`KeyHolds::counted_at_row`, and `kept_with`'s branch for the same text. Adds: `RowHeld`, the
+reader `SessionTables::key_held` and the engine's door to it, and `HeldKey::at_row`, the text
+words of a row's key, counted by nothing.
 
 Estimate: 150 to 300 B in each case, wz side, from section 3's bodies and the explain of
 section 1: the `Share` arms of `Session::key` (366 for its three arms in the arena, the
@@ -200,9 +210,9 @@ the row's text read at a declaration and a copy and the drop's test of a whole k
 
 What a program sees does not change. A copy and a drop of a key its declaration covers whole
 take no lock of the session and, on use, no allocation. A copy of a key not covered whole finds
-its block by content (`KeySpace::kept`) where a share named it by address, and one made after
-the close is a copy of its own on the heap where a share aliased the block, refused with
-`Z_ERR_SYSTEM_OUT_OF_MEMORY` by a full heap.
+its block by content (`KeySpace::kept`) where a share named it by address. A copy made after the
+close, whole or not, is a copy of its own on the heap where a share aliased the block, refused
+with `Z_ERR_SYSTEM_OUT_OF_MEMORY` by a full heap.
 
 ### 7.3 Tests
 
@@ -212,8 +222,11 @@ the close is a copy of its own on the heap where a share aliased the block, refu
   `a_share_of_a_key_holds_its_block_and_its_declaration`) are turned to the row's text.
 - A key declared with a suffix (a wild key, declared up to its non-wild prefix) and a key of no
   session keep a text of their own, copied as such: the control of the branch kept.
-- A copy of a whole key made after the close names the row's text and holds no count; a copy of a
-  suffixed key made after the close is refused by a full heap with `Z_ERR_SYSTEM_OUT_OF_MEMORY`.
+- The invariant, in the threads form (`multi-thread`): a copy of a whole key reads its text
+  while another thread undeclares the key it was copied from and declares keys of the same
+  length into the place a removed row would give back; the copy's text never changes.
+- A copy made after the close holds no count and is a copy of its own, refused by a full heap
+  with `Z_ERR_SYSTEM_OUT_OF_MEMORY`.
 - A count past its bound refuses a copy with `Z_ERR_OVERFLOW`
   (`a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration`, kept).
 
