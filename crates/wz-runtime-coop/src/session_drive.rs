@@ -195,9 +195,10 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// whose input runs on its own thread or ISR does nothing.
     fn service(&self);
 
-    /// [`Self::service`], told how long the loop can do without it: `max_wait_ms` is the time
+    /// [`Self::service`], told how long the loop can do without it: `max_wait_us` is the time
     /// until anything the session or its runtime has to do falls due (a handshake, lease or
-    /// keep-alive deadline, a registered timer), and `u64::MAX` when nothing does. A link that
+    /// keep-alive deadline, a registered timer), in microseconds, and `u64::MAX` when nothing
+    /// does. A link that
     /// can sleep until then (a socket that blocks) may wait up to that long for a datagram
     /// instead of for one tick, and the loop wakes for no more than what is due.
     ///
@@ -207,8 +208,8 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// waits on: another session's socket is not looked at while this one blocks, so a link
     /// takes the permission to wait from its image (the stack's idle wait) and not from this
     /// number alone.
-    fn service_within(&self, max_wait_ms: u64) {
-        let _ = max_wait_ms;
+    fn service_within(&self, max_wait_us: u64) {
+        let _ = max_wait_us;
         self.service();
     }
 
@@ -779,8 +780,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).service()
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        (**self).service_within(max_wait_ms)
+    fn service_within(&self, max_wait_us: u64) {
+        (**self).service_within(max_wait_us)
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -880,8 +881,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).service()
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        (**self).service_within(max_wait_ms)
+    fn service_within(&self, max_wait_us: u64) {
+        (**self).service_within(max_wait_us)
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -981,8 +982,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).service()
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        (**self).service_within(max_wait_ms)
+    fn service_within(&self, max_wait_us: u64) {
+        (**self).service_within(max_wait_us)
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -3680,22 +3681,21 @@ impl<
 
     /// The link's service of a loop that waits in its link ([`Self::step`]): for a link that
     /// makes use of it, bounded by how long nothing is due, the session's due and the next timer
-    /// of the runtime, whose pass waits for this one; `u64::MAX` where neither stands.
+    /// of the runtime, whose pass waits for this one, to the microsecond; `u64::MAX` where
+    /// neither stands.
     fn wait_in_link<R>(&mut self, transport: &mut UnicastTransport<R>) {
         if !self.link.uses_wake_budget() {
             self.link.service();
             return;
         }
-        let now_ms = self.clock.now_monotonic_ms();
-        let session_ms = self
-            .due_ms(transport, now_ms)
-            .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(now_ms));
-        // Rounded up, so the wait never ends before the timer it was read from.
-        let runtime_ms = self
-            .runtime
-            .time_to_next_timer_us()
-            .map_or(u64::MAX, |timer_us| timer_us.div_ceil(1000));
-        self.link.service_within(session_ms.min(runtime_ms));
+        let now_us = self.clock.now_monotonic_us();
+        let session_us = self
+            .due_ms(transport, now_us / 1000)
+            .map_or(u64::MAX, |due_ms| {
+                due_ms.saturating_mul(1000).saturating_sub(now_us)
+            });
+        let runtime_us = self.runtime.time_to_next_timer_us().unwrap_or(u64::MAX);
+        self.link.service_within(session_us.min(runtime_us));
     }
 
     /// Hand the session one unit of input through `turn`, and when the link had none and is gone
@@ -4398,8 +4398,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.service();
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        self.0.service_within(max_wait_ms);
+    fn service_within(&self, max_wait_us: u64) {
+        self.0.service_within(max_wait_us);
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -4849,8 +4849,8 @@ mod wake_budget_tests {
 
     impl SessionDatagramLink for Recording {
         fn service(&self) {}
-        fn service_within(&self, max_wait_ms: u64) {
-            self.budgets.borrow_mut().push(max_wait_ms);
+        fn service_within(&self, max_wait_us: u64) {
+            self.budgets.borrow_mut().push(max_wait_us);
         }
         fn uses_wake_budget(&self) -> bool {
             true
@@ -5621,15 +5621,84 @@ mod wake_budget_tests {
         let free = waited(None);
         let bounded = waited(Some(7));
         assert!(
-            bounded <= 7,
-            "a deadline 7 ms away allows at most 7 ms, and the link was told {bounded}"
+            bounded <= 7_000,
+            "a deadline 7 ms away allows at most 7,000 us, and the link was told {bounded}"
         );
         assert!(
-            free > 7,
+            free > 7_000,
             "without the layer's deadline the same session may wait longer, and was told {free}"
         );
         // A deadline that is now is a wait of nothing.
         assert_eq!(waited(Some(0)), 0);
+    }
+
+    /// A clock the test moves.
+    struct Moving(alloc::sync::Arc<core::sync::atomic::AtomicU64>);
+    impl ClockSource for Moving {
+        fn now_us(&self) -> u64 {
+            self.0.load(core::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// What the second step of an acceptor pump tells its link it may wait, its clock moved
+    /// `moved_us` after the first: with the application layer's deadline `in_ms` stated at the
+    /// first step's reading, and a timer of the runtime `timer_ms` away registered then.
+    fn waited_moved(in_ms: Option<u64>, timer_ms: Option<u64>, moved_us: u64) -> u64 {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let now_us = alloc::sync::Arc::new(AtomicU64::new(1_000_000));
+        let runtime = CoopRuntime::try_new(Moving(alloc::sync::Arc::clone(&now_us)))
+            .expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let timers = clock.clone();
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let now_ms = clock.now_monotonic_ms();
+        let link = Rc::new(Recording::default());
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Acceptor,
+            max_iters: None,
+        };
+        let mut pump = SessionPump::try_new(
+            runtime,
+            link.clone(),
+            actions.clone(),
+            entropy,
+            clock,
+            config,
+        )
+        .expect("the heap has room");
+        let mut sleep = core::pin::pin!(timers.sleep(timer_ms.unwrap_or(u64::MAX / 1000)));
+        if timer_ms.is_some() {
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+            assert!(
+                core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending(),
+                "CONTROL: the timer stands in the runtime's queue"
+            );
+        }
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        actions.set_app_wake_deadline_ms(in_ms.map(|ms| now_ms + ms));
+        now_us.fetch_add(moved_us, Ordering::SeqCst);
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        let waited = *link.budgets.borrow().last().expect("the link was serviced");
+        waited
+    }
+
+    /// A deadline of the application layer read half a millisecond after it was stated is that
+    /// much nearer: the link is told the time left to the microsecond, so its wait ends at the
+    /// deadline and not half a millisecond after it. Turned red by a wait read off the session's
+    /// millisecond clock, which tells the link a whole 2.
+    #[test]
+    fn the_links_wait_ends_at_a_deadline_read_off_a_whole_millisecond() {
+        assert_eq!(waited_moved(Some(2), None, 500), 1_500);
+    }
+
+    /// A timer of the runtime is told to the link as the time left to it, in microseconds:
+    /// rounding it up to the millisecond ends the wait after the timer is due. Turned red by a
+    /// wait that rounds the timer's time up to a whole millisecond, which tells the link 3.
+    #[test]
+    fn the_links_wait_ends_at_a_timer_of_the_runtime_read_off_a_whole_millisecond() {
+        assert_eq!(waited_moved(None, Some(3), 500), 2_500);
     }
 
     /// The session machine the pump makes takes every event a path of the receive, the timers or
@@ -5813,7 +5882,7 @@ mod wake_budget_tests {
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         let first = link.budgets.borrow().first().copied();
         assert!(
-            first.is_some_and(|ms| ms > 0 && ms <= window + 1),
+            first.is_some_and(|us| us > 0 && us <= (window + 1) * 1000),
             "the first wait is bounded by the handshake's {window} ms, and was {first:?}"
         );
     }
@@ -5832,7 +5901,7 @@ mod wake_budget_tests {
         assert_eq!(*link.budgets.borrow(), [0, 0], "the driver is the wait");
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert!(
-            link.budgets.borrow().last().is_some_and(|ms| *ms > 0),
+            link.budgets.borrow().last().is_some_and(|us| *us > 0),
             "CONTROL: the loop's step waits in its link"
         );
     }
@@ -5869,7 +5938,7 @@ mod wake_budget_tests {
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert_eq!(
             link.budgets.borrow().last().copied(),
-            Some(3),
+            Some(3_000),
             "the link's wait ends as the timer falls due"
         );
     }
@@ -5951,7 +6020,7 @@ mod wake_budget_tests {
         );
         let _ = control.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert!(
-            plain.budgets.borrow().last().is_some_and(|&ms| ms > 5),
+            plain.budgets.borrow().last().is_some_and(|&us| us > 5_000),
             "CONTROL: and may wait longer than 5 ms"
         );
         assert_eq!(
@@ -5972,7 +6041,7 @@ mod wake_budget_tests {
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert_eq!(
             link.budgets.borrow().last().copied(),
-            Some(5),
+            Some(5_000),
             "the link may wait until the look and no longer"
         );
         assert_eq!(link.expiry_asks.get(), asks, "not asked before the look");
