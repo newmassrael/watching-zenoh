@@ -91,7 +91,8 @@ impl Side {
     /// `engine`, its read task started, with a subscriber of `key` whose callback counts and
     /// holds the read at the first put of the fill.
     fn new(engine: EngineHold<Engine>, key: &'static str) -> Self {
-        let (probes, heard, gate) = (Arc::default(), Arc::default(), Arc::<Gate>::default());
+        let (probes, heard, gate): (Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<Gate>) =
+            (Arc::default(), Arc::default(), Arc::default());
         let (probed, into, held) = (Arc::clone(&probes), Arc::clone(&heard), Arc::clone(&gate));
         engine
             .declare_entity_on_wire(
@@ -280,7 +281,7 @@ fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
                             ),
                         )
                         .expect("the session declares the subscriber");
-                    side.engine.undeclare_entity(row);
+                    side.engine.undeclare_entity(row.id);
                     changed.fetch_add(1, Ordering::SeqCst);
                 }
             });
