@@ -472,35 +472,56 @@ def _wz_config():
 
 def read_session_profiles(path: object, base: Path, declared: dict[str, dict[str, str]]
                           ) -> dict[str, dict[str, str]]:
-    """The profiles of the file `wz.session_profiles` names, a path from the lane file's
-    directory, by id, with the policies each states: the `[[profile]]` rows a package hands its
-    build (`SESSION_PROFILES_ENV`), which the lane hands wz's build. Refused by name: a path
-    that names no file, a file the declaration's reader refuses, a file that states no profile, a
-    row with no id, a row whose policies are not a table, and an id a declared profile or an
-    earlier row has, as wz's build refuses it.
+    """The profiles `wz.session_profiles` names, a path from the lane file's directory, by id, in
+    the order wz's build declares them, with the policies each states: the `[[profile]]` rows a
+    package hands its build (`SESSION_PROFILES_ENV`), which the lane hands wz's build. The path
+    names a file, or a directory whose files of profiles are each file in it whose name ends in
+    `.toml`, read in the byte order of their names, as wz's build reads them. Refused by name: a
+    path that names neither, a directory that holds no file of profiles, a file the declaration's
+    reader refuses, a file that states no profile, a row with no id, a row whose policies are not
+    a table, an id of a profile of wz's core (one the declaration states or an original's), and an
+    id an earlier row of any file has, as wz's build refuses each.
     """
     if not isinstance(path, str) or not path:
         raise Refused("wz.session_profiles is not a path")
     place = base / path
-    if not place.is_file():
-        raise Refused(f"wz.session_profiles names {path}, which is not a file")
-    try:
-        rows = _wz_config().read_decl_toml(place.read_text(encoding="utf-8")).get("profile", [])
-    except ValueError as err:
-        raise Refused(f"wz.session_profiles {path}: {err}") from err
+    if place.is_dir():
+        files = sorted((entry for entry in place.iterdir()
+                        if entry.is_file() and entry.name.endswith(".toml")),
+                       key=lambda entry: entry.name.encode())
+        if not files:
+            raise Refused(f"wz.session_profiles names {path}, a directory that holds no .toml file "
+                          "of profiles")
+    elif place.is_file():
+        files = [place]
+    else:
+        raise Refused(f"wz.session_profiles names {path}, which is no file or directory")
+    core = set(declared) | set(_wz_config().BASE_ABI)
     out: dict[str, dict[str, str]] = {}
-    for row in rows:
-        ident = row.get("id")
-        if not isinstance(ident, str) or not ident:
-            raise Refused(f"wz.session_profiles {path}: a profile has no id")
-        if ident in declared or ident in out:
-            raise Refused(f"wz.session_profiles {path}: the profile {ident!r} is named twice")
-        policies = row.get("policies", {})
-        if not isinstance(policies, dict):
-            raise Refused(f"wz.session_profiles {path}: the policies of {ident!r} are not a table")
-        out[ident] = {str(policy): str(value) for policy, value in policies.items()}
-    if not out:
-        raise Refused(f"wz.session_profiles {path} states no profile")
+    where: dict[str, str] = {}
+    for one in files:
+        named = path if one == place else f"{path}/{one.name}"
+        try:
+            rows = _wz_config().read_decl_toml(one.read_text(encoding="utf-8")).get("profile", [])
+        except ValueError as err:
+            raise Refused(f"wz.session_profiles {named}: {err}") from err
+        if not rows:
+            raise Refused(f"wz.session_profiles {named} states no profile")
+        for row in rows:
+            ident = row.get("id")
+            if not isinstance(ident, str) or not ident:
+                raise Refused(f"wz.session_profiles {named}: a profile has no id")
+            if ident in core:
+                raise Refused(f"wz.session_profiles {named}: the profile {ident!r} is a profile of "
+                              "wz's core")
+            if ident in out:
+                raise Refused(f"wz.session_profiles {named}: the profile {ident!r} is declared in "
+                              f"{where[ident]} too")
+            policies = row.get("policies", {})
+            if not isinstance(policies, dict):
+                raise Refused(f"wz.session_profiles {named}: the policies of {ident!r} are not a table")
+            out[ident] = {str(policy): str(value) for policy, value in policies.items()}
+            where[ident] = named
     return out
 
 
@@ -1003,6 +1024,23 @@ def selftest() -> int:
         refused(_lane(wz=dict(keyed, session_profiles="standard.toml")), "a declared profile's id again")
         refused(_lane(wz=dict(keyed, session_profiles="empty.toml")), "a profiles file that states none")
         refused(_lane(wz=dict(keyed, session_profiles="unread.toml")), "a profiles file the reader refuses")
+        (root / "original.toml").write_text('[[profile]]\nid = "zenoh-pico"\n')
+        refused(_lane(wz=dict(keyed, session_profiles="original.toml")), "an original's profile id")
+        (root / "profiles.d").mkdir()
+        (root / "profiles.d" / "b.toml").write_text(
+            '[[profile]]\nid = "selftest-b"\n[profile.policies]\nkey-wire-form = "declared"\n')
+        (root / "profiles.d" / "a.toml").write_text(SELFTEST_PROFILES)
+        (root / "profiles.d" / "notes.md").write_text("not a file of profiles\n")
+        expect("a directory's files of profiles are read in the byte order of their names",
+               list(lane_profiles(_lane(wz=dict(keyed, session_profiles="profiles.d")), root))[-2:]
+               == ["selftest-shared", "selftest-b"])
+        (root / "twice.d").mkdir()
+        (root / "twice.d" / "a.toml").write_text(SELFTEST_PROFILES)
+        (root / "twice.d" / "b.toml").write_text(SELFTEST_PROFILES)
+        refused(_lane(wz=dict(keyed, session_profiles="twice.d")), "a profile two files declare")
+        (root / "none.d").mkdir()
+        (root / "none.d" / "notes.md").write_text("not a file of profiles\n")
+        refused(_lane(wz=dict(keyed, session_profiles="none.d")), "a directory with no file of profiles")
         refused(_lane(wz=filed, session={"profile": "selftest-shared"}),
                 "a profile whose key wire is shared, with no dictionary")
         lane_file.write_text(json.dumps(_lane(
