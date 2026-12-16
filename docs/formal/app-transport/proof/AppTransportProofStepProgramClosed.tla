@@ -193,7 +193,34 @@ THEOREM StepProgramClosed == ASSUME IndInv, NEW l \in Links, ProgramClosed(l) PR
   <2>36. L36(j)'
     BY <2>0 DEF ProgramClosed, L36, LinkInv, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>37. L37(j)'
-    BY <2>0 DEF ProgramClosed, L37, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>0. L37(j)
+      BY <2>0 DEF LinkInv
+    <3>1. /\ waiting' = waiting /\ released' = released /\ closeDue' = closeDue
+          /\ drainDue' = drainDue /\ wanted' = wanted /\ read' = read
+          /\ closeCalls' = closeCalls
+      BY DEF ProgramClosed
+    <3>2. m[j] \notin {"None", "Opening"} => m'[j] \notin {"None", "Opening"}
+      <4>1. m'[j] = IF j = l THEN EndOf(l) ELSE m[j]
+        BY DEF ProgramClosed, TypeOK, TV1
+      <4>2. EndOf(l) \notin {"None", "Opening"}
+        BY DEF EndOf
+      <4>. QED
+        BY <4>1, <4>2
+    <3>3. ~released[j] /\ ~freed[j] => ~freed'[j]
+      <4>1. CASE j = l
+        BY <4>1 DEF ProgramClosed, Done, TypeOK, TV3
+      <4>2. CASE j # l
+        BY <4>2 DEF ProgramClosed, TypeOK, TV3
+      <4>. QED
+        BY <4>1, <4>2
+    <3>4. Busy(j)' <=> Busy(j)
+      <4>1. /\ tk' = tk /\ hostPh' = hostPh /\ hostL' = hostL /\ openOut' = openOut
+            /\ openAns' = openAns /\ closeOut' = closeOut /\ drainOut' = drainOut
+        BY DEF ProgramClosed
+      <4>. QED
+        BY <4>1 DEF Busy, SendHeld, HostHolds, OnLink
+    <3>. QED
+      BY <3>0, <3>1, <3>2, <3>3, <3>4 DEF L37
   <2>38. L38(j)'
     BY <2>0 DEF ProgramClosed, L38, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>39. L39(j)'

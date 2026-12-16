@@ -46,7 +46,26 @@ THEOREM RefInvStepSendAnswered == ASSUME IndInv, RefInv, NEW w \in Writers, Send
       /\ (tk[w].ans # "block" => ~blockedAns[L])
       /\ (fatal[L] /\ m[L] = "Open" => (tk[w].ans \in {"closed", "failed"} \/ (tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n)))
       /\ (m[L] = "Open" => ~freed[L])
-  BY <1>b, <1>0, <1>v DEF TV22, RefInv, R3, R4, R6, LinkInv, L16, L33, OnLink, SendHeld, Machine
+  <2>1. OnLink(w, L) /\ SendHeld(L)
+    BY <1>b, <1>0, <1>v
+  <2>2. L16(L) /\ L33(L)
+    BY DEF LinkInv
+  <2>3. R3(L) /\ R4(L) /\ R6(L)
+    BY DEF RefInv
+  <2>4. tk[w] \in Ticket
+    BY DEF TV22
+  <2>5. m[L] # "Blocked"
+    BY <2>1, <2>2 DEF L16
+  <2>6. sinceBegin[L] = writableSince[L]
+    BY <2>3 DEF R3
+  <2>7. tk[w].ans # "block" => ~blockedAns[L]
+    BY <2>1, <2>3 DEF R4
+  <2>8. fatal[L] /\ m[L] = "Open" => (tk[w].ans \in {"closed", "failed"} \/ (tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n))
+    BY <2>1, <2>3 DEF R6
+  <2>9. m[L] = "Open" => ~freed[L]
+    BY <2>2 DEF L33, Ended
+  <2>. QED
+    BY <2>4, <2>5, <2>6, <2>7, <2>8, <2>9
 <1>f. \A j \in Links : j # L => m'[j] = m[j]
   <2>1. \/ m' = m
         \/ m' = [m EXCEPT ![ll] = "Closed"]
