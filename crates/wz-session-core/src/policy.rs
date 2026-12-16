@@ -722,6 +722,7 @@ mod tests {
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
         );
+        carried!(CongestionControlCheck, "carries-congestion-control-check");
         // A choice whose first value, `keep-held`, runs none of its capability's code.
         let carried = cfg!(feature = "carries-link-takeover");
         assert_eq!(

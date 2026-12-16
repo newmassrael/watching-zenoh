@@ -47,6 +47,26 @@ pub(crate) fn congestion_from_pico(
     }
 }
 
+/// Judges `stated`, the congestion control the options of a door state (`None` where they state
+/// none), for a session under `policy`: `Z_EINVAL` for a value zenoh-pico's enum does not name where
+/// the session's `congestion-control-check` is on, so the door refuses the call before it sends or
+/// declares anything. With it off every value is taken, as zenoh-pico takes it
+/// ([`congestion_from_pico`]).
+#[cfg(feature = "congestion-control-check")]
+pub(crate) fn congestion_admitted(
+    stated: Option<z_congestion_control_t>,
+    policy: &wz_session_core::policy::SessionPolicy,
+) -> Result<(), crate::result::ZResult> {
+    let named = matches!(
+        stated,
+        None | Some(Z_CONGESTION_CONTROL_BLOCK | Z_CONGESTION_CONTROL_DROP)
+    );
+    if named || !policy.congestion_control_check() {
+        return Ok(());
+    }
+    Err(crate::result::Z_EINVAL)
+}
+
 /// wz's typed [`CongestionControl`] as pico's `z_congestion_control_t`: DROP for `Drop`, and
 /// BLOCK for the two that wait, pico having no BLOCK_FIRST. The inverse of
 /// [`congestion_from_pico`] over pico's two values; const, so a default an options row is

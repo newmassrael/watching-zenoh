@@ -3236,6 +3236,10 @@ pub(crate) struct SendParts {
     pub(crate) is_express: bool,
     /// The levels stated, where the row reads them.
     pub(crate) levels: Option<QosLevels>,
+    /// The congestion control among them as the struct holds it, which the session's
+    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
+    #[cfg(feature = "congestion-control-check")]
+    congestion: Option<crate::qos::z_congestion_control_t>,
 }
 
 impl SendParts {
@@ -3259,6 +3263,8 @@ impl SendParts {
             source_info: None,
             is_express: false,
             levels: None,
+            #[cfg(feature = "congestion-control-check")]
+            congestion: None,
         };
         if options.is_null() {
             return parts;
@@ -3279,6 +3285,13 @@ impl SendParts {
             parts.is_express = facts
                 .is_express
                 .is_some_and(|offset| field::<bool>(options, offset));
+            #[cfg(feature = "congestion-control-check")]
+            {
+                parts.congestion = facts
+                    .levels
+                    .as_ref()
+                    .map(|levels| field(options, levels.congestion_control));
+            }
             parts.levels = facts.levels.as_ref().map(|levels| {
                 #[cfg(feature = "unstable-api")]
                 let reliability = field(options, levels.reliability);
@@ -4950,9 +4963,17 @@ pub(crate) unsafe fn write_family(
             Err(code) => return code,
         };
         match source {
-            WriteSource::Session { zs, keyexpr, .. } => {
-                send_on_session(zs, keyexpr, write.kind, payload, &mut opts, retry, stated)
-            }
+            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
+                zs,
+                keyexpr,
+                write.kind,
+                payload,
+                &mut opts,
+                retry,
+                stated,
+                #[cfg(feature = "congestion-control-check")]
+                parts.congestion,
+            ),
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
                 // they carry something, or when the door states something beside them.
@@ -4986,6 +5007,9 @@ unsafe fn send_on_session<'a>(
     opts: &mut PublishOptions<'a>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
+    #[cfg(feature = "congestion-control-check")] congestion: Option<
+        crate::qos::z_congestion_control_t,
+    >,
 ) -> ZResult {
     #[cfg(feature = "publish-retry")]
     {
@@ -4996,6 +5020,10 @@ unsafe fn send_on_session<'a>(
     let Some(state) = session_handle(zs) else {
         return Z_ERR_NULL;
     };
+    #[cfg(feature = "congestion-control-check")]
+    if let Err(code) = crate::qos::congestion_admitted(congestion, &state.ext.policy) {
+        return code;
+    }
     // What the write states beside its options (`crate::publication`), admitted by the session it
     // is made on and laid over what the options folded. The session's policy is read only where a
     // write can state a destination.
@@ -5336,6 +5364,13 @@ unsafe fn declare_publisher_into(
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
     let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    // SAFETY: the caller's: `options` is null or valid publisher options.
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(
+        unsafe { options.cast::<z_publisher_options_t>().as_ref() }
+            .map(|options| options.congestion_control),
+        &entity.handle.ext.policy,
+    )?;
     let session = entity.session;
     let publisher = PlainPublisher::declare(
         session,

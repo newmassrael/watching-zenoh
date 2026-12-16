@@ -16,6 +16,7 @@ mod client_only_dials_a_listener;
 mod client_only_refuses_a_listener;
 mod close_tells_peers;
 mod closed_session_declarations;
+mod congestion_check;
 mod connect_group_roundtrip;
 mod connectivity_events;
 mod coop_accept_backlog;

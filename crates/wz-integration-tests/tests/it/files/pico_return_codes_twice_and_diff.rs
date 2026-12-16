@@ -27,8 +27,8 @@
 //!
 //! ## The two drivers
 //!
-//! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete and a
-//! publisher before the close, the declarations and the publisher's writes after it, and a close
+//! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete (with
+//! congestion controls the enum does not name too) and a publisher before the close, the declarations and the publisher's writes after it, and a close
 //! and the undeclaration of a plain key and of a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
 //! zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
 //! one: there the driver opens the session with no task and calls the library's own bodies of
@@ -64,6 +64,23 @@ static z_result_t put_on(const z_loaned_session_t *s, const z_loaned_keyexpr_t *
     return z_put(s, ke, z_move(payload), NULL);
 }
 
+/* A put and a delete that state `congestion`, whatever the enum names. */
+static z_result_t put_stating(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke, int congestion) {
+    z_owned_bytes_t payload;
+    z_bytes_copy_from_str(&payload, "rc");
+    z_put_options_t options;
+    z_put_options_default(&options);
+    options.congestion_control = (z_congestion_control_t)congestion;
+    return z_put(s, ke, z_move(payload), &options);
+}
+
+static z_result_t delete_stating(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke, int congestion) {
+    z_delete_options_t options;
+    z_delete_options_default(&options);
+    options.congestion_control = (z_congestion_control_t)congestion;
+    return z_delete(s, ke, &options);
+}
+
 static z_result_t publisher_put(const z_owned_publisher_t *p) {
     z_owned_bytes_t payload;
     z_bytes_copy_from_str(&payload, "rc");
@@ -95,6 +112,11 @@ int main(int argc, char **argv) {
     row("declare-kept", z_declare_keyexpr(z_loan(s), &kept, z_loan(ke)));
     row("put-open", put_on(z_loan(s), z_loan(ke)));
     row("delete-open", z_delete(z_loan(s), z_loan(ke), NULL));
+    const int unnamed[] = {2, 3, 7};
+    for (size_t i = 0; i < sizeof(unnamed) / sizeof(unnamed[0]); i++) {
+        row("put-unnamed-congestion", put_stating(z_loan(s), z_loan(ke), unnamed[i]));
+        row("delete-unnamed-congestion", delete_stating(z_loan(s), z_loan(ke), unnamed[i]));
+    }
     z_owned_publisher_t publisher;
     row("publisher-open", z_declare_publisher(z_loan(s), &publisher, z_loan(ke), NULL));
 

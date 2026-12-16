@@ -1,0 +1,10 @@
+summary = '''
+A capability of the pico ABI, off in its default build and in every preset:
+`congestion-control-check`, under which a session whose policy of the same name is on refuses a put,
+a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options
+state a congestion control zenoh-pico's enum does not name. It turns on the session policy of its
+name, whose zenoh-pico, zenoh and zenoh-c originals take the value. Nothing a program built against
+the revision before calls changes.
+'''
+change = "addition"
+adds = ["congestion-control-check"]

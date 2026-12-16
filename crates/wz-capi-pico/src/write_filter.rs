@@ -214,7 +214,11 @@ pub(crate) fn declare_filtered(
 /// What the door of a filtered entity reads before the entity is declared ([`door_entity`]).
 pub(crate) struct DoorEntity<'a> {
     /// The session's handle, whose policy a publisher reads what its doors admit by.
-    #[cfg(any(feature = "publish-retry", feature = "publication-targets"))]
+    #[cfg(any(
+        feature = "publish-retry",
+        feature = "publication-targets",
+        feature = "congestion-control-check"
+    ))]
     pub(crate) handle: &'a PicoSessionHandle,
     pub(crate) session: PicoSession<'a>,
     pub(crate) key: &'a str,
@@ -244,7 +248,11 @@ pub(crate) unsafe fn door_entity<'a>(
     #[cfg(feature = "entity-link-table")]
     let links = links.with_set(handle.ext.entity_links.entity_set(key, links.set()));
     Ok(DoorEntity {
-        #[cfg(any(feature = "publish-retry", feature = "publication-targets"))]
+        #[cfg(any(
+            feature = "publish-retry",
+            feature = "publication-targets",
+            feature = "congestion-control-check"
+        ))]
         handle,
         session: PicoSession::of(handle),
         key,

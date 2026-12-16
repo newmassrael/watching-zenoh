@@ -598,6 +598,19 @@ pub(crate) unsafe fn declare_advanced_publisher(
         } else {
             &(*options).publisher_options
         });
+        // The publisher's own and, where it keeps one, its cache's.
+        #[cfg(feature = "congestion-control-check")]
+        if !options.is_null() {
+            let cache = &(*options).cache;
+            for stated in [
+                Some((*options).publisher_options.congestion_control),
+                cache.is_enabled.then_some(cache.congestion_control),
+            ] {
+                if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
+                    return code;
+                }
+            }
+        }
         // The same outbound gate every declare in this crate hoists, so a key
         // no peer could take is refused with the code a plain publisher gives
         // it before anything is declared.

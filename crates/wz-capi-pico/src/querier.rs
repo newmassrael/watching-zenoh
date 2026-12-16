@@ -495,6 +495,11 @@ unsafe fn declare_querier_into(
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
     let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(
+        Some(shape.qos.congestion_control),
+        &entity.handle.ext.policy,
+    )?;
     let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
         entity.session,
         FilterPlane::Queryables {

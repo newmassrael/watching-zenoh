@@ -2656,6 +2656,11 @@ pub struct SessionPolicy {
     /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
     /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
     initial_final_every_peer_link: InitialFinalEveryPeerLinkBound,
+    /// `congestion-control-check`. Upstream: zenoh-pico judges no congestion control a
+    /// program states: a value its enum does not name is sent as DROP
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`).
+    congestion_control_check: CongestionControlCheckBound,
     /// `initial-push-interest-id`. Upstream: A peer pushes what it declares to a
     /// north-bound peer with no interest id, the push being no answer to an interest on the
     /// wire (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
@@ -2777,6 +2782,7 @@ impl SessionPolicy {
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
+            congestion_control_check: Bound::build_default(),
             initial_push_interest_id: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
@@ -4163,6 +4169,20 @@ impl SessionPolicy {
         value: InitialFinalEveryPeerLink,
     ) -> Result<(), OutsideDomain<InitialFinalEveryPeerLink>> {
         self.initial_final_every_peer_link = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `congestion-control-check` as this snapshot holds it: `true` for `on`.
+    pub const fn congestion_control_check(&self) -> bool {
+        self.congestion_control_check.get().is_on()
+    }
+
+    /// Selects `congestion-control-check`, when the build's domain holds `value`.
+    pub fn select_congestion_control_check(
+        &mut self,
+        value: CongestionControlCheck,
+    ) -> Result<(), OutsideDomain<CongestionControlCheck>> {
+        self.congestion_control_check = Bound::select(value)?;
         Ok(())
     }
 
@@ -13645,6 +13665,131 @@ impl PolicyField for InitialFinalEveryPeerLink {
     }
 }
 
+/// `congestion-control-check` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CongestionControlCheck {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl CongestionControlCheck {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for CongestionControlCheck {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<CongestionControlCheck> for bool {
+    fn from(value: CongestionControlCheck) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for CongestionControlCheck {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `congestion-control-check` is held: in no byte when its domain is one value.
+type CongestionControlCheckBound = Bound<CongestionControlCheck, { CongestionControlCheck::HELD }>;
+
+impl PolicyValue for CongestionControlCheck {
+    const POLICY: &'static str = "congestion-control-check";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "congestion-control-check\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-congestion-control-check"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl CongestionControlCheck {
+    /// The domain the build states of `congestion-control-check`, read as though it carried
+    /// `carries-congestion-control-check`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    CongestionControlCheck::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CongestionControlCheck>(CongestionControlCheck::DEFAULT as usize),
+    "the default of congestion-control-check is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-congestion-control-check")]
+impl PolicyField for CongestionControlCheck {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CongestionControlCheck);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_congestion_control_check(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.congestion_control_check.get()
+    }
+}
+
 /// How `initial-push-interest-id` is held: in no byte when its domain is one value.
 type InitialPushInterestIdBound = Bound<InitialPushInterestId, { InitialPushInterestId::HELD }>;
 
@@ -14109,7 +14254,7 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 36] = [
+const CARRIED: [bool; 37] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14146,6 +14291,7 @@ const CARRIED: [bool; 36] = [
     cfg!(feature = "carries-tls-empty-roots-refused"),
     cfg!(feature = "carries-close-tells-peers"),
     cfg!(feature = "carries-initial-final-every-peer-link"),
+    cfg!(feature = "carries-congestion-control-check"),
 ];
 
 /// How many of `flags` are set.
@@ -14289,6 +14435,8 @@ pub enum SnapshotField {
     CloseTellsPeers,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
+    #[cfg(feature = "carries-congestion-control-check")]
+    CongestionControlCheck,
     InitialPushInterestId,
     LinkRefusal,
     EstablishmentFailure,
@@ -14423,6 +14571,8 @@ impl SnapshotField {
             Self::CloseTellsPeers => CloseTellsPeers::NAMES,
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
+            #[cfg(feature = "carries-congestion-control-check")]
+            Self::CongestionControlCheck => CongestionControlCheck::NAMES,
             Self::InitialPushInterestId => InitialPushInterestId::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
@@ -14566,6 +14716,8 @@ impl SnapshotField {
             Self::InitialFinalEveryPeerLink => {
                 select_at::<InitialFinalEveryPeerLink>(policy, index)
             }
+            #[cfg(feature = "carries-congestion-control-check")]
+            Self::CongestionControlCheck => select_at::<CongestionControlCheck>(policy, index),
             Self::InitialPushInterestId => select_at::<InitialPushInterestId>(policy, index),
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
@@ -14700,6 +14852,8 @@ impl SnapshotField {
             Self::CloseTellsPeers => held_at::<CloseTellsPeers>(policy),
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => held_at::<InitialFinalEveryPeerLink>(policy),
+            #[cfg(feature = "carries-congestion-control-check")]
+            Self::CongestionControlCheck => held_at::<CongestionControlCheck>(policy),
             Self::InitialPushInterestId => held_at::<InitialPushInterestId>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
@@ -14839,6 +14993,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<CloseTellsPeers>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
+    #[cfg(feature = "carries-congestion-control-check")]
+    PolicyEntry::of::<CongestionControlCheck>(),
     PolicyEntry::of::<InitialPushInterestId>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
@@ -14850,7 +15006,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 90] = [
+pub const STATABLE_POLICY_NAMES: [&str; 91] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -14937,6 +15093,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 90] = [
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
     InitialFinalEveryPeerLink::NAMES,
+    CongestionControlCheck::NAMES,
     InitialPushInterestId::NAMES,
     LinkRefusal::NAMES,
     EstablishmentFailure::NAMES,
@@ -15072,6 +15229,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("close-tells-peers", "off"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -15214,6 +15373,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("close-tells-peers", "off"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -15352,6 +15513,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("close-tells-peers", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "on"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -15368,7 +15531,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 92] = [
+const OWN_ZENOH_PICO: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15801,6 +15964,11 @@ const OWN_ZENOH_PICO: [OwnValue; 92] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "zero",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -15918,6 +16086,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -15927,7 +16096,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 92] = [
+const OWN_ZENOH_C: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16358,6 +16527,11 @@ const OWN_ZENOH_C: [OwnValue; 92] = [
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "initial-push-interest-id",
@@ -16477,6 +16651,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
@@ -16486,7 +16661,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 92] = [
+const OWN_ZENOH: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16919,6 +17094,11 @@ const OWN_ZENOH: [OwnValue; 92] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "none",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -17036,6 +17216,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
