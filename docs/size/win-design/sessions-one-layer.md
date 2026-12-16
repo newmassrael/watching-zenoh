@@ -63,7 +63,7 @@ wz's same path, as it compiles into the image:
 | fields of the struct | `runtime_cell` accessors over tables placed in the session's region (`coop::region`, `open::region`, `placed`, `table_growth`, `plane_lock`) | 3,541 + 3,049 | **yes**: an indirection per table read |
 | `net/primitives.c` (one function per API op) | coop engine session methods (`engine.rs`, `push`, `query`, `get`, `replies`, ...) | 35,762 in `engine.rs` alone; 59,439 in the engine's session modules | half: the op, written again over the core's half |
 | (none) | the engine's own view of the rows: `registry` (`Dispatch`, `CoopSinks`, sets), `pinned`, `deliveries`, `reach`, `hold`, `column`, `ledger`, `filter_scope` | 7,646 | **yes**: a second index of rows the core already holds |
-| (none) | the seam: core traits implemented by the engine (`Declarations` 3,628, `LinkPlan` 1,128, `Replays` 1,101, `FaceSets` 1,017, `LegAfterTake` 712, `SendTo` 604, `AddedFaces` 598, `Timing` 428, `FaceLinks`, `MemberReplies`, `OtherSets`, `Ending`, `FaceWires`, `GroupFaces`, ...) and the order values built to cross it | 10,339 (bodies) | **yes** |
+| (none) | the seam: traits of the engine, most implemented on `SessionState` (`Declarations` 3,628, `LinkPlan` 1,128, `Replays` 1,101, `FaceSets` 1,017, `SendTo` 849, `LegAfterTake` 712, `AddedFaces` 598, `Timing` 428, `FaceLinks`, `MemberReplies`, `OtherSets`, `Ending`, `FaceWires`, `GroupFaces`, ...) and the order values built to cross it | 10,339 (bodies) | the trait is; its bodies are not: they are each job's own work, counted in that job (section 1). Only the five crossed through a vtable cost dispatch of their own |
 | `session/*.c` lists and triggers | core `session_tables` (one plane per kind, `own_key`, `told`) | 20,555 | no, but per kind |
 | one trigger per kind | per-kind copies of the hand-out: `pubsub::in_place`, `reply::in_place`, `query::in_place`, `slot_observer`, `row_callback`, `reply_hold`, `query_rows`, `declare::*` | 12,545 | copies: one per kind where pico's triggers share one list walk shape |
 | `session/rx.c` | engine `registry::Dispatch` + `direct::DirectSink` + core `slot_observer::dispatch_declare_record` + engine `push::receive` | (in the rows above) | two dispatchers for one |
@@ -78,7 +78,8 @@ The client case has the same shape: engine 19,723, core 29,757, seam 2,465, the 
 **What wz has and zenoh-pico does not:**
 
 1. a second index of the rows, the engine's (7.6 KB);
-2. the seam between the engine and the core, with its orders (10.3 KB and the values);
+2. the seam between the engine and the core, with its orders: 10.3 KB of bodies, but those
+   bodies are the jobs' own work; the seam itself is the dispatch of the five `dyn` traits;
 3. the region placement and the cells over it (6.6 KB);
 4. a per-kind copy of each hand-out (12.5 KB);
 5. two dispatchers of a received message;
@@ -154,7 +155,7 @@ step that crosses several lanes names each lane's part.
 
 | step | deletes (whole) | replaced by | jobs | owner | estimate, image | estimate, place |
 |---|---|---|---|---|---:|---:|
-| **OL-1 the seam out** (WS-F, taken to its end) | the seam traits and every order value built to cross them (`NameAsk`, `RowOrder`, `FilterAsk`, ...); `SessionApi` forwards of the coop engine | doors calling S0's methods | all | ws-conn (seam); L3-1 for the declarations' traits | 9,000 to 12,000 | - |
+| **OL-1 the dyn seams out** (WS-F) | the seams crossed through a vtable: `FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies` (3,007 B of bodies); the traits that only group methods of `SessionState` go with the job that owns their bodies (OL-2, OL-3) | concrete calls | all | ws-conn | 500 to 1,200 | - |
 | **OL-2a one relation: declare** (WS-R) | the declarations' per-kind bodies (`declare::*`, `*::in_place`) | S1: one index, one declare and undeclare | DECL, FILTER | L3-1 | 500 to 1,500 | - |
 | **OL-2b one relation: match and deliver** | the core's hand-out copies (`slot_observer`, `row_callback`) and the second dispatcher | S1: one dispatcher, one hand-out | REMOTE, DELIVER | perf-rx | 8,000 to 11,000 | - |
 | **OL-2c one relation: gets** | `query_rows`, `reply_hold` | S1: a get a row | part of QUERY | sz-get | 1,500 to 3,000 | - |
@@ -165,9 +166,18 @@ step that crosses several lanes names each lane's part.
 | **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 22,000 to 27,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
-| **sum** | | | | | **56,100 to 84,200** | **24,600 to 30,900** |
+| **sum** | | | | | **47,600 to 73,400** | **24,600 to 30,900** |
 
-The low ends sum to 80,700, and the high ends exceed the gap.
+The low ends sum to 72,200, and the high ends exceed the gap.
+
+**OL-1 read again (2026-12-16).** The first estimate (9,000 to 12,000) counted the bodies of the
+seam's traits as the seam's cost. Read by symbol, they are `<SessionState<..> as LinkPlan>::open_ports`
+and the like: the engine's own work, which an inherent method would compile to as well. Deleting
+a trait that one type implements deletes no byte. What the seam alone costs is the dispatch of
+the five traits crossed through a vtable. The trait bodies stay counted in their jobs (OPEN, CONN,
+QUERY, GROUP, DECL), whose rows OL-2 and OL-3 are. REPLAY (`Replays`) is already under its bound
+and gives nothing. So the step table's low end no longer covers the gap; the cross-check by job
+below still does, because it never counted the seam apart.
 
 The register (`deploy/size_register.toml`) holds each part as a step of its owner. OL-1
 folds WS-F, OL-2a to OL-2d fold WS-R, and OL-7 is folded into WS-2. OL-3 is split by job:
