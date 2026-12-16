@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use wz_capi_port::{EntityRow, PeerLists, Refusal, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, PeerLists, Refusal, SessionApi, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
