@@ -1101,6 +1101,70 @@ read again before it: it is worth doing only if the walk's lines still say so.
 carry `concurrent-reads`, so K1 moves none of them; the release library's own bytes are reported. K1
 is accepted where one Push a frame is received in no more than 3,450 instructions, measured as above.
 
+### 8.12 The receive's bodies on main, and the next one to delete
+
+Read 2026-12-17 from callgrind of `c37e188d8b`, the package of `host-peer-ext-admin`, 8 B, TCP, one
+key, `push-runs` on: 60,000 reads of one frame, of 3.33 and of 20 messages, less the idle run. Each
+function's own instructions; what grows with the messages is a message's, the rest a read's. A read
+brought one frame in these runs, so a read's and a frame's are told apart by the function, not by the
+runs. Net is a message's part and a twentieth of a read's.
+
+| part | a message | a read | net | its bodies, a read unless said |
+|---|---:|---:|---:|---|
+| the Push handed, in a stretch | 83 | 468 | 106.4 | `DirectSink::walk_lent` 83 a message and 402; `in_use` 29, `begin_repeat` 24, `entity_call_ended` 13 |
+| the callback | 86 | 3 | 86.1 | a message: `run_thin` 30, `PicoSample::hand` 29, `InCallback::call` 15, the body 6, the program's 3, the thread's word 3 |
+| whether the read stops for room | 25 | 0 | 25.0 | `Session::reads_stop_for_room` |
+| the bytes compared | 19 | 0 | 19.0 | `memcmp` |
+| the reader's pass | 1.3 | 418 | 22.3 | `lead_read` 400, the face's row 18 |
+| the face's turn | 0.9 | 397 | 20.8 | `walk` 280, `due_ms` 49, `send_answers_owed` 28, `holds_input` 25, `waits_for_buffer` 16 |
+| the link's receive | 0.4 | 378 | 19.3 | `receive` 246, its caller 57, the read and its system call 49, `claim` 19, `owes_held` 7 |
+| the wait | 0.9 | 291 | 15.5 | `poll_on` 155, `wait_ready` 82, `IdleWait::wait` 32, `poll` 22 |
+| the frame's head and gates | 0 | 284 | 14.2 | the unit's walk 232, its VLE 52 |
+| the clock, twice | 0 | 73 | 3.7 | |
+| the C library's cancellation points | 0.2 | 60 | 3.2 | |
+| the rest | 0.1 | 20 | 1.0 | |
+| **all** | **216.8** | **2,393** | **336.5** | |
+
+**The body to delete** is the asking of what a face owes, K3 of 8.11, which reaches further than it
+was drawn. The answer is the same for every message of a stream with no query, and it is asked at
+three places:
+
+| where | asks | counted |
+|---|---|---:|
+| between two messages of a stretch | `reads_stop_for_room`, out of line: 16 of its 25 save and restore registers for the walk of the kept Requests it never takes | 25 a message |
+| the face's turn, before its input and after | the marks of the replies and the Finals (`owes_of`, `finals_owed_at`) three times, `send_answers_owed` twice, the Requests kept twice, then the link's input, its buffer and its send half, and the facts written again | about 150 a read |
+| the reader's next pass | the facts just written, read again by `pass_on_kept` and by `kept_face`, with the face's row looked up twice | about 45 a read |
+
+The first is the largest body of the receive outside the program's callback that gives a run nothing.
+
+**The structure.** One word of the face says what it owes, a bit a debt: a reply held, a refused
+Request's Final, a Final left in a query's row, declarations not told, a write left on the link, the
+rest of an Interest's answer, a Request kept, a close asked for. Who comes to owe sets its bit after
+it wrote the debt. The read takes the word once before its input and serves the bits it finds; a debt
+its service leaves sets the bit again. Between two messages the word is the one load. The next pass
+reads the same word. There is no second path: a turn with no bit set runs the same body, whose
+services have nothing to do.
+
+**Deleted by it**: `Session::reads_stop_for_room` as a question asked of each message, the three
+`owes_of`, `finals_owed_at`, the second `send_answers_owed`, the question of the Requests kept after
+the input, and the facts' bits that say a debt (`ReadFacts::waits_for_room`,
+`ReadFacts::reads_stopped`) with the two counts `written` and `drained`.
+
+**Estimated, not measured**: 22 to 25 a message and 150 to 200 a read, so a net of 301 to 307 and a per
+of 192 to 195. A stream of one message a frame gains the whole 170 to 225.
+
+**Its condition** is K3's: a debt's writers are the sends, the answers and the declarations owed, and
+the last are another lane's. The word is written after that lane's work is in, or the declarations'
+bit is left to it.
+
+**Tests, red before it**: each debt, made from another thread between two messages of a stretch, stops
+the stretch where it stopped it before and is served by the next turn; a debt set while its service
+runs is not lost; a turn with no debt reads the word once before its input.
+
+**After it**, in order of what is left a read: the stretch's 468 (the kept sample copied for each
+stretch, 41; the delivery entered and left), the link's 378 (K4), the wait's 291, where `poll_on` and
+`wait_ready` turn the kept set into the system's form and back on every wait.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced
