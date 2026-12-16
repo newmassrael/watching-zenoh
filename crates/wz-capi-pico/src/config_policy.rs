@@ -79,8 +79,6 @@ use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT
 use wz_session_core::policy::SessionPolicy;
 #[cfg(any(feature = "config-document", all(test, feature = "config-policy")))]
 use wz_session_core::policy::POLICIES;
-#[cfg(feature = "config-document")]
-use wz_session_core::policy::PROFILES;
 #[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
 use wz_session_core::policy_document::Overrides;
 #[cfg(test)]
@@ -209,8 +207,6 @@ impl PolicyStatements {
     /// snapshot of a session's, or `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them:
     /// what an open hands its engine, without the record of where each value came from, which this
     /// ABI reports nowhere. On a refusal what was written is no resolution, and the caller drops it.
-    // Each door and the open compose through this one body; inlined, it is copied into each.
-    #[inline(never)]
     pub(crate) fn compose_into(
         &self,
         policy: &mut SessionPolicy,
@@ -1170,9 +1166,11 @@ impl DocumentRows {
             return Err(Refused);
         }
         let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
-        let profile = PROFILES
-            .iter()
-            .find(|profile| id.is(profile.id))
+        let id = id.as_str().ok_or(Refused)?;
+        // The resolution's own reading of a name, so the build holds one walk of the profiles.
+        let profile = policy_document::profile_named(Some(id), policy_document::Origin::Document)
+            .ok()
+            .flatten()
             .ok_or(Refused)?;
         self.profile = Some(profile.id);
         Ok(())
@@ -3322,7 +3320,11 @@ mod tests {
         let known = members
             .into_iter()
             .chain(DocumentTransport::IDS)
-            .chain(PROFILES.iter().map(|profile| profile.id))
+            .chain(
+                wz_session_core::policy::PROFILES
+                    .iter()
+                    .map(|profile| profile.id),
+            )
             .chain(policies)
             .chain(SESSION_LIMITS.iter().map(|entry| entry.id()))
             .chain(RUNTIME_LIMITS.iter().map(|entry| entry.id()));
