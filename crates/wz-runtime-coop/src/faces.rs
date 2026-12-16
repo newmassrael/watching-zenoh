@@ -3263,13 +3263,11 @@ fn face_of<F: FaceRecord<N>, D, N: CountKind>(place: &CorePlace<F, D, N>) -> Opt
     place.record.get()
 }
 
-impl<F, D, N, S, const P: usize, M, R> FacePlaces<F, N>
-    for FaceTable<CorePlace<F, D, N>, S, P, M, R>
+impl<F, D, N, S, const P: usize, M> FacePlaces<F, N> for FaceTable<CorePlace<F, D, N>, S, P, M>
 where
     F: FaceRecord<N>,
     N: CountKind,
     S: face_table::PlaceStore<CorePlace<F, D, N>>,
-    R: face_table::FacePeerRows,
 {
     const TAKES: bool = P > 1;
 

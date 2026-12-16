@@ -29,11 +29,14 @@
 //! [`FacePlane::place_in`]: crate::face_plane::FacePlane::place_in
 
 use alloc::sync::Arc;
+use core::cell::Cell;
 use core::mem::ManuallyDrop;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, CapacityFull, LendRefused};
 use crate::face::{FaceEventKind, FaceRowSink, NumberedRow};
+use crate::face_table::PeerFacts;
+use crate::member_row::MemberTold;
 use crate::placed::Placed;
 use crate::plane_lock::{LockFamily, Pending, Queued};
 
@@ -568,6 +571,82 @@ impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
     }
 }
 
+/// The changes of a member of a group the session's watchers of its faces are still to be told,
+/// kept in the member's row of the group's member table: what the member said of itself as it
+/// came, kept from its arrival until its departure is told, and its arrival and departure untold
+/// ([`Untold`]). The row is given to no other member while it keeps the facts
+/// ([`MemberTold::holds`]), as a face's place whose departure is untold is given to no face, so
+/// the table is the one record of a member for every reader. Written through the table held
+/// shared, so in cells.
+///
+/// [`MemberTold::holds`]: crate::member_row::MemberTold::holds
+pub struct MemberChanges {
+    facts: Cell<Option<PeerFacts>>,
+    untold: Cell<Untold<()>>,
+}
+
+impl MemberTold for MemberChanges {
+    const EMPTY: Self = Self {
+        facts: Cell::new(None),
+        untold: Cell::new(Untold::new()),
+    };
+
+    fn holds(&self) -> bool {
+        self.facts.get().is_some()
+    }
+}
+
+impl MemberChanges {
+    /// The member that came, `facts`, its arrival held untold, stamped by `reports`. The row
+    /// was given to it free: a row that keeps a member is given to none.
+    pub fn came(&self, facts: PeerFacts, reports: &impl FaceReports) {
+        self.facts.set(Some(facts));
+        let mut untold = Untold::new();
+        reports.came(&mut untold);
+        self.untold.set(untold);
+    }
+
+    /// The member the row keeps went, its departure held untold, stamped by `reports`; a row that
+    /// keeps none, or one whose departure is untold already, is left as it is, so a member goes
+    /// once.
+    pub fn went(&self, reports: &impl FaceReports) {
+        let mut untold = self.untold.get();
+        if self.facts.get().is_none() || untold.owes_departure() {
+            return;
+        }
+        reports.went(&mut untold, ());
+        self.untold.set(untold);
+    }
+
+    /// The stamp of the first change the row holds untold.
+    pub fn first(&self) -> Option<u64> {
+        self.untold.get().first()
+    }
+
+    /// Take the first change the row holds untold, with the facts of its member: a member that
+    /// went lets the row go once nothing of it is untold.
+    pub fn take_first(&self) -> Option<(UntoldChange<()>, PeerFacts)> {
+        let facts = self.facts.get()?;
+        let mut untold = self.untold.get();
+        let change = untold.take_first()?;
+        self.untold.set(untold);
+        if matches!(change, UntoldChange::Went(())) {
+            self.facts.set(None);
+        }
+        Some((change, facts))
+    }
+
+    /// The member as the changes taken out of the row announced it ([`Untold::announced`]): one
+    /// whose arrival is untold is none yet; one that went whose departure alone is untold still
+    /// is.
+    pub fn announced(&self) -> Option<PeerFacts> {
+        match self.untold.get().announced() {
+            Announced::Absent => None,
+            _ => self.facts.get(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,6 +661,68 @@ mod tests {
     fn plane<K: LockFamily>() -> alloc::boxed::Box<FacePlane<K>> {
         // SAFETY: the box's place is valid for writes of the plane, which stays there.
         crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) })
+    }
+
+    fn member(zid: u8) -> PeerFacts {
+        PeerFacts {
+            zid: crate::session_zid::SessionZid::from([zid; 16]),
+            addr: core::net::SocketAddr::from(([239, 0, 0, 1], 7447)),
+            whatami: crate::WhatAmI::Peer,
+        }
+    }
+
+    /// A member's row keeps its facts from its arrival until its departure is told, and is free
+    /// after: the arrival untold announces no member, the arrival told announces it standing, the
+    /// departure untold still announces it, and a departure told lets the row go. A row that keeps
+    /// no member is told no departure, and a member goes once. Turned red by a row let go of before
+    /// its departure is told, or one kept after it (`MemberChanges::take_first`), or a second
+    /// departure held (`MemberChanges::went`).
+    #[test]
+    fn a_members_row_keeps_its_facts_until_its_departure_is_told() {
+        let plane = plane::<StdLocks>();
+        let row = MemberChanges::EMPTY;
+        row.went(&*plane);
+        assert!(
+            !row.holds() && row.first().is_none(),
+            "no member, no departure"
+        );
+        row.came(member(1), &*plane);
+        assert!(row.holds() && row.first().is_some());
+        assert_eq!(row.announced(), None, "an arrival untold announces nothing");
+        assert_eq!(
+            row.take_first(),
+            Some((UntoldChange::Came(None), member(1)))
+        );
+        assert_eq!(row.announced(), Some(member(1)));
+        row.went(&*plane);
+        row.went(&*plane);
+        assert!(row.holds(), "a departure untold keeps the row");
+        assert_eq!(row.announced(), Some(member(1)));
+        assert_eq!(row.take_first(), Some((UntoldChange::Went(()), member(1))));
+        assert!(!row.holds() && row.take_first().is_none() && row.announced().is_none());
+    }
+
+    /// A member that came and went before either was told is told both, in the order they came,
+    /// the arrival of the member its departure is of, and its row is let go of after the second.
+    /// Turned red by a row let go of once its arrival is told (`MemberChanges::take_first`).
+    #[test]
+    fn a_member_that_came_and_went_untold_is_told_both_in_order() {
+        let plane = plane::<StdLocks>();
+        let row = MemberChanges::EMPTY;
+        row.came(member(2), &*plane);
+        let came = row.first();
+        row.went(&*plane);
+        assert_eq!(row.first(), came, "the arrival is first");
+        assert_eq!(
+            row.take_first(),
+            Some((UntoldChange::Came(Some(())), member(2)))
+        );
+        assert!(row.holds());
+        assert!(row
+            .first()
+            .is_some_and(|went| came.is_some_and(|came| came < went)));
+        assert_eq!(row.take_first(), Some((UntoldChange::Went(()), member(2))));
+        assert!(!row.holds());
     }
 
     fn row(zid: u8) -> FaceLinkRow {
