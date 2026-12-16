@@ -8035,14 +8035,15 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
-    /// Whether a link of a session that is not a client came up once: its transport stands from
-    /// then until the close, with no link in it, as zenoh-pico's peer keeps its unicast transport
-    /// past the last peer it drops, which it clears only at its close
+    /// Whether a link of the session came up once. The transport of a session that is not a
+    /// client stands from then until the close, with no link in it, as zenoh-pico's peer keeps
+    /// its unicast transport past the last peer it drops, which it clears only at its close
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone).
     /// A client's transport is its link's, which it loses with the link
-    /// (`Session::has_transport`).
-    transport_stood: bool,
+    /// (`Session::has_transport`), and its write filters' verdicts stand as its last link left
+    /// them (`Declarations::publish_verdicts`).
+    link_came_up: bool,
     /// The publishers gated on each link by their history (`link-history-gate`), a table beside
     /// the write filters' that names each by its filter.
     #[cfg(feature = "link-history-gate")]
@@ -9695,7 +9696,7 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
 fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
-    state.engine.transport_stood
+    (state.engine.link_came_up && state.engine.config.whatami != WhatAmI::Client)
         || state.engine.transport.holds_transport(
             &state.faces,
             #[cfg(feature = "group")]
@@ -12774,9 +12775,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// each face's node (`Declarations::peers`), unless the session holds a group it does not ask, which
     /// is sent whatever the filter says (a filter addressed to one node excepted, whose node no
     /// group is), or `write-filter-scope` is off, under which the deployment's peers declare
-    /// nothing and the filter's answer would hold every write back. Nor does one of a session
-    /// that holds no transport and refuses a write for want of one: the take refuses the write
-    /// (`Session::decide_put`).
+    /// nothing and the filter's answer would hold every write back. A session that refuses a
+    /// write for want of a transport and holds none writes each filter's word as its last link
+    /// left it, and holds nothing back where no link came up yet: a write its filter lets on
+    /// reaches the take that refuses it (`Session::decide_put`).
     fn publish_verdicts(&self, published: Published<'_>);
 
     /// What the write filters' verdicts are read off as this hold leaves the session
@@ -13012,14 +13014,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(not(feature = "router"))]
         let judged = true;
         let judged = judged && self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
-        // A session that holds no transport, where its policy refuses a write for want of one, has
-        // no peer to judge a write by: its filters hold nothing back, and each write reaches the
-        // take that refuses it whatever its filter says (`Session::decide_put`), as zenoh-pico's
-        // client hands a put to the transport its lost link cleared, its filter keeping what its
-        // router declared (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-        // `_z_transport_clear(&zs->_tp);`). Whether it holds one moves with the links' count the
-        // inputs read.
-        let judged = judged && !refuses_unlinked(self);
+        // A session that refuses a write for want of a transport and holds none has no peer to
+        // judge a write by. Once a link came up, each filter answers as its last link left it, as
+        // zenoh-pico's client keeps its write filters' targets past the loss of its link, which
+        // clears its transport alone (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+        // `_z_transport_clear(&zs->_tp);`): a filter its router opened lets the write on to the
+        // take that refuses it (`Session::decide_put`), one nothing opened holds it back. Before
+        // any link, no router has said anything a filter could hold a write back by. Whether it
+        // holds a transport moves with the links' count the inputs read.
+        let unlinked = refuses_unlinked(self);
+        let stands = unlinked && self.engine.link_came_up;
+        let unspoken = unlinked && !self.engine.link_came_up;
+        let judged = judged && !unspoken;
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
@@ -13040,12 +13046,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         };
         published
             .verdicts
-            .publish(tables.kept_write_filter_rows(), |row| {
+            .publish(tables.kept_write_filter_rows(), |row, before| {
                 #[cfg(feature = "push")]
                 if forget {
                     row.forget_plan();
                 }
-                tables.judge_filter(row, judging, &peers)
+                match before {
+                    Some(before) if stands => before,
+                    _ => tables.judge_filter(row, judging, &peers),
+                }
             });
     }
 
@@ -14580,9 +14589,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.engine.transport.links.establish();
-        if self.engine.config.whatami != WhatAmI::Client {
-            self.engine.transport_stood = true;
-        }
+        self.engine.link_came_up = true;
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -15881,7 +15888,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
             addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
             addr_of_mut!((*at).engine.standing).write(FacesStanding::NONE);
-            addr_of_mut!((*at).engine.transport_stood).write(false);
+            addr_of_mut!((*at).engine.link_came_up).write(false);
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
@@ -16046,7 +16053,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
-                        transport_stood: _,
+                        link_came_up: _,
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         verdicts_at: _,
