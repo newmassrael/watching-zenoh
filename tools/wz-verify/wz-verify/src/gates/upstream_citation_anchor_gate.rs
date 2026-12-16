@@ -3273,7 +3273,17 @@ impl Gate for UpstreamCitationAnchor {
 /// `selftest`: every case over its fixtures, this file's own text judged against the candidate
 /// segments of the tree at `cx`.
 pub fn selftest(cx: &Context) -> Report {
-    let own_candidates = Tree::of_work_tree(cx)
+    // Only the tree's cited segments are read here, so the zenoh-c checkout is no input of it.
+    let own_candidates = cx
+        .corpus()
+        .map_err(|e| e.to_string())
+        .and_then(|corpus| {
+            Ok(Tree::of_corpus(
+                corpus,
+                pico_checkout(cx)?,
+                ZenohCCheckout::unpinned(),
+            ))
+        })
         .map(|tree| rootless_candidates(&tree.cited, &own_directory_names(&tree.files)));
     match own_candidates {
         Ok(own_candidates) => selftest_with(cx.tracer(), &own_candidates),
