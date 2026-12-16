@@ -603,6 +603,9 @@ pub struct Profile {
 
 impl Profile {
     /// The profile of the build whose id is `id`.
+    // One body for every reader of a profile by its id, rather than the walk copied into each: a
+    // table of a few profiles is short enough that each caller would hold one of its own.
+    #[inline(never)]
     pub fn find(id: &str) -> Option<&'static Profile> {
         PROFILES.iter().find(|profile| profile.id == id)
     }
