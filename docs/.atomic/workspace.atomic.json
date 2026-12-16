@@ -12964,6 +12964,68 @@
       "carry_forward_bullets": [
         "The steps are owned and built in their lanes; WS-F is read after the lanes."
       ]
+    },
+    "Round 5990": {
+      "decision_summary": "Land l3-group GKN-4 (gkn5): a group member's join and departure go through one row of the session tables, and the old per-member let-go paths are deleted.",
+      "changes_bullets": [
+        "l3-group-gkn5 tip aedb58fc5f on G4 60387f66b0: seven GKN-4 commits taken by cherry-pick with their Change-Ids (meet_join on free_row and Admitted, one departure, docs GKN-4 closed) and the multicast fix deleting let_go_of_member, which lost its last callers."
+      ],
+      "verification_bullets": [
+        "size-verdict against c37e188d8b: nostd +0, pdef -2,528, api -1,752, ship -616 flash; ram +0 on all four. session-core clippy -D warnings --all-targets in the multicast forms rc 0 on the lane; prose_feature_gate, facade_forward_gate and size_register_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5991": {
+      "decision_summary": "Lay every wire head over the one Layout sink so the hand-written head encoders go (ax-sink, b3557252b8).",
+      "changes_bullets": [
+        "Layout in turn hands one-method sink; Scout, key, handshake and frame heads are laid over Layout",
+        "lent get and reply encode into any sized sink",
+        "stack rules move with the layout's sink"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd -16, pdef -2,648, api -2,640, ship -3,140 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5992": {
+      "decision_summary": "Land drv-wait T1: a link is told its wait in microseconds, so a session deadline or runtime timer off a whole millisecond is kept exactly.",
+      "changes_bullets": [
+        "drv-wait-1216 tip 6f1096e537 on 6200a88601: red test 04a5e076f3 (1.5 ms deadline told 2, 2.5 ms timer told 3) and the fix telling the wait in microseconds."
+      ],
+      "verification_bullets": [
+        "size-verdict against 2046ddc676: nostd, pdef, api and ship flash +0 and ram +0. Red test observed failing before the fix and passing after it on the lane; prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5993": {
+      "decision_summary": "The stable link of the Windows DLL keeps its stand-in directory outside the tree, in the host's temporary directory per process, so a killed link no longer leaves junctions under target that point back at the tree; and a library directory the link is given under no root of the ship rule now stands under a token of its own, so the hosted image's Visual Studio paths no longer refuse the link.",
+      "changes_bullets": [
+        "wz-cdylib-build: stable_link::link_place moves the junction place to the host temporary directory and refuses one under a root; stable_link::search_roots takes each absolute /LIBPATH outside every root as a _libpath token root, once, refusing a token clash. Red-first tests in tests/link_place.rs."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-cdylib-build with six filters ran 6 and passed, after the same tests failed before the fixes; clippy of wz-cdylib-build with all targets and warnings denied passed; fourteen static gates rc 0. The Windows package link itself is judged by the hosted run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The hosted Windows DLL job is to be read on this landing's run, including whether the package check treats the _libpath token in the PDB like the _link token."
+      ]
     }
   },
   "inventory_entries": {
