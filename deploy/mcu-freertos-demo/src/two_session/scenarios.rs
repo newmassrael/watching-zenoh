@@ -41,7 +41,7 @@ use wz::runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 use wz::runtime_freertos::{FreertosClock, FreertosEntropy};
 use wz::session_lwip::multicast_drive::{
     spawn_multicast_session_seeded, GroupTransmit, GroupTransport, LwipMulticastDriver,
-    MulticastSeed,
+    MulticastSeed, UDP_GROUP_DATAGRAM,
 };
 use wz::session_lwip::{lwip_ip_links, session_actions, spawn_session, LwipLinks};
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
@@ -223,7 +223,7 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms, &resolve_policy(), &resolve_limits());
         Ok(Self {
             socket: bind_session_rx(link, own_port).map_err(|e| format!("bind member: {:?}", e))?,
-            transmit: GroupTransmit::new(&params, None, &params.limits)
+            transmit: GroupTransmit::new(&params, UDP_GROUP_DATAGRAM, &params.limits)
                 .ok_or_else(|| String::from("member transmit state: the heap refused its batch"))?,
             port: group_port,
         })
