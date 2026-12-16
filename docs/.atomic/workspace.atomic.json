@@ -13026,6 +13026,23 @@
       "carry_forward_bullets": [
         "The hosted Windows DLL job is to be read on this landing's run, including whether the package check treats the _libpath token in the PDB like the _link token."
       ]
+    },
+    "Round 5994": {
+      "decision_summary": "A carried policy that only the build decides keeps its codeless value allowed where its carrier capability is off, so its value domain is never empty.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: policy_domain_kconfig gives a codeless build-only value \"default y if <chosen> || !<carrier>\"",
+        "selftest row for the carried codeless value where the carrier is off"
+      ],
+      "verification_bullets": [
+        "without the fix: --selftest rc 1, 1004/1005, the new row fails",
+        "with the fix on 01397011e9: --selftest 996/996, --check rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
