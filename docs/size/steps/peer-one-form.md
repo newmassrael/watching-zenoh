@@ -19,7 +19,7 @@ are copies made where the layers' bodies call them, so each layer is read with i
 | layer | own, B | with its share, B | what it is | kind |
 |---|---:|---:|---|---|
 | faces' tables | 7,229 | 9,787 | the pools of what the peers write and their lent ids (`row_pool` 1,675, `bounded` 946, `slot_map` 414, `face_table` 288, `placed_rows` 134), the add of a face beside the dial role's (`faces_added` 1,078, the face table's part of `faces.rs` 1,491), the registry's split and the open's assembly (`registry` 298, `assemble` and `hold_made` 258, `arena` 219, `open/region` 153) | form, and the add of a face: contract |
-| scout | 6,989 | 9,462 | answering scouts: the port, the hello table, the interfaces' enumeration, the multicast socket, the hello codecs | contract, own lane |
+| scout | 6,989 | 9,462 | the scout door the peer's case builds and the client's does not (`z_scout`, `scout_for`, the scout port, the hello table, the interfaces' enumeration, the multicast socket, the hello codecs) | the two cases' features, not a peer's duty |
 | listen | 5,188 | 7,023 | the listener's port, its retry and refusal, the accept, the endpoint and address texts (`faces.rs` 1,013, `stream` 693, `direct.rs`' accept 654, `ip_stack` 518, `address_text` 480, `engine.rs`' ports 462, `net` 395, `faces/ports` 375, `locator_text` 205) | contract in a larger form |
 | fan-out | 4,725 | 6,397 | a put written on each face (`session_actions`' `send_push_at` 485 and `push_as` 242, `push/put`' `send_on_links`, `put_leg`, `fan_out_unheld`, `decide_alone` 680, `send_place` 476, the codec's second inlined writer 871) | form |
 | read | 4,113 | 5,568 | the look and the pass over several faces (`direct.rs` 1,655, `faces.rs` 687, `look_up` 534, `once_rows` 457, `faces/wait` 414) | form |
@@ -51,11 +51,13 @@ images before it is designed further.
 | O5 port rows | the listener's own table, retry and refusal paths (`keep_listener`, `port_refused`, `listen_retrying`, `open_ports`, `faces/ports`), the address and endpoint texts the listener alone parses, the accepting role's own records | a port as a row kind of the one table, its step the accept; the accept and the dial one open of a link with the role a value | 3,200 to 5,900 | contract to the floor of zenoh-pico's peer step; the form above it goes |
 | O6 lock | the host lock where the peer's case alone threads | none where the cases thread alike | 0 to 1,600 | the two cases' threading read first: a difference of the cases is not a layer |
 
-Sum of O1 to O6: 10,800 to 24,400 B. The scout's 9,462 B are the scout lane's (its excess over
-zenoh-pico's scout, about 4,600 B, is that lane's to take); the other 4,979 B are to read before
-any is claimed. With every range at its top and the scout lane's excess, 29,000 B of the 48,496,
-against a floor of 8,642 B (zenoh-pico's peer and scout steps) that no form removes: 73 % of what
-a form can remove at the top of the ranges, 27 % at their bottom.
+Sum of O1 to O6: 10,800 to 24,400 B. Of the scout's bytes, the scout lane deletes the one reader
+of a multicast locator (WS-2a, 256 B of its own here, about 350 B with its share) and the erasure
+of the scout port's step (WS-3, not measured on this pair); the rest is the scout door the peer's
+case alone builds, a difference of the cases' features, and is assigned to no step. The other
+4,979 B are to read before any is claimed. With every range at its top, about 24,750 B of the
+48,496, against a floor of 8,642 B (zenoh-pico's peer and scout steps) that no form removes: 62 %
+of what a form can remove at the top of the ranges, 28 % at their bottom.
 
 ## 3. What is not covered, and why it is said
 
@@ -81,7 +83,7 @@ session of many faces holds, and the rule that the body kept is the client's.
 | O4 one writer | OL-3, the put (perf-tx); `send_place`'s part moves with OL-6 | the fan-out's own decide and legs |
 | O5 port rows | OL-2d, the engine's row view, for the connectivity job, for the engine's ports and the accept; OL-7 for the address and endpoint texts | the runtime's listener and stream are the transport's and driver's areas, outside the sessions area |
 | O6 lock | OL-5, the threadless image's atomics, counted only once its measurement finds the peer's image threadless | the host lock where the peer's case alone threads |
-| scout | WS-3 and OL-7's WS-2a (`ws-text-scout`) | the 9,462 B are that lane's, not a step here |
+| scout | OL-7's WS-2a and WS-3 (`ws-text-scout`) | WS-2a: `parse_multicast_locator`, 256 B of its own on this pair; WS-3: the erasure of the scout port's step, not measured on this pair; the other 6,733 B of its own are the scout door the peer's case alone builds, assigned to no step |
 
 ## 5. Order
 
