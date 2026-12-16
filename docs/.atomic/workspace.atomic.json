@@ -13210,6 +13210,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6006": {
+      "decision_summary": "A send that was passed over, and did not look at its link, no longer makes its generation the one served. Only a send that looked and found no room, or one its generation counts alone, does.",
+      "changes_bullets": [
+        "RoomTable::stand, Line and FaceLine of the wz-capi-coop engine, with tests of a passed-over send, of three sends by what their form waits on, and of a pipelined stalled link."
+      ],
+      "verification_bullets": [
+        "Size verdict of 7fef7dca79 against 01397011e9: 0 B on the four images, RAM 0. The branch carries the tests that hold it; the lanes of the landing run them again."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
