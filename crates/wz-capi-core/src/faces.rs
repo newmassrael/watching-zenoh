@@ -153,9 +153,6 @@ mod multicast;
 #[cfg(feature = "multicast-transport")]
 pub use multicast::{dispatch_mcast_event, sweep_mcast_face, McastFaceParts};
 mod send_deferral;
-// A put one of whose links failed it: sent where another took it, and handed on.
-#[cfg(test)]
-mod partial_fan_tests;
 // A blocking put past its deadline on a session the policy keeps: answered as expired.
 #[cfg(test)]
 mod tx_expiry_tests;

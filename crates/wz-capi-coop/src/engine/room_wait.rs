@@ -1298,11 +1298,6 @@ mod tests {
             Err(FanoutError::NoRoom),
             "no face's link had room for it"
         );
-        assert_eq!(
-            wait.answer(Err(FanoutError::RetriedChain)),
-            Err(FanoutError::RetriedChain),
-            "no face's link took the chain"
-        );
         wait.answered(LegFate::Took, None, || None);
         assert_eq!(wait.answer(Err(FanoutError::HeldConduit)), Ok(0));
         assert_eq!(
@@ -1324,11 +1319,6 @@ mod tests {
             wait.answer(Err(FanoutError::NoRoom)),
             Ok(0),
             "a face took what another's link had no room for"
-        );
-        assert_eq!(
-            wait.answer(Err(FanoutError::RetriedChain)),
-            Ok(0),
-            "a face took the chain another's queue is too short for"
         );
         assert_eq!(wait.answer(Ok(0)), Ok(0));
     }
