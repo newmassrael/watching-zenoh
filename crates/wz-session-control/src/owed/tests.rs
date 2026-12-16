@@ -11,7 +11,7 @@ use wz_session_core::caps;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
-    Absent, DeclaredRow, KeyForm, Present, TableRows, Unpublished,
+    Absent, DeclaredRow, KeyForm, Present, TableRows, Undone, Unpublished,
 };
 
 /// A callback the tables never call.
@@ -176,9 +176,10 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     let mut told = Link::with_room(8);
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
-    let handle = row.handle().expect("a subscriber's row");
-    let gone = tables.undeclare_subscriber(handle).expect("declared");
-    tables.name_retraction(row, gone.retraction);
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, true) else {
+        panic!("declared");
+    };
+    tables.settle(row, gone);
     let mut untold = Link::with_room(8);
     assert_eq!(write(&mut tables, 1, 8, &mut untold), WriteEnd::Done);
     assert_eq!(untold.written, ["keyexpr"], "never told the entity");

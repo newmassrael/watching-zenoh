@@ -12514,6 +12514,16 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
+    /// Tell the retraction of the key expression declaration `key`, gone with its last hold or
+    /// evicted from a full table, as [`Self::tell_gone`] tells a row's: the one telling of a
+    /// key's going. Nothing is sent for one the peers were never told.
+    fn tell_key_gone(
+        &mut self,
+        key: &wz_session_core::session_tables::KeyexprGone,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) where
+        C: Clone;
+
     /// Stand the entity of `holder`, just declared and told to no peer, on the declaration of
     /// `aggregate` of `side`: joined where that stands, else made now as a row of its own and
     /// told as any declaration is (`Replays::announce_whole`), a subscriber aggregate's as a
@@ -12815,9 +12825,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             );
         }
         for key in gone.keys.iter().flatten() {
-            // One the peers were never told goes with nothing sent.
-            let told = key.told.then_some(Delta::KeyexprGone(key.id));
-            self.retract(DeclaredRow::of(key.handle), told, key.links, legs);
+            self.tell_key_gone(key, legs);
+        }
+    }
+
+    // Out of line: the holds a row's going lets go of and each door whose key step evicted a
+    // declaration tell it by this one body.
+    #[inline(never)]
+    fn tell_key_gone(
+        &mut self,
+        key: &wz_session_core::session_tables::KeyexprGone,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) where
+        C: Clone,
+    {
+        if key.told {
+            let gone = Delta::KeyexprGone(key.id);
+            self.retract(DeclaredRow::of(key.handle), Some(gone), key.links, legs);
         }
     }
 
@@ -12875,12 +12899,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     where
         C: Clone,
     {
-        if let Some(evicted) = told.evicted {
-            self.tell_gone(
-                DeclaredRow::of(evicted.handle),
-                &RowGone::<Abi>::of_key(Some(evicted)),
-                legs,
-            );
+        if let Some(evicted) = &told.evicted {
+            self.tell_key_gone(evicted, legs);
         }
         if let Some(row) = told.again {
             self.announce_key(DeclaredRow::of(row), true, legs);
@@ -19331,12 +19351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A retired declaration a full table evicted on the way is retracted, and
                     // each hold the give-back handed back let go of, as its holder's going does.
                     Err(at) => {
-                        if let Some(evicted) = stepped.told.evicted {
-                            core.tell_gone(
-                                DeclaredRow::of(evicted.handle),
-                                &RowGone::<Abi>::of_key(Some(evicted)),
-                                legs,
-                            );
+                        if let Some(evicted) = &stepped.told.evicted {
+                            core.tell_key_gone(evicted, legs);
                         }
                         for hold in stepped.holds.into_iter().flatten() {
                             let _ = core.undo(DeclaredRow::of(hold), true, false, legs);
@@ -23825,12 +23841,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }) {
                 Ok(declared) => declared,
                 Err(why) => {
-                    if let Some(evicted) = told.evicted {
-                        core.tell_gone(
-                            DeclaredRow::of(evicted.handle),
-                            &RowGone::<Abi>::of_key(Some(evicted)),
-                            legs,
-                        );
+                    if let Some(evicted) = &told.evicted {
+                        core.tell_key_gone(evicted, legs);
                     }
                     return Err(unnamed(why));
                 }

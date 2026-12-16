@@ -756,49 +756,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         }
     }
 
-    /// The subscriber's callback, the row let go of; `None` for a row of another kind.
-    pub fn into_samples(self) -> Option<S> {
-        match self {
-            Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => None,
-        }
-    }
-
-    /// The liveliness subscriber's callback, the row let go of; `None` for a row of another
-    /// kind.
-    pub fn into_tokens(self) -> Option<L> {
-        match self {
-            Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => None,
-        }
-    }
-
-    /// The queryable's callback, the row let go of; `None` for a row of another kind.
-    pub fn into_queries(self) -> Option<Q> {
-        match self {
-            Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => None,
-        }
-    }
-
     /// The matching listener's callback; `None` for a row of another kind.
     pub fn matching(&self) -> Option<&M> {
-        match self {
-            Self::Matching(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => None,
-        }
-    }
-
-    /// The matching listener's callback, the row let go of; `None` for a row of another kind.
-    pub fn into_matching(self) -> Option<M> {
         match self {
             Self::Matching(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
