@@ -166,6 +166,17 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
 ];
 const TOOLKIT_MODULES: [&str; 1] = ["prelude"];
 
+/// The owned-value rule of the pico ABI, named beside the C names of `crate::abi` one item at a
+/// time: the facts of an owned type (`TypeFacts`, which `impl_type_facts` writes), the one body
+/// every owned type's drop runs (`obj_drop`) and a door's row in the test build's registry of
+/// owned types (`owned_row`). A block protocol that holds no state of the core: it reads the block
+/// it is handed and the facts of that block's type, which is the shape of the ABI's owned, moved
+/// and dropped values a door's own type follows as the core's do.
+const OWNED_VALUE_RULE: (&str, [&str; 4]) = (
+    "abi",
+    ["TypeFacts", "impl_type_facts", "obj_drop", "owned_row"],
+);
+
 const LIBRARY_CRATES: [&str; 2] = ["wz_app_frame", "wz_host_sync"];
 const SESSION_CORE_IDENT: &str = "wz_session_core";
 const SESSION_CORE_LIBRARY: [&str; 9] = [
@@ -930,6 +941,13 @@ impl Ext<'_> {
                     sorted.join(", ")
                 ));
             }
+            return Ok((None, None));
+        }
+        if module == OWNED_VALUE_RULE.0
+            && !glob
+            && rest.len() == 1
+            && OWNED_VALUE_RULE.1.contains(&rest[0].as_str())
+        {
             return Ok((None, None));
         }
         if module == EXTENSION_INTERFACE {
@@ -1800,6 +1818,9 @@ const EXT_CORE: [(&str, &str); 9] = [
             "    };\n",
             "}\n",
             "handle!(z_owned_bytes_t);\n",
+            "pub(crate) struct TypeFacts;\n",
+            "pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: TypeFacts) {}\n",
+            "pub(crate) unsafe fn obj_retire(obj: *mut u8, facts: TypeFacts) {}\n",
         ),
     ),
     (
@@ -1885,6 +1906,13 @@ struct Own {
 fn own(o: &Own) -> u8 {
     o.handle
 }
+
+unsafe fn drop_own(o: *mut u8) {
+    crate::abi::owned_row!(drop Own, drop_own);
+    crate::abi::obj_drop(o, <Own>::facts());
+}
+
+crate::abi::impl_type_facts!(Own, None);
 
 fn id() -> z_id_t {
     let text = "crate::session::session_handle(s)";
@@ -1997,6 +2025,11 @@ fn extension_rows() -> Vec<ExtRow> {
             "a stateful item beside the boundary helpers",
             "use crate::ffi::InCallback;\n",
             "boundary helpers",
+        ),
+        refused(
+            "a body of the owned-value rule's module that is not the rule",
+            "use crate::abi::obj_retire;\n",
+            "`pub(crate)` to the core",
         ),
         refused(
             "a name of the sized reader that is no helper",
