@@ -12889,6 +12889,252 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5985": {
+      "decision_summary": "The confidential-vocabulary gate reads the union of the repository's and the home term lists, so a stale list inside a clone can no longer hide the home list; a range git cannot read and a pre-push with no base now fail closed. Its verdict line names each list only by its kind and word count. The feature gate diagnostic places four carries features with no public path.",
+      "changes_bullets": [
+        "scripts/lib/nda-scan.sh and its selftest; scripts/lib/feature_gate_diagnostic.py rows."
+      ],
+      "verification_bullets": [
+        "nda-scan selftest: six new cases fail before the fix and pass after, including the absence of paths and digests in the verdict line; feature_gate_diagnostic --check rc 0 and --selftest OK; prose and facade gates rc 0; bash -n and shellcheck rc 0. No crate source changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "History is kept as it is (owner ruling 2026-12-16)."
+      ]
+    },
+    "Round 5986": {
+      "decision_summary": "A test walking a borrowed chain names the chain's type, so the flag parameter that walk_rejoined gained when it was generalized over CellFlag is inferred again; main compiled no test target of wz-session-core since that generalization.",
+      "changes_bullets": [
+        "wz-session-core driver_loop.rs test: the borrowed chain is bound as ChainBytes<'_> before the walk, the same shape as the neighbouring lying_at test."
+      ],
+      "verification_bullets": [
+        "bx cargo test of wz-session-core reproduced E0283 at the test call before the fix (exit 101); the fix is a test-only type annotation with no product code change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Hosted C1 workspace test and C2 clippy-workspace are to be read on the run of this landing."
+      ]
+    },
+    "Round 5987": {
+      "decision_summary": "The codec area is won by one form: a writer with no parts tree, one hand for a record's lend, and a reply written as a publication with its request id; three steps (AX-5, AX-6, AX-7) are registered and the codec steps' owners named.",
+      "changes_bullets": [
+        "docs/size/steps/codec-one-form.md; deploy/size_register.toml gains AX-5, AX-6, AX-7 and names owners."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-5 needs an SCE writer form (asked); transport read and unread have no design yet."
+      ]
+    },
+    "Round 5988": {
+      "decision_summary": "A package supplies values to a wz build through one extension face: one crate with one version pair and one compatibility rule, a slot the build patches, and a policy value per point that a session's named profile selects; no profile is the preset. Headers are generated from the tables, never owned by hand.",
+      "changes_bullets": [
+        "docs/design/package-extension-points.md only."
+      ],
+      "verification_bullets": [
+        "Documentation only; fourteen static gates pass on the lane tip, prose and facade gates run on the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The face crate, the slot and the seven points follow in the ext-points and neutral-move lanes."
+      ]
+    },
+    "Round 5989": {
+      "decision_summary": "The sessions area is won by structure: every job is paired with zenoh-pico's same job and bounded by it, and six steps (WS-1 a face's change told where it is made, WS-2 one locator reader in the driver, WS-3 the scout as one stepped body, WS-4 advanced rows of the session's tables, WS-F the engine as no layer, WS-R one relation of the session's rows) are registered with the bytes each takes.",
+      "changes_bullets": [
+        "docs/size/win-design/win-sessions.md; deploy/size_register.toml gains six steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; WS-F is read after the lanes."
+      ]
+    },
+    "Round 5990": {
+      "decision_summary": "Land l3-group GKN-4 (gkn5): a group member's join and departure go through one row of the session tables, and the old per-member let-go paths are deleted.",
+      "changes_bullets": [
+        "l3-group-gkn5 tip aedb58fc5f on G4 60387f66b0: seven GKN-4 commits taken by cherry-pick with their Change-Ids (meet_join on free_row and Admitted, one departure, docs GKN-4 closed) and the multicast fix deleting let_go_of_member, which lost its last callers."
+      ],
+      "verification_bullets": [
+        "size-verdict against c37e188d8b: nostd +0, pdef -2,528, api -1,752, ship -616 flash; ram +0 on all four. session-core clippy -D warnings --all-targets in the multicast forms rc 0 on the lane; prose_feature_gate, facade_forward_gate and size_register_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5991": {
+      "decision_summary": "Lay every wire head over the one Layout sink so the hand-written head encoders go (ax-sink, b3557252b8).",
+      "changes_bullets": [
+        "Layout in turn hands one-method sink; Scout, key, handshake and frame heads are laid over Layout",
+        "lent get and reply encode into any sized sink",
+        "stack rules move with the layout's sink"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd -16, pdef -2,648, api -2,640, ship -3,140 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5992": {
+      "decision_summary": "Land drv-wait T1: a link is told its wait in microseconds, so a session deadline or runtime timer off a whole millisecond is kept exactly.",
+      "changes_bullets": [
+        "drv-wait-1216 tip 6f1096e537 on 6200a88601: red test 04a5e076f3 (1.5 ms deadline told 2, 2.5 ms timer told 3) and the fix telling the wait in microseconds."
+      ],
+      "verification_bullets": [
+        "size-verdict against 2046ddc676: nostd, pdef, api and ship flash +0 and ram +0. Red test observed failing before the fix and passing after it on the lane; prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5993": {
+      "decision_summary": "The stable link of the Windows DLL keeps its stand-in directory outside the tree, in the host's temporary directory per process, so a killed link no longer leaves junctions under target that point back at the tree; and a library directory the link is given under no root of the ship rule now stands under a token of its own, so the hosted image's Visual Studio paths no longer refuse the link.",
+      "changes_bullets": [
+        "wz-cdylib-build: stable_link::link_place moves the junction place to the host temporary directory and refuses one under a root; stable_link::search_roots takes each absolute /LIBPATH outside every root as a _libpath token root, once, refusing a token clash. Red-first tests in tests/link_place.rs."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-cdylib-build with six filters ran 6 and passed, after the same tests failed before the fixes; clippy of wz-cdylib-build with all targets and warnings denied passed; fourteen static gates rc 0. The Windows package link itself is judged by the hosted run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The hosted Windows DLL job is to be read on this landing's run, including whether the package check treats the _libpath token in the PDB like the _link token."
+      ]
+    },
+    "Round 5994": {
+      "decision_summary": "A carried policy that only the build decides keeps its codeless value allowed where its carrier capability is off, so its value domain is never empty.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: policy_domain_kconfig gives a codeless build-only value \"default y if <chosen> || !<carrier>\"",
+        "selftest row for the carried codeless value where the carrier is off"
+      ],
+      "verification_bullets": [
+        "without the fix: --selftest rc 1, 1004/1005, the new row fails",
+        "with the fix on 01397011e9: --selftest 996/996, --check rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5995": {
+      "decision_summary": "Land the opcount ratchet (inherited from opcount-ratchet-1214, rebuilt on main): the per-operation instruction counts of the pico comparison are held by a ratchet the nightly measures.",
+      "changes_bullets": [
+        "inherit-opcount-ratchet tip 9599eb7f69 on 01397011e9: nine commits of opcount-ratchet-1214 by cherry-pick and ec426cfaed (hosted() takes its clock as an argument; a system-layer row for the derive the selftest runs). Ratchet section moved to pico-perf-matrix 3.3 with its four citations; nightly and bx.toml derive lists hold both sides of the merge."
+      ],
+      "verification_bullets": [
+        "Scripts and docs only, no image changes. Selftests opcount_lowered 25/25, opcount_ratchet 103/103, opcount_waits 9/9, land_flow_stats 53/53; --check opcount_ratchet, derive_outputs_gate (8 derives), apt_package_census rc 0; 14 static gates rc 0 on the lane. prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5996": {
+      "decision_summary": "The unit, link and row steps are read against the code: the unit step becomes one pulled receive that lends units instead of calling back, the row-layer step folds into it, the link step joins the two flows field by field, and a new step makes a link's transport one row record.",
+      "changes_bullets": [
+        "docs/size/win-design/win-wire.md sections 5.1 to 5.3; deploy/size_register.toml rows WW-U, WW-L, WW-RL, WW-ROW."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates and size_register_gate --check pass on the lane tip; prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-L is built on the ring lane's tip."
+      ]
+    },
+    "Round 5997": {
+      "decision_summary": "Every policy is selected through one row of numbers, so the generated selectors are data read by one body instead of a body per policy.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_generated.rs and its generator scripts/lib/wz_config.py."
+      ],
+      "verification_bullets": [
+        "Size verdict of 37e316c925 against a4c604bc48: nostd 0, pico-default 0, pico-api 0, Windows ship image -2,304 bytes; RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5998": {
+      "decision_summary": "The peer image is won by structure: of its excess over zenoh-pico, four fifths is the peer step, and the design reads the client as a table of one row so that the peer step is only the listener's accept, the answering codec and the listen endpoint; seven steps (WP-1 to WP-7) are registered with their owners and estimates.",
+      "changes_bullets": [
+        "docs/size/win-design/win-peer.md; deploy/size_register.toml gains seven steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; the job tables are re-read on the new four-case explain reading."
+      ]
+    },
+    "Round 5999": {
+      "decision_summary": "Every owned type the headers declare is walked by its null, check and drop rules, and a C closure is checked by its call, its drop and its context.",
+      "changes_bullets": [
+        "capi-c: check a closure by its call, its drop and its context",
+        "tests: walk every owned type's null, check and moved gravestone in capi-c, capi-pico and integration",
+        "docs(capi-pico): cite the upstream closes that retract no declared key"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd 0, pdef 0, api 0, ship 0 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6000": {
+      "decision_summary": "A Push and a Reply that carry one body hand a program the same fields, held by a test before the two readings become one.",
+      "changes_bullets": [
+        "A test module of wz-session-core reply::in_place."
+      ],
+      "verification_bullets": [
+        "The named test ran once and passed; clippy of the same feature form rc 0; 14 static gates rc 0. Test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

@@ -151,8 +151,10 @@ the lwIP session, `group-face.md` 5, until that session takes the owed rule), `g
 `GroupHost` methods no holder uses after (`offer_held`, `flush_before_close` if the pump's send is
 the wire).
 
-Kept, and why: the member table (`MulticastDispatcher`, zenoh-pico's peer list), the walk of a
-datagram (`multicast_rx`, zenoh-pico's `rx.c`), the session core's one group step
+Kept, and why: of the member table (`MulticastDispatcher`, zenoh-pico's peer list), the member's
+machine and its row alone, until U5-7 moves the machine to the table engine (GKN-5 folds the rest
+into the member's peer row); the walk of a datagram (`multicast_rx`, zenoh-pico's `rx.c`), the
+session core's one group step
 (`group_step::GroupStep`, `lease.c`'s tasks as one due), the JOIN codec, the open of the stack's
 sockets (`open_group`, AD-3's), the table of groups as the subtype table.
 
@@ -230,8 +232,63 @@ twin at `83cff1b351`), in three shares:
 | GKN-1, the open: one placing that makes the group's transport and sends its first JOIN, the stack's join of the sockets kept apart (`arch-api-mcast.md` MC-2) | `TransportState::open_group` | 6,695 | `_z_multicast_transport_create` 593, `_z_multicast_open_peer` 438, `_z_open_udp_multicast` 575, `_z_listen_udp_multicast` 1,454 | about 3,600 |
 | GKN-2, the walk: the group step read against `rx.c` and `lease.c` (`arch-api-mcast.md` MC-3) | `GroupStep::read_one`, `::begin`, `::settle` | 6,009 + 2,359 + 675 | `_z_multicast_handle_transport_message` 3,043, `lease.c` 1,928 | about 4,000 |
 | GKN-3, one locator: the group's endpoint read by the link's one endpoint parse | `parse_group_locator`, `is_group_endpoint`, `opened_group` | 1,712 + 98 + 224 | `_z_endpoint_udp_multicast_valid` 172, `__get_ip_from_iface` 310 | about 1,500 (section 6.2: what folds) |
-| GKN-4, one framer: the group's transmit state framed by the link's `TxWire` walk, not its own | `GroupTxCore::{join_at_once, push_encoded, send_unframed, own_sends}`, `multicast_tx_declaration`, `TxWire::offer` | 1,682 + 448 + 298 | the common `tx.c` | about 2,400 |
-| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 2,123 + 217 + 201 + 856 | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,900 |
+| GKN-4, one transmit: the group's transmit the link's, with the group's addressing (`api-one-body-per-job.md` 3.4 D4): its transmit state a `TxRoute` over the group's link, as a link's is; the framer is one body already (`send_place.rs` `as_body`, D4a) | `GroupTxCore` (`join_at_once`, `push_encoded`, `send_unframed`, `own_sends`, its counts and its `SendCell`), `TxWire`, the MCU's `LentCore`, `multicast_tx_declaration` | 1,670 + 448 + 597 (read at `bfa2e5beed`: the four bodies, `multicast_tx_declaration`, `TxWire::offer` with the group's `IoOf` adapter) | the common `tx.c` | about 2,700 (withdrawn: closed, not built, below) |
+| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan: (a) the dispatcher's named bodies folded into one body of the member's peer row (D5 of `api-one-body-per-job.md` 3.4 less the machine, which stays in its row until U5-7); (b) the groups' rows taken zeroed with the image, their zero the empty row, so the open writes none (`d5-build-time-open.md` D5-L1) | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 1,764 + 187 + 201 + 295 (read at `bfa2e5beed`) | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,400 |
+
+**Acceptance of GKN-4 and GKN-5, one branch (fixed before the code, 2026-12-14).** Both are judged
+at the branch's finished tip, by the coordinator's measurement, against the main it merged:
+
+- GKN-4: the bodies named in its row gone from every image, no group send left beside the
+  `TxRoute`, the build's one send place; `pico-api-coop-nostd` -1,800 to -2,700 B (2,746 B named
+  at `bfa2e5beed`, less the group's instance of the link's transmit).
+- GKN-5: the named dispatcher bodies, `let_go_of_member`, `join_patch` and the open's store of the
+  groups' rows gone; `pico-api-coop-nostd` -1,200 to -2,400 B (2,447 B named at `bfa2e5beed`).
+  Built as (a) alone (2026-12-14, coordinator): (b) is not built, since a row whose zero is empty
+  asks every `Option` of the row (the join, the plan, the run, four of the row's cells) for a flag
+  and a `MaybeUninit`, and the members' staging and keys out of the row, for at most
+  `group_table`'s 295 B. `find_by_src` (each datagram's lookup), `depart` (the one departure) and
+  `session_duties` (the machine's row, until U5-7) stay; the JOIN's bodies are `meet_join`.
+- both: `pico-client-coop-nostd` not above its base (it builds no group; GKN-4 changes the shared
+  transmit, so it is read), the MCU multicast images no larger, and the multicast receive Ir
+  (`PICO_CMP_TRANSPORT=multicast bash scripts/pico-compare.sh subprofile`) not above its base.
+
+**GKN-4 closed, not built (2026-12-14, coordinator).** The row's 2,700 B counted the four
+`GroupTxCore` bodies as gone; moving the group onto `transport_tx::GroupTx` replaces them and
+deletes only `TxWire::offer` 305 and its `IoOf` adapter 292, about 600 B, about 1 KB at most with
+the wrappers that shrink (`pico-api-coop-nostd` at `bfa2e5beed`). What the move would add, read in
+the code at `0ad445b96e`:
+
+1. The group's link as a value of the session's link type, `LinkBody::Added`
+   (`crates/wz-runtime-coop/src/link_body.rs`: 46 arms written `LinkBody::Added`, and every
+   `on_flow!` at line 87): an arm today only where the set adds no link (`NoLink`, line 176,
+   whose arms drop out) becomes live code in the group's build, and the arms inlined in the
+   receive walk (`service` line 728, `lend` 753, `lost` 757, `uses_wake_budget` 741) add a
+   compare to every unicast message received.
+2. A driver of the group's own behind that arm (lend, offer, abort, room, copied send, bounds):
+   bodies the group does not have today.
+3. `GroupTx` holds a whole `TransportTx` (`crates/wz-session-core/src/transport_tx.rs:2409`):
+   `TX_CONDUITS` locked conduits (line 3407, 3457), each with its own
+   `SendPlace<PlaceLend, ConduitTxSn>` (line 2872), and `TX_CONDUITS` is `Priority::NUM` with
+   `transport-qos` (`crates/wz-session-core/src/link.rs:1939`): eight send places a group where
+   `GroupTxCore` holds one (`crates/wz-session-mcu/src/group_drive/tx_state.rs:80`), on the
+   host and in the MCU's `GroupTransmit` that holds the state by value.
+4. A link's wire waits for no room under its conduit's lock
+   (`crates/wz-session-core/src/transport_tx/link_place.rs:127`), and a cooperative runtime's
+   room asks are made with no wait (`for_links(R::LINKS_WAIT_FOR_ROOM)`, `link_place.rs:159`
+   and 844, `transport_tx/ring_lend.rs:185`, `transport_tx.rs:1776`). The group's wait of its
+   `tx_queue` would need a flag of the link read in that shared path: one more load and branch
+   on every unicast room ask.
+5. A datagram the socket refused is offered again by the group's step
+   (`GroupTxCore::offer_held`, `tx_state.rs:563`); on the link's path it is the conduits' kept
+   batch (`TxRoute::offer_kept`, `transport_tx.rs:1565`), so the send hold, the coalescing of
+   `group-tx-coalesce`, the reply quota's count of the held datagram, the lost counts and the
+   group's counters shared with its receive would each be built again on that path.
+
+About 1 KB removed against an estimated 2,500 to 4,500 B added, eight send places a group, and a
+compare on every unicast message: the move loses by its structure, so it is not built and the
+row's figure is withdrawn. `transport_tx::GroupTx` stays the tokio engine's
+(`crates/wz-runtime-tokio/src/multicast_pipeline.rs:152`) and is deleted by T9, as
+`docs/design/d4a-one-send-place.md` states.
 
 **The engine's group behaviour this branch keeps (about 4,600 B):** the rejoin's pace and the
 judgement of a refused join (`upkeep_group`, `group_refused`), a member's departure told to the

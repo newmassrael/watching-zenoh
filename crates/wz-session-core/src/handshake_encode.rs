@@ -60,6 +60,15 @@ use crate::transport_profile::ExtEntryOwned;
 ))]
 #[allow(unused_imports)]
 use crate::tx_buf::{TxBuf, TxSink};
+// Every handshake and close message is laid out over the session's one sink and stored by its one
+// store, so the codec's writers of them are the layout's instances and no transmit sink is made a
+// trait object of the codec.
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-close"
+))]
+use crate::lent_layout::{store_tx, Layout};
 #[cfg(any(
     feature = "codec-init-body",
     feature = "codec-open-body",
@@ -306,7 +315,12 @@ fn write_init(
 ) -> Result<(), CodecError> {
     let message = init_message(params, caps, is_ack, chain, cookie_override)?;
     let parts = TransportInitParts::of(&message);
-    TransportInitWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
+    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+        '_,
+    >| {
+        let Ok(()) = TransportInitWire::encode_form(&parts, out);
+        Ok(())
+    })
 }
 
 /// What a lend-only handshake send asks its link to lend: the most an Init or an Open can be on
@@ -615,7 +629,12 @@ pub fn encode_open_into(
     with_parts(extensions, None, |parts| {
         let message = open_message(params, initial_sn, is_ack, cookie_override, parts)?;
         let parts = TransportOpenParts::of(&message);
-        TransportOpenWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
+        store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+            '_,
+        >| {
+            let Ok(()) = TransportOpenWire::encode_form(&parts, out);
+            Ok(())
+        })
     })
 }
 
@@ -671,9 +690,15 @@ pub(crate) fn encode_open_head_into(
             ..message
         }
     };
-    buf.append_byte(open_head_byte(&message, has_ext))?;
+    let head = open_head_byte(&message, has_ext);
     let body = TransportOpenSource::body(&message);
-    body.encode(&mut TxSink::new(&mut *buf))
+    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+        '_,
+    >| {
+        out.byte(head);
+        let Ok(()) = body.encode(out);
+        Ok(())
+    })
 }
 
 /// The extension chain of a held Open written after its head
@@ -701,16 +726,20 @@ pub(crate) fn encode_held_chain_into(
 ) -> Result<(), CodecError> {
     with_parts(entries, None, |parts| {
         let last = parts.len().wrapping_sub(1);
-        for (at, part) in parts.iter().enumerate() {
-            let mut part = part.clone();
-            if at == last {
-                part.header &= !crate::ext_header::EXT_FLAG_Z;
-            } else {
-                part.header |= crate::ext_header::EXT_FLAG_Z;
+        store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+            '_,
+        >| {
+            for (at, part) in parts.iter().enumerate() {
+                let mut part = part.clone();
+                if at == last {
+                    part.header &= !crate::ext_header::EXT_FLAG_Z;
+                } else {
+                    part.header |= crate::ext_header::EXT_FLAG_Z;
+                }
+                let Ok(()) = wz_codecs::ext_entry::ExtEntryWire::encode_form(&part, out);
             }
-            wz_codecs::ext_entry::ExtEntryWire::encode_form(&part, &mut TxSink::new(&mut *buf))?;
-        }
-        Ok(())
+            Ok(())
+        })
     })
 }
 
@@ -752,7 +781,12 @@ pub(crate) fn encode_open_bound_into(
         header: crate::extbound::REMOTE_BOUND_EXT_HEADER,
         body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(value),
     };
-    wz_codecs::ext_entry::ExtEntryWire::encode_form(&entry, &mut TxSink::new(&mut *buf))
+    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+        '_,
+    >| {
+        let Ok(()) = wz_codecs::ext_entry::ExtEntryWire::encode_form(&entry, out);
+        Ok(())
+    })
 }
 
 /// The header byte of the head [`encode_open_head_into`] writes: what
@@ -981,10 +1015,12 @@ pub(crate) fn write_close(
     reason: u8,
     session: bool,
 ) -> Result<(), CodecError> {
-    TransportCloseWire::encode_form(
-        &TransportCloseParts::of(&CloseMessage::new(reason, session)),
-        sink,
-    )
+    let message = CloseMessage::new(reason, session);
+    let parts = TransportCloseParts::of(&message);
+    store_tx(sink, true, &|out: &mut Layout<'_>| {
+        let Ok(()) = TransportCloseWire::encode_form(&parts, out);
+        Ok(())
+    })
 }
 
 /// R311y782 — the wire bytes a multicast group member puts on the group when

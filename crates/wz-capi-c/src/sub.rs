@@ -282,6 +282,7 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure_: *mut z_moved_closure_sa
         drop z_owned_closure_sample_t,
         z_moved_closure_sample_t,
         crate::handlers::z_internal_closure_sample_null,
+        crate::handlers::z_internal_closure_sample_check,
         z_closure_sample_drop,
     );
     let _ = guarded(|| {
@@ -599,6 +600,7 @@ pub unsafe extern "C" fn z_subscriber_drop(this_: *mut z_moved_subscriber_t) {
         drop z_owned_subscriber_t,
         z_moved_subscriber_t,
         z_internal_subscriber_null,
+        z_internal_subscriber_check,
         z_subscriber_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a

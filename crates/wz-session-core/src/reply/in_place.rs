@@ -977,4 +977,178 @@ mod tests {
         assert_eq!(seen.responder, Some((alloc::vec![0xAB], 7)));
         assert_eq!(seen.qos, Some(crate::sample::QosLevel::from_raw(2)));
     }
+
+    /// A Put's and a Del's body is delivered the same whichever message carries it: a Push to a
+    /// subscriber and a Reply to the get that asked hand the kind, the payload, the encoding, the
+    /// timestamp, and the last attachment and source info of a chain that repeats each. Both are
+    /// read off the wire by the frame's own walk. Turned red by a reader of either that takes a
+    /// chain's first entry, or asks a Del's chain for a Put's attachment identity.
+    #[cfg(all(
+        feature = "rx-push",
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "pubsub-timestamp",
+        feature = "pubsub-encoding",
+        feature = "pubsub-attachment",
+        feature = "pubsub-source-info",
+        feature = "reply-source-info"
+    ))]
+    #[test]
+    fn a_reply_and_a_push_of_one_body_hand_the_same_fields() {
+        use crate::attachment::{ATTACHMENT_EXT_ID_DEL, ATTACHMENT_EXT_ID_PUSH};
+        use crate::network_message::{try_for_each_record, WalkedRecord};
+        use crate::sample_kind::SampleKind;
+        use crate::sink::{BoxedSink, SampleRef};
+        use crate::wire::{PushOwnedVariant, ResponseOwnedVariant, WireStorage};
+        use wz_codecs::reply::ReplyOwnedVariant;
+
+        /// What a Push and a Reply both say of the body they carry.
+        #[derive(Debug, Clone, PartialEq)]
+        struct Said {
+            del: bool,
+            payload: Vec<u8>,
+            encoding: Option<(u32, Option<Vec<u8>>)>,
+            timestamp: Option<TimestampHint>,
+            attachment: Option<Vec<u8>>,
+            source_info: Option<SourceInfo>,
+        }
+
+        /// Hand each record the walk of `wire` lends to `take`.
+        fn walked(wire: &[u8], mut take: impl FnMut(&InPlaceRecord<'_, '_>)) {
+            let mut records = 0;
+            try_for_each_record(crate::ext_admit::ChainRules::BUILD, wire, |one| {
+                let WalkedRecord::Lent(view) = one else {
+                    panic!("a record the build reads is lent");
+                };
+                records += 1;
+                take(&InPlaceRecord::of_frame(
+                    view,
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                ));
+                Ok(())
+            })
+            .expect("the walk reads it");
+            assert_eq!(records, 1, "one record");
+        }
+
+        let chain = |attachment_id: u8| {
+            let source_info = |n: u8| {
+                crate::source_info_ext::encode_source_info_ext_entry::<WireStorage>(
+                    &[0xA0, n],
+                    u32::from(n),
+                    u32::from(n),
+                )
+                .expect("a two-byte zid is a zid")
+            };
+            let attachment = |bytes: &[u8]| {
+                crate::attachment::encode_attachment_ext::<WireStorage>(attachment_id, bytes)
+                    .expect("the heap holds it")
+            };
+            alloc::vec![
+                source_info(1),
+                attachment(b"first"),
+                source_info(2),
+                attachment(b"last"),
+            ]
+        };
+        let stamp = TimestampHint::new(0x0102_0304, &[0xA1, 0xA2]).expect("a zid");
+        let encoding = EncodingHint {
+            packed_id: 0x0b,
+            schema: Some(b"schema/x".to_vec()),
+        };
+        let meta = crate::metadata::PushMetadata {
+            timestamp: Some(&stamp),
+            encoding: Some(encoding.view()),
+            ..Default::default()
+        };
+        let mut put =
+            crate::push_build::build_push_literal_with_meta("demo/a", b"v", &meta).expect("build");
+        let PushOwnedVariant::CodecZenohMsgPut(body) = &mut put.body else {
+            panic!("a Put carries a Put");
+        };
+        crate::put_payload::set_chain(body, chain(ATTACHMENT_EXT_ID_PUSH))
+            .expect("an inline Put holds a chain of four entries");
+        let put_body = ReplyOwnedVariant::CodecZenohMsgPut(body.clone());
+        let mut del =
+            crate::push_build::build_push_del_literal_with_meta("demo/a", &meta).expect("build");
+        let PushOwnedVariant::CodecZenohMsgDel(body) = &mut del.body else {
+            panic!("a Del carries a Del");
+        };
+        body.extensions = Some(
+            crate::held_list::held(chain(ATTACHMENT_EXT_ID_DEL))
+                .expect("a chain of four entries is within its bound"),
+        )
+        .into();
+        crate::ext_nodeid::sync_header_z(&mut body.header, true);
+        let del_body = ReplyOwnedVariant::CodecZenohMsgDel(body.clone());
+
+        for (push, body, is_del) in [(put, put_body, false), (del, del_body, true)] {
+            let pushed = Arc::new(Mutex::new(Vec::new()));
+            let into = pushed.clone();
+            let mut subscribers = crate::pubsub::SubscriberRegistry::<BoxedSink>::new();
+            subscribers
+                .register_sink(
+                    "demo/a",
+                    crate::locality::Locality::Any,
+                    BoxedSink::new(move |s: &SampleRef<'_>| {
+                        into.lock().expect("not poisoned").push(Said {
+                            del: s.kind == SampleKind::Del,
+                            payload: s.payload.to_vec(),
+                            encoding: s
+                                .encoding
+                                .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
+                            timestamp: s.timestamp_hint(),
+                            attachment: s.attachment.map(<[u8]>::to_vec),
+                            source_info: s.source_info.cloned(),
+                        });
+                    }),
+                )
+                .expect("register");
+            let wire = push.try_as_borrowed().expect("a view").encode_to_vec();
+            walked(&wire, |record| subscribers.dispatch_record(record));
+
+            let mut response = ResponseReplyBuilder::new(
+                RID,
+                crate::wire_key::WireKey::literal("demo/a").expect("a literal key"),
+                b"",
+            )
+            .build()
+            .expect("build");
+            let ResponseOwnedVariant::CodecZenohReply(reply) = &mut response.body else {
+                panic!("a reply response carries a Reply");
+            };
+            reply.body = body;
+            let wire = response.try_as_borrowed().expect("a view").encode_to_vec();
+            let (mut gets, replied) = recording();
+            let peer = peer();
+            walked(&wire, |record| gets.dispatch_record(record, &peer));
+
+            let expected = Said {
+                del: is_del,
+                payload: if is_del { Vec::new() } else { b"v".to_vec() },
+                encoding: (!is_del).then(|| (0x0b, Some(b"schema/x".to_vec()))),
+                timestamp: Some(stamp.clone()),
+                attachment: Some(b"last".to_vec()),
+                source_info: Some(SourceInfo::new(&[0xA0, 2], 2, 2)),
+            };
+            let pushed = pushed.lock().expect("not poisoned").clone();
+            assert_eq!(pushed, [expected], "the Push, del {is_del}");
+            let replied: Vec<Said> = replied
+                .lock()
+                .expect("not poisoned")
+                .iter()
+                .map(|seen| Said {
+                    del: seen.kind == ReplyKind::Del,
+                    payload: seen.payload.clone(),
+                    encoding: seen.encoding.clone(),
+                    timestamp: seen.timestamp.clone(),
+                    attachment: seen.attachment.clone(),
+                    source_info: seen.source_info.clone(),
+                })
+                .collect();
+            assert_eq!(replied, pushed, "the Reply, del {is_del}");
+        }
+    }
 }

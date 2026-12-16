@@ -7,6 +7,7 @@
 # changes reach main, which only the landing knows (docs/design/derived-values-in-derived-files.md).
 
 "api_trace_check.py" = "4980"
+"base-checkout.sh" = "5995"
 "bash-floor.sh" = "4988"
 "build_inputs.py" = "5977"
 "build_path_independence.py" = "5738"
@@ -47,6 +48,9 @@
 "night_dispatch.py" = "4982"
 "no_panic_gate.py" = "5006"
 "nondefault_records.py" = "5750"
+"opcount_lowered.py" = "5995"
+"opcount_ratchet.py" = "5995"
+"opcount_waits.py" = "5995"
 "out_source_hash_gate.py" = "5038"
 "package_row_text.py" = "5555"
 "pe_facts.py" = "5641"

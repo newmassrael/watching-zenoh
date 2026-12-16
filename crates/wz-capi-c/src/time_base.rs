@@ -210,6 +210,7 @@ pub unsafe extern "C" fn wz_capi_c_time_base_drop(this_: *mut wz_capi_c_moved_ti
         drop wz_capi_c_owned_time_base_t,
         wz_capi_c_moved_time_base_t,
         wz_capi_c_internal_time_base_null,
+        wz_capi_c_internal_time_base_check,
         wz_capi_c_time_base_drop,
     );
     let _ = guarded(|| {
