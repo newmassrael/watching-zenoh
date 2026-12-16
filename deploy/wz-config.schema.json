@@ -1304,6 +1304,30 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "peer-asks-peers-entities": {
+              "description": "Whether a peer session asks the other peers it links to, beside a router, for their subscribers and queryables: the Interest of a write filter, a matching listener or a querier.",
+              "enum": [
+                "never",
+                "when-a-router"
+              ],
+              "default": "when-a-router",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "peer-ends-asks-on-peers": {
+              "description": "Whether a peer session ends on the other peers it links to the Interests it asked them: a liveliness subscriber's, which asks for the tokens to come, and any other that asks for what is declared later.",
+              "enum": [
+                "never",
+                "always"
+              ],
+              "default": "always",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false

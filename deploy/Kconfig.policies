@@ -4520,4 +4520,90 @@ config WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_PICO
 	  Whether `pico` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_PEER_ASKS_PEERS_ENTITIES
+	prompt "peer-asks-peers-entities"
+	default WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	help
+	  Whether a peer session asks the other peers it links to, beside a router, for
+	  their subscribers and queryables: the Interest of a write filter, a matching
+	  listener or a querier. `when-a-router`, as zenoh-pico's peer, asks every peer
+	  it links to once it asks at all, which a zenoh-pico peer does only while a
+	  router is among them. `never`, as zenoh's peer, asks a router and no peer,
+	  whose answer comes from the declarations peers push to each other unasked.
+	  A client is asked nothing under either value, and a router asks nothing.
+	  Upstream: A peer asks for subscribers and queryables only the faces whose
+	  remote holds it south (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `.filter(|f| f.remote_bound.is_south())`), never a peer beside it, whose peer
+	  hat answers that question only to a face south of it
+	  (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `debug_assert!(ctx.src_face.region.bound().is_south());`). zenoh and zenoh-c
+	  ask another peer `never`.
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_NEVER
+	bool "never"
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	bool "when-a-router"
+
+endchoice
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_ALLOWS_NEVER
+	bool "peer-asks-peers-entities allows never" if !WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_ALLOWS_WHEN_A_ROUTER
+	bool "peer-asks-peers-entities allows when-a-router" if !WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	default y
+	help
+	  Whether `when-a-router` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS
+	prompt "peer-ends-asks-on-peers"
+	default WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	help
+	  Whether a peer session ends on the other peers it links to the Interests it
+	  asked them: a liveliness subscriber's, which asks for the tokens to come, and
+	  any other that asks for what is declared later. `always`, as zenoh-pico's
+	  peer, asks them and ends each with its Final. `never`, as zenoh's peer, sends
+	  another peer no Final, and so asks it nothing for what is declared later,
+	  which nothing could then end; the tokens it would have heard come in the
+	  declarations peers push to each other unasked. A router and a client are
+	  asked and told as before under either value.
+	  Upstream: A peer beside another holds no Interest of it to end: its
+	  north-bound peer hat asserts it is not north-bound as it ends one
+	  (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `debug_assert!(!self.region().bound().is_north());`), so a peer asks another
+	  nothing it would have to end. zenoh and zenoh-c end an Interest on another
+	  peer `never`.
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_NEVER
+	bool "never"
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	bool "always"
+
+endchoice
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_NEVER
+	bool "peer-ends-asks-on-peers allows never" if !WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
+	bool "peer-ends-asks-on-peers allows always" if !WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	default y
+	help
+	  Whether `always` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu

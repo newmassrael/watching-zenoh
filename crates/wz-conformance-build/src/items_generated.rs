@@ -1373,6 +1373,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["zenoh", "pico"],
         "pico",
     ),
+    (
+        "peer-asks-peers-entities",
+        "WZ_POLICY_PEER_ASKS_PEERS_ENTITIES",
+        &["never", "when-a-router"],
+        "when-a-router",
+    ),
+    (
+        "peer-ends-asks-on-peers",
+        "WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS",
+        &["never", "always"],
+        "always",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1577,6 +1589,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh", "end-transport"),
     ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh-c", "zenoh"),
     ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh", "zenoh"),
+    ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh-c", "never"),
+    ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
+    ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
+    ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.
