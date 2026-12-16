@@ -99,7 +99,7 @@ use core::ffi::{c_int, c_void};
 use core::ptr::NonNull;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
 use wz_session_core::face_listener_rows::{FaceListener, ListenerPlane, ListenerRows};
-use wz_session_core::text_out::{SliceText, TextOut};
+use wz_session_core::text_out::SliceText;
 
 use crate::abi::z_owned_string_t;
 use crate::bytes::{store_owned_string, NoRoom};
@@ -2764,6 +2764,7 @@ mod told_tests {
     use core::mem::MaybeUninit;
     use wz_session_core::face::{EndNames, LentEnd, RowEnds};
     use wz_session_core::link::{LinkEnds, LinkKind};
+    use wz_session_core::text_out::TextOut;
 
     /// A value's loan is its owned pointer, as zenoh-pico's `&obj->_val` is: nothing is read
     /// through it, so a null comes back null.
