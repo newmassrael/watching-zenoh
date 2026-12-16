@@ -13073,6 +13073,21 @@
       "carry_forward_bullets": [
         "WW-L is built on the ring lane's tip."
       ]
+    },
+    "Round 5997": {
+      "decision_summary": "Every policy is selected through one row of numbers, so the generated selectors are data read by one body instead of a body per policy.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_generated.rs and its generator scripts/lib/wz_config.py."
+      ],
+      "verification_bullets": [
+        "Size verdict of 37e316c925 against a4c604bc48: nostd 0, pico-default 0, pico-api 0, Windows ship image -2,304 bytes; RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
