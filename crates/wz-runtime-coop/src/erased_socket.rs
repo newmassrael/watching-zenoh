@@ -56,6 +56,8 @@ use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::udp_link::datagram_fits;
 use crate::udp_link::{DatagramSocket, NoDatagram, Received};
 
 /// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: the bytes of
@@ -405,7 +407,12 @@ pub struct SocketOps {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A datagram socket's.
+    /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    ipv6: bool,
     local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
+    #[cfg(feature = "link-interfaces")]
+    local_toward: unsafe fn(&SocketPlace, SocketAddr) -> Option<SocketAddr>,
     send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
     times_out: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "fragment-pacing")]
@@ -580,7 +587,11 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             close_with_unread_resets: S::CLOSE_WITH_UNREAD_RESETS,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            ipv6: false,
             local: no_local,
+            #[cfg(feature = "link-interfaces")]
+            local_toward: no_local_toward,
             send_to: no_send_to,
             times_out: no_answer,
             #[cfg(feature = "fragment-pacing")]
@@ -664,7 +675,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             delivered: no_delivery,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
-            interfaces_of: no_interfaces,
+            interfaces_of: datagram_interfaces_of::<S>,
             peer_credential_zid: no_credential,
             tcp_connection: no_tcp_connection,
             #[cfg(all(
@@ -678,7 +689,11 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             close_with_unread_resets: false,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: no_wait,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            ipv6: S::IPV6,
             local: datagram_local::<S>,
+            #[cfg(feature = "link-interfaces")]
+            local_toward: datagram_local_toward::<S>,
             send_to: datagram_send_to::<S>,
             times_out: datagram_times_out::<S>,
             #[cfg(feature = "fragment-pacing")]
@@ -784,7 +799,11 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         close_with_unread_resets: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         room_wait: line_room_wait::<S>,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        ipv6: false,
         local: no_local,
+        #[cfg(feature = "link-interfaces")]
+        local_toward: no_local_toward,
         send_to: no_send_to,
         times_out: no_answer,
         #[cfg(feature = "fragment-pacing")]
@@ -1240,8 +1259,9 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().ends)(self.place()) }
     }
 
-    /// The NICs that hold `address`, as the stream's stack knows them
-    /// (`StreamSocket::interfaces_of`); `false`, naming none, for a socket of another flow.
+    /// The NICs that hold `address`, as the socket's stack knows them
+    /// (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`); `false`, naming none, for
+    /// a serial line.
     #[cfg(feature = "link-interfaces")]
     pub(crate) fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         // SAFETY: as in `Self::wait_readable`.
@@ -1299,6 +1319,23 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn local(&self) -> Option<SocketAddr> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().local)(self.place()) }
+    }
+
+    /// The address a datagram socket is named by toward `peer` (`DatagramSocket::local_toward`);
+    /// `None` for a stream.
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn local_toward(&self, peer: SocketAddr) -> Option<SocketAddr> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().local_toward)(self.place(), peer) }
+    }
+
+    /// Whether a datagram link over the socket to `peer` names both its ends in the rows of the
+    /// build (`crate::udp_link::datagram_ends_fit`); `false` for a stream, whose ends say it
+    /// ([`Self::ends`]).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub(crate) fn datagram_ends_fit(&self, peer: Option<SocketAddr>) -> bool {
+        self.local()
+            .is_some_and(|local| datagram_fits(self.table().ipv6, local, peer))
     }
 
     /// Send one datagram to `to` (`DatagramSocket::send_to`).
@@ -1390,7 +1427,12 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// Whether the socket lends each datagram where it queued it
     /// (`DatagramSocket::LENT_CAPACITY`).
     pub fn lends_in_place(&self) -> bool {
-        self.table().lent_capacity != 0
+        self.lent_capacity() != 0
+    }
+
+    /// The longest datagram the socket lends where it queued it, `0` for a socket that lends none.
+    pub(crate) fn lent_capacity(&self) -> usize {
+        self.table().lent_capacity
     }
 
     /// Lend the oldest queued datagram to `f` where the socket holds it
@@ -1784,6 +1826,25 @@ unsafe fn datagram_local<S: DatagramSocket>(place: &SocketPlace) -> Option<Socke
     Some(unsafe { socket::<S>(place) }.local())
 }
 
+#[cfg(feature = "link-interfaces")]
+unsafe fn datagram_local_toward<S: DatagramSocket>(
+    place: &SocketPlace,
+    peer: SocketAddr,
+) -> Option<SocketAddr> {
+    // SAFETY: the caller's contract.
+    Some(unsafe { socket::<S>(place) }.local_toward(peer))
+}
+
+#[cfg(feature = "link-interfaces")]
+unsafe fn datagram_interfaces_of<S: DatagramSocket>(
+    place: &SocketPlace,
+    address: IpAddr,
+    each: &mut dyn FnMut(&str),
+) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.interfaces_of(address, each)
+}
+
 unsafe fn datagram_send_to<S: DatagramSocket>(
     place: &SocketPlace,
     to: SocketAddr,
@@ -1947,7 +2008,7 @@ unsafe fn no_ends(_: &SocketPlace) -> Option<StreamEnds<'_>> {
     None
 }
 
-#[cfg(feature = "link-interfaces")]
+#[cfg(all(feature = "link-interfaces", feature = "serial"))]
 unsafe fn no_interfaces(_: &SocketPlace, _: IpAddr, _: &mut dyn FnMut(&str)) -> bool {
     false
 }
@@ -1974,6 +2035,11 @@ unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {
 }
 
 unsafe fn no_local(_: &SocketPlace) -> Option<SocketAddr> {
+    None
+}
+
+#[cfg(feature = "link-interfaces")]
+unsafe fn no_local_toward(_: &SocketPlace, _: SocketAddr) -> Option<SocketAddr> {
     None
 }
 

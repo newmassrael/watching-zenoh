@@ -589,14 +589,20 @@ fn ends_fit_within(
 /// without IPv6 ([`DatagramSocket::IPV6`]) has IPv4 ends alone, which every bound a build admits
 /// holds, so its answer writes no end to measure it.
 pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>) -> bool {
+    datagram_fits(S::IPV6, socket.local(), peer)
+}
+
+/// [`datagram_ends_fit`] of a socket bound to `local`, whose stack has IPv6 where `ipv6` says so:
+/// what a link opened over a socket held as no type of its own asks.
+pub(crate) fn datagram_fits(ipv6: bool, local: SocketAddr, peer: Option<SocketAddr>) -> bool {
     match peer {
-        Some(peer) if !S::IPV6 => {
-            socket.local().is_ipv4()
+        Some(peer) if !ipv6 => {
+            local.is_ipv4()
                 && peer.is_ipv4()
                 && wz_session_core::link::LinkEndpoints::BOUND
                     .is_none_or(|bound| bound >= LONGEST_IPV4_LOCATOR_LEN)
         }
-        Some(peer) => ends_fit(LinkProto::Udp, socket.local(), peer),
+        Some(peer) => ends_fit(LinkProto::Udp, local, peer),
         None => true,
     }
 }

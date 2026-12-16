@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The datagram framing of the session's one link flow ([`StreamFraming::Datagram`]): a link over
+//! The datagram framing of the session's one link flow (`Framing::Datagram`): a link over
 //! a datagram socket is the flow every link is ([`StreamFlow`]), its unit a datagram whole, read
 //! into its receive buffer as a stream's batch is and handed over from there, and its frames built
 //! in its ring as a stream's are, each sent as one datagram.
@@ -40,8 +40,8 @@ use crate::udp_link::{
 };
 
 /// What a link over a datagram socket keeps beside what every link keeps: the peer it is bound to
-/// and what it counts of the datagrams it discards, and how long it waits for a datagram. Its socket's failures are kept where a stream's are
-/// (`StreamFlow::error`).
+/// and what it counts of the datagrams it discards, and how long it waits for a datagram. Its
+/// socket's failures are kept where a stream's are (`StreamFlow::error`).
 pub struct DatagramPeer {
     binding: PeerBinding<SocketAddr>,
     /// The longest this link may wait for a datagram when its session has nothing due sooner, in
@@ -63,7 +63,7 @@ const TICK_MS: NonZeroU32 = match NonZeroU32::new(SERVICE_WAIT_MS as u32) {
 impl DatagramPeer {
     /// The part of a link whose replies go to `peer`, or, with none, to whoever first opens a
     /// session with it.
-    fn new(peer: Option<SocketAddr>) -> Self {
+    pub(super) fn new(peer: Option<SocketAddr>) -> Self {
         Self {
             binding: match peer {
                 Some(peer) => PeerBinding::dialled(peer),
@@ -72,6 +72,28 @@ impl DatagramPeer {
             idle_wait_ms: TICK_MS,
             armed_wait_ms: Cell::new(SERVICE_WAIT_MS),
         }
+    }
+
+    /// What the link over `socket` reports of itself, read once as it is made, so a rule reads a
+    /// field and not the stack: the NICs that hold the address the link answers its peer from, or
+    /// the socket's own for a link with no peer yet, held to the build's bounds, which a stack
+    /// lowers to the runtime's (`StreamFlow::hold_interfaces_to`).
+    #[cfg(feature = "link-interfaces")]
+    pub(super) fn subject<P: PlacedSockets, C: CellFlag>(
+        &self,
+        socket: &ErasedSocket<P, C, DatagramSide>,
+    ) -> wz_session_core::link::LinkSubject {
+        let local = match self.binding.peer() {
+            Some(peer) => socket.local_toward(peer),
+            None => socket.local(),
+        };
+        wz_session_core::link::LinkSubject::ip(
+            LinkProto::Udp.kind(),
+            wz_session_core::link::InterfaceNames::collect(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                |each| local.is_some_and(|local| socket.interfaces_of(local.ip(), each)),
+            ),
+        )
     }
 }
 
@@ -204,47 +226,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         C: HoldsSocket<S>,
     {
         S::kept_by(socket, move |socket| {
-            // What the link reports of itself, read once here, so a rule reads a field and not the
-            // stack: the NICs that hold the address the link answers its peer from, or the
-            // socket's own for a link with no peer yet, held to the build's bounds, which a stack
-            // lowers to the runtime's (`StreamFlow::hold_interfaces_to`).
-            #[cfg(feature = "link-interfaces")]
-            let subject = {
-                let local = match peer {
-                    Some(peer) => socket.local_toward(peer),
-                    None => socket.local(),
-                };
-                wz_session_core::link::LinkSubject::ip(
-                    LinkProto::Udp.kind(),
-                    wz_session_core::link::InterfaceNames::collect(
-                        wz_session_core::link::InterfaceBounds::BUILD,
-                        |each| socket.interfaces_of(local.ip(), each),
-                    ),
-                )
-            };
-            // A socket that lends each datagram where it queued it is read there, so the link keeps
-            // no receive memory: a buffer a stack handed it goes back to where it came from here.
-            let rx_buf = match S::LENT_CAPACITY {
-                Some(_) => RxRegion::absent(),
-                None => rx_buf,
-            };
-            let link = Self::kind_in(
+            Self::kind_in(
                 place,
                 ErasedSocket::datagram(socket),
                 rx_buf,
                 0,
                 tx,
                 FlowKind::datagram(DatagramPeer::new(peer)),
-            );
-            // The batch it receives is the longest datagram the socket holds whole.
-            if let Some(lent) = S::LENT_CAPACITY {
-                link.rx.len.set(lent);
-            }
-            #[cfg(feature = "link-interfaces")]
-            {
-                link.subject = Some(subject);
-            }
-            link
+            )
         })
     }
 

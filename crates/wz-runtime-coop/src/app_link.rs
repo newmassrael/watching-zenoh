@@ -99,7 +99,7 @@ use crate::session_drive::{
     OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
     LOOK_US,
 };
-use crate::stream_link::{StreamEnds, StreamSocket, STREAM_RX_CAPACITY};
+use crate::stream_link::{Opening, StreamEnds, StreamSocket, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -1141,20 +1141,21 @@ where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
     let peer = to.at;
-    if matches!(to.proto, LinkProto::Udp) {
+    let over = if matches!(to.proto, LinkProto::Udp) {
         let socket = AppDatagramSocket {
             held,
             peer,
             reads_sources: on.is_none(),
         };
-        return place.datagram(socket, Some(peer), rx, tx);
-    }
-    let stream = AppStreamSocket {
-        held,
-        local: on.unwrap_or(UNNAMED),
-        peer,
+        Opening::datagram(socket, Some(peer))
+    } else {
+        Opening::stream(AppStreamSocket {
+            held,
+            local: on.unwrap_or(UNNAMED),
+            peer,
+        })
     };
-    place.stream(ErasedSocket::stream(stream), rx, tx)
+    place.link(over, rx, tx)
 }
 
 /// Where an [`AppDial`] stands.

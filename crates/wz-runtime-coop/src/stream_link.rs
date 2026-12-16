@@ -79,12 +79,15 @@ use wz_session_core::session_init_params::TcpConnection;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{
-    Absent, AnySide, Carry, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide,
+    Absent, AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
+    StreamSide,
 };
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::udp_link::DatagramSocket;
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 #[cfg(feature = "handshake-sieve")]
 use wz_session_core::handshake_sieve::HandshakeSieve;
@@ -2314,22 +2317,79 @@ const UNCARRIED: &str = "a link of a flow its place carries none of";
 impl<P: PlacedSockets, C: CellFlag> FlowKind<P, C> {
     /// A stream's, its batches framed by `framing`. A place that carries no stream refuses it.
     fn stream(framing: StreamFraming) -> Self {
-        assert!(<P::Streams as Carry>::IS, "{UNCARRIED}");
-        match P::Streams::hold(StreamState::new(framing)) {
-            Some(state) => Self::Stream(state),
-            // SAFETY: a flow holds every value where it is carried (`Carry::hold`), which the
-            // assertion above holds.
-            None => unsafe { core::hint::unreachable_unchecked() },
-        }
+        Self::Stream(carried::<P::Streams, _>(StreamState::new(framing)))
     }
 
     /// A datagram socket's, bound to `peer`. A place that carries no datagram socket refuses it.
     fn datagram(peer: DatagramPeer) -> Self {
-        assert!(<P::Datagrams as Carry>::IS, "{UNCARRIED}");
-        match P::Datagrams::hold(peer) {
-            Some(peer) => Self::Datagram(peer),
-            // SAFETY: as for a stream's (`Self::stream`).
-            None => unsafe { core::hint::unreachable_unchecked() },
+        Self::Datagram(carried::<P::Datagrams, _>(peer))
+    }
+}
+
+/// `value` as the flow `F` holds it. A flow that is not carried refuses it.
+fn carried<F: Carry, T>(value: T) -> F::Hold<T> {
+    assert!(F::IS, "{UNCARRIED}");
+    match F::hold(value) {
+        Some(held) => held,
+        // SAFETY: a flow holds every value where it is carried (`Carry::hold`), which the assertion
+        // above holds.
+        None => unsafe { core::hint::unreachable_unchecked() },
+    }
+}
+
+/// What a stack opens a link over: a socket, held as the link holds it, and the flow it makes the
+/// link. One type whatever the socket's, so one body opens every link of a stack
+/// (`crate::ip_stack::LinkPlace::link`).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
+    socket: ErasedSocket<P, C, AnySide>,
+    flow: OpeningFlow<P>,
+}
+
+/// The flow of an [`Opening`]: a flow its place carries none of has no value, as a link's has none
+/// ([`FlowKind`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+enum OpeningFlow<P: PlacedSockets> {
+    /// A stream framed as zenoh frames TCP ([`StreamFraming::LengthPrefix`]).
+    Stream(<P::Streams as Carry>::Hold<()>),
+    /// A datagram socket whose link sends to this peer, or, with none, to whoever first opens a
+    /// session with it.
+    Datagram(<P::Datagrams as Carry>::Hold<Option<SocketAddr>>),
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
+    /// Over the connected `socket`.
+    pub(crate) fn stream<S: StreamSocket + 'static>(socket: S) -> Self
+    where
+        C: HoldsSocket<S>,
+    {
+        Self {
+            socket: ErasedSocket::stream(socket),
+            flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
+        }
+    }
+
+    /// Over `socket`, its link bound to `peer`, or, with none, to whoever first opens a session.
+    /// Only through [`DatagramSocket::kept_by`], so never over a socket type with no value.
+    pub(crate) fn datagram<S: DatagramSocket + 'static>(socket: S, peer: Option<SocketAddr>) -> Self
+    where
+        C: HoldsSocket<S>,
+    {
+        S::kept_by(socket, |socket| Self {
+            socket: ErasedSocket::datagram(socket),
+            flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
+        })
+    }
+
+    /// Whether the rows of the build name both ends of the link ([`StreamEnds::fit`],
+    /// [`crate::udp_link::datagram_ends_fit`]), asked before the link is made.
+    pub(crate) fn fits(&self) -> bool {
+        match &self.flow {
+            OpeningFlow::Stream(_) => self.socket.ends().is_some_and(StreamEnds::fit),
+            // SAFETY: the socket of a datagram's opening is a datagram socket (`Self::datagram`).
+            OpeningFlow::Datagram(peer) => unsafe { self.socket.as_side::<DatagramSide>() }
+                .datagram_ends_fit(*P::Datagrams::held(peer)),
         }
     }
 }
@@ -2750,6 +2810,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Self::kind_in(place, socket, rx_buf, held, tx, FlowKind::stream(framing))
     }
 
+    /// The link a stack opens over `over`, receiving into `rx_buf` and building its frames in `tx`,
+    /// written field by field in `place`, where it stays.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub(crate) fn opened_in(
+        place: &mut MaybeUninit<Self>,
+        over: Opening<P, C>,
+        rx_buf: RxRegion<C>,
+        tx: TxRegion<C>,
+    ) -> &mut Self {
+        let kind = match &over.flow {
+            OpeningFlow::Stream(_) => FlowKind::stream(StreamFraming::LengthPrefix),
+            OpeningFlow::Datagram(peer) => {
+                FlowKind::datagram(DatagramPeer::new(*P::Datagrams::held(peer)))
+            }
+        };
+        Self::kind_in(place, over.socket, rx_buf, 0, tx, kind)
+    }
+
     /// The link over `socket`, of the flow `kind` says, written field by field in `place`.
     fn kind_in(
         place: &mut MaybeUninit<Self>,
@@ -2777,20 +2855,34 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         // A place states the flows a link over it may be (`FlowKind`): a link of a flow the place
         // carries none of was refused where its kind was made.
-        let framing = match &kind {
-            FlowKind::Stream(state) => Some(&P::Streams::held(state).framing),
-            FlowKind::Datagram(_) => None,
+        let (framing, lent) = match &kind {
+            FlowKind::Stream(state) => (Some(&P::Streams::held(state).framing), 0),
+            // SAFETY: a link of a datagram socket's kind is made over one alone.
+            FlowKind::Datagram(_) => (
+                None,
+                unsafe { socket.as_side::<DatagramSide>() }.lent_capacity(),
+            ),
         };
+        // A socket that lends each datagram where it queued it is read there, so the link keeps
+        // no receive memory: a buffer a stack handed it goes back to where it came from here.
+        if lent != 0 {
+            rx_buf = RxRegion::absent();
+        }
         // SAFETY: a link of a stream's kind is made over a stream or a serial line; a datagram
         // socket's is made over one alone (`Self::with_peer_in`), and is not read as a stream.
         let stream = framing.map(|_| unsafe { socket.as_side::<StreamSide>() });
-        // A datagram link's subject is its maker's to write, read off its socket toward its peer.
         #[cfg(feature = "link-interfaces")]
-        let subject = stream.zip(framing).and_then(|(socket, framing)| {
-            framing.made_subject(socket.ends(), |address, each| {
-                socket.interfaces_of(address, each)
-            })
-        });
+        let subject = match &kind {
+            FlowKind::Stream(_) => stream.zip(framing).and_then(|(socket, framing)| {
+                framing.made_subject(socket.ends(), |address, each| {
+                    socket.interfaces_of(address, each)
+                })
+            }),
+            // SAFETY: as above.
+            FlowKind::Datagram(peer) => {
+                Some(P::Datagrams::held(peer).subject(unsafe { socket.as_side() }))
+            }
+        };
         // A secure channel's peer is named by its certificate, which the subject carries for a
         // rule narrowed by `cert_common_names` and for the link's facts, as upstream's TLS link
         // reports it (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
@@ -2814,7 +2906,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             subject
         });
         let _ = stream;
-        let rx_len = rx_buf.capacity();
+        // The batch a link reads where its socket lends it is the longest datagram it holds whole.
+        let rx_len = if lent != 0 { lent } else { rx_buf.capacity() };
         let at = place.as_mut_ptr();
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
         // written once, in place, and then the driver is whole.
