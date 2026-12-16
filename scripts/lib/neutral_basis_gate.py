@@ -35,8 +35,8 @@ states the basis, it is read from there (`derived`), and a basis written there a
                  anchors `<manifest>/<capability>`
     axis_option  `upstream_on` names an original
     policy value an original runs it (`[policy.original_default]`)
-    limit        `[limit.upstream] zenoh` names a key, `[limit.upstream] cite` cites the code
-                 that reads it, or `[limit.pico] bound` names zenoh-pico's
+    limit        `[limit.upstream] zenoh` names a key, or `[limit.pico] bound` names
+                 zenoh-pico's; a `cite` alone may show what upstream lacks, and is none
     protocol_fact it states what zenoh-pico or zenoh-c runs (`pico`, `c`)
     feature      a `maps` row of [[upstream_switch]] anchors `<package>/<feature>`
 
@@ -282,8 +282,6 @@ def decl_items(data: dict) -> list[Item]:
         derived = None
         if isinstance(up, dict) and up.get("zenoh") not in (None, "none"):
             derived = "upstream.zenoh"
-        elif isinstance(up, dict) and up.get("cite"):
-            derived = "upstream.cite"
         elif isinstance(pico, dict) and pico.get("bound") not in (None, "none"):
             derived = "pico.bound"
         items.append(Item(f"limit {lim['id']}", f"[[limit]] {lim['id']}", lim.get("basis"), derived,

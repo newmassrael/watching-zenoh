@@ -30,7 +30,7 @@
 "capability advanced-source-retention" = "use"
 "capability advanced-time-grammar" = "use"
 "capability app-transport" = "use"
-"capability callbacks-refused" = "use"
+"capability callbacks-refused" = "target-candidate"
 "capability capability-query" = "use"
 "capability clock-source" = "use"
 "capability close-keep-closing" = "use"
@@ -75,6 +75,8 @@
 "capability instance-key" = "use"
 "capability interface-list-no-heap" = "use"
 "capability key-set-closed" = "use"
+
+# With it go the fixed and shared key id tests of the session, router and coop crates.
 "capability key-wire-forms" = "target"
 "capability keyexpr-declare-on-use" = "use"
 "capability keyexpr-on-links" = "use"
@@ -129,7 +131,9 @@
 "capability query-request-id" = "target-candidate"
 "capability reader-never-waits" = "use"
 "capability reassembly-router" = "use"
-"capability redeclare" = "use"
+
+# Held while it is decided: the redeclare doors' names and words describe a use.
+"capability redeclare" = "target-candidate"
 "capability remote-declaration-watch" = "use"
 "capability replay-cache" = "use"
 "capability resource-snapshot" = "use"
@@ -1816,12 +1820,19 @@
 "limit DATAGRAM_FRAGMENT_GAP_US" = "use"
 "limit DECLARATION_SYNC_BURST_MESSAGES" = "use"
 "limit DECLARATION_SYNC_INTERVAL_MS" = "use"
+
+# With these goes the clause of declaration_sync.rs's module text that rests on another
+# implementation; its general basis, the lines before it, stays.
 "limit DECLARATION_SYNC_RETRY_INTERVAL_MS" = "target"
 "limit DECLARATION_SYNC_RX_NO_PROGRESS_MS" = "target"
 "limit DECLARATION_SYNC_TX_NO_PROGRESS_MS" = "target"
-"limit DELIVERY_LANE_BYTES" = "use"
-"limit DELIVERY_LANE_CALLBACKS" = "use"
-"limit DELIVERY_LANE_EVENTS" = "use"
+
+# Held while it is decided, with the two limits after it and callbacks-refused: the
+# subscriber callback lane's three bounds, its taking a callback only when it is alone,
+# and its refusals counted by reason.
+"limit DELIVERY_LANE_BYTES" = "target-candidate"
+"limit DELIVERY_LANE_CALLBACKS" = "target-candidate"
+"limit DELIVERY_LANE_EVENTS" = "target-candidate"
 "limit E2E_SENDER_SLOTS" = "use"
 "limit E2E_SUPERVISED_STREAMS" = "use"
 "limit ENGINE_ROWS" = "use"
@@ -1851,6 +1862,8 @@
 "limit INSTANCE_KEY_FIELDS" = "use"
 "limit KEY_ARENA_BYTES" = "use"
 "limit LINK_COMMON_NAME_BYTES" = "use"
+"limit LINK_INTERFACES" = "use"
+"limit LINK_INTERFACE_NAME_BYTES" = "use"
 "limit LINK_NOTED_REQUESTS" = "target"
 "limit LOG_MESSAGE_BYTES" = "use"
 "limit LOG_RECORDS_HELD" = "use"
@@ -1874,25 +1887,34 @@
 "limit MAX_GOSSIP_NODES" = "use"
 "limit MAX_GROUP_ENDPOINT_LEN" = "use"
 "limit MAX_GROUP_MEMBERS" = "use"
+"limit MAX_HISTORY_QUERYABLES" = "use"
 "limit MAX_INBOUND_SUB_INTERESTS" = "use"
 "limit MAX_KEYEXPR_BYTES" = "use"
 "limit MAX_LINK_EVENTS_LISTENERS" = "use"
+"limit MAX_LIVELINESS_SUBSCRIPTIONS" = "use"
 "limit MAX_LOCAL_TOKENS" = "use"
 "limit MAX_LOCATOR_LEN" = "use"
 "limit MAX_MATCHING_LISTENERS" = "use"
+"limit MAX_MEMBER_KEYEXPRS" = "use"
 "limit MAX_MULTICAST_REPLIES" = "use"
+"limit MAX_PEER_KEYEXPR_ALIASES" = "use"
 "limit MAX_PEER_NODES" = "use"
 "limit MAX_PENDING_FINALS" = "use"
+"limit MAX_PENDING_LIVELINESS_GETS" = "use"
+"limit MAX_PENDING_QUERIES" = "use"
 "limit MAX_PENDING_REPLIES" = "use"
 "limit MAX_PUBLISHERS" = "use"
 "limit MAX_QUERIERS" = "use"
+"limit MAX_QUERYABLES" = "use"
 "limit MAX_RAWETH_ENDPOINT_LEN" = "use"
+"limit MAX_REMOTE_DECLS" = "use"
 "limit MAX_REPLY_PAYLOAD_BYTES" = "use"
 "limit MAX_SAMPLE_MISS_LISTENERS" = "use"
 "limit MAX_SCOUT_HELLOS" = "use"
 "limit MAX_SESSION_GROUPS" = "use"
 "limit MAX_SHARED_KEY_IDS" = "target"
 "limit MAX_STATIC_CONNECT" = "use"
+"limit MAX_SUBSCRIPTIONS" = "use"
 "limit MAX_TASKS" = "use"
 "limit MAX_TICKERS" = "use"
 "limit MAX_TIMERS" = "use"
@@ -1912,16 +1934,27 @@
 "limit QUIC_SENT_ROWS" = "use"
 "limit REASSEMBLY_CHAINS" = "use"
 "limit REPLAY_DEPTH_MAX" = "use"
+"limit ROUTER_MAX_INTERESTS" = "use"
+"limit ROUTER_MAX_QUERYABLES" = "use"
+"limit ROUTER_MAX_SUBSCRIBERS" = "use"
+"limit ROUTER_MAX_TOKENS" = "use"
 "limit RX_POOL_BUFFERS" = "use"
 "limit SCOUT_HELLO_LOCATORS" = "use"
 "limit SCOUT_RECORD_BYTES" = "use"
 "limit SERIALIZE_QUOTA_BYTES" = "use"
 "limit SESSION_MAX_INBOUND_SUB_INTERESTS" = "use"
+"limit SESSION_MAX_PEER_KEYEXPR_ALIASES" = "use"
+"limit SESSION_MAX_REMOTE_DECLS" = "use"
 "limit SNAPSHOT_HISTOGRAM_BUCKETS" = "use"
 "limit SNAPSHOT_PERIOD_MS" = "use"
 "limit STATS_KEY_SERIES" = "use"
 "limit SUPERVISION_CHECKPOINTS" = "use"
 "limit TX_EXPIRY_CLOSE_AFTER" = "use"
+
+# Held while it is decided: its default, one second, is owed a basis, a value derived
+# from the session's own timing or upstream's; a value one deployment wants goes to a
+# package profile.
+"limit TX_NO_PROGRESS_WINDOW_US" = "target-candidate"
 "limit UDP_PORT_SLOTS" = "use"
 "policy advanced-node-clock on" = "use"
 "policy advanced-source-retention on" = "use"
@@ -1929,6 +1962,8 @@
 "policy clock-quality-stamping trusted-only" = "use"
 "policy close-tells-peers on" = "upstream"
 "policy datagram-fragment-pacing on" = "target-candidate"
+
+# With it goes the test of the final counted in a burst (declaration_pace.rs).
 "policy declaration-sync-final-in-burst on" = "target"
 "policy declaration-sync-pacing on" = "use"
 "policy declared-key-announce at-first-entity" = "use"
@@ -1970,6 +2005,9 @@
 "policy reconnect at-once-then-interval" = "use"
 "policy reconnect fixed-interval" = "use"
 "policy reconnect none" = "use"
+
+# With it go the reliable gap and declaration watch tests and the marks SYNC_ACCEPTED,
+# SYNC_BEGUN and SYNC_QUIET of the session's declaration sync.
 "policy reliable-gap-reconnect always" = "target"
 "policy reliable-gap-reconnect until-declarations-synced" = "target"
 "policy reliable-gap-reconnect until-declarations-synced-when-begun" = "target"
