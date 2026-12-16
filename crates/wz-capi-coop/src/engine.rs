@@ -3154,7 +3154,9 @@ pub struct Session<
     held_back_puts: core::sync::atomic::AtomicUsize,
     /// The units of input the session's reads took since the open, each a batch a face's walk
     /// took or a datagram a group's step read: what tells a read that took something from one
-    /// that found nothing ([`Self::read_took`]).
+    /// that found nothing ([`Self::read_took`]). Only a library whose program steps its reads
+    /// asks it, one the engine starts no thread for.
+    #[cfg(not(feature = "threads"))]
     units_read: core::sync::atomic::AtomicUsize,
     /// Whether a publisher of the session was gated by its history once (`link-history-gate`):
     /// a queryable's callback is matched against the gated publishers, under the session's lock,
@@ -8393,7 +8395,8 @@ struct UpFacts {
     priorities: Option<(u8, u8)>,
     /// Whether the link carries datagrams and no stream (`LinkKind::is_streamed`), as zenoh-pico
     /// tells a link's flow: what a single read that found nothing answers by
-    /// ([`Session::reads_datagrams`]).
+    /// ([`Session::reads_datagrams`]), which a library whose program steps its reads asks.
+    #[cfg(not(feature = "threads"))]
     datagrams: bool,
 }
 
@@ -8516,6 +8519,7 @@ impl UpFacts {
             }),
             #[cfg(feature = "link-accessors")]
             priorities: link_priorities(actions),
+            #[cfg(not(feature = "threads"))]
             datagrams: actions.link_kind().is_some_and(|kind| !kind.is_streamed()),
         }
     }
@@ -16060,6 +16064,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(not(feature = "threads"))]
             addr_of_mut!((*at).units_read).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
@@ -16234,7 +16239,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
                 held_back_puts: _,
-                units_read: _,
+                #[cfg(not(feature = "threads"))]
+                    units_read: _,
                 #[cfg(feature = "link-history-gate")]
                     gated_once: _,
                 releases: _,
@@ -16618,6 +16624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a face of the session stands on a link of datagrams: zenoh-pico's single read of
     /// such a link receives one datagram, and answers its failed receive where none came. False
     /// once the session is closed.
+    #[cfg(not(feature = "threads"))]
     pub fn reads_datagrams(&self) -> bool {
         self.live().is_some_and(|core| {
             core.0
@@ -24414,6 +24421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// took or a datagram a group's step read. A read beside a driven read, or one that found the
     /// reader's seat taken, took none. What a program's read is told apart by, as zenoh-pico's read
     /// answers one that found nothing apart from one that processed what it read.
+    #[cfg(not(feature = "threads"))]
     pub fn read_took(&self, single: bool) -> Result<bool, SessionClosed> {
         let before = self.units_read.load(Ordering::Relaxed);
         self.read(single)?;
@@ -24421,6 +24429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Count `units` of input a read took, for [`Self::read_took`].
+    #[cfg(not(feature = "threads"))]
     #[inline(always)]
     pub(crate) fn count_units_read(&self, units: usize) {
         if units != 0 {
@@ -27027,6 +27036,7 @@ mod up_facts_tests {
             cert_common_name: None,
             #[cfg(feature = "link-accessors")]
             priorities: None,
+            #[cfg(not(feature = "threads"))]
             datagrams: false,
         };
         (facts, texts)

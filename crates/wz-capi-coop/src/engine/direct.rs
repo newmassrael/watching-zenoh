@@ -2390,7 +2390,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    // A library whose program steps its reads counts what each read took (`Session::read_took`).
+    #[cfg(any(test, not(feature = "threads")))]
     fn walked(&mut self, units: usize) {
+        #[cfg(not(feature = "threads"))]
         self.sink.engine.count_units_read(units);
         #[cfg(test)]
         self.sink
@@ -12793,6 +12796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (records.owed_answer.owes(), records.owed_answer.stops())
             });
         let taken = read.taken().wrapping_sub(before);
+        #[cfg(not(feature = "threads"))]
         self.count_units_read(taken);
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
