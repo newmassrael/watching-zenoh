@@ -180,14 +180,6 @@ pub(crate) fn reads_time_grammar(policy: &wz_session_core::policy::SessionPolicy
 /// shared grammar's key in place.
 pub(crate) use wz_ext_pubsub::advanced_ke::AdvKey;
 
-/// The session's clocks an advanced publisher stamps from, handed to its declaration together:
-/// how the node clock that proposes each sample's time is reached, and every time the session
-/// gives, which orders it and holds the session's history clock.
-pub(crate) struct SessionClocks {
-    pub(crate) clock: NodeClockHold,
-    pub(crate) time: SessionTime,
-}
-
 /// The block beside an advanced publisher's plain publisher.
 pub(crate) struct Block {
     /// How the session's node clock is reached, which proposes each sample's time.
@@ -772,12 +764,12 @@ impl Block {
         Ok(publisher)
     }
 
-    /// The block of a publisher just declared, with nothing declared beside it, on `clocks`.
-    pub(crate) fn of(clocks: SessionClocks) -> Self {
-        let SessionClocks { clock, time } = clocks;
+    /// The block of a publisher just declared on the session of `ext`, with nothing declared
+    /// beside it, stamping from the session's clocks.
+    pub(crate) fn of(ext: &crate::session_ext::PicoSessionExt) -> Self {
         Self {
-            clock,
-            time,
+            clock: ext.clock.clone(),
+            time: ext.time.clone(),
             next: None,
             ticker: None,
             cache: None,
@@ -1391,14 +1383,10 @@ mod tests {
             unsafe {
                 crate::advanced::declare_advanced_in(
                     slot,
-                    pico,
+                    handle,
                     "demo/beat/refused",
                     PublisherQos::pico_default(),
                     &options,
-                    crate::advanced_block::SessionClocks {
-                        clock: handle.ext.clock.clone(),
-                        time: handle.ext.time.clone(),
-                    },
                     #[cfg(feature = "advanced-lent-storage")]
                     None,
                 )

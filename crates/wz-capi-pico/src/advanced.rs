@@ -77,7 +77,7 @@ use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::session::{engine_held, z_loaned_session_t, EngineHold};
+use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
@@ -357,7 +357,10 @@ pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
     }
 }
 
-/// The block one C `ze_advanced_publisher_options_t` asks for.
+/// The block one C `ze_advanced_publisher_options_t` asks for, or the code of options that ask
+/// what no publisher is declared with: a heartbeat of no period, which would beacon in a tight
+/// loop, refused as zenoh-pico validates its options before it declares anything
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `// Validate options early`).
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: pico adds sequence numbers only when miss
@@ -366,7 +369,7 @@ pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
 /// publisher whose subscribers can never miss anything.
 unsafe fn advanced_publisher_options<'a>(
     options: *const ze_advanced_publisher_options_t,
-) -> BlockOptions<'a> {
+) -> Result<BlockOptions<'a>, ZResult> {
     // pico's own default has cache + miss detection + detection all OFF.
     let mut out = BlockOptions {
         sequencing: Sequencing::None,
@@ -392,7 +395,7 @@ unsafe fn advanced_publisher_options<'a>(
     // precondition -- both values render the `uhlc` discriminator and mint no
     // seqnum, so the divergence was real and inert at the same time.
     if options.is_null() {
-        return out;
+        return Ok(out);
     }
     if (*options).cache.is_enabled {
         // R2596 — the three reply-QoS fields are READ now, through PICO's own
@@ -414,9 +417,13 @@ unsafe fn advanced_publisher_options<'a>(
     }
     if (*options).sample_miss_detection.is_enabled {
         out.sequencing = Sequencing::SequenceNumber;
-        let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
-        if period_ms > 0 {
-            out.heartbeat = match (*options).sample_miss_detection.heartbeat_mode {
+        let mode = (*options).sample_miss_detection.heartbeat_mode;
+        if mode != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE {
+            let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
+            if period_ms == 0 {
+                return Err(Z_EINVAL);
+            }
+            out.heartbeat = match mode {
                 ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC => Some((period_ms, false)),
                 ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC => Some((period_ms, true)),
                 _ => None,
@@ -434,11 +441,11 @@ unsafe fn advanced_publisher_options<'a>(
     // `// suffix = KE_ADV_PREFIX / KE_PUB / ZID / [ EID | KE_UHLC ] / [ meta | KE_EMPTY]`).
     // A NULL key is none, which `keyexpr_str` reports as `None`.
     out.metadata = keyexpr_str((*options).publisher_detection_metadata);
-    out
+    Ok(out)
 }
 
-/// Declare an advanced publisher of `options` on `keyexpr` in the place `slot` holds, as zenoh-pico
-/// declares one: what can be refused without a declaration first; then the publisher, declared
+/// Declare an advanced publisher of `options` on `keyexpr` of the session `handle`, whose clocks its
+/// block stamps from, in the place `slot` holds, as zenoh-pico declares one: what can be refused without a declaration first; then the publisher, declared
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
 /// `Z_EINVAL` where the session's outbound key gate judges keys; a session's cache memory with no
@@ -448,20 +455,20 @@ unsafe fn advanced_publisher_options<'a>(
 /// lies.
 ///
 /// # Safety
-/// `slot` is a place of `session`'s, which the caller holds for the call.
+/// `slot` is a place of `handle`'s session, which the caller holds for the call.
 // Out of line: one sequence over the options, apart from the door's checks of its arguments.
 #[inline(never)]
 pub(crate) unsafe fn declare_advanced_in(
     slot: crate::object_slot::Slot<AdvPubPlace>,
-    session: PicoSession<'_>,
+    handle: &PicoSessionHandle,
     keyexpr: &str,
     declared: crate::pubsub::PublisherQos,
     options: &BlockOptions<'_>,
-    clocks: crate::advanced_block::SessionClocks,
     #[cfg(feature = "advanced-lent-storage")] storage: Option<
         crate::history_storage::HistoryStorage,
     >,
 ) -> Result<*mut AdvPubState, ZResult> {
+    let session = PicoSession::of(handle);
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
     let mut cache = crate::advanced_block::PendingCache::of(
         #[cfg(feature = "advanced-lent-storage")]
@@ -498,7 +505,7 @@ pub(crate) unsafe fn declare_advanced_in(
                 |at| {
                     at.as_ptr().write(AdvPubState {
                         publisher,
-                        block: Block::of(clocks),
+                        block: Block::of(&handle.ext),
                     });
                 },
                 |_| {},
@@ -572,6 +579,12 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
+        // The options read and judged whole before the session and the key, as
+        // zenoh-pico judges them before it declares the publisher inside.
+        let mut block_options = match advanced_publisher_options(options) {
+            Ok(asked) => asked,
+            Err(code) => return code,
+        };
         // The session and the key read as every declaration reads them, the key
         // judged by the same outbound gate, so a key no peer could take is
         // refused with the code a plain publisher gives it before anything is
@@ -592,59 +605,41 @@ pub(crate) unsafe fn declare_advanced_publisher(
             Ok(read) => read,
             Err(code) => return code,
         };
-        // pico validates this before declaring anything, and so must wz: a
-        // heartbeat mode with a zero period is a publisher that would beacon in
-        // a tight loop (`advanced_publisher.c:234-238`).
-        if !options.is_null()
-            && (*options).sample_miss_detection.is_enabled
-            && (*options).sample_miss_detection.heartbeat_mode
-                != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
-            && (*options).sample_miss_detection.heartbeat_period_ms == 0
-        {
-            return Z_EINVAL;
-        }
         // What the publisher inside is declared with: the embedded plain
         // options, read by the one function that reads them for a plain
         // publisher, and consumed at the point pico's `z_declare_publisher`
-        // consumes them (after the validation above, before anything can fail).
+        // consumes them.
         let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
             core::ptr::null()
         } else {
             &(*options).publisher_options
         });
-        let session = PicoSession::of(handle);
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
         // publisher its heap cannot hold.
         let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
-            session.engine,
+            engine_held(handle),
             crate::object_slot::Kind::AdvancedPublisher,
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
         // The cache reads a query's `_time` as its session's policy says.
-        let block_options = BlockOptions {
-            time_grammar: handle.ext.time_grammar,
-            key_gate: handle.ext.key_gate(),
-            #[cfg(feature = "link-history-gate")]
-            link_history,
-            ..advanced_publisher_options(options)
-        };
+        block_options.time_grammar = handle.ext.time_grammar;
+        block_options.key_gate = handle.ext.key_gate();
+        #[cfg(feature = "link-history-gate")]
+        {
+            block_options.link_history = link_history;
+        }
         #[cfg(feature = "entity-link-table")]
-        let block_options = BlockOptions {
-            links,
-            ..block_options
-        };
+        {
+            block_options.links = links;
+        }
         match declare_advanced_in(
             slot,
-            session,
+            handle,
             ke,
             declared,
             &block_options,
-            crate::advanced_block::SessionClocks {
-                clock: handle.ext.clock.clone(),
-                time: handle.ext.time.clone(),
-            },
             #[cfg(feature = "advanced-lent-storage")]
             storage,
         ) {
@@ -2649,6 +2644,81 @@ mod tests {
         );
     }
 
+    /// A heartbeat of no period is refused where miss detection asks one of either mode, and is
+    /// nothing where no heartbeat is asked, where detection is off, and for NULL options; with a
+    /// period each mode is read as its own. The door refuses it before it reads its session, as
+    /// zenoh-pico validates its options first. Turned red by an `advanced_publisher_options` that
+    /// reads a zero period as no heartbeat, or a door that reads the session before its options.
+    #[test]
+    fn a_heartbeat_of_no_period_is_refused_before_the_session_is_read() {
+        // SAFETY: a zeroed options struct is a valid writable target for the
+        // default fill, which overwrites every field before any read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        // SAFETY: the options are live and initialised on this frame, or null.
+        let heartbeat = |options: *const ze_advanced_publisher_options_t| unsafe {
+            advanced_publisher_options(options).map(|asked| asked.heartbeat)
+        };
+        assert_eq!(heartbeat(core::ptr::null()), Ok(None));
+        for (mode, enabled, period_ms, expected) in [
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+                true,
+                0,
+                Err(Z_EINVAL),
+            ),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC,
+                true,
+                0,
+                Err(Z_EINVAL),
+            ),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+                false,
+                0,
+                Ok(None),
+            ),
+            (ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE, true, 0, Ok(None)),
+            (ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE, true, 7, Ok(None)),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+                true,
+                7,
+                Ok(Some((7, false))),
+            ),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC,
+                true,
+                7,
+                Ok(Some((7, true))),
+            ),
+        ] {
+            options.sample_miss_detection.is_enabled = enabled;
+            options.sample_miss_detection.heartbeat_mode = mode;
+            options.sample_miss_detection.heartbeat_period_ms = period_ms;
+            assert_eq!(
+                heartbeat(&options),
+                expected,
+                "{mode} {enabled} {period_ms}"
+            );
+        }
+        options.sample_miss_detection.heartbeat_period_ms = 0;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: the publisher's block and the options are live, and no session or key is.
+        let mut declared = |options: *const ze_advanced_publisher_options_t| unsafe {
+            ze_declare_advanced_publisher(
+                core::ptr::null(),
+                &mut publisher,
+                core::ptr::null(),
+                options,
+            )
+        };
+        assert_eq!(declared(&options), Z_EINVAL);
+        assert_eq!(declared(core::ptr::null()), Z_ERR_NULL);
+    }
+
     /// R2596 — the cache's three reply-QoS fields REACH the config, through
     /// PICO's converters.
     ///
@@ -2671,7 +2741,8 @@ mod tests {
         options.cache.is_express = true;
 
         // SAFETY: `options` is live and fully initialised on this frame.
-        let mapped = unsafe { advanced_publisher_options(&options) };
+        let mapped =
+            unsafe { advanced_publisher_options(&options) }.expect("no heartbeat is asked");
         let cache = mapped.cache.expect("an enabled cache maps to a config");
         assert_eq!(cache.max_samples, 4);
         assert_eq!(
