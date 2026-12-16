@@ -13225,6 +13225,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6007": {
+      "decision_summary": "The row bound of an arena plan no longer counts the group member rows that left the plan, which made it one larger than the rows a full plan holds.",
+      "changes_bullets": [
+        "The constant FACE_PEER_ROWS and its term in ARENA_ROWS of wz-capi-coop arena.rs are gone."
+      ],
+      "verification_bullets": [
+        "tests::arena::a_plan_with_every_row_holds_exactly_arena_rows failed 22 against 23 on main 80538a862c in the group-host,listen form and passes at bbbcfa1767: 90 tests pass in that form, 82 in group-host, clippy rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
