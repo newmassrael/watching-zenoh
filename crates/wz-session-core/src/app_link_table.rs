@@ -857,9 +857,10 @@ struct Link {
     drained_due: bool,
     /// The tasks due to be woken ([`Due::Wake`]).
     wake_due: Wakes,
-    /// Why the program said the link failed ([`AppLinkTable::state_cause`]), unstated until it
-    /// says: what the session tells of the link's end when the link ends.
-    cause: crate::link::LinkCause,
+    /// Why the program said the link failed ([`AppLinkTable::state_cause`]), `None` until it
+    /// says: what the session tells of the link's end when the link ends. A statement of no kind
+    /// is a statement still: the program's stack ended the link and said no more.
+    cause: Option<crate::link::LinkCause>,
     /// Why the link ended, decided once by the event that ended it ([`end_of`]): `None` while
     /// it carries, and for a link the session closed itself. Every reach of the session that
     /// meets the end reads it here ([`AppLinkTable::end_cause`]), so the cause told does not
@@ -910,7 +911,7 @@ impl Link {
             close_due: false,
             drained_due: false,
             wake_due: Wakes::default(),
-            cause: crate::link::LinkCause::UNSTATED,
+            cause: None,
             ended: None,
             aimed_at: String::new(),
             iface: String::new(),
@@ -1000,7 +1001,7 @@ impl Link {
         self.remainder.clear();
         self.queue = queue;
         self.low_water = STREAM_FRAME_MAX;
-        self.cause = crate::link::LinkCause::UNSTATED;
+        self.cause = None;
         self.ended = None;
         self.aimed_at.clear();
         self.iface.clear();
@@ -2098,7 +2099,7 @@ impl AppLinkTable {
         if has_ended(link.state()) {
             return Err(InboundRefusal::Closed);
         }
-        link.cause = cause;
+        link.cause = Some(cause);
         Ok(())
     }
 
@@ -2115,17 +2116,15 @@ impl AppLinkTable {
     }
 
     /// Why `handle`'s link ended, as its session tells it: the cause the program stated
-    /// ([`Self::state_cause`]) when it stated one, else the one the event that ended the link
+    /// ([`Self::state_cause`]) when it stated one, of no kind included, else the one the event that ended the link
     /// decided. `None` while the link carries and nothing was stated, for a link the session
     /// closed itself, and for a handle the table does not hold. Every reach that meets the end (a
     /// read, a send, a wait) reads this one answer.
     pub fn end_cause(&self, handle: LinkHandle) -> Option<crate::link::LostCause> {
         let link = self.link(handle)?;
-        if link.cause.is_stated() {
-            Some(crate::link::LostCause::Stated(link.cause))
-        } else {
-            link.ended
-        }
+        link.cause
+            .map(crate::link::LostCause::Stated)
+            .or(link.ended)
     }
 
     /// The program says `event` happened to `handle`.
@@ -3139,7 +3138,7 @@ mod tests {
     /// A link's end is told as the event that ended it, to every reach that asks: the program's
     /// close and a send it answered closed as the peer's close, a send it failed or answered with
     /// more than it was offered as a failure with no number, and a cause the program stated over
-    /// each. A send the program answers after it closed the link from its own thread leaves the
+    /// each, one of no kind among them. A send the program answers after it closed the link from its own thread leaves the
     /// end as the close. A link that carries, one the session closed itself and a handle the
     /// table does not hold tell none. Turned red by an end left undecided (`end_of`), or decided
     /// again by an event that came after it (`Link::drive` writing `ended` of a gone link).
@@ -3179,6 +3178,15 @@ mod tests {
         assert!(table.fail(failed, reset).is_ok());
         assert_eq!(table.state(failed), Some(AppLinkState::Closed));
         assert_eq!(table.end_cause(failed), Some(LostCause::Stated(reset)));
+        // A failure the program states with no kind is its stack's end still: told as no cause
+        // stated, not as the peer's close, so no Close is owed over a link that takes nothing.
+        let unsaid = open_stream(&mut table);
+        assert!(table.fail(unsaid, LinkCause::UNSTATED).is_ok());
+        assert_eq!(
+            table.end_cause(unsaid),
+            Some(LostCause::Stated(LinkCause::UNSTATED))
+        );
+        assert!(!LostCause::Stated(LinkCause::UNSTATED).may_tell_peer());
         let refused = LinkCause::new(LinkCauseKind::Refused, 111);
         assert_eq!(
             table.fail(failed, refused).err(),
