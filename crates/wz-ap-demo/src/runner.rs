@@ -7002,7 +7002,7 @@ async fn run_router_hat_until(
     // literal in a test.
     let (mcast_group, mcast_port, mcast_opts) = {
         use std::net::{IpAddr, Ipv4Addr};
-        use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator};
+        use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator, PairRule};
         use wz::runtime_tokio::McastGroupOptions;
         // The demo's default data-plane router multicast group. Distinct port from
         // scouting (7446/7447) + the loopback e2e tests (7449/7450/7451).
@@ -7020,7 +7020,7 @@ async fn run_router_hat_until(
             // Same posture as R311y452's `--downsample-link-protocol`.
             // R2584 — either family. The group carries every socket key the
             // endpoint named, `bind` and `dscp` among them.
-            Some(l) => match parse_group_locator(l) {
+            Some(l) => match parse_group_locator(l, PairRule::OF_THE_BUILD) {
                 Ok(GroupLocator::Udp(group)) => (
                     group.group().ip(),
                     group.group().port(),

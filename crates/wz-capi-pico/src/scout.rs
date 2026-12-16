@@ -63,11 +63,11 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
+use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
 use wz_session_core::integer_text::read_u32;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
-    parse_multicast_locator, ScoutingLocator, MULTICAST_LOCATOR_DEFAULT,
-    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+    MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
 
 use wz_session_core::policy::SessionPolicy;
@@ -727,21 +727,26 @@ pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
     wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());
 
-/// The group and the interface a scout's `locator` names, or `None` for one the scout refuses, the
-/// refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`). A refused
-/// locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
+/// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
+/// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
+/// (`wz_session_core::group_locator::read_udp_endpoint`), or `None` for one the reader refuses,
+/// the refusal named in the log. A refused locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
 /// locator sends nothing and returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
 /// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`): its callers answer what zenoh-pico's
 /// answer for no Hello, never a code of their own.
-fn scouting_locator(locator: &str) -> Option<ScoutingLocator<'_>> {
-    parse_multicast_locator(locator)
+fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
+    read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
         .map_err(|refused| {
-            // Its cause in a word and the key it names, so the log takes no `Debug` form of it.
-            let (why, at) = refused.cause();
-            let gap = if at.is_empty() { "" } else { " " };
-            wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}{gap}{at}");
+            // Its cause in a word, so the log takes no `Debug` form of it.
+            let why = refused.as_str();
+            wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}");
         })
         .ok()
+}
+
+/// The address a scout asks, as its ask names it.
+fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
+    (locator.address.ip(), locator.address.port())
 }
 
 /// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
@@ -763,9 +768,15 @@ pub(crate) fn look_ask(
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     Ok(wz_capi_coop::look_up::LookAsk {
         port: &LOOKUP,
-        scout: ScoutAsk::under(locator.group, read.what, None, read.budget_ms, policy),
+        scout: ScoutAsk::under(
+            scouted_address(&locator),
+            read.what,
+            None,
+            read.budget_ms,
+            policy,
+        ),
         sockets: wz_capi_coop::look_up::LookSockets {
-            interface: locator.iface.map(alloc::string::String::from),
+            interface: locator.iface().map(alloc::string::String::from),
             ttl: None,
             loopback: policy.multicast_loopback(),
         },
@@ -980,8 +991,8 @@ unsafe fn scout_for(
     let Some(scouting) = scouting_locator(locator) else {
         return crate::result::Z_OK;
     };
-    let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
-    let leaving = window::leaving(scouting.iface, &policy);
+    let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, &policy);
+    let leaving = window::leaving(scouting.iface(), &policy);
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
@@ -1042,23 +1053,35 @@ mod tests {
         );
     }
 
-    /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
-    /// and refuses a key it does not read as it refuses a group it cannot scout on: with no group
-    /// to scout. Turned red by a scout that refuses one of zenoh-pico's keys or reads past another.
+    /// A scout takes its interface by the build's `endpoint-pair-rule`, `tout` and `join` read
+    /// beside it and joining nothing, a key after it never refusing the locator, and any
+    /// `udp/` address, a unicast one as zenoh-pico's scout dials it
+    /// (`vendor/zenoh-pico/src/session/scout.c` @ `_z_endpoint_from_string`). Turned red by a
+    /// scout that refuses one of zenoh-pico's keys, takes a repeated key's other value, or refuses
+    /// a unicast address.
     #[test]
-    fn a_scout_takes_picos_locator_keys_and_refuses_any_other() {
-        let iface = |locator| {
-            scouting_locator(locator)
-                .into_iter()
-                .next()
-                .map(|read| read.iface)
-        };
+    fn a_scout_takes_its_interface_by_the_builds_rule() {
+        use wz_session_core::locator_grammar::RepeatedKey;
+        let iface = |locator| scouting_locator(locator).map(|read| read.iface());
         assert_eq!(
             iface("udp/224.0.0.224:7446#iface=lo;tout=100;join=224.0.0.225"),
             Some(Some("lo"))
         );
         assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Some(None));
-        assert_eq!(iface("udp/224.0.0.224:7446#iface=lo;ttl=1"), None);
+        assert_eq!(iface("udp/224.0.0.224:7446#iface="), Some(None));
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),
+            Some(Some("lo"))
+        );
+        assert_eq!(iface("udp/192.0.2.9:7446#iface=lo"), Some(Some("lo")));
+        let repeated = match PairRule::OF_THE_BUILD.repeated {
+            RepeatedKey::First => "eth0",
+            RepeatedKey::Last => "lo",
+        };
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=eth0;iface=lo"),
+            Some(Some(repeated))
+        );
         assert_eq!(iface("tcp/224.0.0.224:7446"), None);
     }
 
@@ -1089,15 +1112,17 @@ mod tests {
             "tcp/224.0.0.224:7446",
         ];
         for text in texts {
-            let scout =
-                scouting_locator(text).map(|read| (read.group, read.iface.map(String::from)));
-            let group = parse_group_locator(text).ok().map(|group| {
-                let udp = group.udp().expect("a udp text reads as a udp group");
-                (
-                    (udp.group().ip(), udp.group().port()),
-                    udp.iface().map(String::from),
-                )
-            });
+            let scout = scouting_locator(text)
+                .map(|read| (scouted_address(&read), read.iface().map(String::from)));
+            let group = parse_group_locator(text, PairRule::OF_THE_BUILD)
+                .ok()
+                .map(|group| {
+                    let udp = group.udp().expect("a udp text reads as a udp group");
+                    (
+                        (udp.group().ip(), udp.group().port()),
+                        udp.iface().map(String::from),
+                    )
+                });
             assert_eq!(scout, group, "{text}: the scout's reading, the group's");
         }
     }
@@ -1109,7 +1134,7 @@ mod tests {
     /// red by a lookup that answers a code zenoh-pico's open never does for it, as `Z_EINVAL`.
     #[test]
     fn a_lookup_on_a_group_it_cannot_scout_on_finds_nobody() {
-        for locator in ["tcp/224.0.0.224:7446", "udp/224.0.0.224:7446#ttl=1"] {
+        for locator in ["tcp/224.0.0.224:7446", "udp/224.0.0.224"] {
             let mut cfg = ConfigState::default();
             cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
             assert_eq!(

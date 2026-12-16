@@ -14,7 +14,7 @@
 use std::ffi::CStr;
 use std::net::IpAddr;
 
-use wz_session_core::group_locator::parse_group_locator;
+use wz_session_core::group_locator::{parse_group_locator, PairRule};
 use zenoh_pico_sys::{
     _z_delete_context_t, _z_endpoint_clear, _z_endpoint_config_to_string, _z_endpoint_from_string,
     _z_endpoint_t, _z_slice_t, _z_string_t, z_free,
@@ -114,7 +114,7 @@ fn pico_reads(text: &str) -> Option<Kept> {
 
 /// wz's reading of `text`, `None` when it refuses it.
 fn wz_reads(text: &str) -> Option<Kept> {
-    let group = parse_group_locator(text).ok()?;
+    let group = parse_group_locator(text, PairRule::PICO).ok()?;
     let udp = group.udp().expect("a udp text reads as a udp group");
     Some(Kept {
         iface: udp.iface().map(str::to_owned),

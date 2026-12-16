@@ -455,35 +455,6 @@ impl<'a, const N: usize> LinkConfig<'a, N> {
     }
 }
 
-/// What a reading with the room of [`Scheme::pico_config_keys`]'s links answers past its values.
-impl<'a> LinkConfig<'a> {
-    /// The value kept of the first of the link's keys.
-    #[cfg(all(
-        feature = "scouting-active",
-        feature = "alloc",
-        feature = "codec-scout",
-        feature = "codec-hello",
-        target_has_atomic = "ptr"
-    ))]
-    pub(crate) fn first_value(&self) -> Option<&'a str> {
-        let [first, ..] = self.values;
-        first
-    }
-
-    /// What the reading stopped at: the first key the link does not know, or as `Err` a pair
-    /// with no `=`; `None` where the whole config was read.
-    #[cfg(all(
-        feature = "scouting-active",
-        feature = "alloc",
-        feature = "codec-scout",
-        feature = "codec-hello",
-        target_has_atomic = "ptr"
-    ))]
-    pub(crate) fn stopped(&self) -> Option<Result<&'a str, &'a str>> {
-        self.stopped
-    }
-}
-
 /// The address an endpoint's text is written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressText<'a> {

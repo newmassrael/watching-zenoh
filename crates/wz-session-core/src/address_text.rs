@@ -5,7 +5,7 @@
 //! address of either family (`a.b.c.d:port`, `[x:y::z%scope]:port`), a port, and a bare IPv4 or
 //! IPv6 address. The one reader of address text in an image: the locators a session dials and
 //! listens on (`wz_runtime_coop::locator_text`), the group a scouting window asks
-//! (`scouting_host::parse_multicast_locator`) and a group's `#iface=` read through it, so none
+//! (`group_locator::read_udp_endpoint`) and a group's `#iface=` read through it, so none
 //! links `core::net`'s reader, which is one parser for both families and every radix, and no
 //! two of them hold a copy of the grammar.
 //!

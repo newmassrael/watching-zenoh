@@ -330,9 +330,10 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
 fn read_group(endpoint: &str) -> Result<EndpointReading, Refused> {
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
-    match wz_session_core::group_locator::parse_group_locator(&crate::endpoint::group_text(
-        endpoint,
-    )) {
+    match wz_session_core::group_locator::parse_group_locator(
+        &crate::endpoint::group_text(endpoint),
+        wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+    ) {
         Ok(group) if group.udp().is_some() => Ok(Ok(Endpoint::Ip {
             proto: Proto::Udp,
             named: false,

@@ -2097,7 +2097,11 @@ mod tests {
 
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     fn group_of(endpoint: &str) -> GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// What `link` holds for the program, read through the offer a writer makes, with nothing

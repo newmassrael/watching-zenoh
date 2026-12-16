@@ -47,8 +47,8 @@ use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
 // (`wz_session_core::scouting_host`): the cooperative host reads the same ones. Re-exported here
 // so the paths of the two C ABIs stay.
 pub use wz_session_core::scouting_host::{
-    deliver_in_upstream_order, parse_multicast_locator, MULTICAST_LOCATOR_DEFAULT,
-    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT, SCOUT_TICK_MS,
+    deliver_in_upstream_order, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
+    SCOUTING_WHAT_DEFAULT, SCOUT_TICK_MS,
 };
 // What a scout asks of its window is the port's, one value for zenoh-pico's ABI on both engines.
 pub use wz_capi_port::ScoutAsk;

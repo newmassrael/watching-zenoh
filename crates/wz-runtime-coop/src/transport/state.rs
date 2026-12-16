@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::SeqsGrow;
 #[cfg(feature = "group")]
-use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
@@ -883,7 +883,8 @@ impl<T: TransportFaces> TransportState<T> {
         endpoint: &str,
         options: crate::group_transport::GroupOptions,
     ) -> Result<GroupPlan, Refusal> {
-        let locator = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
+            .map_err(Refusal::GroupEndpoint)?;
         Ok(GroupPlan {
             locator,
             options,

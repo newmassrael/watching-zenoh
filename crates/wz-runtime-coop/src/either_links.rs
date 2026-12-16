@@ -1622,7 +1622,11 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         ));
         let group = "udp/239.1.2.3:7447#iface=lo";
-        let read = wz_session_core::group_locator::parse_group_locator(group).expect("a group");
+        let read = wz_session_core::group_locator::parse_group_locator(
+            group,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group");
         assert!(matches!(
             left().open_group(
                 group,

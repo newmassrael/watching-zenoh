@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
-use wz_session_core::group_locator::parse_group_locator;
+use wz_session_core::group_locator::{parse_group_locator, PairRule};
 use wz_session_core::link_restriction::{LinkName, LinkSlot, GROUP_SLOTS};
 use wz_session_core::policy::MulticastLoopback;
 
@@ -185,7 +185,7 @@ impl GroupRow {
         if !crate::session::is_group_endpoint(endpoint) {
             return Err(Z_EINVAL);
         }
-        parse_group_locator(endpoint).map_err(|_| Z_EINVAL)?;
+        parse_group_locator(endpoint, PairRule::OF_THE_BUILD).map_err(|_| Z_EINVAL)?;
         let options = options.judged()?;
         // Taken fallibly: a door of a C library answers a full heap rather than ending the program.
         let mut text = String::new();

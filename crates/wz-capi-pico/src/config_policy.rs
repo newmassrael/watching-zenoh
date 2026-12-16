@@ -3202,7 +3202,7 @@ mod tests {
             String::from(r#"{ zext: { groups: [], groups: [] } }"#),
             String::from(
                 r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
-                                           "udp/239.10.0.9:7459?rel=1#iface=lo"] } }"#,
+                                           "udp/239.10.0.9:7459#iface=lo;join=192.0.2.1"] } }"#,
             ),
             String::from(
                 r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "udp/239.10.0.1:7450#iface=lo",

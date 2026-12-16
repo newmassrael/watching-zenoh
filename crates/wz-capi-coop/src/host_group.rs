@@ -213,7 +213,11 @@ mod tests {
 
     /// The group `endpoint` names, read as the transport reads it before it asks the joiner.
     fn read(endpoint: &str) -> GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// A buffer the session sized holds a burst of the group's batch, as the arena lays one out,

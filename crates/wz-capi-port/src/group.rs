@@ -274,11 +274,14 @@ pub struct SharedPort {
 /// open's to refuse or to join by another rule, and is passed over here.
 pub fn first_shared_port(groups: &[GroupJoin]) -> Option<SharedPort> {
     let port_of = |join: &GroupJoin| {
-        wz_session_core::group_locator::parse_group_locator(&join.endpoint)
-            .ok()?
-            .udp()
-            .map(|group| group.group().port())
-            .filter(|port| *port != 0)
+        wz_session_core::group_locator::parse_group_locator(
+            &join.endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .ok()?
+        .udp()
+        .map(|group| group.group().port())
+        .filter(|port| *port != 0)
     };
     groups.iter().enumerate().find_map(|(row, later)| {
         let port = port_of(later)?;

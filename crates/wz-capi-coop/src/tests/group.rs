@@ -352,8 +352,7 @@ fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without
 }
 
 /// An endpoint that names no group a session joins is refused by the reading of it, by its
-/// reason, before the stack is asked: no multicast address, metadata a group does not keep, an
-/// extra group of the other family. The CONTROL is [`GROUP`], which is joined. Turned red by a
+/// reason, before the stack is asked: no multicast address, an extra group of the other family. The CONTROL is [`GROUP`], which is joined. Turned red by a
 /// join that asks the stack before it reads the endpoint, or reads it under another reason.
 #[test]
 fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
@@ -365,10 +364,6 @@ fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
         (
             "udp/192.0.2.9:7447#iface=lan7",
             GroupLocatorError::NotAGroup,
-        ),
-        (
-            "udp/239.7.7.7:7447?rel=1#iface=lan7",
-            GroupLocatorError::MetadataNotKept,
         ),
         (
             "udp/239.7.7.7:7447#iface=lan7;join=ff02::1",

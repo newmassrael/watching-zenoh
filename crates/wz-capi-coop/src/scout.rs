@@ -41,8 +41,8 @@ use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_M
 
 pub use crate::scout_port::AskSockets;
 pub use wz_session_core::scouting_host::{
-    parse_multicast_locator, ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT,
-    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+    ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
+    SCOUTING_WHAT_DEFAULT,
 };
 
 /// A window's members and the clock it is timed by, as a survey's loop reads them.

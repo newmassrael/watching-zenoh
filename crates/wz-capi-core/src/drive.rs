@@ -4237,9 +4237,9 @@ impl ResolvedGroup {
     /// refuses what the others refuse, and its sockets take the two link policies as `policy`
     /// holds them.
     fn link_of(endpoint: &str, policy: &SessionPolicy) -> Option<GroupLinkSpec> {
-        use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+        use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 
-        match parse_group_locator(endpoint) {
+        match parse_group_locator(endpoint, PairRule::OF_THE_BUILD) {
             Ok(GroupLocator::Udp(group)) => Some(GroupLinkSpec::Udp {
                 group: group.group().ip(),
                 port: group.group().port(),
@@ -8215,10 +8215,7 @@ mod multicast_face_tests {
             socket.extra_joins,
             [IpAddr::V4(Ipv4Addr::new(224, 0, 0, 225))]
         );
-        for refused in [
-            "udp/224.0.0.224:7447?rel=1",
-            "udp/224.0.0.224:7447#join=ff02::1",
-        ] {
+        for refused in ["udp/224.0.0.224:7447#join=ff02::1"] {
             assert!(
                 ResolvedGroup::link_of(refused, &policy).is_none(),
                 "{refused}"
