@@ -7525,10 +7525,9 @@ mod tests {
     /// The driver cuts a stream into batches in its own buffer, in place, and the shared window
     /// (`wz_session_core::stream_window`) cuts the bytes a reader was handed: two designs for two
     /// kinds of reader, and one rule. This holds them to it: however the stream is cut into
-    /// reads, the batches they hand over are the same, but for the empty one, which the driver
-    /// lends for its session to read and the window passes over. The
-    /// population is every pair `0 <= i <= j <= L` of cuts (at most three reads), its size asserted
-    /// so an enumerator that produced nothing would not leave the test green.
+    /// reads, the batches they hand over are the same, the empty one among them. The population is
+    /// every pair `0 <= i <= j <= L` of cuts (at most three reads), its size asserted so an
+    /// enumerator that produced nothing would not leave the test green.
     #[test]
     fn every_chunking_of_a_wire_frames_the_way_the_shared_window_does() {
         use wz_session_core::stream_window::{FixedCarry, RxWindow};
@@ -7567,10 +7566,12 @@ mod tests {
                         got.push(frame);
                     }
                 }
-                assert_eq!(got.len(), 4, "the empty batch is lent by the driver");
-                got.retain(|frame| !frame.is_empty());
                 assert_eq!(got, expected, "delivered as [0..{i}, {i}..{j}, {j}..{len}]");
-                assert_eq!(got.len(), 3, "the empty batch is passed over by the window");
+                assert_eq!(
+                    got.len(),
+                    4,
+                    "every batch is handed over, the empty one too"
+                );
                 chunkings += 1;
             }
         }

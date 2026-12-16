@@ -1786,11 +1786,11 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
     );
 }
 
-/// An empty datagram a link lends is read once, as a unit that is no Frame, by the path that
-/// reads such a unit, which reports what it read; one the link keeps has nothing to read, so
-/// nothing is dispatched or reported and no step is noted to go on from.
+/// An empty datagram read during the handshake is read once, as a message that does not decode,
+/// whether its link lends it or keeps it: what it read as is reported once, and no step is noted
+/// to go on from. Turned red by a kept one passed over before the session is established.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
+async fn an_empty_datagram_of_a_handshake_is_read_once_lent_or_kept() {
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -1831,10 +1831,10 @@ async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
     let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut keeps);
     assert_eq!(
         path,
-        DatagramPath::InPlace,
-        "a kept empty datagram has no unit"
+        DatagramPath::Control,
+        "a kept one is read as a lent one"
     );
-    assert_eq!(keeps.events, 0, "nothing is dispatched");
+    assert_eq!(keeps.events, 1, "and reported once");
     assert!(!reader.resumes(), "and no step is noted");
 }
 
