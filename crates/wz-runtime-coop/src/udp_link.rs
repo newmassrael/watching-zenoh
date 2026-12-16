@@ -1375,16 +1375,18 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         self.socket.can_set_receive_timeout() && self.idle_wait_ms > SERVICE_WAIT_MS as u32
     }
 
-    pub(crate) fn service_within(&self, max_wait_ms: u64) {
+    pub(crate) fn service_within(&self, max_wait_us: u64) {
         // Something is due now (a deadline, a query left for the application's layer): a wait
         // of the tick would be the whole of what the thing costs. The receive that follows reads
         // what is queued without waiting. A link its owner waits on never waits here.
-        if max_wait_ms == 0 || self.owner_waits_input() {
+        if max_wait_us == 0 || self.owner_waits_input() {
             return;
         }
         // The most this link may wait: what its session has due, and what its image allows. At
         // or below the tick it is the tick, which is every link that has not been given more.
-        let want = max_wait_ms.min(u64::from(self.idle_wait_ms));
+        // The socket's receive timeout is said in milliseconds, so the time due is rounded down
+        // to them here, where it is armed: the wait never ends after what is due.
+        let want = (max_wait_us / 1000).min(u64::from(self.idle_wait_ms));
         if want > SERVICE_WAIT_MS as u64 && self.socket.times_out() {
             // The timeout is armed at the largest power of two not above `want`, so a wait never
             // ends after the deadline it was computed from, and re-arming (a system call) happens
@@ -4827,11 +4829,11 @@ mod tests {
             (100, 64),
             (3, 2),
         ] {
-            link.service_within(due);
+            link.service_within(due * 1000);
             assert_eq!(link.armed_wait_ms.get(), armed, "due in {due} ms");
         }
         // A deadline at the tick puts the tick back.
-        link.service_within(1);
+        link.service_within(1_000);
         assert_eq!(link.armed_wait_ms.get(), SERVICE_WAIT_MS);
         // Each power of two was asked of the socket once, in the order the deadline came in: 700
         // and 1000 found 512 already armed.
@@ -4847,7 +4849,7 @@ mod tests {
     fn a_wait_never_ends_after_the_deadline_it_came_from_and_is_more_than_half_of_it() {
         for due in 2..=1000u64 {
             let link = driver(arming_socket()).with_idle_wait_ms(1000);
-            link.service_within(due);
+            link.service_within(due * 1000);
             let armed = link.armed_wait_ms.get() as u64;
             assert!(
                 armed <= due,
@@ -4860,15 +4862,41 @@ mod tests {
         }
     }
 
+    /// The time due comes in microseconds and the socket's timeout is armed in milliseconds: the
+    /// part of a millisecond is dropped, so a wait never ends after what is due, and what is due
+    /// in less than two milliseconds is waited on for the tick. Turned red by a conversion that
+    /// rounds up, which arms 4 ms for a deadline 3,999 us away.
+    #[test]
+    fn a_wait_due_in_microseconds_is_armed_at_the_milliseconds_below_it() {
+        let link = driver(arming_socket()).with_idle_wait_ms(1000);
+        link.service_within(3_999);
+        assert_eq!(link.armed_wait_ms.get(), 2, "3,999 us is 3 whole ms, so 2");
+        link.service_within(8_500);
+        assert_eq!(link.armed_wait_ms.get(), 8, "8,500 us is 8 whole ms");
+        link.service_within(1_999);
+        assert_eq!(
+            link.armed_wait_ms.get(),
+            SERVICE_WAIT_MS,
+            "under 2 ms: the tick"
+        );
+        link.service_within(999);
+        assert_eq!(
+            link.armed_wait_ms.get(),
+            SERVICE_WAIT_MS,
+            "under 1 ms: the tick"
+        );
+        assert_eq!(*link.looped().arms.borrow(), [2, 8, 1]);
+    }
+
     #[test]
     fn the_image_caps_the_wait_and_without_its_leave_a_link_waits_the_tick() {
         let capped = driver(arming_socket()).with_idle_wait_ms(100);
-        capped.service_within(60_000);
+        capped.service_within(60_000_000);
         assert_eq!(capped.armed_wait_ms.get(), 64, "capped at 100 ms, so 64");
 
         // The default is the tick: a deadline an hour away does not make this link wait.
         let default = driver(arming_socket());
-        default.service_within(3_600_000);
+        default.service_within(3_600_000_000);
         assert!(default.looped().arms.borrow().is_empty(), "no re-arming");
         assert_eq!(default.armed_wait_ms.get(), SERVICE_WAIT_MS);
         assert_eq!(default.looped().waiting_reads.get(), 1, "one tick's read");
@@ -4887,14 +4915,14 @@ mod tests {
         assert!(link.recv_with(&mut |bytes| got.extend_from_slice(bytes)));
         assert_eq!(got, b"queued", "what was queued is still read");
         // The control: a budget of one tick or more does wait.
-        link.service_within(5);
+        link.service_within(5_000);
         assert_eq!(link.looped().waiting_reads.get(), 1);
     }
 
     #[test]
     fn a_service_asked_for_after_a_long_wait_puts_the_tick_back() {
         let link = driver(arming_socket()).with_idle_wait_ms(1000);
-        link.service_within(1000);
+        link.service_within(1_000_000);
         assert_eq!(link.armed_wait_ms.get(), 512);
         link.service();
         assert_eq!(link.armed_wait_ms.get(), SERVICE_WAIT_MS);
@@ -4909,7 +4937,7 @@ mod tests {
             ..LoopState::default()
         });
         let link = driver(socket).with_idle_wait_ms(1000);
-        link.service_within(1000);
+        link.service_within(1_000_000);
         assert_eq!(
             link.armed_wait_ms.get(),
             SERVICE_WAIT_MS,
@@ -4925,7 +4953,7 @@ mod tests {
     #[test]
     fn a_socket_with_no_read_timeout_is_polled_for_the_tick_whatever_is_due() {
         let link = driver(Loop::default()).with_idle_wait_ms(1000);
-        link.service_within(1000);
+        link.service_within(1_000_000);
         assert_eq!(link.looped().waits.get(), 1);
         assert!(link.looped().arms.borrow().is_empty());
     }
@@ -5139,7 +5167,7 @@ mod tests {
         .with_idle_wait_ms(1000)
         .waited_by_owner();
         waited.service();
-        waited.service_within(1000);
+        waited.service_within(1_000_000);
         assert_eq!(
             waited.held::<Named>().0.waits.get(),
             0,

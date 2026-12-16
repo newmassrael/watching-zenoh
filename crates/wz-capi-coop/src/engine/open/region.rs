@@ -261,15 +261,6 @@ pub(in crate::engine) fn lend_session<
         )
         .map_err(ArenaRefused::Lend)?
     };
-    // The rows of the groups' members, a span apart from the table of faces, which holds them by
-    // its handle to it: written by nothing until a member takes a row.
-    #[cfg(all(wz_face_spans, feature = "group"))]
-    let members = {
-        let mut lend = wz_session_core::bounded::TableLender::new(arena.arena_mut());
-        let members = FacePeerRows::lent(&mut lend, plan.face_peer_rows());
-        lend.finish().map_err(ArenaRefused::Lend)?;
-        members
-    };
     // The rows of the queues of the links over a program's transport, where the plan laid them
     // out: written by nothing until a link takes a row.
     #[cfg(feature = "app-transport")]
@@ -336,11 +327,7 @@ pub(in crate::engine) fn lend_session<
         // Where faces come and go, the table is written where the session keeps it, never in this
         // frame.
         #[cfg(wz_face_spans)]
-        sets.write_face_table(
-            NonNull::new_unchecked(addr_of_mut!((*core).faces)),
-            #[cfg(feature = "group")]
-            members,
-        );
+        sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)));
         addr_of_mut!((*core).app).write(app);
         addr_of_mut!((*core).departed).write(departed);
         addr_of_mut!((*core).decl_watches).write(decl_watches);

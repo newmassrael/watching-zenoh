@@ -7135,7 +7135,10 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
     capability carries, every value but the first `depends on` the capability's symbol
     (`carrier`): a build without the code allows the value that runs none of it alone. Of a policy only the build
     decides (`BUILD_BINDING`), each allowance defaults to whether its value is the chosen one, as
-    `policy_domain` keeps that policy's default alone: nothing after the build selects another."""
+    `policy_domain` keeps that policy's default alone: nothing after the build selects another. Where
+    such a policy is carried and its carrier is off, no value of a choice is chosen (the choice
+    depends on the carrier), so the codeless value's allowance defaults on there too: the domain of a
+    build without the code is that value alone, never empty."""
     out: list[str] = []
     codeless = policy_values(pol)[0]
     build_only = pol.get("binding") == BUILD_BINDING
@@ -7148,6 +7151,8 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
         depends = [f"\tdepends on {carrier}"] if carrier is not None and value != codeless else []
         if build_only:
             default = f"\tdefault y if {chosen}"
+            if carrier is not None and value == codeless:
+                default += f" || !{carrier}"
             told = [f"\t  Whether `{value}` is allowed beside the chosen value. Nothing after the build",
                     "\t  selects this policy, so only the chosen value is allowed unless this is set here."]
         else:
@@ -7566,11 +7571,48 @@ def session_of_original_rust(pols: list[dict]) -> list[str]:
            "    pub const fn of_original(original: Original) -> Self {"]
     owned = [pol for pol in pols if own_defaults(pol)]
     if not owned:
-        return out + ["        let _ = original;", "        Self::from_build()", "    }"]
-    inits = [line for pol in owned
-             for line in rust_of_original_init(snake(pol["id"]), camel(pol["id"]))]
-    return (out + ["        Self {"] + inits
-            + ["            ..Self::from_build()", "        }", "    }"])
+        out += ["        let _ = original;", "        Self::from_build()", "    }"]
+    else:
+        inits = [line for pol in owned
+                 for line in rust_of_original_init(snake(pol["id"]), camel(pol["id"]))]
+        out += ["        Self {"] + inits + ["            ..Self::from_build()", "        }", "    }"]
+    return out + session_original_values_rust(owned)
+
+
+def session_original_values_rust(owned: list[dict]) -> list[str]:
+    """`SessionPolicy::select_original_values`, a test's walk of the policies `owned` (each one an
+    original's own build gives a value of its own, the fields `SessionPolicy::of_original` reads
+    an original's value of), selecting each at the value its pick gives it; preceded by a blank
+    line. Generated from the rows `of_original` is, so a row that gains an original's value is
+    walked with no list of a test's to extend."""
+    out = ["",
+           "    /// Selects each policy an original's own build gives a value of its own (`ORIGINAL_DEFAULTS`),",
+           "    /// the policies [`Self::of_original`] opens at that value, at the value `pick` gives it: a",
+           "    /// test's road to the snapshot of an original other than `of_original`'s, over the same",
+           "    /// rows of the declaration. `Err` names the first policy whose value the build's domain",
+           "    /// does not hold.",
+           "    #[cfg(test)]",
+           "    pub(crate) fn select_original_values(",
+           "        &mut self,",
+           "        pick: &mut impl super::OriginalPick,",
+           "    ) -> Result<(), &'static str> {"]
+    if not owned:
+        out.append("        let _ = pick;")
+    for pol in owned:
+        out += rust_original_value_select(snake(pol["id"]), camel(pol["id"]))
+    return out + ["        Ok(())", "    }"]
+
+
+def rust_original_value_select(field: str, name: str) -> list[str]:
+    """`pick.select(self, Self::select_<field>, <name>::STATED)?;`, a step of
+    `SessionPolicy::select_original_values`, as rustfmt lays it out: on one line when its
+    arguments fit the call width and the line fits; else each argument on a line of its own."""
+    indent = "        "
+    args = ["self", f"Self::select_{field}", f"{name}::STATED"]
+    one = f"{indent}pick.select({', '.join(args)})?;"
+    if len(", ".join(args)) <= RUST_FN_CALL_WIDTH and len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    return [f"{indent}pick.select("] + [f"{indent}    {arg}," for arg in args] + [f"{indent})?;"]
 
 
 def policy_of_original_rust(pol: dict) -> list[str]:
@@ -12769,10 +12811,13 @@ Close early.
            and "            Original::ZenohC => Self::On,\n" in brust
            and "of_original(original: Original) -> Self {\n        let own" not in emit_rust_policies(pdecl))
     expect("a session of an original starts each policy with an own value from it, and every other "
-           "from the build",
+           "from the build; a test's walk selects the same policies, and none where none has one",
            "            wire_mode: Bound::inside(WireMode::of_original(original)),\n" in orust
            and "            ..Self::from_build()\n        }\n" in orust
            and "eager_flush: Bound::inside" not in orust
+           and "        pick.select(self, Self::select_wire_mode, WireMode::STATED)?;\n" in orust
+           and "Self::select_eager_flush" not in orust
+           and "        let _ = pick;\n        Ok(())\n" in emit_rust_policies(pdecl)
            and "    pub const fn of_original(original: Original) -> Self {\n"
                "        let _ = original;\n        Self::from_build()\n" in emit_rust_policies(pdecl))
     expect("a field of an original's session is laid out as rustfmt lays it out: one line, the "
@@ -13378,6 +13423,14 @@ Close early.
                "!WZ_POLICY_EAGER_FLUSH\n\tdefault y if WZ_POLICY_EAGER_FLUSH\n" in kbuild
            and kbuild.count("only the chosen value is allowed unless this is set here.") == 5
            and "\tdefault y\n" not in kbuild)
+    kcarried = "\n".join(policy_domain_kconfig(bmode, "WZ_CAP_A"))
+    expect("a carried policy only the build decides allows its codeless value alone where its "
+           "carrier is off, where no value of the choice is chosen",
+           "config WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT\n\tbool \"wire-mode allows os-default\" if "
+           "!WZ_POLICY_WIRE_MODE_OS_DEFAULT\n\tdefault y if WZ_POLICY_WIRE_MODE_OS_DEFAULT || "
+           "!WZ_CAP_A\n\thelp\n" in kcarried
+           and "\tdefault y if WZ_POLICY_WIRE_MODE_ON\n\tdepends on WZ_CAP_A\n" in kcarried
+           and kcarried.count("|| !WZ_CAP_A") == 1)
     rbuild = emit_rust_policies(
         {**pdecl, "policies": [bmode if q["id"] == "wire-mode" else q for q in pdecl["policies"]]})
     expect("a policy only the build decides reads the build's rule of its unstated allowances",

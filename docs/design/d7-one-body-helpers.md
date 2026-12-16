@@ -582,6 +582,23 @@ Dropped, not on the branch:
   in line over `TxSink` was (265 of `encode_init_into`), and the Open head, the held chain and
   Close each gained a closure body of their own. W2 is left to SR8: under the interpreter there is
   one writer body whatever the sink, so the second sink costs no instance.
+- **G2 built again, 2026-12-14, with the rest of the 12.3 target** (lane `codec-job-w`): the +80 B
+  above was read before three changes that made every sink but the layout cost more than its
+  instances. A printed cold body writes through `sce_forge_runtime::cold`'s `&mut dyn SceSink`
+  (C10), so each sink type made a trait object links the whole `SceSink` table, its QUIC varint
+  slots (the pin of 2026-12-07) and fixed-width slots included, which no zenoh codec writes; and a
+  byte run is written by `bounded::write_walked` (ADR 0204), one copy per concrete sink and per
+  trait object's error type. On main's API image at `cc3bd22f1e`: `SliceSink`'s table 1,171 B
+  (made a trait object by the Scout's writer alone), the transmit sink's about 700 B, the
+  layout's 370 B; `write_walked` over the transmit sink 210 B and over `dyn SceSink<Error =
+  CodecError>` 342 B with `put_run`'s copy 150 B; `ExtEntryWire::write_printed_in` over the
+  transmit sink 405 B. So the step is the whole target, judged as one replacement: the Init, the
+  Open, its head, its held chain and its bound, the Close and the fragment head laid out over
+  `Layout` (`store_tx`, in turn where a buffer hands out no window); the frame head stays main's
+  one body, `frame_head::lay_frame_head` over its direct `HeadSink`, which a put at rest shares
+  with `begin_frame`; the Scout,
+  a named key's head and the `ext_keyexpr` body laid out over a window of the layout; and a
+  layout in turn handed its buffer as `InTurnSink`, one method, not as the codec's sink.
 - **G3, the interest and the response final from `*Parts`**: not coded. Its ceiling is the one
   `write_source_in<&ExtEntryIn<Lent>, Layout>` body (140, twin only), and removing it needs the
   lent `Interest` composers, which the group's sender and the session's call, to become parts. That

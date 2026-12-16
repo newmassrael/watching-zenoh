@@ -51,17 +51,18 @@ use super::{CoopLinks, DynSink, EndedGets, FaceWires, LinkActions, Session, Timi
 pub struct LeaseTurn {
     /// How many faces the turn sent a KeepAlive on: those whose tick ended silent.
     pub sent: usize,
-    /// How long until the next tick of any face that is up ends, in milliseconds: when the next turn
-    /// is owed. With no face up, one tick of the session's own lease, so a link that comes up
-    /// meanwhile is reached by the turn before its first tick ends.
-    pub next_in_ms: u64,
+    /// How long until the next tick of any face that is up ends, or the earliest deadline of a get,
+    /// in microseconds of the session's clock: when the next turn is owed. With no face up, one
+    /// tick of the session's own lease, so a link that comes up meanwhile is reached by the turn
+    /// before its first tick ends.
+    pub next_in_us: u64,
 }
 
 /// What a turn found of the session's gets: those it ended, which it hands out once the
 /// session's lock is let go of, and how long until the earliest deadline left.
 struct GetsSwept {
     ended: Option<EndedGets>,
-    due_in_ms: u64,
+    due_in_us: u64,
 }
 
 /// Why a turn of the keep-alives was not made.
@@ -115,7 +116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Judge the keep-alive of every link that is established, beside the read, each link of a
     /// face its own: a KeepAlive on each whose tick ended silent, as the read's step would send it,
     /// through the link's send place. What a thread of the ABI's calls for a session whose config
-    /// sends its keep-alives beside the read, again after [`LeaseTurn::next_in_ms`]. Refused for a
+    /// sends its keep-alives beside the read, again after [`LeaseTurn::next_in_us`]. Refused for a
     /// session whose config leaves them to the read, and once the session is closed.
     pub fn lease_turn(&self) -> Result<LeaseTurn, LeaseTurnRefused> {
         let lease = OnLease::new();
@@ -138,33 +139,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "query")]
                 let gets = {
                     core.time_out_gets(now_us);
-                    let clock_ms = now_us / 1000;
-                    // The first whole millisecond at or past the earliest deadline.
-                    let due_in_ms = core.next_get_deadline().map_or(u64::MAX, |due_us| {
-                        due_us.div_ceil(1000).saturating_sub(clock_ms)
-                    });
-                    core.engine
-                        .ledger
-                        .lease_turn_by(clock_ms.saturating_add(due_in_ms.min(tick_ms)));
+                    let due_in_us = core
+                        .next_get_deadline()
+                        .map_or(u64::MAX, |due_us| due_us.saturating_sub(now_us));
+                    core.engine.ledger.lease_turn_by(
+                        now_us.saturating_add(due_in_us.min(tick_ms.saturating_mul(1000))),
+                    );
                     GetsSwept {
                         ended: self.ended_gets(core),
-                        due_in_ms,
+                        due_in_us,
                     }
                 };
                 #[cfg(not(feature = "query"))]
                 let gets = GetsSwept {
                     ended: None,
-                    due_in_ms: u64::MAX,
+                    due_in_us: u64::MAX,
                 };
                 Ok((tick_ms, gets))
             })
             .ok_or(LeaseTurnRefused::Closed)?;
         let (tick_ms, gets) = decided?;
         self.end_gets(gets.ended);
-        let next_in_ms = lease.next_in_ms(tick_ms).min(gets.due_in_ms);
+        // The keep-alives' tick is counted in the lease's milliseconds; the gets' deadlines are not.
+        let next_in_us = lease
+            .next_in_ms(tick_ms)
+            .saturating_mul(1000)
+            .min(gets.due_in_us);
         Ok(LeaseTurn {
             sent: lease.sent(),
-            next_in_ms,
+            next_in_us,
         })
     }
 

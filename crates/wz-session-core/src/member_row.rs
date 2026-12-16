@@ -12,6 +12,11 @@
 //! member's chains lie in it, as zenoh-pico's member entry holds its own two buffers
 //! (`_z_transport_peer_multicast_t`), so the table that admits a member and lets it go is the one
 //! that holds its chains, and no second table follows the first.
+//!
+//! A row's told column ([`MemberTold`]) is what the session's watchers of its faces are still to be
+//! told of the row's member: the host's, as the stamps of those changes are. A row whose column
+//! holds it is given to no new member, as a face's place whose departure is untold is given to no
+//! face, so the member table is the one record of a member for every reader.
 
 use crate::runtime_cell::WordCell;
 
@@ -21,6 +26,8 @@ pub trait MemberRow {
     type Word: WordCell;
     /// What the row keeps of its member's messages.
     type Chains: MemberColumn;
+    /// What the session's watchers of its faces are still to be told of the row's member.
+    type Told: MemberTold;
 }
 
 /// What a row of a group's member table keeps of its member's messages between two datagrams.
@@ -36,15 +43,37 @@ impl MemberColumn for () {
     const CHAINS: usize = 0;
 }
 
+/// What a row of a group's member table holds of what its member's watchers are still to be told.
+/// The table keeps the row for it while it holds the row ([`Self::holds`]): a member that went is
+/// told gone before another member takes its row.
+pub trait MemberTold {
+    /// The column of a row no member ever held.
+    const EMPTY: Self;
+    /// Whether the column keeps the row from the next member.
+    fn holds(&self) -> bool;
+}
+
+impl MemberTold for () {
+    const EMPTY: Self = ();
+
+    #[inline]
+    fn holds(&self) -> bool {
+        false
+    }
+}
+
 impl<W: WordCell> MemberRow for W {
     type Word = W;
     type Chains = ();
+    type Told = ();
 }
 
-/// A row whose member's gates are kept in `W` and whose member's chains lie in it, in `C`.
-pub struct RowWithChains<W, C>(core::marker::PhantomData<(W, C)>);
+/// A row whose member's gates are kept in `W`, whose member's chains lie in it, in `C`, and whose
+/// told column is `T`.
+pub struct RowWithChains<W, C, T = ()>(core::marker::PhantomData<(W, C, T)>);
 
-impl<W: WordCell, C: MemberColumn> MemberRow for RowWithChains<W, C> {
+impl<W: WordCell, C: MemberColumn, T: MemberTold> MemberRow for RowWithChains<W, C, T> {
     type Word = W;
     type Chains = C;
+    type Told = T;
 }
