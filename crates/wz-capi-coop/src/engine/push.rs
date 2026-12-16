@@ -5,7 +5,7 @@
 
 use super::*;
 use wz_capi_port::{FilteredPut, FilteredWrite};
-use wz_session_core::face_send::{self, FaceSend};
+use wz_session_core::face_send::FaceSend;
 use wz_session_core::filter_verdicts::{PutBrings, PutWay};
 use wz_session_core::lent_push;
 use wz_session_core::link_restriction::RowLinks;

@@ -5383,7 +5383,7 @@ fn kept(kept: bool) -> LegRoom {
 /// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]), the
 /// faces a drop is on named by their places in the table of rooms.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, DroppedOn>;
+pub(in crate::engine) type ToPublish<Live> = wz_session_core::face_send::ToPublish<Live, DroppedOn>;
 
 /// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]): a drop
 /// names no face, since the one the session's holder holds is the one it is on.
@@ -5391,7 +5391,7 @@ pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, DroppedO
     wz_one_link,
     all(wz_one_lock, any(feature = "listen", feature = "group"))
 )))]
-pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, ()>;
+pub(in crate::engine) type ToPublish<Live> = wz_session_core::face_send::ToPublish<Live, ()>;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -5416,9 +5416,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send and lets go once its step is done. Under either profile it waits so behind a read that
     /// holds the session over a run of a peer's declarations (`declares_run`). Either drop is the
     /// faces' it names alone, as each of zenoh's transports drops on its own queue: the publish is
-    /// still owed to the others ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take
-    /// is handed out as `live` makes it where it is taken (`deciding::Fresh::to_publish`), so no
-    /// caller rebuilds the answer.
+    /// still owed to the others ([`wz_session_core::face_send::ToPublish::DroppedOn`],
+    /// [`Self::hand_off`]). The take is handed out as `live` makes it where it is taken
+    /// (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
     #[cfg(not(any(wz_send_lock, wz_one_link)))]
     #[inline(never)]
