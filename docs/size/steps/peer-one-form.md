@@ -1,0 +1,74 @@
+# The peer and the client in one form
+
+The `pico-peer-coop` image is 48,496 B over `pico-client-coop-nostd` (227,941 against 179,445,
+the size ledger's frames of 2026-12-15). This note reads that difference by layer, says which part
+is work only a session that listens has to do and which part is a second body of work the client
+also does, and states the replacement: one body for each duty, the faces a table whose row count is
+data, the client that table of one. Each step below is held to two figures: the client's image does
+not grow, and the peer's falls by what the step deletes.
+
+## 1. The difference, by layer
+
+Each byte of both images is owned by the innermost frame that covers it; the difference of the
+two owners' sums is read per source file and function, then put in a layer by what the function
+does. A sixth of the bytes are owned by the standard library's inlined generics (`ptr::write`,
+drop glue, `Result`'s `?`, checked arithmetic: 12,673 B in all, no one body over 1,002 B); they
+are copies made where the layers' bodies call them, so each layer is read with its share of them
+(the layers' own bytes times 48,496 / 35,823).
+
+| layer | own, B | with its share, B | what it is | kind |
+|---|---:|---:|---|---|
+| faces' tables | 7,229 | 9,787 | the pools of what the peers write and their lent ids (`row_pool` 1,675, `bounded` 946, `slot_map` 414, `face_table` 288, `placed_rows` 134), the add of a face beside the dial role's (`faces_added` 1,078, the face table's part of `faces.rs` 1,491), the registry's split and the open's assembly (`registry` 298, `assemble` and `hold_made` 258, `arena` 219, `open/region` 153) | form, and the add of a face: contract |
+| scout | 6,989 | 9,462 | answering scouts: the port, the hello table, the interfaces' enumeration, the multicast socket, the hello codecs | contract, own lane |
+| listen | 5,188 | 7,023 | the listener's port, its retry and refusal, the accept, the endpoint and address texts (`faces.rs` 1,013, `stream` 693, `direct.rs`' accept 654, `ip_stack` 518, `address_text` 480, `engine.rs`' ports 462, `net` 395, `faces/ports` 375, `locator_text` 205) | contract in a larger form |
+| fan-out | 4,725 | 6,397 | a put written on each face (`session_actions`' `send_push_at` 485 and `push_as` 242, `push/put`' `send_on_links`, `put_leg`, `fan_out_unheld`, `decide_alone` 680, `send_place` 476, the codec's second inlined writer 871) | form |
+| read | 4,113 | 5,568 | the look and the pass over several faces (`direct.rs` 1,655, `faces.rs` 687, `look_up` 534, `once_rows` 457, `faces/wait` 414) | form |
+| other | 3,678 | 4,979 | unread: `engine.rs` 502, `string_array` 243, the session machine 344, the extensions' admit and chain 230, the replay to a new face 110, and a tail under 100 B each | to read |
+| accepting handshake | 2,725 | 3,689 | the accepting role's records and life (`link_life` 653, `link/records` 642), the handshake's parts (`handshake_encode` 585), the open of a session of several faces (`wz-capi-pico` `session.rs` 498), admission (`drive` 251) | contract |
+| lock | 1,176 | 1,592 | the host's lock and its atomics (`wz-host-sync` 724, `atomic` 569) | the cases' threading, to confirm |
+
+The floor no form removes is the work zenoh-pico's own peer does over its client: its peer step,
+3,792 B (`docs/size/steps/peer-rows.md` section 8.1), and its scout, 4,850 B (section 8.3).
+
+## 2. The one form
+
+A duty the client does once and the peer does for each face has, today, two bodies: the client's,
+written for its one face, and the peer's, written for a table. The one form deletes the second
+body: the peer runs the client's body over each row of the table, the client runs it over its one
+row. It is not a specialisation of the peer's body for one face (that keeps two bodies and the
+difference); it is the client's body made the only one, and it is a step only where the client's
+image stays where it is.
+
+Each step names the body it deletes and the body that remains, and is measured on the four
+images before it is designed further.
+
+| step | deletes | remains | with share, B (low to high) | assumption, and how it is measured |
+|---|---|---|---:|---|
+| O1 pools | the client's inline peer tables or the pools, whichever is larger: one form of the peer's side, a pool of one face for the client | the pools, a core compiled once for every kind of row | 0 to 4,800 | the pools' one untyped core is no larger in the client than its inline tables, each compiled for its kind: the probe `pp-c-probe1b` (the client on pools of one face) reads it. If the client grows, the step is refused. |
+| O2 one add | the peer's own path of a face dialled beside the others (`dial_face`, `dial_besides`, `besides_dialled`, `note_besides_up`) | the take of a place every face goes through, the dial role's at the open | 1,100 to 2,000 | the take of a face is contract (a client takes one, a peer many) and the client's own place of its dial role stays (`DialRolePlace`, which section 7.16 of `peer-rows.md` measured smaller); only the second path of a dialled face goes |
+| O3 one pass | the look of several faces and its wait (`step_look`, `begin_look`, `session_turn`, `once_rows`, `faces/wait`) | one pass over the standing wait set, a row a face | 3,300 to 5,000 | the read lane's step (`l3-W1`) and the host's set (`WP-7`); the client's pass the same body over its one row |
+| O4 one writer | the fan-out's own decide and legs (`send_on_links`, `put_leg`, `fan_out_unheld`, `decide_alone`), and what they inline into the session's actions (`send_push_at` and `push_as`, 727 B over the client's) | the client's writer of a put, walked over the faces it reaches | 3,200 to 5,100 | the client's put on its one link (`put_on_dial`) becomes the walk of one row; the walk is a loop the client pays once, to be measured |
+| O5 port rows | the listener's own table, retry and refusal paths (`keep_listener`, `port_refused`, `listen_retrying`, `open_ports`, `faces/ports`), the address and endpoint texts the listener alone parses, the accepting role's own records | a port as a row kind of the one table, its step the accept; the accept and the dial one open of a link with the role a value | 3,200 to 5,900 | contract to the floor of zenoh-pico's peer step; the form above it goes |
+| O6 lock | the host lock where the peer's case alone threads | none where the cases thread alike | 0 to 1,600 | the two cases' threading read first: a difference of the cases is not a layer |
+
+Sum of O1 to O6: 10,800 to 24,400 B. The scout's 9,462 B are the scout lane's (its excess over
+zenoh-pico's scout, about 4,600 B, is that lane's to take); the other 4,979 B are to read before
+any is claimed. With every range at its top and the scout lane's excess, 29,000 B of the 48,496,
+against a floor of 8,642 B (zenoh-pico's peer and scout steps) that no form removes: 73 % of what
+a form can remove at the top of the ranges, 27 % at their bottom.
+
+## 3. What is not covered, and why it is said
+
+The ranges do not cover most of the difference at their low end. The difference is spread thin:
+no one body of the peer's own is over 500 B, a sixth of it is generic code inlined where the
+bodies call it, and a third of it is work a listening session has to do. A step's low end is what
+deleting its second body saves if only the bodies named go; its high end, if the inlined copies
+they call go with them. Which end each step reaches is measured as it lands, and a step that does
+not move the peer's image by its low end is read again before the next is designed.
+
+## 4. Order
+
+O1 first, on its probe: it decides whether the one form of the peer's side holds at no cost to the
+client, which every later step assumes of its own table. O3 is the read lane's and lands with it;
+O2 and O4 follow on the table O1 leaves; O5 after the read lane's port rows; O6 when the cases'
+threading is read.
