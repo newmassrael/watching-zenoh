@@ -417,7 +417,7 @@ fn spawn_told<F: FnOnce() + Send + 'static>(
 
 /// A POSIX host's.
 #[cfg(unix)]
-mod on_host {
+mod posix_host {
     use super::{AttributeRefused, SchedulingPolicy, ThreadPriority};
 
     /// Whether `pthread_attr_setstacksize` takes `bytes`, which it refuses below the host's least.
@@ -650,7 +650,7 @@ mod on_host {
 
 /// Windows's.
 #[cfg(windows)]
-mod on_host {
+mod windows_host {
     use super::{AttributeRefused, SchedulingPolicy, ThreadPriority};
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, GetProcessAffinityMask, SetThreadAffinityMask,
@@ -717,7 +717,7 @@ mod on_host {
 
 /// An image's build: its kernel starts a thread by the image's call, so no attribute is set here.
 #[cfg(not(any(unix, windows)))]
-mod on_host {
+mod image_host {
     use super::{AttributeRefused, ThreadPriority};
 
     pub(super) fn check_stack(_bytes: usize) -> Result<(), AttributeRefused> {
@@ -732,6 +732,14 @@ mod on_host {
         Err(AttributeRefused::Unsupported)
     }
 }
+
+// The build names its host's module `on_host`.
+#[cfg(not(any(unix, windows)))]
+use image_host as on_host;
+#[cfg(unix)]
+use posix_host as on_host;
+#[cfg(windows)]
+use windows_host as on_host;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
@@ -1140,7 +1148,7 @@ mod name_tests {
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+mod windows_tests {
     use super::*;
     use std::sync::mpsc::channel;
     use std::vec::Vec;
