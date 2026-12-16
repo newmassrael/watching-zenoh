@@ -112,7 +112,7 @@ the statement is the residue of this change.
 | Limit | wire | scope | default |
 |---|---|---|---|
 | `GROUP_READS_PER_MOVE` | timing | session | 16 |
-| `TX_NO_PROGRESS_WINDOW_US` | timing | session | 1000000 |
+| `TX_NO_PROGRESS_WINDOW_US` | timing | session | 5000000 |
 | `TX_EXPIRY_CLOSE_AFTER` | timing | session | 0 |
 | `DATAGRAM_FRAGMENT_BURST` | timing | link | 8 |
 | `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 1000 |
