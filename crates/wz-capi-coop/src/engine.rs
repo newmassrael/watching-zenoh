@@ -19854,15 +19854,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             let undeclared = {
                 let mut guard = self.lock_called();
-                let tables = tables_mut(&mut guard.0.app);
-                let Some(row) = tables.first_entity() else {
+                let Some(row) = tables(&guard.0.app).first_entity() else {
                     break;
                 };
-                let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                tables.undeclare_row(row).map(|undeclared| {
-                    let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
-                    (row, taken, joined)
-                })
+                // The one undeclaration of a row, through legs that tell no one: the close tells
+                // no peer, no matching listener and no subscriber of the session's own anything
+                // of the rows it takes, as zenoh's close takes its listeners and subscribers out
+                // before anything of the session goes (`zenoh/src/api/session.rs` @
+                // `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`).
+                guard
+                    .0
+                    .undo(row, false, joins, &mut Legs::untold(self.unheld_tx()))
+                    .and_then(Result::ok)
+                    .map(|(taken, joined)| {
+                        let taken = taken.map(|taken| (taken, self.under_way()));
+                        (row, taken, joined)
+                    })
             };
             match undeclared {
                 Some((_, Some((taken, _releasing)), _)) => {

@@ -3521,7 +3521,7 @@ pub enum Undone<T, K> {
 }
 
 /// What the caller drops, where it holds no lock, of a row of any table of entities undeclared
-/// through [`SessionTables::undeclare_row`]: the callback of a kind that has one; a token has
+/// through [`SessionTables::undeclare`]: the callback of a kind that has one; a token has
 /// none. The kind is the variant, so one undeclaration serves every kind.
 pub enum TakenRow<F: RowCallbacks> {
     /// A subscriber's callback.
@@ -6388,11 +6388,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// undeclaration does ([`Self::undeclare_subscriber`] and its kin): one answer for every kind,
     /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
     /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
-    /// undeclaration answers none, and for a row of a table that holds no entity. Out of line: an
-    /// entity's undeclaration and the session's end each take a row through it, and each carried
-    /// the answer's making again, field by field.
-    #[inline(never)]
-    pub fn undeclare_row(
+    /// undeclaration answers none, and for a row of a table that holds no entity. The entity's
+    /// step of [`Self::undeclare`], the one going of a row, the session's close's among them.
+    fn undeclare_row(
         &mut self,
         row: DeclaredRow,
     ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
