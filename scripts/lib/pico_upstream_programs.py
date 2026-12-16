@@ -201,7 +201,10 @@ WHAT IS KEPT (`--keep-output DIR`): a line that is not a pass is read with the l
 each process, which is its end and not its cause; with the option, every output of each play that is
 not a pass, its control's among them, is copied whole to `DIR/<scenario>/<play>`, one file a start of
 each process and one a router, as the play ends, so a caller's limit that cuts the run leaves what was
-played before it.
+played before it. Beside them `sockets.json` says what no output does (`sockets_of`): of each process and each
+router its exit status, its starts, the datagrams the kernel dropped at its UDP sockets and the second of the
+last; the UDP counters of the play's network as it started and ended; and the buffers that network gives a
+socket. Only the play can read them: a sandbox's network is gone when it returns.
 
 THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a scenario whose plays
 could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
@@ -1770,19 +1773,15 @@ MACHINE_CANNOT_CARRY = {
     "tests/z_perf_tx": _perf_end(),
     "tests/z_perf_rx": _perf_end(),
 }
-RMEM_DEFAULT = pathlib.Path("/proc/sys/net/core/rmem_default")
 
 
 def machine_gives() -> str:
     """What this machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
     the runs that carried it and those that did not can be compared: the receive buffer a socket has when its
     program asks for none, the CPUs of this run, and how many threads wanted one over the last minute."""
-    try:
-        room = RMEM_DEFAULT.read_text(encoding="ascii").strip()
-    except OSError:
-        room = "unread"
+    room = socket_memory()["rmem_default"]
     load = f", {os.getloadavg()[0]:.1f} runnable on average over the last minute" if hasattr(os, "getloadavg") else ""
-    return f"a socket's default receive buffer is {room} bytes, {wz_jobs.cpus()} CPU(s){load}"
+    return f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, {wz_jobs.cpus()} CPU(s){load}"
 
 
 HOST_CANNOT_CARRY = {
@@ -2167,7 +2166,7 @@ class Record:
     # Seconds from the play's start to the last start's end (None: stopped, or not timed).
     ended_s: float | None = None
     # The datagrams the kernel dropped at the last start's UDP sockets, full when they arrived
-    # (`read_drops`); None where the host keeps no table of them.
+    # (`Watched`); None where the host keeps no table of them.
     drops: int | None = None
     # Seconds from the play's start to the read that last found more of them (None: none, or not timed).
     dropped_s: float | None = None
@@ -2231,6 +2230,129 @@ def socket_inodes(pid: int) -> set[int]:
         if link is not None:
             out.add(int(link.group(1)))
     return out
+
+
+# What the kernel counts of a network's UDP datagrams, of either family, each with the table it stands in, and
+# what it gives a socket for its buffers. A play in a sandbox takes its network away with it, so they are read
+# as it starts and as it ends or not at all.
+UDP_COUNTERS = (("Udp", pathlib.Path("/proc/net/snmp")), ("Udp6", pathlib.Path("/proc/net/snmp6")))
+SOCKET_MEMORY = pathlib.Path("/proc/sys/net/core")
+SOCKET_MEMORY_NAMES = ("rmem_default", "rmem_max", "wmem_default", "wmem_max")
+
+
+def udp_counters_of(family: str, text: str) -> dict[str, int]:
+    """The counters of `family` in the text of its table of `UDP_COUNTERS`: a line of names over a line of
+    values (`Udp:`), or a name, the family's word in front of it, and its value a line (`Udp6`)."""
+    rows = [line.split()[1:] for line in text.splitlines() if line.startswith(f"{family}:")]
+    if len(rows) == 2:
+        return {name: int(value) for name, value in zip(*rows)}
+    pairs = [line.split() for line in text.splitlines() if line.startswith(family)]
+    return {cols[0][len(family):]: int(cols[1]) for cols in pairs if len(cols) == 2 and cols[1].isdigit()}
+
+
+def udp_counters() -> dict[str, dict[str, int] | None]:
+    """The counters of each family of this network (`UDP_COUNTERS`), None for one the host keeps no table of."""
+    out: dict[str, dict[str, int] | None] = {}
+    for family, table in UDP_COUNTERS:
+        try:
+            out[family] = udp_counters_of(family, table.read_text(encoding="ascii", errors="replace"))
+        except OSError:
+            out[family] = None
+    return out
+
+
+def socket_memory() -> dict[str, int | None]:
+    """The bytes this network gives a socket for what it receives and what it sends, when its program asks for
+    none and at the most; None for a value it does not state."""
+    out: dict[str, int | None] = {}
+    for name in SOCKET_MEMORY_NAMES:
+        try:
+            out[name] = int((SOCKET_MEMORY / name).read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            out[name] = None
+    return out
+
+
+class Watched:
+    """One process of a play as the kernel and the clock show it while it runs (`Watch`)."""
+
+    def __init__(self, popen: subprocess.Popen):
+        self.popen = popen
+        # The last count of each UDP socket it held, kept once the socket closes; None until a table was read.
+        self.dropped: dict[int, int] | None = None
+        # When a read last found more dropped than the one before it, and when one first found it ended.
+        self.dropped_at: float | None = None
+        self.ended_at: float | None = None
+
+    def read(self, table: dict[int, int] | None) -> None:
+        """Keep what `table` (`udp_drop_table`) counts dropped at its UDP sockets while it runs, or that it
+        ended. A count only grows, so the last read of a socket is its count up to then."""
+        if self.ended_at is not None:
+            return
+        if self.popen.poll() is not None:
+            self.ended_at = time.monotonic()
+            return
+        if table is None:
+            return
+        held = self.dropped if self.dropped is not None else {}
+        before = sum(held.values())
+        for inode in socket_inodes(self.popen.pid):
+            if inode in table:
+                held[inode] = table[inode]
+        if sum(held.values()) > before:
+            self.dropped_at = time.monotonic()
+        self.dropped = held
+
+
+class Watch:
+    """The processes of one play, its programs and its routers (`follow`), each read every `POLL_S` while it
+    runs, on a thread of its own, so a play that waits for one process still reads the others. A process
+    takes its sockets' counts with it, so whoever stops one reads first (`read`). Times are told from `begun`:
+    when the play started, or when its programs could, where a router had to come up before them (`begin`)."""
+
+    def __init__(self) -> None:
+        self.begun = time.monotonic()
+        self.routers: list[Router] = []
+        self.watched: list[Watched] = []
+        self.lock = threading.Lock()
+        self.over = threading.Event()
+        self.thread = threading.Thread(target=self.read_on, daemon=True)
+
+    def __enter__(self) -> Watch:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.over.set()
+        self.thread.join()
+
+    def begin(self) -> None:
+        self.begun = time.monotonic()
+
+    def follow(self, popen: subprocess.Popen) -> Watched:
+        one = Watched(popen)
+        with self.lock:
+            self.watched.append(one)
+        return one
+
+    def read(self) -> None:
+        with self.lock:
+            table = udp_drop_table()
+            for one in self.watched:
+                one.read(table)
+
+    def read_on(self) -> None:
+        while not self.over.wait(POLL_S):
+            self.read()
+
+    def said(self, one: Watched, status: int | None) -> dict[str, float | int | None]:
+        """What a `Record` states of a process that ended with `status` (None: it was stopped, and has no end
+        of its own): when it ended, what the kernel dropped at its sockets, and when it last did."""
+        def at(when: float | None) -> float | None:
+            return None if when is None else when - self.begun
+
+        return {"ended_s": None if status is None else at(one.ended_at),
+                "drops": None if one.dropped is None else sum(one.dropped.values()), "dropped_s": at(one.dropped_at)}
 
 
 def witness_pattern(pattern: str, port: int | None) -> str:
@@ -2365,6 +2487,25 @@ def keep_output(work: pathlib.Path, kept: pathlib.Path) -> int:
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, to)
     return len(files)
+
+
+# The file `--keep-output` writes of each play beside its outputs (`sockets_of`).
+SOCKETS_NAME = "sockets.json"
+
+
+def sockets_of(sc: Scenario | ScriptCase, tag: str, played: PlayResult) -> dict:
+    """What the kernel did to the UDP sockets of a play, which no output of its programs says: each process and
+    each router with its exit status (null: it was stopped), its starts (a router's: which of the play's it was),
+    the datagrams dropped at the sockets of its last start and the second of the last (`Watch.begun`: a router can
+    have dropped before it), and the counters and the buffers of its network (`play_at`; null where the play did
+    not say)."""
+    def said(rec: Record) -> dict:
+        return {"role": rec.role, "program": rec.proc.program, "status": rec.status, "starts": rec.starts,
+                "ended_s": rec.ended_s, "drops": rec.drops, "dropped_s": rec.dropped_s}
+
+    return {"scenario": sc.id, "play": tag, "unmeasured": played.unmeasured,
+            "processes": [said(rec) for rec in played.records], "routers": [said(rec) for rec in played.routers],
+            "network": played.network}
 
 
 def selected(host: str, sets: list[str] | None, only: list[str] | None,
@@ -3950,7 +4091,7 @@ class Router:
     each listener added, where its ports are read (`self.listen`) and told to the play."""
 
     def __init__(self, zenohd: pathlib.Path, work: pathlib.Path, scouts: bool, addresses: PlayAddresses,
-                 port: int = 0, listen: tuple[str, ...] = (), scouting: bool = True,
+                 watch: Watch, port: int = 0, listen: tuple[str, ...] = (), scouting: bool = True,
                  log_name: str = "zenohd.log", config: pathlib.Path | None = None, batch: int | None = None):
         named = listen or (f"tcp/0.0.0.0:{port}",)
         asked = tuple(addresses.router_listener(locator) for locator in named)
@@ -3961,6 +4102,10 @@ class Router:
         self.proc = subprocess.Popen([str(zenohd), *words],
                                      stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      env={**os.environ, "RUST_LOG": ROUTER_LOG})
+        self.watch = watch
+        self.seen = watch.follow(self.proc)
+        self.stopped = False
+        watch.routers.append(self)
 
         def up() -> bool:
             return len(ROUTER_LISTENING.findall(self.text())) >= len(asked)
@@ -3999,7 +4144,9 @@ class Router:
         return next((locator for locator in self.listen if locator.startswith("tls/")), "")
 
     def stop(self) -> None:
+        self.watch.read()
         if self.proc.poll() is None:
+            self.stopped = True
             self.proc.kill()
             self.proc.wait()
         self.out.close()
@@ -4007,7 +4154,9 @@ class Router:
     def terminate(self) -> None:
         """Ended as a script ends its router: asked to end (SIGTERM; a Windows process is killed),
         and killed when it has not ended within the script's grace."""
+        self.watch.read()
         if self.proc.poll() is None:
+            self.stopped = True
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=ROUTER_END_S)
@@ -4016,12 +4165,18 @@ class Router:
                 self.proc.wait()
         self.out.close()
 
+    def record(self, n: int) -> Record:
+        """What this router did, the `n`-th of its play, once it is stopped. What it printed is the play's
+        (`PlayResult.router_log`)."""
+        status = None if self.stopped else self.proc.returncode
+        return Record("router", Proc("zenohd", ends=False), status, "", n, **self.watch.said(self.seen, status))
+
 
 class Running:
     """One start of a process of a scenario, its output going to a file of its own."""
 
     def __init__(self, role: str, proc: Proc, exe: pathlib.Path, locator: str, listen: str, work: pathlib.Path,
-                 start: int, env: dict[str, str], tls_locator: str = ""):
+                 start: int, env: dict[str, str], watch: Watch, tls_locator: str = ""):
         self.role = role
         self.proc = proc
         self.log = work / f"{role}-{start}.log"
@@ -4031,55 +4186,30 @@ class Running:
         # In the play's own directory: what a program writes is not left in a tree built once.
         self.popen = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.PIPE, stdout=self.out,
                                       stderr=subprocess.STDOUT, env=env)
+        self.watch = watch
+        self.seen = watch.follow(self.popen)
         self.started = time.monotonic()
-        self.ended_at: float | None = None
         self.stopped = False
-        # The last count of each UDP socket of this start (`read_drops`), kept once the socket closes;
-        # None until a table was read.
-        self.dropped: dict[int, int] | None = None
-        # When a read last found more dropped than the one before it.
-        self.dropped_at: float | None = None
-
-    def read_drops(self, table: dict[int, int] | None) -> None:
-        """Keep what `table` (`udp_drop_table`) counts dropped at this start's UDP sockets while it
-        runs. A count only grows, so the last read of a socket is its count up to then."""
-        if table is None or self.poll() is not None:
-            return
-        held = self.dropped if self.dropped is not None else {}
-        before = sum(held.values())
-        for inode in socket_inodes(self.popen.pid):
-            if inode in table:
-                held[inode] = table[inode]
-        if sum(held.values()) > before:
-            self.dropped_at = time.monotonic()
-        self.dropped = held
 
     def text(self) -> str:
         return normalized(self.log.read_bytes())
 
     def poll(self) -> int | None:
-        status = self.popen.poll()
-        if status is not None and self.ended_at is None:
-            self.ended_at = time.monotonic()
-        return status
+        return self.popen.poll()
 
     def stop(self) -> None:
+        self.watch.read()
         if self.popen.poll() is None:
             self.stopped = True
             self.popen.kill()
         self.popen.wait()
-        self.poll()
         if self.popen.stdin is not None:
             self.popen.stdin.close()
         self.out.close()
 
-    def record(self, starts: int, begun: float | None = None) -> Record:
-        """What this start did; `begun` is when the play started (monotonic), which its end is timed from."""
-        ended = None if self.stopped or self.ended_at is None or begun is None else self.ended_at - begun
-        drops = None if self.dropped is None else sum(self.dropped.values())
-        dropped = None if self.dropped_at is None or begun is None else self.dropped_at - begun
-        return Record(self.role, self.proc, None if self.stopped else self.popen.returncode, self.text(), starts,
-                      ended_s=ended, drops=drops, dropped_s=dropped)
+    def record(self, starts: int) -> Record:
+        status = None if self.stopped else self.popen.returncode
+        return Record(self.role, self.proc, status, self.text(), starts, **self.watch.said(self.seen, status))
 
 
 def wait_ready(run: Running, ready: str | None, deadline: float, listen_port: int | None = None) -> None:
@@ -4097,14 +4227,14 @@ def wait_ready(run: Running, ready: str | None, deadline: float, listen_port: in
 
 
 def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, work: pathlib.Path,
-         addresses: PlayAddresses, fed_grace_s: float = FED_GRACE_S) -> list[Record]:
+         addresses: PlayAddresses, watch: Watch, fed_grace_s: float = FED_GRACE_S) -> list[Record]:
     """Run a scenario once at the play's `addresses`, beside `router` when it starts one, and return what
-    each process did. The second process is started again
-    while its witnesses are missing, when it ended cleanly or outlived `attempt_s`, up to the
+    each process did, as `watch` saw it. The second process is started again while its witnesses are
+    missing, when it ended cleanly or outlived `attempt_s`, up to the
     scenario's attempts. A scenario one of whose processes ends on the other's messages alone is over
     `fed_grace_s` after that other ended (`Scenario.fed_by`)."""
-    begun = time.monotonic()
-    deadline = begun + sc.bound_s
+    watch.begin()
+    deadline = watch.begun + sc.bound_s
     locator = router.locator if router is not None else ""
     tls = router.tls_locator if router is not None else ""
     port = router.port if router is not None else None
@@ -4115,7 +4245,8 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
     starts = {role: 1 for role, _ in order}
     try:
         first_role, first = order[0]
-        running[first_role] = Running(first_role, first, exes[first_role], locator, listen, work, 1, env, tls)
+        running[first_role] = Running(first_role, first, exes[first_role], locator, listen, work, 1, env, watch,
+                                      tls)
         if len(order) == 2:
             wait_ready(running[first_role], first.ready, min(deadline, time.monotonic() + READY_S),
                        addresses.listen if LISTEN in first.args else None)
@@ -4123,11 +4254,8 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
             second_role, second = order[1]
             if running[first_role].poll() is None or first.ends:
                 running[second_role] = Running(second_role, second, exes[second_role], locator, listen, work, 1,
-                                               env, tls)
+                                               env, watch, tls)
         while time.monotonic() < deadline:
-            table = udp_drop_table()
-            for run in running.values():
-                run.read_drops(table)
             texts = {role: run.text() for role, run in running.items()}
             witnessed = not missing_witnesses(sc, texts, port)
             if witnessed and all(run.poll() is not None for run in running.values() if run.proc.ends):
@@ -4137,61 +4265,66 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
             if any(run.poll() not in (None, 0) for run in running.values()):
                 break
             fed = running.get(sc.fed_by) if sc.fed_by is not None else None
-            if (fed is not None and fed.poll() is not None and fed.ended_at is not None
-                    and time.monotonic() - fed.ended_at >= fed_grace_s):
+            if (fed is not None and fed.seen.ended_at is not None
+                    and time.monotonic() - fed.seen.ended_at >= fed_grace_s):
                 break
             if len(order) == 2 and order[1][0] in running:
                 role, again = order[1]
                 run = running[role]
                 status = run.poll()
-                ended_clean = status == 0 and run.ended_at is not None and time.monotonic() - run.ended_at >= GRACE_S
+                ended_clean = (status == 0 and run.seen.ended_at is not None
+                               and time.monotonic() - run.seen.ended_at >= GRACE_S)
                 overdue = (sc.attempt_s is not None and status is None
                            and time.monotonic() - run.started >= sc.attempt_s)
                 if not witnessed and (ended_clean or overdue) and starts[role] < sc.attempts:
                     run.stop()
                     starts[role] += 1
-                    running[role] = Running(role, again, exes[role], locator, listen, work, starts[role], env, tls)
+                    running[role] = Running(role, again, exes[role], locator, listen, work, starts[role], env, watch,
+                                            tls)
             time.sleep(POLL_S)
     finally:
-        # The last read of each socket still open is its count at the end of the play.
-        table = udp_drop_table()
         for run in running.values():
-            run.read_drops(table)
             run.stop()
-    return [running[role].record(starts[role], begun) for role, _ in order if role in running]
+    return [running[role].record(starts[role]) for role, _ in order if role in running]
 
 
 @dataclass
 class PlayResult:
     """What one play of a scenario or a script case gave: why it measured nothing (empty when it
     played), what each process did, the router's port and what the router printed (None: no
-    router), and, for a script case, why the script's own checks did not hold (empty when they did)."""
+    router), for a script case why the script's own checks did not hold (empty when they did), what each
+    router it started did, and what its network said of it (`play_at`; None: the play did not say)."""
 
     unmeasured: str
     records: list[Record]
     port: int | None
     router_log: str | None
     findings: list[str] = field(default_factory=list)
+    routers: list[Record] = field(default_factory=list)
+    network: dict | None = None
 
     def to_json(self) -> dict:
+        def said(r: Record) -> dict:
+            return {"role": r.role, "program": r.proc.program, "args": list(r.proc.args), "ends": r.proc.ends,
+                    "ready": r.proc.ready, "status": r.status, "text": r.text, "starts": r.starts, "err": r.err,
+                    "ended_s": r.ended_s, "drops": r.drops, "dropped_s": r.dropped_s}
+
         return {"unmeasured": self.unmeasured, "port": self.port, "router_log": self.router_log,
-                "findings": self.findings,
-                "records": [{"role": r.role, "program": r.proc.program, "args": list(r.proc.args),
-                             "ends": r.proc.ends, "ready": r.proc.ready, "status": r.status, "text": r.text,
-                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s, "drops": r.drops,
-                             "dropped_s": r.dropped_s}
-                            for r in self.records]}
+                "findings": self.findings, "records": [said(r) for r in self.records],
+                "routers": [said(r) for r in self.routers], "network": self.network}
 
     @staticmethod
     def from_json(doc: dict) -> PlayResult:
-        records = [Record(r["role"], Proc(r["program"], tuple(r["args"]), r["ends"], r["ready"]), r["status"],
-                          r["text"], r["starts"], r["err"], r.get("ended_s"), r.get("drops"), r.get("dropped_s"))
-                   for r in doc["records"]]
-        return PlayResult(doc["unmeasured"], records, doc["port"], doc["router_log"], list(doc["findings"]))
+        def read(r: dict) -> Record:
+            return Record(r["role"], Proc(r["program"], tuple(r["args"]), r["ends"], r["ready"]), r["status"],
+                          r["text"], r["starts"], r["err"], r["ended_s"], r["drops"], r["dropped_s"])
+
+        return PlayResult(doc["unmeasured"], [read(r) for r in doc["records"]], doc["port"], doc["router_log"],
+                          list(doc["findings"]), [read(r) for r in doc["routers"]], doc["network"])
 
 
 def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.Path, work: pathlib.Path,
-                  addresses: PlayAddresses) -> PlayResult:
+                  addresses: PlayAddresses, watch: Watch) -> PlayResult:
     """The scenario played once on the network this process stands on, at the play's `addresses`: its
     router started when it has one, and held to its scout listener when the scenario scouts."""
     router = None
@@ -4200,9 +4333,9 @@ def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.P
             try:
                 if sc.tls:
                     listen, config = tls_listeners(sc, work)
-                    router = Router(zenohd, work, sc.scouts, addresses, listen=listen, config=config)
+                    router = Router(zenohd, work, sc.scouts, addresses, watch, listen=listen, config=config)
                 else:
-                    router = Router(zenohd, work, sc.scouts, addresses, sc.router_port or 0)
+                    router = Router(zenohd, work, sc.scouts, addresses, watch, sc.router_port or 0)
             except RouterDown as err:
                 return PlayResult(str(err), [], None, err.log)
             except Refusal as err:
@@ -4211,7 +4344,7 @@ def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.P
                 return PlayResult(f"zenohd logged no '{router.scout_line}' within {ROUTER_READY_S:.0f} s: multicast "
                                   "scouting is not up here, and a program of the scenario finds the router only by "
                                   "scouting", [], router.port, router.text())
-        records = play(sc, exes, router, work, addresses)
+        records = play(sc, exes, router, work, addresses, watch)
     finally:
         if router is not None:
             router.stop()
@@ -4306,7 +4439,7 @@ class ScriptRun:
     the case's host tool when it has one."""
 
     def __init__(self, proc: ScriptProc, exe: pathlib.Path, args: tuple[str, ...], tool: tuple[str, ...],
-                 work: pathlib.Path, env: dict[str, str], start: int = 1):
+                 work: pathlib.Path, env: dict[str, str], watch: Watch, start: int = 1):
         self.proc = proc
         self.args = args
         self.out_path = work / f"{proc.role}-{start}.out"
@@ -4315,6 +4448,8 @@ class ScriptRun:
         self.err = open(self.err_path, "wb")
         self.popen = subprocess.Popen([*tool, str(exe), *args], cwd=work, stdin=subprocess.PIPE,
                                       stdout=self.out, stderr=self.err, env=env)
+        self.watch = watch
+        self.seen = watch.follow(self.popen)
         self.forced = False
 
     def text(self) -> str:
@@ -4327,6 +4462,7 @@ class ScriptRun:
         return self.popen.poll() is None
 
     def kill(self) -> None:
+        self.watch.read()
         if self.popen.poll() is None:
             self.forced = True
             self.popen.kill()
@@ -4336,6 +4472,7 @@ class ScriptRun:
         """Waited for to end by itself until the deadline, then killed; whether it ended by itself."""
         try:
             self.popen.wait(timeout=max(0.0, deadline - time.monotonic()))
+            self.watch.read()
             return True
         except subprocess.TimeoutExpired:
             self.kill()
@@ -4344,6 +4481,7 @@ class ScriptRun:
     def stop(self, how: str) -> None:
         """Stopped as the script stops it: `q` written to its standard input, or SIGINT (a Windows
         process has none, and is killed); killed when it has not ended `SCRIPT_STOP_S` later."""
+        self.watch.read()
         if self.popen.poll() is not None:
             return
         if how == "q":
@@ -4373,8 +4511,9 @@ class ScriptRun:
         self.err.close()
 
     def record(self, start: int = 1) -> Record:
-        return Record(self.proc.role, Proc(self.proc.program, self.args), script_status(self.popen.poll(), self.forced),
-                      self.text(), start, self.err_text())
+        status = script_status(self.popen.poll(), self.forced)
+        return Record(self.proc.role, Proc(self.proc.program, self.args), status, self.text(), start, self.err_text(),
+                      **self.watch.said(self.seen, status))
 
 
 def multicast_interface() -> str | None:
@@ -4485,7 +4624,7 @@ class RestorePlay:
     What the script reads from its clients' debug lines is read here from the router (`restore_cases`)."""
 
     def __init__(self, case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path, work: pathlib.Path,
-                 addresses: PlayAddresses):
+                 addresses: PlayAddresses, watch: Watch):
         def constant(name: str):
             if name not in RESTORE_CONSTANTS:
                 raise Refusal(f"{name} is not among the values of {RESTORE} the restore cases read")
@@ -4496,6 +4635,7 @@ class RestorePlay:
         self.zenohd = zenohd
         self.work = work
         self.addresses = addresses
+        self.watch = watch
         self.wait_s = float(constant("WAIT_MESSAGE_TIMEOUT_S"))
         self.init_s = float(constant("ROUTER_INIT_TIMEOUT_S"))
         self.received = tuple(constant("SUBSCRIBER_RECEIVE_MESSAGES"))
@@ -4509,7 +4649,7 @@ class RestorePlay:
 
     def router_up(self) -> None:
         plan = self.case.router
-        self.routers.append(Router(self.zenohd, self.work, False, self.addresses, listen=plan.listen,
+        self.routers.append(Router(self.zenohd, self.work, False, self.addresses, self.watch, listen=plan.listen,
                                    scouting=plan.scouting, log_name=f"zenohd-{len(self.routers) + 1}.log"))
         self.proxy.upstream = self.routers[-1].port
         time.sleep(self.init_s)
@@ -4523,7 +4663,8 @@ class RestorePlay:
 
     def start_role(self, role: str) -> None:
         proc = self.procs[role]
-        self.runs[role] = ScriptRun(proc, self.exes[role], proc.args, (), self.work, self.addresses.environment())
+        self.runs[role] = ScriptRun(proc, self.exes[role], proc.args, (), self.work, self.addresses.environment(),
+                                    self.watch)
 
     def count(self, line: str) -> int:
         return self.routers[-1].text().count(line)
@@ -4677,19 +4818,23 @@ def play_at(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zenohd: pa
             given: AddressRange = ANY_ADDRESSES, told: dict[str, str] | None = None) -> PlayResult:
     """The scenario or script case played once on the network this process stands on, with the addresses
     of that play, of the range `given`, held around it (`PlayAddresses`), each of its programs told
-    `told` in its environment."""
+    `told` in its environment. What the network counted is read around it: the play's alone in a sandbox, and
+    else every program's of this host (`own`)."""
     try:
         addresses = PlayAddresses(mapped, sc.listens if isinstance(sc, Scenario) else (), adapter, given, told)
     except NoAddresses as err:
         return PlayResult(str(err), [], None, None)
-    with addresses:
-        if isinstance(sc, ScriptCase):
-            return play_script(sc, exes, zenohd, work, addresses, group_batch)
-        return play_scenario(sc, exes, zenohd, work, addresses)
+    with addresses, Watch() as watch:
+        started = udp_counters()
+        played = (play_script(sc, exes, zenohd, work, addresses, watch, group_batch) if isinstance(sc, ScriptCase)
+                  else play_scenario(sc, exes, zenohd, work, addresses, watch))
+        network = {"own": not mapped, "udp_at_start": started, "udp_at_end": udp_counters(), **socket_memory()}
+    return replace(played, routers=[router.record(n) for n, router in enumerate(watch.routers, 1)], network=network)
 
 
 def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
-                work: pathlib.Path, addresses: PlayAddresses, group_batch: int | None = None) -> PlayResult:
+                work: pathlib.Path, addresses: PlayAddresses, watch: Watch,
+                group_batch: int | None = None) -> PlayResult:
     """The script case played once on the network this process stands on, at the play's `addresses`, and
     held to the script's own checks (`PlayResult.findings`). `group_batch` is the batch the library's group states
     (`library_group_batch`), which a router whose group takes it (`RouterPlan.group_batch`) is
@@ -4703,7 +4848,7 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
         return PlayResult(f"the script's checks cannot be read: {err}", [], None, None)
     if case.kind == "restore":
         try:
-            restore = RestorePlay(case, exes, zenohd, work, addresses)
+            restore = RestorePlay(case, exes, zenohd, work, addresses, watch)
         except Refusal as err:
             return PlayResult(f"the script's checks cannot be read: {err}", [], None, None)
         return restore.play()
@@ -4725,7 +4870,7 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
         if case.router is not None:
             listen = tuple(loc.replace(IFACE, iface).replace(TESTDIR, testdir) for loc in case.router.listen)
             try:
-                router = Router(zenohd, work, case.router.found_by_scout, addresses, listen=listen,
+                router = Router(zenohd, work, case.router.found_by_scout, addresses, watch, listen=listen,
                                 scouting=case.router.scouting,
                                 config=work / case.router.config if case.router.config else None,
                                 batch=group_batch if case.router.group_batch else None)
@@ -4735,11 +4880,12 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
                 return PlayResult(f"zenohd logged no '{router.scout_line}' within {ROUTER_READY_S:.0f} s: multicast "
                                   "scouting is not up here, and a program of the case finds the router only by "
                                   "scouting", [], router.port, router.text())
-        deadline = time.monotonic() + case.bound_s
+        watch.begin()
+        deadline = watch.begun + case.bound_s
 
         def start(proc: ScriptProc) -> ScriptRun:
             args = tuple(a.replace(IFACE, iface).replace(TESTDIR, testdir) for a in proc.args)
-            runs[proc.role] = ScriptRun(proc, exes[proc.role], args, case.tool, work, addresses.environment())
+            runs[proc.role] = ScriptRun(proc, exes[proc.role], args, case.tool, work, addresses.environment(), watch)
             return runs[proc.role]
 
         if case.kind == "alone":
@@ -5159,14 +5305,17 @@ class Runner:
 
     def shown(self, sc: Scenario | ScriptCase, tag: str, played: PlayResult) -> str:
         """What the line of a play that is not a pass is read with (`diagnostics`), every output of the
-        play kept whole first where the run keeps them (`--keep-output`). A copy that fails is said
-        there and changes no verdict."""
+        play kept whole first where the run keeps them (`--keep-output`), and what the kernel did to its sockets
+        beside them (`sockets_of`). A copy that fails is said there and changes no verdict."""
         text = diagnostics(sc, tag, played.records, played.router_log)
         if self.keep is None:
             return text
         kept = self.keep / sc.id.replace("/", "-") / tag
         try:
-            said = f"{keep_output(self.work(sc, tag), kept)} output(s) of this play kept whole in {kept}"
+            outputs = keep_output(self.work(sc, tag), kept)
+            kept.mkdir(parents=True, exist_ok=True)
+            (kept / SOCKETS_NAME).write_text(json.dumps(sockets_of(sc, tag, played), indent=2) + "\n", encoding="utf-8")
+            said = f"{outputs} output(s) of this play kept whole in {kept}, and its sockets' counts in {SOCKETS_NAME}"
         except OSError as err:
             said = f"the outputs of this play could not be kept whole in {kept}: {err}"
         return "\n".join(part for part in (text, f"--- {said}") if part)
@@ -6826,6 +6975,49 @@ def addresses_selftest(expect, refused) -> None:
                    and mine[0] != mine[1] and len(routers[0]) == len(routers[1]) == 1 and routers[0] != routers[1]
                    and apart[0].port != apart[1].port
                    and (of is ANY_ADDRESSES or all(PORTS_FROM <= played.port < PORTS_END for played in apart)), texts)
+        routers = [[(rec.role, rec.status, rec.starts) for rec in played.routers] for played in apart]
+        networks = [played.network or {} for played in apart]
+        expect("a play says what its router did and what its network counted as it started and as it ended",
+               routers == [[("router", None, 1)]] * 2
+               and all(net.get("own") is False and set(net) == {"own", "udp_at_start", "udp_at_end", *SOCKET_MEMORY_NAMES}
+                       and all((net[when]["Udp"] is None) == (udp_counters()["Udp"] is None)
+                               for when in ("udp_at_start", "udp_at_end"))
+                       and (net["udp_at_start"]["Udp"] is None or net["udp_at_start"]["Udp"]["InDatagrams"]
+                            <= net["udp_at_end"]["Udp"]["InDatagrams"]) for net in networks), (routers, networks))
+        # A socket of its own that holds less than it is sent, for a program and for its router.
+        drops = ("import socket, time\nfull = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                 "full.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)\nfull.bind(('127.0.0.1', 0))\n"
+                 "for _ in range(64):\n    full.sendto(b'x' * 512, full.getsockname())\n")
+        for name, text in (("dropper", f"#!{sys.executable}\n{drops}time.sleep(1.0)\n"),
+                           ("zenohd-drops", zenohd.read_text(encoding="utf-8").replace("while True:",
+                                                                                       f"{drops}while True:", 1)),
+                           ("zenohd-ends", "#!/bin/sh\nexit 3\n")):
+            (top / name).write_text(text, encoding="utf-8")
+            (top / name).chmod(0o755)
+        case = replace(SCRIPT_BY_ID["scripts/routed/tcp4"], bound_s=30.0)
+        (top / "case").mkdir()
+        played = play_at(case, {"client": top / "dropper"}, top / "zenohd-drops", top / "case", True, None)
+        counted = udp_drop_table() is not None
+        # Red where only a scenario's processes are read, or a script's router is not.
+        expect("a script case's program and its router each say what the kernel dropped at their sockets and when, "
+               "and the program when it ended",
+               not played.unmeasured and not played.findings and len(played.records) == len(played.routers) == 1
+               and (played.records[0].ended_s or 0.0) >= 1.0
+               and all(bool(rec.drops) == counted and (rec.dropped_s is not None) == counted
+                       for rec in played.records + played.routers), played)
+        down = play_at(case, {"client": top / "dropper"}, top / "zenohd-ends", top / "case", True, None)
+        expect("a router that did not come up says the status it ended with beside a play that measured nothing",
+               down.unmeasured != "" and [rec.status for rec in down.routers] == [3] and down.network is not None, down)
+        if linux_network().sandbox:
+            (top / "asks").write_text("#!/bin/sh\necho \"told $WZ_PICO_SELFTEST\"\n", encoding="utf-8")
+            (top / "asks").chmod(0o755)
+            (top / "boxed").mkdir()
+            boxed = play_sandboxed(SCENARIO_BY_ID["tests/z_api_bytes_test"], {"subject": top / "asks"}, zenohd,
+                                   top / "boxed", None, {"WZ_PICO_SELFTEST": "so"})
+            # Red where the sandbox is asked for the play and not for what it was told, or keeps what it counted.
+            expect("a play in a sandbox is told what its caller tells it, and hands back its own network's counters",
+                   [rec.text for rec in boxed.records] == ["told so\n"] and boxed.network is not None
+                   and boxed.network["own"] is True and boxed.network["udp_at_end"]["Udp"] is not None, boxed)
         # The same two with no addresses of their own meet, so the arm above reads the addresses and not a host
         # that carries no group.
         met = at_once(Scenario(Proc(program, ("alone",)), router=False, bound_s=30.0), False, ("a", "b"))
@@ -6856,8 +7048,9 @@ def addresses_selftest(expect, refused) -> None:
             (top / name).chmod(0o755)
         (top / "fed").mkdir()
         began = time.monotonic()
-        with PlayAddresses(True) as play_of:
-            records = play(fed, {"subject": top / "feeder", "peer": top / "waiter"}, None, top / "fed", play_of, 0.5)
+        with PlayAddresses(True) as play_of, Watch() as watch:
+            records = play(fed, {"subject": top / "feeder", "peer": top / "waiter"}, None, top / "fed", play_of, watch,
+                           0.5)
         took = time.monotonic() - began
         why = judge(fed, records, fed.bound_s, None)
         expect("a play whose receiver can be sent nothing more ends soon after its sender, and fails saying so",
@@ -7972,50 +8165,54 @@ def selftest() -> int:
     expect("a sandboxed play hands back what the kernel dropped at each process's sockets, and when it last did",
            [(rec.drops, rec.dropped_s) for rec in dropped_trip.records] == [(None, None), (5, 190.02)],
            dropped_trip.records)
-    timed = Running.__new__(Running)
-    timed.role, timed.proc, timed.stopped, timed.ended_at = "peer", perf.peer, True, None
-    timed.dropped, timed.dropped_at = None, None
-    timed.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, returncode=None)
-    timed.text = lambda: ""
+    own_process = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+    grown, said_by_watch = Watched(own_process), Watch()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as at:
         own = os.fstat(at.fileno()).st_ino
         stamps = []
         for count in (0, 3, 3):
-            timed.read_drops({own: count})
-            stamps.append(timed.dropped_at)
+            grown.read({own: count})
+            stamps.append(grown.dropped_at)
     if sys.platform.startswith("linux"):
+        said_by_watch.begun = stamps[1] - 7.0
         # Red if the time is that of a read that found no more dropped than the one before it.
-        expect("the time a start's sockets last dropped is that of the read its count grew at",
-               stamps[0] is None and stamps[1] is not None and stamps[2] == stamps[1]
-               and timed.record(1, stamps[1] - 7.0).dropped_s == 7.0, stamps)
+        expect("the time a process's sockets last dropped is that of the read its count grew at, told from its "
+               "play's start, and a process that was stopped has no end of its own",
+               stamps[0] is None and stamps[2] == stamps[1]
+               and said_by_watch.said(grown, None) == {"ended_s": None, "drops": 3, "dropped_s": 7.0}, stamps)
     if udp_drop_table() is not None:
         # The kernel's own count, read as a play reads it: a socket left unread with a small buffer
-        # drops what does not fit, and the count stays with a start once the socket closes.
-        with tempfile.TemporaryDirectory(prefix="pico-upstream-drops-") as kept, \
-                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as full, \
+        # drops what does not fit, and the count stays with a process once the socket closes.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as full, \
                 socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             full.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
             full.bind(("127.0.0.1", 0))
             for _ in range(64):
                 sender.sendto(b"x" * 512, full.getsockname())
             inode = os.fstat(full.fileno()).st_ino
-            here = Running.__new__(Running)
-            here.role, here.proc, here.stopped, here.ended_at = "peer", perf.peer, False, None
-            here.dropped, here.dropped_at = None, None
-            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, returncode=None)
-            here.log = pathlib.Path(kept) / "peer-1.log"
-            here.log.write_bytes(b"")
-            here.read_drops(udp_drop_table())
+            here = Watched(own_process)
+            here.read(udp_drop_table())
             counted = (here.dropped or {}).get(inode, 0)
-            here.read_drops({})
+            here.read({})
             kept_count = (here.dropped or {}).get(inode)
-            # Red if a start that ended is read again: its sockets are another process's by then.
-            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: 0, returncode=0)
-            here.read_drops({inode: counted + 1000})
-            expect("a start's UDP socket is found by its inode, its kernel count of what it dropped kept once the "
-                   "socket is gone, and an ended start is not read again",
+            # Red if a process that ended is read again: its sockets are another process's by then.
+            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: 0)
+            for _ in range(2):
+                here.read({inode: counted + 1000})
+            said_by_watch.begun = (here.ended_at or 0.0) - 2.0
+            expect("a process's UDP socket is found by its inode, its kernel count of what it dropped kept once the "
+                   "socket is gone, and an ended process is not read again but for when it ended",
                    inode in socket_inodes(os.getpid()) and counted > 0 and kept_count == counted
-                   and here.record(1).drops == counted, (counted, kept_count, here.dropped))
+                   and said_by_watch.said(here, 0)["drops"] == counted and said_by_watch.said(here, 0)["ended_s"] == 2.0,
+                   (counted, kept_count, here.dropped))
+    # Red if a family's counters are read from another's line, the lite ones of either among them.
+    snmp = ("Tcp: ActiveOpens PassiveOpens\nTcp: 5 6\nUdp: InDatagrams NoPorts RcvbufErrors\nUdp: 11 2 3\n"
+            "UdpLite: InDatagrams NoPorts RcvbufErrors\nUdpLite: 7 8 9\n")
+    snmp6 = "Icmp6InMsgs  \t4\nUdp6InDatagrams  \t21\nUdp6RcvbufErrors\t1\nUdpLite6InDatagrams\t9\n"
+    expect("the UDP counters of a network are read by their names, each family's alone",
+           udp_counters_of("Udp", snmp) == {"InDatagrams": 11, "NoPorts": 2, "RcvbufErrors": 3}
+           and udp_counters_of("Udp6", snmp6) == {"InDatagrams": 21, "RcvbufErrors": 1}
+           and udp_counters_of("Udp", "") == {}, (udp_counters_of("Udp", snmp), udp_counters_of("Udp6", snmp6)))
 
     def timing_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"only": "tests/z_perf_tx", "measure": 3, "measure_bound": 900.0, **given})
@@ -8711,12 +8908,14 @@ def selftest() -> int:
                Scenario(pong.subject, Proc("examples/windows/z_pub.c"), first="subject",
                         witnesses=pong.witnesses, scouts=True))))
     written = [Record(r.role, r.proc, r.status, r.text, r.starts, "e" if n else "") for n, r in enumerate(good)]
-    round_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", written, 7447, "log", ["f"]).to_json())))
+    round_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult(
+        "", written, 7447, "log", ["f"], [replace(written[0], role="router", drops=2)], {"own": True}).to_json())))
     expect("a play read back from the sandbox's file is the play written",
            [(r.role, r.proc, r.status, r.text, r.starts, r.err) for r in round_trip.records]
            == [(r.role, r.proc, r.status, r.text, r.starts, r.err) for r in written]
            and round_trip.port == 7447 and round_trip.router_log == "log" and round_trip.unmeasured == ""
-           and round_trip.findings == ["f"])
+           and round_trip.findings == ["f"] and round_trip.network == {"own": True}
+           and [(r.role, r.drops) for r in round_trip.routers] == [("router", 2)])
     expect("a runner told no network plays on this process's", not Runner(Linux(), Library(LIBRARY, "w", [], [], []),
                                                                 Library(REFERENCE, "p", [], [], []),
                                                                 pathlib.Path("zenohd"), pathlib.Path("."),
@@ -8750,8 +8949,10 @@ def selftest() -> int:
         keeper.played = play_of(PlayResult("", good, 7447, None))  # type: ignore[method-assign]
         passed = keeper.attempt(sc, letters, "passed")
         kept_by_a_pass = keep.exists()
-        failing = [good[0], replace(good[1], status=1, text=whole["subject-2.log"])]
-        keeper.played = play_of(PlayResult("", failing, 7447, None))  # type: ignore[method-assign]
+        failing = [good[0], replace(good[1], status=1, text=whole["subject-2.log"], drops=4, dropped_s=1.5)]
+        router = Record("router", Proc("zenohd", ends=False), None, "", 1, drops=2, dropped_s=-0.5)
+        keeper.played = play_of(PlayResult("", failing, 7447, None, [], [router],  # type: ignore[method-assign]
+                                           {"own": True, "rmem_default": 212992}))
         failed = keeper.attempt(sc, letters, "failed")
         keeper.played = play_of(PlayResult("no router", [], None, None))  # type: ignore[method-assign]
         unmeasured = [keeper.attempt(one, letters, "unmeasured") for one in (sc, case)]
@@ -8759,6 +8960,18 @@ def selftest() -> int:
                    for one, tag in ((sc, "failed"), (sc, "unmeasured"), (case, "unmeasured"))}
         held = {tag: {p.name: p.read_text(encoding="utf-8") for p in at.iterdir()} if at.is_dir() else {}
                 for tag, at in kept_at.items()}
+        counts = {tag: json.loads(held[tag].pop(SOCKETS_NAME, "{}")) for tag in held}
+        # Red where a play leaves what its programs printed and not what the kernel dropped, or its router unsaid.
+        expect("beside the outputs of a play that is not a pass one file says what each process and each router did "
+               "and dropped, with what its network counted, and one that measured nothing why",
+               [(rec["role"], rec["status"], rec["starts"], rec["drops"], rec["dropped_s"])
+                for rec in counts["failed"].get("processes", [])]
+               == [(rec.role, rec.status, rec.starts, rec.drops, rec.dropped_s) for rec in failing]
+               and [(rec["role"], rec["program"], rec["status"], rec["drops"], rec["dropped_s"])
+                    for rec in counts["failed"].get("routers", [])] == [("router", "zenohd", None, 2, -0.5)]
+               and counts["failed"].get("network") == {"own": True, "rmem_default": 212992}
+               and counts["unmeasured"] == {"scenario": case.id, "play": "unmeasured", "unmeasured": "no router",
+                                            "processes": [], "routers": [], "network": None}, counts)
         keeper.keep = None
         unkept = keeper.attempt(sc, letters, "unkept")
         expect("every output of a play that is not a pass is kept whole, its earlier starts and its router's among "
