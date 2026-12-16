@@ -3367,11 +3367,14 @@ def export_pico(into: pathlib.Path, pico: pathlib.Path = PICO) -> pathlib.Path:
 # programs with (`.github/workflows/ci.yml`, `integration.yaml`).
 MAKEFILE = PICO / "GNUmakefile"
 # The value switches `make` sets past zenoh-pico's CMake defaults: the largest message rejoined from
-# fragments and the batch of a unicast and of a multicast session. The release profile and its twin
-# state each at its `make` number (configs/profiles/host-peer-ext-admin.conf), which the selftest
-# holds them to, so the scripts that send past the CMake defaults play on the release build. The
-# multicast one is the capacity of a group's batch there: a session opens at zenoh-pico's CMake
-# default, which the library's config.h states (`library_group_batch`).
+# fragments and the batch of a unicast and of a multicast session. Each profile the programs run on
+# (`PROGRAM_PROFILES`) states each at its `make` number (configs/profiles/host-peer-ext-admin.conf),
+# which the selftest holds them to, so the scripts that send past the CMake defaults play on the
+# release build. The multicast one is the capacity of a group's batch there: a session opens at
+# zenoh-pico's CMake default, which the library's config.h states (`library_group_batch`). The twin
+# the release is held to zenoh-pico by (`pwp.LIKE_PROFILE`) runs no program: its batches stay at the
+# number its sessions open at, as the zenoh-pico it is compared with is built, which
+# pico_windows_package.py's selftest holds it to (docs/design/limit-layers.md).
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 # The counts past the build's defaults, which are an MCU's, that zenoh-pico's own tests hold a host
@@ -8334,10 +8337,11 @@ def selftest() -> int:
     decl = wz_config.load_decl()
     for profile in (pwp.LIKE_PROFILE, *PROGRAM_PROFILES):
         text = (wz_config.PROFILES / f"{profile}.conf").read_text(encoding="utf-8")
-        found = profile_values_findings(decl, profile, text, made)
-        expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
-               "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it", found == [],
-               found)
+        if profile in PROGRAM_PROFILES:
+            found = profile_values_findings(decl, profile, text, made)
+            expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
+                   "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it",
+                   found == [], found)
         found = host_limit_findings(profile, text)
         expect(f"{profile} states each count zenoh-pico's own tests hold a host session to", found == [], found)
     # A program built against a header that states zenoh-pico's local switches compiles in the
