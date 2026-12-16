@@ -2948,6 +2948,8 @@ cases = ["*"]
 owner = "ws-text-scout"
 estimate = [2500, 4000]
 
+# OL-8a to OL-8j are budgets per job, not design: each counts in the design's sum once its owner
+# names the bodies it deletes and the zenoh-pico body each is measured against.
 [[step]]
 id = "OL-8a"
 title = "DECL to its bound: the core's declare, the engine's row and admission"
@@ -2958,7 +2960,7 @@ families = ["declare"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-decl"
 estimate = [14872, 16087]
-deletes = ["SessionTables::declare", "Session::declare_row", "registry::admit_to", "undeclare_row", "admit_listener", "declare_keyexpr_on"]
+deletes = ["registry::admit_to", "SessionTables::undeclare_row", "SessionTables::admit_listener", "SessionTables::declare_keyexpr_on"]
 after = ["OL-2a", "OL-3e"]
 
 [[step]]
@@ -3047,7 +3049,7 @@ section = "4"
 status = "not-started"
 families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "preset-api-b"
 estimate = [876, 1324]
 deletes = ["stamp_and_send"]
 after = ["WS-4"]
@@ -3060,7 +3062,7 @@ section = "4"
 status = "not-started"
 families = ["scouting"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "preset-scout"
 estimate = [77, 675]
 deletes = ["Scouting::step", "Scouting::begin"]
 after = ["WS-3"]
