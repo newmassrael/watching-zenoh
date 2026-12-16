@@ -6810,6 +6810,31 @@ mod facts_lock {
         assert_eq!(hat, actions.meets_as_peer_hat(&peer), "the same rule");
     }
 
+    /// A peer's session carries its interests to the link of a router and of a peer, and none to
+    /// a client's: read off its own role and the one the handshake told of the link's peer.
+    /// CONTROL: a link whose peer's role has not arrived carries them. Turned red by
+    /// `carries_interest` reading the session's own role as the peer's, or reading no role as a
+    /// client's.
+    #[test]
+    fn a_peers_session_asks_a_clients_link_nothing() {
+        use crate::WhatAmI;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.params.whatami, WhatAmI::Peer, "a peer's session");
+        assert!(actions.carries_interest(), "CONTROL: no role arrived");
+        for (peer, carried) in [
+            (WhatAmI::Router, true),
+            (WhatAmI::Peer, true),
+            (WhatAmI::Client, false),
+        ] {
+            actions.fact_peer_whatami(|slot| *slot = Some(peer.to_wire()));
+            assert_eq!(
+                actions.carries_interest(),
+                carried,
+                "a peer meeting {peer:?}"
+            );
+        }
+    }
+
     #[cfg(feature = "session-reconnect")]
     #[test]
     fn a_reopen_empties_the_handshake_row_and_keeps_the_cookie_nonce() {

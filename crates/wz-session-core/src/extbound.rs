@@ -389,6 +389,23 @@ impl DeclaredFace {
     }
 }
 
+/// Whether a node of role `own` stands north of a peer of role `peer`: it places the peer's face in
+/// a region of its south ([`DeclaredFace::SouthBound`]), a router a peer or a client, a peer a
+/// client. The roles are numbered from the north down, so the two compare. A peer whose role has
+/// not arrived is read as no node south of this one.
+///
+/// Such a peer is asked for nothing and told the end of nothing: the hat of a south region sends
+/// no Interest, and a client sent one gives up (`zenoh/src/net/routing/hat/client/interests.rs` @
+/// `unreachable!("south-bound client hat")`). Nothing is lost by it, as a node south of another
+/// pushes what it declares north unasked (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+/// `fn propagate_subscriber(`).
+pub const fn stands_north_of(own: WhatAmI, peer: Option<WhatAmI>) -> bool {
+    match peer {
+        Some(peer) => own.to_api() < peer.to_api(),
+        None => false,
+    }
+}
+
 /// The interest id the envelope of a declaration sent for `cause` over `face` carries, under
 /// the session's `initial-push-interest-id` `policy`: the one rule of it.
 ///
@@ -454,6 +471,23 @@ mod tests {
     use super::*;
     use wz_codecs::ext_zint::ExtZint;
     use WhatAmI::{Client, Peer, Router};
+
+    /// A node stands north of the peers whose face it places in a region of its south, for every
+    /// pair of roles, and of none whose role has not arrived. Turned red by a compare that takes
+    /// equal roles, or one written the other way round.
+    #[test]
+    fn a_node_stands_north_of_the_peers_it_places_south() {
+        for own in [Router, Peer, Client] {
+            for peer in [Router, Peer, Client] {
+                assert_eq!(
+                    stands_north_of(own, Some(peer)),
+                    DeclaredFace::of(own, Some(peer), None) == DeclaredFace::SouthBound,
+                    "{own:?} meeting {peer:?}"
+                );
+            }
+            assert!(!stands_north_of(own, None), "{own:?} meeting no role");
+        }
+    }
 
     /// Each pair of roles lands on the face its placing gives it, and a peer whose role has not
     /// arrived on none. Turned red by a router meeting a router read as the peer hat (the guard

@@ -251,56 +251,22 @@ pub enum CachedDeclaration {
         mapping_id: crate::wire_id::ExprId,
         suffix: Option<String>,
     },
-    /// `send_interest_liveliness_subscriber(..)` — pruned by
-    /// `send_interest_final(interest_id)` (pico's interest prune filter
-    /// matches any `_Z_N_INTEREST` cache entry by id).
-    LivelinessSubscriberInterest {
-        interest_id: u64,
-        history: bool,
-        mapping_id: crate::wire_id::ExprId,
-        suffix: Option<String>,
-    },
-    /// `send_interest_liveliness_get(..)` — one-shot CURRENT snapshot
-    /// interest. Cached for pico parity (`net/liveliness.c:355` routes it
-    /// through the caching `_z_send_declare`); prunable by
-    /// `send_interest_final(interest_id)` like the subscriber form.
-    LivelinessGetInterest {
-        interest_id: u64,
-        mapping_id: crate::wire_id::ExprId,
-        suffix: Option<String>,
-    },
-    /// R311y771 — `send_interest_subscribers` / `send_interest_queryables`:
-    /// an Interest asking the peer for its SUBSCRIBER and/or QUERYABLE
-    /// declarations. Pruned by `send_interest_final(interest_id)` like the
-    /// two liveliness forms.
+    /// `send_interest(..)`, whatever it asks for: a liveliness subscriber's, a one-shot liveliness
+    /// get's and the subscribers' or queryables' of a write filter or a matching listener. Pruned
+    /// by `send_interest_final(interest_id)`, as pico's interest prune filter matches any cached
+    /// `_Z_N_INTEREST` by id, and a get's once it ended.
     ///
-    /// Replayed for the same reason the liveliness subscriber Interest is,
-    /// and it is not optional here: a zenoh router keeps its
-    /// `remote_interests` per FACE (`hat/router/pubsub.rs:120-125` reads
-    /// `face_hat!(dst_face).remote_interests`), so a reconnect gives us a
-    /// NEW face with an empty interest set. Without the replay, every
-    /// matching listener that survived the reconnect would keep firing off a
-    /// registry the peer has silently stopped feeding.
+    /// Replayed because a zenoh router keeps the interests it was sent per FACE
+    /// (`hat/router/pubsub.rs:120-125` reads `face_hat!(dst_face).remote_interests`), so a
+    /// reconnect gives us a NEW face with an empty interest set. Without the replay, every
+    /// liveliness subscriber and matching listener that survived the reconnect would keep firing
+    /// off a registry the peer has silently stopped feeding.
     ///
-    /// `kinds` is the TYPED
-    /// [`InterestKinds`](crate::interest_build::InterestKinds), not a raw
-    /// `u8`: a `u8` field
-    /// here could hold `0` (an Interest asking for nothing) or a stray
-    /// `R`/`N`/`M`/`A` bit, neither of which the builder can produce, and the
-    /// replay would then emit a message no live declare path could. That is
-    /// the second-id-space shape — the cache is a REPLAY of what was sent,
-    /// so it must not be able to say more than the send could. `reconnect`
-    /// is gated on `alloc` + `session-unicast` and `interest_build` only on
-    /// `alloc`, so the type is always in scope here.
-    MatchingInterest {
+    /// `ask` is what the send was asked, typed, so the cache can say no more than a send could
+    /// and the replay puts the same bytes on the wire.
+    Interest {
         interest_id: u64,
-        kinds: crate::interest_build::InterestKinds,
-        current: bool,
-        future: bool,
-        /// R2962 — whether the send asked the peer to answer aggregated. In
-        /// the cache because the replay must put the SAME byte on the wire:
-        /// a replay that dropped it would re-ask as a different client.
-        aggregate: bool,
+        ask: crate::interest_build::InterestAsk,
         mapping_id: crate::wire_id::ExprId,
         suffix: Option<String>,
     },
@@ -313,9 +279,7 @@ impl CachedDeclaration {
     /// which emit recorded it.
     pub fn interest_id(&self) -> Option<u64> {
         match self {
-            Self::LivelinessSubscriberInterest { interest_id, .. }
-            | Self::LivelinessGetInterest { interest_id, .. }
-            | Self::MatchingInterest { interest_id, .. } => Some(*interest_id),
+            Self::Interest { interest_id, .. } => Some(*interest_id),
             _ => None,
         }
     }

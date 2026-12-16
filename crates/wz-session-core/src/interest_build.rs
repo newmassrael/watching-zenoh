@@ -6,7 +6,7 @@
 //! `build_interest_liveliness_subscriber` / `build_interest_liveliness_get`
 //! construct the `InterestOwned` codec struct for the liveliness-token
 //! subscribe (FUTURE) and one-shot GET (CURRENT) paths — both routed through
-//! the shared `build_liveliness_token_interest` body-header SSOT —
+//! `build_interest_asked`, the one builder of what a session asks of its own —
 //! and `build_interest_final` the matching terminator. Pure wz-codecs
 //! constructors — no runtime / no FSM coupling; the transport-`Frame`
 //! envelope is applied separately by `frame_encode::encode_frame_with_interest`.
@@ -103,7 +103,7 @@ pub fn build_interest_liveliness_subscriber(
 }
 
 /// [`build_interest_liveliness_subscriber`] asking for the kinds `keyexprs` names
-/// ([`liveliness_interest_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
+/// ([`InterestAsk::wire_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
 #[cfg(feature = "alloc")]
 pub fn build_interest_liveliness_subscriber_asking(
     interest_id: u64,
@@ -112,31 +112,16 @@ pub fn build_interest_liveliness_subscriber_asking(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<InterestOwned, CodecError> {
-    // A liveliness subscriber always sets FUTURE (the subscription stays
-    // live for subsequent peer declarations); CURRENT mirrors the
+    // A liveliness subscriber always asks for what is to come (the subscription
+    // stays live for subsequent peer declarations); CURRENT mirrors the
     // `history` replay request.
-    let mut interest = build_liveliness_token_interest(
+    build_interest_asked(
         interest_id,
+        InterestAsk::tokens(/*current=*/ history, /*future=*/ true),
         keyexprs,
-        /*current=*/ history,
-        /*future=*/ true,
-        Some((keyexpr_mapping_id, keyexpr_suffix)),
-    )?;
-    // R311y801 — the `ext_qos` upstream stamps on THIS Interest and on no other
-    // api-level one: `zenoh/src/api/session.rs`
-    // @ `ext_qos: interest::ext::QoSType::INTEREST` occurs there exactly once.
-    // R2316 re-read that file at the pin — seven `send_interest` sites, the other
-    // six at `QoSType::DEFAULT`, so the subscribers / queryables /
-    // liveliness-get / two Finals all write nothing. (The line number this
-    // comment used to carry was a 1.5.0-era offset; upstream moves and we do not
-    // move with it, which is why the citation is now an anchor.) Applied HERE
-    // rather than in the shared
-    // `build_liveliness_token_interest` precisely because the GET arm shares
-    // that body and must NOT carry it — the two builders differ in the C/F bits
-    // and now in this, and folding it down would have made wz uniform where
-    // upstream is not.
-    crate::declare_ext_qos::set_interest_qos(&mut interest, crate::declare_ext_qos::QOS_DECLARE)?;
-    Ok(interest)
+        keyexpr_mapping_id,
+        keyexpr_suffix,
+    )
 }
 
 /// Build a one-shot liveliness GET (snapshot) `Interest`: CURRENT set,
@@ -150,8 +135,8 @@ pub fn build_interest_liveliness_subscriber_asking(
 /// `vendor/zenoh-pico/src/net/liveliness.c:350-352`). Shares the
 /// body-header flag composition with
 /// [`build_interest_liveliness_subscriber`] via
-/// `build_liveliness_token_interest` (one SSOT; the two differ only in
-/// the outer C / F bits).
+/// [`build_interest_asked`] (one SSOT; the two differ in the outer C / F
+/// bits and in the `ext_qos` the subscriber's alone carries).
 #[cfg(feature = "alloc")]
 pub fn build_interest_liveliness_get(
     interest_id: u64,
@@ -167,7 +152,7 @@ pub fn build_interest_liveliness_get(
 }
 
 /// [`build_interest_liveliness_get`] asking for the kinds `keyexprs` names
-/// ([`liveliness_interest_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
+/// ([`InterestAsk::wire_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
 #[cfg(feature = "alloc")]
 pub fn build_interest_liveliness_get_asking(
     interest_id: u64,
@@ -175,24 +160,13 @@ pub fn build_interest_liveliness_get_asking(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<InterestOwned, CodecError> {
-    build_liveliness_token_interest(
+    build_interest_asked(
         interest_id,
+        InterestAsk::tokens(/*current=*/ true, /*future=*/ false),
         keyexprs,
-        /*current=*/ true,
-        /*future=*/ false,
-        Some((keyexpr_mapping_id, keyexpr_suffix)),
+        keyexpr_mapping_id,
+        keyexpr_suffix,
     )
-}
-
-/// The kinds the Interest of a liveliness subscriber or get asks for under `keyexprs`: the
-/// tokens, and under `ask` the key expressions too, as both originals ask (`K` and `T`).
-/// Under `omit` the peer is not asked to declare an id for a key before it names a token by it,
-/// which a session whose links all name keys by the shared dictionary has no use for.
-pub fn liveliness_interest_kinds(keyexprs: LivelinessInterestKeyexprs) -> InterestKinds {
-    match keyexprs {
-        LivelinessInterestKeyexprs::Ask => InterestKinds::KEYEXPRS | InterestKinds::TOKENS,
-        LivelinessInterestKeyexprs::Omit => InterestKinds::TOKENS,
-    }
 }
 
 /// R2316 — the ROUTER-plane copy of a downstream client's CURRENT token
@@ -391,6 +365,113 @@ impl core::ops::BitOr for InterestKinds {
     }
 }
 
+/// What an interest asks of its peer (`SessionLinkActions::send_interest`): which kinds
+/// of declaration, whether those that stand now (`current`) and those to come (`future`), and
+/// whether as one aggregated reply (R2962). With neither `current` nor `future` it asks nothing
+/// and is the end of one ([`Self::FINAL`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterestAsk {
+    /// The kinds of declaration asked for, the key expressions left out: whether they are asked
+    /// for too is [`Self::wire_kinds`]'s.
+    pub kinds: InterestKinds,
+    /// The declarations that stand now.
+    pub current: bool,
+    /// The declarations to come.
+    pub future: bool,
+    /// Answered as one aggregated reply.
+    pub aggregate: bool,
+}
+
+impl InterestAsk {
+    /// The end of an interest, the Final sent under its id. It has no body, so the kinds it names
+    /// are written nowhere.
+    pub const FINAL: Self = Self {
+        kinds: InterestKinds::KEYEXPRS,
+        current: false,
+        future: false,
+        aggregate: false,
+    };
+
+    /// What a liveliness subscriber asks (`future`, and `current` where it wants the history) and
+    /// what a liveliness get does (`current` alone): the tokens.
+    pub const fn tokens(current: bool, future: bool) -> Self {
+        Self {
+            kinds: InterestKinds::TOKENS,
+            current,
+            future,
+            aggregate: false,
+        }
+    }
+
+    /// Whether it ends an interest and asks for nothing.
+    pub const fn ends(self) -> bool {
+        !self.current && !self.future
+    }
+
+    /// Whether tokens are among what it asks for.
+    pub const fn asks_tokens(self) -> bool {
+        !self.ends() && self.kinds.bits() & InterestKinds::TOKENS.bits() != 0
+    }
+
+    /// Whether it is a liveliness get's, the tokens that stand now and no more: the one interest
+    /// whose sender waits for the peer's answer, and so is told of one not sent.
+    pub const fn is_snapshot(self) -> bool {
+        self.asks_tokens() && self.current && !self.future
+    }
+
+    /// Whether it is written with the declare `ext_qos`: a liveliness subscriber's, the one
+    /// interest of zenoh's API that carries one (`zenoh/src/api/session.rs` @
+    /// `ext_qos: interest::ext::QoSType::INTEREST`).
+    pub const fn carries_qos(self) -> bool {
+        self.asks_tokens() && self.future
+    }
+
+    /// The kinds written for it: the key expressions with every kind, as both originals ask, but
+    /// for an interest in tokens under `liveliness-interest-keyexprs` = `omit`: the peer is then
+    /// not asked to declare an id for a key before it names a token by it, which a session whose
+    /// links all name keys by the shared dictionary has no use for.
+    pub fn wire_kinds(self, keyexprs: LivelinessInterestKeyexprs) -> InterestKinds {
+        match keyexprs {
+            LivelinessInterestKeyexprs::Omit if self.asks_tokens() => self.kinds,
+            _ => InterestKinds::KEYEXPRS | self.kinds,
+        }
+    }
+}
+
+/// The interest `ask` is on `(keyexpr_mapping_id, keyexpr_suffix)`, under the session's
+/// `liveliness-interest-keyexprs`: what a session sends of its own
+/// (`SessionLinkActions::send_interest`), its liveliness subscribers and gets among them. A Final
+/// names no key.
+#[cfg(feature = "alloc")]
+pub fn build_interest_asked(
+    interest_id: u64,
+    ask: InterestAsk,
+    keyexprs: LivelinessInterestKeyexprs,
+    keyexpr_mapping_id: crate::wire_id::ExprId,
+    keyexpr_suffix: Option<&str>,
+) -> Result<InterestOwned, CodecError> {
+    if ask.ends() {
+        return Ok(build_interest_final(interest_id));
+    }
+    let mut interest = build_interest_of_kinds(
+        interest_id,
+        ask.wire_kinds(keyexprs),
+        ask.current,
+        ask.future,
+        Some((keyexpr_mapping_id, keyexpr_suffix)),
+    )?;
+    if ask.aggregate {
+        ask_aggregated(&mut interest);
+    }
+    if ask.carries_qos() {
+        crate::declare_ext_qos::set_interest_qos(
+            &mut interest,
+            crate::declare_ext_qos::QOS_DECLARE,
+        )?;
+    }
+    Ok(interest)
+}
+
 /// SSOT for the RESTRICTED `Interest` body-header flag composition
 /// (`KE | <kinds> | R | N | M`) shared by every builder in this module. The
 /// callers differ only in the kind bits and in the outer `Interest.header`
@@ -577,32 +658,17 @@ pub(crate) fn build_interest_composed(
 ) -> Result<InterestOwned, CodecError> {
     let mut interest = build_restricted_interest(interest_id, kinds, current, future, keyexpr)?;
     if aggregate {
-        if let Some(body) = interest_body_mut(&mut interest.header_c_or_f) {
-            body.header |= INTEREST_BODY_AGGREGATE;
-        }
+        ask_aggregated(&mut interest);
     }
     Ok(interest)
 }
 
-/// The liveliness-token Interest, asking for the kinds `keyexprs` names
-/// ([`liveliness_interest_kinds`]). Kept as a named wrapper because the two
-/// public liveliness builders differ only in C / F and share this kind
-/// choice; inlining it would restate the choice at both.
+/// Set the AGGREGATE bit of `interest`, which holds a body.
 #[cfg(feature = "alloc")]
-fn build_liveliness_token_interest(
-    interest_id: u64,
-    keyexprs: LivelinessInterestKeyexprs,
-    current: bool,
-    future: bool,
-    keyexpr: Option<(crate::wire_id::ExprId, Option<&str>)>,
-) -> Result<InterestOwned, CodecError> {
-    build_interest_of_kinds(
-        interest_id,
-        liveliness_interest_kinds(keyexprs),
-        current,
-        future,
-        keyexpr,
-    )
+fn ask_aggregated(interest: &mut InterestOwned) {
+    if let Some(body) = interest_body_mut(&mut interest.header_c_or_f) {
+        body.header |= INTEREST_BODY_AGGREGATE;
+    }
 }
 
 /// Build an `Interest` asking the peer for its SUBSCRIBER declarations
@@ -967,7 +1033,7 @@ mod tests {
     /// (`MID | C = 0x39`), distinguishing it from the subscriber's
     /// always-FUTURE Interest. The inner body carries the same
     /// `KE | TO | R | N | M` flags (shared SSOT via
-    /// `build_liveliness_token_interest`). Mirrors zenoh-pico's
+    /// `build_interest_asked`). Mirrors zenoh-pico's
     /// `_z_liveliness_query` flags
     /// (`KEYEXPRS | TOKENS | RESTRICTED | CURRENT`,
     /// `vendor/zenoh-pico/src/net/liveliness.c:350-352`).
@@ -1008,11 +1074,15 @@ mod tests {
     #[test]
     fn a_liveliness_interest_under_omit_asks_for_the_tokens_alone() {
         assert_eq!(
-            liveliness_interest_kinds(LivelinessInterestKeyexprs::Ask).bits(),
+            InterestAsk::tokens(true, false)
+                .wire_kinds(LivelinessInterestKeyexprs::Ask)
+                .bits(),
             0x09
         );
         assert_eq!(
-            liveliness_interest_kinds(LivelinessInterestKeyexprs::Omit).bits(),
+            InterestAsk::tokens(true, false)
+                .wire_kinds(LivelinessInterestKeyexprs::Omit)
+                .bits(),
             0x08
         );
         let key = Some("liveliness/dev");
@@ -1387,6 +1457,42 @@ mod tests {
             0,
             "a union that was never asked for tokens must not carry T",
         );
+    }
+
+    /// What a session asks of its own is written by what its [`InterestAsk`] says: an end as the
+    /// bare Final, whatever the key; a subscriber's tokens with the declare `ext_qos` and a get's
+    /// without; the subscribers with the key expressions also under `omit`, which is of the tokens
+    /// alone. The get alone is a snapshot. Turned red by an `ends`, `carries_qos`, `is_snapshot`
+    /// or `wire_kinds` that reads another of the four fields.
+    #[cfg(feature = "codec-declare")]
+    #[test]
+    fn an_interest_asked_is_written_by_what_it_asks() {
+        use LivelinessInterestKeyexprs::{Ask, Omit};
+        let wire = |ask, keyexprs| {
+            build_interest_asked(5, ask, keyexprs, 11, Some("/tail"))
+                .unwrap()
+                .wire()
+        };
+        let subscribers = InterestAsk {
+            kinds: InterestKinds::SUBSCRIBERS,
+            current: true,
+            future: true,
+            aggregate: true,
+        };
+        assert_eq!(
+            wire(InterestAsk::FINAL, Ask),
+            build_interest_final(5).wire()
+        );
+        assert_eq!(wire(subscribers, Ask)[..3], [0x79, 0x05, 0xF3]);
+        assert_eq!(wire(subscribers, Omit), wire(subscribers, Ask));
+        let history = InterestAsk::tokens(true, true);
+        assert_eq!(wire(history, Ask)[..3], [0xF9, 0x05, 0x79], "Z is set");
+        let get = InterestAsk::tokens(true, false);
+        assert_eq!(wire(get, Omit)[..3], [0x39, 0x05, 0x78]);
+        assert!(get.is_snapshot());
+        for ask in [subscribers, history, InterestAsk::FINAL] {
+            assert!(!ask.is_snapshot(), "{ask:?}");
+        }
     }
 
     /// The MODE axis is independent of the kind axis, and all three non-Final

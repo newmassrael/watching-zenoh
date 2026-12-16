@@ -136,7 +136,7 @@ pub trait LivelinessGetPrune {
     /// liveliness get whose snapshot terminated (inbound `DeclFinal` or
     /// local timeout). A get is one-shot: the requester never emits an
     /// interest-FINAL for it (the peer's `DeclFinal` ends the protocol),
-    /// so this is the only prune path its `LivelinessGetInterest` cache
+    /// so this is the only prune path its `Interest` cache
     /// entry has — without it every finished get replays a stale CURRENT
     /// Interest on each reconnect (zenoh-pico shares the leak; wz closes
     /// it). The observer's get-prune drain drains the registry's staged

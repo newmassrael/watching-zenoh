@@ -1209,6 +1209,8 @@ impl From<SendWireError> for PublishError {
             // Answered of a request or a liveliness get's Interest alone, never of a publication:
             // a link's gate that refuses one consumes it as sent.
             SendWireError::EgressRefused => PublishError::TransportUnavailable,
+            // Answered of a liveliness get alone.
+            SendWireError::NotCarried => PublishError::TransportUnavailable,
         }
     }
 }
