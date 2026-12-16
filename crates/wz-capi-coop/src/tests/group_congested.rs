@@ -35,8 +35,8 @@ use crate::{CoopConfig, EngineHold};
 const DROP_WAIT: Duration = Duration::from_millis(20);
 /// What a blocking put waits for room, at most.
 const CLOSE_WAIT: Duration = Duration::from_millis(300);
-/// A payload that fills most of a frame of its own.
-const PAYLOAD: [u8; 1_500] = [0x5a; 1_500];
+/// A payload that fills most of a frame of its own: two do not share a datagram.
+const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
 
 /// A stack whose group socket takes every datagram until it is told it is full, and then
 /// none, answering would-block, until it is told it is writable again.

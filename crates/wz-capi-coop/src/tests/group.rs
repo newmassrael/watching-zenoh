@@ -5937,7 +5937,7 @@ mod woken {
     /// Puts of one size inside a batch window leave as full frames, as zenoh-pico's overflow sends
     /// its batch: each frame is written by the putting thread in the put it has no room for, before
     /// that put returns, with one take of the session a put and no read; a put that finds room
-    /// writes nothing. N puts are N over what a frame of the group's batch holds, rounded up,
+    /// writes nothing. N puts are N over what a frame of the group's datagram holds, rounded up,
     /// datagrams, where each put alone was a datagram of its own.
     #[test]
     fn inside_a_batch_window_puts_on_the_group_leave_one_datagram_a_full_frame() {
@@ -5945,7 +5945,7 @@ mod woken {
         let sent = || stack.sent.lock().unwrap().clone();
         let payload = |at: usize| format!("{at:08}").into_bytes();
         let key = "demo/group/thr";
-        let budget = usize::from(profile().batch_size);
+        let budget = usize::from(profile().batch_size.min(UDP_GROUP_DATAGRAM));
         assert_eq!(
             member.batch_all(BatchStep::Start),
             1,
