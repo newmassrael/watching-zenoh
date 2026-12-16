@@ -596,7 +596,7 @@ mod tests {
             assert_eq!(Profile::find(id), Some(&one.profile));
             for base in bases {
                 let overrides = Overrides {
-                    profile: Some(id),
+                    profile: Profile::find(id),
                     ..Overrides::default()
                 };
                 let resolved = match resolve_under(base, overrides) {
@@ -1063,7 +1063,7 @@ mod tests {
                 Profile::find(id).expect("the table holds each profile the build declares");
             assert_eq!(profile, built);
             let overrides = Overrides {
-                profile: Some(id),
+                profile: Some(profile),
                 ..Overrides::default()
             };
             let resolved = match resolve_under(Base::session(SessionPolicy::defaults()), overrides)
@@ -1162,7 +1162,7 @@ mod tests {
         let first = limits.first().expect("a limit");
         let over = [LimitStatement::new(first.limit, LimitValue::Integer(1))];
         let overrides = Overrides {
-            profile: Some(*id),
+            profile: Profile::find(id),
             limits: StatedLimits::Read(&over),
             ..Overrides::default()
         };

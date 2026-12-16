@@ -539,8 +539,9 @@ pub struct Layer<'s, 'a> {
 /// nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Overrides<'s, 'a> {
-    /// The id of the profile the caller names, if it names one.
-    pub profile: Option<&'a str>,
+    /// The profile the caller names, if it names one: the door that took its name found it
+    /// ([`profile_named`]), so a resolution looks no name up.
+    pub profile: Option<&'static Profile>,
     /// What the caller states, each policy once.
     pub statements: Stated<'s, 'a>,
     /// The limits the caller states, each limit once.
@@ -602,8 +603,8 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// The profile of the build whose id is `id`. A resolution reads a name through
-    /// [`profile_named`], the one place a name becomes a profile or a refusal.
+    /// The profile of the build whose id is `id`. A door that takes a name finds the profile here
+    /// once and carries it: a resolution is handed the profile, not its name.
     pub fn find(id: &str) -> Option<&'static Profile> {
         PROFILES.iter().find(|profile| profile.id == id)
     }
@@ -1799,7 +1800,7 @@ pub fn resolve_under<'a>(
 ) -> Result<Resolved, Refusals<'a>> {
     let base = base.into();
     let mut refusals = Refusals::new();
-    let stated = find_profile(overrides.profile, Origin::Api, &mut refusals);
+    let stated = overrides.profile;
     let api = Layer {
         origin: Origin::Api,
         statements: overrides.statements,
@@ -1831,8 +1832,8 @@ pub fn resolve_under<'a>(
 /// `zext` member.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DocumentLayers<'s, 'a> {
-    /// The id `zext/profile` names, if it names one.
-    pub profile: Option<&'a str>,
+    /// The profile `zext/profile` names, if it names one, found by the reader of the document.
+    pub profile: Option<&'static Profile>,
     /// The members of `zext/policies`.
     pub statements: Stated<'s, 'a>,
     /// The members of `zext/limits`.
@@ -1862,8 +1863,7 @@ pub fn resolve_layers_under<'a>(
 }
 
 /// `document` and then `overrides` over `base` by the policies of `table`, each refusal pushed
-/// onto `refusals`: a profile either names that the build does not have is refused in the layer
-/// that named it, the document's one too when `overrides` names another.
+/// onto `refusals`.
 fn compose_document<'a>(
     table: &[PolicyEntry; POLICY_COUNT],
     base: Base,
@@ -1871,8 +1871,6 @@ fn compose_document<'a>(
     overrides: Overrides<'_, 'a>,
     refusals: &mut Refusals<'a>,
 ) -> Resolved {
-    let named = find_profile(document.profile, Origin::Document, refusals);
-    let stated = find_profile(overrides.profile, Origin::Api, refusals);
     let stated_in_document = Layer {
         origin: Origin::Document,
         statements: document.statements,
@@ -1881,7 +1879,7 @@ fn compose_document<'a>(
         origin: Origin::Api,
         statements: overrides.statements,
     };
-    let chosen = stated.or(named);
+    let chosen = overrides.profile.or(document.profile);
     let mut resolved = match chosen {
         Some(profile) => compose(
             table,
@@ -1927,18 +1925,7 @@ pub fn resolve_layers_into<'a>(
     session: &mut SessionLimits,
     mut runtime: Option<&mut RuntimeLimits>,
 ) -> Result<(), Refusal<'a>> {
-    // Both are looked for, the document's first, as `compose_document` does: a profile either
-    // names that the build has not is refused, whichever is written, and the caller's is written
-    // over the document's.
-    let mut chosen = None;
-    for (id, layer) in [
-        (document.profile, Origin::Document),
-        (overrides.profile, Origin::Api),
-    ] {
-        if let Some(profile) = profile_named(id, layer)? {
-            chosen = Some(profile);
-        }
-    }
+    let chosen = overrides.profile.or(document.profile);
     if let Some(profile) = chosen {
         write_layer(&POLICIES, policy, &profile.layer())?;
     }
@@ -1972,25 +1959,15 @@ pub fn resolve_layers_into<'a>(
     write_limits(session, runtime, Origin::Api, overrides.limits)
 }
 
-/// The profile of the build `id` names, `None` when it names none; an id the build has no
-/// profile for is refused in `layer`, the layer that named it. Every resolution and every door
-/// that takes a profile's name reads it here, so a build holds one walk of the table of profiles.
+/// The profile of the build `id` names, for a door that answers its caller with the refusal: an id
+/// the build has no profile for is refused in `layer`, the layer that named it.
 // The refusal is held inline because the core has no heap to box it in.
 #[allow(clippy::result_large_err)]
-pub fn profile_named<'a>(
-    id: Option<&'a str>,
-    layer: Origin,
-) -> Result<Option<&'static Profile>, Refusal<'a>> {
-    let Some(id) = id else {
-        return Ok(None);
-    };
-    match Profile::find(id) {
-        Some(profile) => Ok(Some(profile)),
-        None => Err(Refusal {
-            layer,
-            reason: Reason::UnknownProfile { profile: id },
-        }),
-    }
+pub fn profile_named<'a>(id: &'a str, layer: Origin) -> Result<&'static Profile, Refusal<'a>> {
+    Profile::find(id).ok_or(Refusal {
+        layer,
+        reason: Reason::UnknownProfile { profile: id },
+    })
 }
 
 /// Each limit `stated` in `layer`, in its order, selected in `session`, or in `runtime` for a
@@ -2019,20 +1996,19 @@ fn write_limits<'a>(
 }
 
 /// [`resolve_layers_into`] for a creator that states no limit of its own and holds no document:
-/// the profile `profile` names and then `statements`, written over `policy`, and the limits the
-/// profile states (`[profile.limits]`) over `limits`, so a session opened under a profile the build
-/// declares with limits opens at them whether or not anything else states a limit. No limit of a
-/// creator is read, so a build none of whose profiles states a limit links neither the tables of
-/// the limits nor their selection.
+/// `profile` and then `statements`, written over `policy`, and the limits the profile states
+/// (`[profile.limits]`) over `limits`, so a session opened under a profile the build declares with
+/// limits opens at them whether or not anything else states a limit. No limit of a creator is
+/// read, so a build none of whose profiles states a limit links neither the tables of the limits
+/// nor their selection.
 // The refusal is held inline because the core has no heap to box it in.
 #[allow(clippy::result_large_err)]
 pub fn resolve_profile_into<'a>(
-    profile: Option<&'a str>,
+    profile: Option<&'static Profile>,
     statements: Stated<'_, 'a>,
     policy: &mut SessionPolicy,
     limits: &mut SessionLimits,
 ) -> Result<(), Refusal<'a>> {
-    let profile = profile_named(profile, Origin::Api)?;
     if let Some(profile) = profile {
         write_layer(&POLICIES, policy, &profile.layer())?;
     }
@@ -2081,22 +2057,6 @@ fn write_layer<'a>(
     }
 }
 
-/// The profile of the build whose id is `id`, or `None` when `id` is; an id the build has no
-/// profile for is refused in `layer`, the layer that named it.
-fn find_profile<'a>(
-    id: Option<&'a str>,
-    layer: Origin,
-    refusals: &mut Refusals<'a>,
-) -> Option<&'static Profile> {
-    match profile_named(id, layer) {
-        Ok(found) => found,
-        Err(refused) => {
-            refusals.push(refused);
-            None
-        }
-    }
-}
-
 #[cfg(feature = "alloc")]
 pub use from_json5::{
     resolve_document, resolve_document_under, statements_from_json5, DocumentStatements,
@@ -2109,8 +2069,8 @@ mod from_json5 {
     #[cfg(not(feature = "key-wire-forms"))]
     use super::KeyIdsReason;
     use super::{
-        compose_document, Base, DocumentLayers, DocumentTransport, LimitStatement, Origin,
-        Overrides, Reason, Refusal, Refusals, Resolved, Stated, StatedLimits, Statement,
+        compose_document, profile_named, Base, DocumentLayers, DocumentTransport, LimitStatement,
+        Origin, Overrides, Reason, Refusal, Refusals, Resolved, Stated, StatedLimits, Statement,
         DOCUMENT_VERSION, EXT_MEMBER,
     };
     use crate::json5::{number_as_u64, Json5Value};
@@ -2184,9 +2144,9 @@ mod from_json5 {
 
     /// [`resolve_document`] with what the open's caller states over the document: the profile
     /// `overrides` names stands in for the one the document names, and its statements and its
-    /// limits are the last layer ([`Origin::Api`]). A profile either names that the build does
-    /// not have is refused in the layer that named it, the document's one too when `overrides`
-    /// names another: the document is judged whole whatever is stated over it.
+    /// limits are the last layer ([`Origin::Api`]). A profile the document names that the build
+    /// does not have is refused though `overrides` names another: the document is judged whole
+    /// whatever is stated over it.
     // The refusals are held inline because the core has no heap to box them in.
     #[allow(clippy::result_large_err)]
     pub fn resolve_document_under<'a>(
@@ -2207,8 +2167,13 @@ mod from_json5 {
     ) -> Result<Resolved, Refusals<'a>> {
         let mut refusals = Refusals::new();
         let read = read_ext_member(tree, &mut refusals);
+        let profile = read.profile.and_then(|id| {
+            profile_named(id, Origin::Document)
+                .map_err(|refused| refusals.push(refused))
+                .ok()
+        });
         let document = DocumentLayers {
-            profile: read.profile,
+            profile,
             statements: Stated::Read(&read.statements),
             limits: StatedLimits::Read(&read.limits),
         };
@@ -3813,6 +3778,41 @@ mod tests {
         );
     }
 
+    /// The profile of the build `id` names, as a door hands it to a resolution.
+    fn declared(id: &str) -> Option<&'static Profile> {
+        Some(Profile::find(id).expect("a profile of the build"))
+    }
+
+    /// A door that takes a profile's name is handed the build's own row, or the refusal of its
+    /// layer that names the id. Turned red by a name found as another profile, or refused in
+    /// another layer than the one that named it.
+    #[test]
+    fn a_profiles_name_is_the_builds_row_or_the_refusal_of_its_layer() {
+        for profile in PROFILES.iter() {
+            assert_eq!(profile_named(profile.id, Origin::Api), Ok(profile));
+        }
+        for layer in [Origin::Document, Origin::Api] {
+            let refusal = profile_named("no-such-profile", layer).unwrap_err();
+            assert_eq!(
+                refusal,
+                Refusal {
+                    layer,
+                    reason: Reason::UnknownProfile {
+                        profile: "no-such-profile"
+                    }
+                }
+            );
+        }
+        let refusal = profile_named("no-such-profile", Origin::Api).unwrap_err();
+        assert!(
+            format!("{refusal}").starts_with(
+                "the open's overrides names the profile `no-such-profile`, and the build \
+                 has no such profile"
+            ),
+            "{refusal}"
+        );
+    }
+
     /// What a creator that holds no document writes: [`resolve_layers_into`] handed none.
     // The refusal is held inline because the core has no heap to box it in.
     #[allow(clippy::result_large_err)]
@@ -3826,10 +3826,10 @@ mod tests {
 
     /// The resolution written into the snapshots answers what `resolve_under` answers for a
     /// session's creator: the same snapshots when it accepts, and the first of its refusals when
-    /// it refuses, for no statement, a policy, a profile, a profile the build does not have, a
-    /// policy stated twice, a refused policy beside a limit, a limit, a limit the build does not
-    /// have, a limit no machine reads and a runtime's limit. Turned red by a path that selects
-    /// otherwise than the resolution that records where each value came from.
+    /// it refuses, for no statement, a policy, a profile, a policy stated twice, a refused policy
+    /// beside a limit, a limit, a limit the build does not have, a limit no machine reads and a
+    /// runtime's limit. Turned red by a path that selects otherwise than the resolution that
+    /// records where each value came from.
     #[test]
     fn a_resolution_written_into_the_snapshots_answers_what_resolve_under_answers() {
         let base = SessionPolicy::defaults();
@@ -3859,13 +3859,8 @@ mod tests {
                 limits: StatedLimits::Read(&[]),
             },
             Overrides {
-                profile: Some("standard"),
+                profile: declared("standard"),
                 statements: Stated::Read(&[]),
-                limits: StatedLimits::Read(&[]),
-            },
-            Overrides {
-                profile: Some("no-such-profile"),
-                statements: Stated::Read(&stated),
                 limits: StatedLimits::Read(&[]),
             },
             Overrides {
@@ -3932,11 +3927,11 @@ mod tests {
             Statement::new("event-ring-full", id_of(EventRingFull::DEFAULT)),
         ];
         let no_such_policy = [Statement::new("no-such-policy", "on")];
-        let cases: [(Option<&str>, Stated<'_, '_>); 6] = [
+        let cases = [
             (None, Stated::default()),
             (None, Stated::Read(&stated)),
-            (Some("standard"), Stated::Read(&[])),
-            (Some("no-such-profile"), Stated::Read(&stated)),
+            (declared("standard"), Stated::Read(&[])),
+            (declared("standard"), Stated::Read(&stated)),
             (None, Stated::Read(&twice)),
             (None, Stated::Read(&no_such_policy)),
         ];
@@ -3982,16 +3977,12 @@ mod tests {
     /// A resolution of a profile and statements with no limit of the creator's own writes what the
     /// whole resolution writes of the same profile and statements, its limits among them, and
     /// refuses what it refuses: every profile the build holds, those it declares with limits
-    /// included, and one it does not hold. Turned red by a profile whose limits a creator that
-    /// states no limit of its own does not open at.
+    /// included, and none. Turned red by a profile whose limits a creator that states no limit of
+    /// its own does not open at.
     #[test]
     fn a_resolution_of_a_profile_alone_writes_its_limits_as_the_whole_one_does() {
         let base = SessionPolicy::defaults();
-        let ids = PROFILES
-            .iter()
-            .map(|profile| Some(profile.id))
-            .chain([None, Some("no-such-profile")]);
-        for profile in ids {
+        for profile in PROFILES.iter().map(Some).chain([None]) {
             let mut whole = base;
             let mut whole_limits = SessionLimits::defaults();
             let answered = resolve_without_a_document(
@@ -4018,7 +4009,7 @@ mod tests {
 
     /// A resolution of a document written in place writes what the recorded one resolves, and
     /// answers its first refusal, for a session's creator and a node's alike: no layer, a
-    /// document's profile, the caller's over it, an unknown profile in either, statements in both
+    /// document's profile, the caller's over it, statements in both
     /// layers, a limit in both, a runtime's limit with and without a runtime held, and a limit
     /// stated twice. Turned red by a layer written out of the order `compose_document` composes,
     /// a refusal `resolve_layers_into` answers that the record does not hold first, or a runtime's
@@ -4051,18 +4042,14 @@ mod tests {
         };
         let cases = [
             (DocumentLayers::default(), Overrides::default()),
-            (layers(Some("standard"), &[], &[]), Overrides::default()),
+            (layers(declared("standard"), &[], &[]), Overrides::default()),
             (
-                layers(Some("standard"), &stated, &[]),
+                layers(declared("standard"), &stated, &[]),
                 over(None, &back, &[]),
             ),
             (
-                layers(Some("no-such-profile"), &[], &[]),
-                Overrides::default(),
-            ),
-            (
-                layers(Some("standard"), &[], &[]),
-                over(Some("no-such-profile"), &[], &[]),
+                layers(declared("standard"), &[], &[]),
+                over(declared("extended"), &[], &[]),
             ),
             (layers(None, &no_such_policy, &[]), over(None, &stated, &[])),
             (layers(None, &[], &limit), Overrides::default()),
@@ -4894,9 +4881,7 @@ mod tests {
 
         /// The layers a reader that keeps no tree read resolve as the tree they came from does:
         /// the same snapshots and provenance for a document's policy and limit under the caller's
-        /// statement, and a refusal of a profile the document names and the build does not have,
-        /// though the caller names another. Turned red by a composition of the layers other than
-        /// `resolve_document_under`'s.
+        /// statement. Turned red by a composition of the layers other than `resolve_document_under`'s.
         #[test]
         fn layers_read_without_a_tree_resolve_as_their_document_does() {
             let Some(ring) = another::<EventRingFull>() else {
@@ -4918,8 +4903,9 @@ mod tests {
             );
             let tree = parse(&text).unwrap();
             let read = statements_from_json5(&tree).expect("well formed");
+            assert_eq!(read.profile, None);
             let layers = DocumentLayers {
-                profile: read.profile,
+                profile: None,
                 statements: Stated::Read(&read.statements),
                 limits: StatedLimits::Read(&read.limits),
             };
@@ -4948,22 +4934,13 @@ mod tests {
                 resolved.provenance.origin("event-ring-full"),
                 Some(Origin::Document)
             );
-            let unknown = DocumentLayers {
-                profile: Some("no-such-profile"),
-                ..DocumentLayers::default()
-            };
-            let named = Overrides {
-                profile: Some("standard"),
-                ..Overrides::default()
-            };
-            assert!(resolve_layers_under(base, unknown, named).is_err());
         }
 
         /// A caller handed no document resolves as one handed a document with no `zext` member:
         /// `resolve_under` and the reader answer the same snapshot, the same provenance and the
-        /// same refusals, for no statement, a statement, a profile, a profile the build does not
-        /// have, a limit, a limit the build does not have and a limit no machine reads. Turned red by a path that composes
-        /// the caller's layers apart from the reader's.
+        /// same refusals, for no statement, a statement, a profile, a limit, a limit the build does
+        /// not have and a limit no machine reads. Turned red by a path that composes the caller's
+        /// layers apart from the reader's.
         #[test]
         fn no_document_resolves_as_a_document_with_no_wz_member() {
             let empty = parse("{}").unwrap();
@@ -4991,13 +4968,8 @@ mod tests {
                     limits: StatedLimits::Read(&[]),
                 },
                 Overrides {
-                    profile: Some("standard"),
+                    profile: declared("standard"),
                     statements: Stated::Read(&[]),
-                    limits: StatedLimits::Read(&[]),
-                },
-                Overrides {
-                    profile: Some("no-such-profile"),
-                    statements: Stated::Read(&stated),
                     limits: StatedLimits::Read(&[]),
                 },
             ];
@@ -5023,7 +4995,7 @@ mod tests {
         fn the_profile_the_overrides_name_is_read_below_the_document() {
             let tree = parse(r#"{ zext: { policies: { "key-set": "open" } } }"#).unwrap();
             let overrides = Overrides {
-                profile: Some("standard"),
+                profile: declared("standard"),
                 statements: Stated::Read(&[]),
                 limits: StatedLimits::Read(&[]),
             };
@@ -5038,52 +5010,13 @@ mod tests {
             assert_eq!(origin("event-ring-full"), Some(Origin::Profile("standard")));
         }
 
-        /// The open's profile stands in for the document's, so it is the one looked up: an
-        /// unknown one is refused in the open's layer even where the document names a profile
-        /// the build has.
-        #[test]
-        fn a_profile_the_overrides_name_and_the_build_does_not_have_is_refused_as_theirs() {
-            let tree = parse(r#"{ zext: { profile: "standard" } }"#).unwrap();
-            let overrides = Overrides {
-                profile: Some("no-such-profile"),
-                statements: Stated::Read(&[]),
-                limits: StatedLimits::Read(&[]),
-            };
-            let refusals =
-                resolve_document_under(SessionPolicy::defaults(), &tree, overrides).unwrap_err();
-            // The document's own profile is judged too: a value it states that the build's domain
-            // leaves out (a policy its engine runs one way) is refused in the document's layers,
-            // beside the open's one refusal.
-            let document = resolve_document(SessionPolicy::defaults(), &tree)
-                .err()
-                .map_or(0, |alone| alone.found());
-            assert_eq!(refusals.found(), document + 1, "{refusals}");
-            let refusal = *refusals
-                .iter()
-                .find(|refusal| refusal.layer == Origin::Api)
-                .expect("the open's refusal");
-            assert_eq!(
-                refusal.reason,
-                Reason::UnknownProfile {
-                    profile: "no-such-profile"
-                }
-            );
-            assert!(
-                format!("{refusal}").starts_with(
-                    "the open's overrides names the profile `no-such-profile`, and the build \
-                     has no such profile"
-                ),
-                "{refusal}"
-            );
-        }
-
         /// The document is judged whole whatever the open states over it: a profile it names
         /// that the build does not have is refused although the open names another.
         #[test]
         fn the_documents_unknown_profile_is_refused_though_the_overrides_name_one() {
             let tree = parse(r#"{ zext: { profile: "no-such-profile" } }"#).unwrap();
             let overrides = Overrides {
-                profile: Some("standard"),
+                profile: declared("standard"),
                 statements: Stated::Read(&[]),
                 limits: StatedLimits::Read(&[]),
             };
@@ -5189,7 +5122,7 @@ mod tests {
             SessionPolicy::of_original(Original::ZenohPico),
         ] {
             let overrides = Overrides {
-                profile: Some(held.id()),
+                profile: declared(held.id()),
                 ..Overrides::default()
             };
             let resolved = match resolve_under(base, overrides) {

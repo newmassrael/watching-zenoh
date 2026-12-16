@@ -84,7 +84,7 @@ use wz_session_core::policy_document::Overrides;
 #[cfg(test)]
 use wz_session_core::policy_document::Resolved;
 #[cfg(feature = "config-policy")]
-use wz_session_core::policy_document::{self, PolicySet, Stated, Statement};
+use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Statement};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
@@ -180,14 +180,13 @@ impl PolicyStatements {
 }
 
 /// What a config's doors stated about its policies, as they stated it: the open judges and
-/// composes it ([`Self::compose`]). The profile and the statements are the build's own ids, found
+/// composes it ([`Self::compose`]). The profile and the statements are the build's own rows, found
 /// by the door in the build's tables, so a config keeps them in no memory of its own.
 #[cfg(feature = "config-policy")]
 #[derive(Clone, Default)]
 pub(crate) struct PolicyStatements {
-    /// The id of the profile `zext_config_set_profile` named; it replaces the profile the document
-    /// names.
-    profile: Option<&'static str>,
+    /// The profile `zext_config_set_profile` named; it replaces the profile the document names.
+    profile: Option<&'static Profile>,
     /// What the `zext` member of the document `zext_config_apply_document` was handed states.
     #[cfg(feature = "config-document")]
     document: DocumentRows,
@@ -213,8 +212,8 @@ impl PolicyStatements {
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
         // A build with the document door resolves every config as a document, one that states
-        // nothing included, which resolves as `resolve_profile_into` does: one resolution, and
-        // one reading of a profile's name, in the build.
+        // nothing included, which resolves as `resolve_profile_into` does: one resolution in the
+        // build.
         #[cfg(feature = "config-document")]
         {
             let overrides = Overrides {
@@ -394,12 +393,7 @@ impl PolicyStatements {
     /// the build does not have is `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution
     /// gives it.
     fn state_profile(&mut self, id: &str) -> Result<(), ZResult> {
-        // The resolution's own reading of a name, so the build holds one walk of the profiles.
-        let profile = policy_document::profile_named(Some(id), policy_document::Origin::Api)
-            .ok()
-            .flatten()
-            .ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
-        self.profile = Some(profile.id);
+        self.profile = Some(Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?);
         Ok(())
     }
 
@@ -469,7 +463,7 @@ pub(crate) enum Against {
 #[cfg(feature = "config-document")]
 #[derive(Clone, Default)]
 struct DocumentRows {
-    profile: Option<&'static str>,
+    profile: Option<&'static Profile>,
     statements: PolicySet,
     limits: LimitSet,
     /// What `zext/transport` states, which the open judges; a session's statement, so a runtime's
@@ -1167,12 +1161,7 @@ impl DocumentRows {
         }
         let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
         let id = id.as_str().ok_or(Refused)?;
-        // The resolution's own reading of a name, so the build holds one walk of the profiles.
-        let profile = policy_document::profile_named(Some(id), policy_document::Origin::Document)
-            .ok()
-            .flatten()
-            .ok_or(Refused)?;
-        self.profile = Some(profile.id);
+        self.profile = Some(Profile::find(id).ok_or(Refused)?);
         Ok(())
     }
 
@@ -1670,9 +1659,9 @@ mod tests {
     #[cfg(feature = "config-document")]
     use wz_session_core::json5::{self, Json5Value};
     use wz_session_core::policy_binding::{Binding, PolicyEntry};
+    use wz_session_core::policy_document::Origin;
     #[cfg(feature = "config-document")]
     use wz_session_core::policy_document::EXT_MEMBER;
-    use wz_session_core::policy_document::{Origin, Profile};
 
     /// A config made by `z_config_default`, which the test drops.
     struct Config(z_owned_config_t);
@@ -2233,7 +2222,7 @@ mod tests {
                 .collect();
             format!(
                 "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} e2e {}",
-                rows.profile,
+                rows.profile.map(|profile| profile.id),
                 statements,
                 limits,
                 rows.transport,
@@ -2601,7 +2590,7 @@ mod tests {
         assert_eq!(config.state().policies.api.len(), 1);
     }
 
-    /// A statement and a profile the doors keep are the build's own ids, not copies of the text the
+    /// A statement and a profile the doors keep are the build's own rows, not copies of the text the
     /// caller handed, so a config holds them in no memory of its own. Turned red by a door that
     /// keeps a copy of what it is handed.
     #[test]
@@ -2623,7 +2612,7 @@ mod tests {
             assert_eq!(config.profile("standard"), Z_OK);
             let kept = config.state().policies.profile.expect("a profile kept");
             let declared = Profile::find("standard").expect("declared");
-            assert!(core::ptr::eq(kept, declared.id));
+            assert!(core::ptr::eq(kept, declared));
         }
     }
 
@@ -4698,7 +4687,7 @@ mod build_default_tests {
         TxExpiryKeepsSession, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
-    use wz_session_core::policy_document::{resolve_under, Overrides};
+    use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
@@ -4713,7 +4702,7 @@ mod build_default_tests {
         let opened = SessionPolicy::of_original(Original::ZenohPico);
         for base in [SessionPolicy::defaults(), opened] {
             let overrides = Overrides {
-                profile: Some("zenoh-pico"),
+                profile: Some(Profile::find("zenoh-pico").expect("held by this ABI's build")),
                 ..Overrides::default()
             };
             let resolved = match resolve_under(base, overrides) {
