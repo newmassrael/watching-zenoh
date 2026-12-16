@@ -3367,18 +3367,12 @@ def export_pico(into: pathlib.Path, pico: pathlib.Path = PICO) -> pathlib.Path:
 # programs with (`.github/workflows/ci.yml`, `integration.yaml`).
 MAKEFILE = PICO / "GNUmakefile"
 # The value switches `make` sets past zenoh-pico's CMake defaults: the largest message rejoined from
-# fragments and the batch of a unicast and of a multicast session. The release profile states each
-# at its `make` number (configs/profiles/host-peer-ext-admin.conf), which the selftest holds it to,
-# so the scripts that send past the CMake defaults play on the release build. The
+# fragments and the batch of a unicast and of a multicast session. The release profile and its twin
+# state each at its `make` number (configs/profiles/host-peer-ext-admin.conf), which the selftest
+# holds them to, so the scripts that send past the CMake defaults play on the release build. The
 # multicast one is the capacity of a group's batch there: a session opens at zenoh-pico's CMake
 # default, which the library's config.h states (`library_group_batch`).
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
-# Those the release's like-for-like twin (`pico_windows_package.LIKE_PROFILE`) states at its `make`
-# number too: the largest message a session rejoins, a bound alone. The two batches are a session's
-# terms, which open at zenoh-pico's CMake defaults, so the twin and the zenoh-pico it is compared
-# with are built at those (docs/design/limit-layers.md, "Comparison profiles"), and the selftest of
-# pico_windows_package.py holds the twin to them.
-TWIN_MAKE_SWITCHES = ("FRAG_MAX_SIZE",)
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 # The counts past the build's defaults, which are an MCU's, that zenoh-pico's own tests hold a host
 # session to: its client test's ten thousand gets waiting at once, and its multi publisher test's
@@ -8338,12 +8332,9 @@ def selftest() -> int:
     expect("a GNUmakefile that states a value switch no value is refused",
            refused(lambda: make_values("FRAG_MAX_SIZE?=300000\nBATCH_UNICAST_SIZE?=65535\n")))
     decl = wz_config.load_decl()
-    expect("the twin's make values are make values", set(TWIN_MAKE_SWITCHES) <= set(MAKE_SWITCHES))
     for profile in (pwp.LIKE_PROFILE, *PROGRAM_PROFILES):
         text = (wz_config.PROFILES / f"{profile}.conf").read_text(encoding="utf-8")
-        stated = ({name: made[name] for name in TWIN_MAKE_SWITCHES if name in made}
-                  if profile == pwp.LIKE_PROFILE else made)
-        found = profile_values_findings(decl, profile, text, stated)
+        found = profile_values_findings(decl, profile, text, made)
         expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
                "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it", found == [],
                found)
