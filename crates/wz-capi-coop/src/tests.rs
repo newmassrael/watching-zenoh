@@ -7944,6 +7944,9 @@ mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
+// Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
+#[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
+mod host_dtls;
 // Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     any(feature = "tls-rustls", feature = "tls-mbedtls"),

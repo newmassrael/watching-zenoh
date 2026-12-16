@@ -34,6 +34,9 @@ use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsList
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+// The `dtls/` link, of Mbed TLS's datagram sessions under its endpoint's pre-shared key.
+#[cfg(feature = "link-dtls")]
+pub mod dtls;
 #[cfg(feature = "tls-mbedtls")]
 mod mbedtls;
 #[cfg(feature = "tls-mbedtls")]
@@ -406,6 +409,12 @@ where
     ) -> Result<Self, ChannelError<H>> {
         let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
+            // A `dtls/` endpoint's key is its own link's (`dtls::HostDtls`): no `tls/` dial or
+            // listener takes it, as none of another scheme's address would.
+            #[cfg(feature = "link-dtls")]
+            if dtls::is_dtls(&own.endpoint) {
+                continue;
+            }
             if has_material(&own.tls) {
                 ensure_started::<H>()?;
             }
