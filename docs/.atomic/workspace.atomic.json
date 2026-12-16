@@ -12964,6 +12964,21 @@
       "carry_forward_bullets": [
         "The steps are owned and built in their lanes; WS-F is read after the lanes."
       ]
+    },
+    "Round 5990": {
+      "decision_summary": "Land l3-group GKN-4 (gkn5): a group member's join and departure go through one row of the session tables, and the old per-member let-go paths are deleted.",
+      "changes_bullets": [
+        "l3-group-gkn5 tip aedb58fc5f on G4 60387f66b0: seven GKN-4 commits taken by cherry-pick with their Change-Ids (meet_join on free_row and Admitted, one departure, docs GKN-4 closed) and the multicast fix deleting let_go_of_member, which lost its last callers."
+      ],
+      "verification_bullets": [
+        "size-verdict against c37e188d8b: nostd +0, pdef -2,528, api -1,752, ship -616 flash; ram +0 on all four. session-core clippy -D warnings --all-targets in the multicast forms rc 0 on the lane; prose_feature_gate, facade_forward_gate and size_register_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
