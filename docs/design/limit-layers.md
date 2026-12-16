@@ -84,7 +84,8 @@ apart (owner's delegated rulings of 2026-12-15):
   by name when it is built.
 
 `CONFIG_WZ_SESSION_PROFILES_FILE` is a Kconfig string, a path from the repository's root or an
-absolute one. `wz_config.resolved_build`, the one place a configuration becomes a build, hands it to
+absolute one, of a file or of a directory whose `.toml` files the build reads in the byte order
+of their names; a profile two files declare fails the build, naming both. `wz_config.resolved_build`, the one place a configuration becomes a build, hands it to
 the session core's build as `WZ_SESSION_PROFILES_FILE`, a path from the crate's directory. A
 profile kept outside this tree names its own file the same way. The file states no limit or policy
 of the build itself, so the build's conformance statement does not carry it. Two builds that

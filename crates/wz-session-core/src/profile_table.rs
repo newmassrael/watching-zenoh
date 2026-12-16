@@ -45,8 +45,9 @@ use crate::policy_binding::{names_value, Binding, LimitKind, PolicyEntry};
 use crate::policy_document::{PolicySet, Profile, Statement};
 
 /// The variable of the build's environment that names the file of the profiles the build
-/// declares: an absolute path, or one from the directory of this crate. A build where it is unset
-/// declares none.
+/// declares, or a directory of such files (each whose name ends in `.toml`, read in the byte
+/// order of the names): an absolute path, or one from the directory of this crate. A build where
+/// it is unset declares none, and one whose files declare a profile twice is refused.
 pub const PROFILES_FILE_VARIABLE: &str = "WZ_SESSION_PROFILES_FILE";
 
 /// The originals, each of which names a profile of its own.
@@ -429,8 +430,8 @@ const fn check_limit_of<S: LimitIds>(entry: &LimitEntry<S>, value: LimitValue) -
     }
 }
 
-/// The profiles the build declares, which the build script writes from the file
-/// [`PROFILES_FILE_VARIABLE`] names: none where it names none.
+/// The profiles the build declares, which the build script writes from what
+/// [`PROFILES_FILE_VARIABLE`] names: none where it names nothing.
 mod built {
     include!(concat!(env!("OUT_DIR"), "/build_profiles.rs"));
 }
@@ -1013,10 +1014,12 @@ mod tests {
     #[test]
     fn each_profile_the_build_declares_opens_a_session_at_the_values_of_its_row() {
         use crate::policy_document::{resolve_under_into, Base};
-        use crate::profile_rows::{read, Limit};
+        use crate::profile_rows::{read, Limit, Row};
 
-        let rows =
-            read(include_str!(env!("WZ_SESSION_PROFILES_PATH"))).expect("the rows the build read");
+        let rows: std::vec::Vec<Row> = super::built::BUILD_PROFILE_TEXTS
+            .iter()
+            .flat_map(|text| read(text).expect("the rows the build read"))
+            .collect();
         assert!(!rows.is_empty());
         assert_eq!(BUILD_PROFILES.len(), rows.len());
         let plain =
