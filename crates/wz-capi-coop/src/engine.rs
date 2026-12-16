@@ -18305,7 +18305,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if released {
                 None
             } else {
-                core.take_face_change()
+                let read = core.read_row(told::AskedRow::Untold, &self.direct)?;
+                Some((read.kind, read.told))
             }
         })
     }
@@ -24882,8 +24883,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::face_link_at`].
     #[cfg(feature = "connectivity")]
     pub(crate) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.live()
-            .and_then(|core| core.0.face_link_at(at, &self.direct))
+        let mut core = self.live()?;
+        let read = core
+            .0
+            .read_row(told::AskedRow::Standing(at), &self.direct)?;
+        Some((read.told.row, read.told.texts))
     }
 
     /// The session's [`SessionApi::face_link_at`].
@@ -24907,7 +24911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
         let (row, texts, facts, side) = self
             .live()
-            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))?;
+            .and_then(|mut core| core.0.face_link_facts_at(at, &self.direct))?;
         // The peer's side of the sync of a face the router holds is the router's to read, with
         // the session let go of.
         #[cfg(feature = "router")]
@@ -25011,12 +25015,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // told and which were announced as standing; one its close let go of holds none.
     #[cfg(feature = "connectivity")]
     pub(crate) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        let guard = self.lock_called();
-        let core = &guard.0;
+        let mut guard = self.lock_called();
+        let core = &mut guard.0;
         if core.engine.released {
             return None;
         }
-        core.announced_face_link_at(at)
+        let read = core.read_row(told::AskedRow::Announced(at), &self.direct)?;
+        Some((read.told.row, read.told.texts))
     }
 
     /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.

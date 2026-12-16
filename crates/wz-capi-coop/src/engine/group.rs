@@ -2394,64 +2394,38 @@ impl<
         unsafe { self.slot.members().read() }
     }
 
+    /// How many rows the group's member table has, held or free; none before a session built it.
+    pub(super) fn member_rows(&self) -> usize {
+        self.table().map_or(0, MemberTable::rows)
+    }
+
+    /// The member that stands at row `row` of the group's member table.
+    pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
+        let member = self.table()?.member_at(row)?;
+        let zid = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?;
+        Some(wz_session_core::face_table::PeerFacts {
+            zid,
+            addr: member.locator,
+            whatami: member.whatami,
+        })
+    }
+
     /// The group's members that stand, each with its row of the group's member table, in the order
     /// of the rows: what every reader of the members walks, the one record of them.
     pub(super) fn members(
         &self,
     ) -> impl Iterator<Item = (usize, wz_session_core::face_table::PeerFacts)> + '_ {
-        let table = self.table();
-        let rows = table.map_or(0, MemberTable::rows);
-        (0..rows).filter_map(move |row| {
-            let member = table?.member_at(row)?;
-            let zid = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?;
-            Some((
-                row,
-                wz_session_core::face_table::PeerFacts {
-                    zid,
-                    addr: member.locator,
-                    whatami: member.whatami,
-                },
-            ))
-        })
+        (0..self.member_rows()).filter_map(|row| Some((row, self.member(row)?)))
     }
 
-    /// The told column of row `row` of the group's member table.
+    /// The told column of row `row` of the group's member table: what a history of the faces and
+    /// the hand-out of their changes read a member by (`told::Telling::read_row`).
     #[cfg(feature = "connectivity")]
-    fn changes(&self, row: usize) -> Option<&wz_session_core::face_plane::MemberChanges> {
-        self.table()?.told_at(row)
-    }
-
-    /// The group's members as the changes taken out of their rows announced them, in the order of
-    /// the rows (`wz_session_core::face_plane::MemberChanges::announced`): what a history of the faces walks.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn announced_members(
-        &self,
-    ) -> impl Iterator<Item = wz_session_core::face_table::PeerFacts> + '_ {
-        let rows = self.table().map_or(0, MemberTable::rows);
-        (0..rows).filter_map(|row| self.changes(row)?.announced())
-    }
-
-    /// The row of the group's member table whose first change untold is the earliest stamped, with
-    /// that stamp: what the hand-out of the faces' changes merges with the faces' own by stamp.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn first_untold_member(&self) -> Option<(u64, usize)> {
-        let rows = self.table().map_or(0, MemberTable::rows);
-        (0..rows)
-            .filter_map(|row| Some((self.changes(row)?.first()?, row)))
-            .min_by_key(|(stamp, _)| *stamp)
-    }
-
-    /// Take the first change untold of row `row` of the group's member table, with the facts of
-    /// its member (`wz_session_core::face_plane::MemberChanges::take_first`).
-    #[cfg(feature = "connectivity")]
-    pub(super) fn take_member_untold(
+    pub(super) fn changes(
         &self,
         row: usize,
-    ) -> Option<(
-        wz_session_core::face_plane::UntoldChange<()>,
-        wz_session_core::face_table::PeerFacts,
-    )> {
-        self.changes(row)?.take_first()
+    ) -> Option<&wz_session_core::face_plane::MemberChanges> {
+        self.table()?.told_at(row)
     }
 
     /// Every member of the group went with its session, which lets its rows go and reports no
@@ -2459,8 +2433,7 @@ impl<
     /// it is told. A member that went before is not told again.
     #[cfg(feature = "connectivity")]
     pub(super) fn members_went(&self, reports: &impl FaceReports) {
-        let rows = self.table().map_or(0, MemberTable::rows);
-        for row in 0..rows {
+        for row in 0..self.member_rows() {
             if let Some(changes) = self.changes(row) {
                 changes.went(reports);
             }

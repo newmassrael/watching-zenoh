@@ -3712,7 +3712,7 @@ mod watched {
     /// a history of the faces and what a watcher is told. Here the rows are the order the members
     /// came in, and the member that came first is read first, though its zid sorts after the
     /// other's. Turned red by a reader that walks the members by any order but their rows'
-    /// (`Telling::face_link_at`, `Telling::announced_face_link_at`, `Telling::standing_faces`,
+    /// (`Telling::read_row` as they stand or as they were announced, `Telling::standing_faces`,
     /// `wz_capi_port::SessionApi::next_group_member`).
     #[test]
     fn every_reader_reads_the_members_in_the_order_of_their_rows() {
