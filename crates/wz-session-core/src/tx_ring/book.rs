@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The book of a ring's records: `R` places, the ring's [`RING_RECORDS`](super::RING_RECORDS). A
-//! ring of one place is the same book, its one record the oldest and the newest, and every
-//! question of it folds to that one record where `R` is one.
+//! ring of one place is the same book, its one record the oldest and the newest.
 
 use super::{Reservation, State};
 
@@ -49,17 +48,9 @@ impl<const R: usize> Book<R> {
         part: 0,
     };
 
-    // A book of one place is the ring of one batch, the form every image of one write buffer
-    // builds: each question below answers it from constants where its place, its oldest record and
-    // where that record starts can only be the first, so the compiler folds the book to the one
-    // record it is, with no walk and no bounds to check.
-
     /// `at` steps on from `from` round the circle of `R` places, `from` below it and `at` at most
-    /// it: a subtraction where a remainder would divide. Always the one place of a book of one.
+    /// it: a subtraction where a remainder would divide.
     fn round(from: usize, at: usize) -> usize {
-        if R == 1 {
-            return 0;
-        }
         let place = from.wrapping_add(at);
         if place >= R {
             place.wrapping_sub(R)
@@ -68,33 +59,15 @@ impl<const R: usize> Book<R> {
         }
     }
 
-    /// The place of the oldest record.
-    fn oldest(&self) -> usize {
-        if R == 1 {
-            0
-        } else {
-            self.first
-        }
-    }
-
-    /// Where `record` starts: at the front, in a book of one place.
-    fn start(record: &Record) -> usize {
-        if R == 1 {
-            0
-        } else {
-            record.at
-        }
-    }
-
     /// The place of the record `nth` from the oldest, `nth` at most `R`.
     fn index(&self, nth: usize) -> usize {
-        Self::round(self.oldest(), nth)
+        Self::round(self.first, nth)
     }
 
     /// The record at place `index`, where it holds one now.
     fn live(&self, index: usize) -> Option<&Record> {
         let record = self.records.get(index)?;
-        (Self::round(index, R.wrapping_sub(self.oldest())) < self.count).then_some(record)
+        (Self::round(index, R.wrapping_sub(self.first)) < self.count).then_some(record)
     }
 
     /// The record `nth` from the oldest, where there is one.
@@ -148,9 +121,9 @@ impl<const R: usize> Book<R> {
         else {
             return Some(0);
         };
-        let tail = Self::start(oldest);
-        let head = Self::start(newest).checked_add(newest.room)?;
-        if Self::start(newest) >= tail {
+        let tail = oldest.at;
+        let head = newest.at.checked_add(newest.room)?;
+        if newest.at >= tail {
             if len.checked_sub(head)? >= need {
                 Some(head)
             } else {
@@ -200,15 +173,15 @@ impl<const R: usize> Book<R> {
     pub(super) fn reserved(&self, index: usize) -> Option<(usize, usize)> {
         self.live(index)
             .filter(|record| record.state == State::Reserved)
-            .map(|record| (Self::start(record), record.room))
+            .map(|record| (record.at, record.room))
     }
 
     /// Where the reserved record at place `index` starts, how long it is and whether it is the
     /// oldest record: a record that leads while it is reserved leads until it is published, as only
-    /// the records before it could take that from it. The one record of a book of one leads.
+    /// the records before it could take that from it.
     pub(super) fn lead_reserved(&self, index: usize) -> Option<(usize, usize, bool)> {
         let (at, room) = self.reserved(index)?;
-        Some((at, room, R == 1 || self.oldest() == index))
+        Some((at, room, self.count > 0 && self.first == index))
     }
 
     /// `reservation`, the oldest record, written through as the wire bytes `from .. end` of which
@@ -243,7 +216,7 @@ impl<const R: usize> Book<R> {
 
     /// Whether `reservation` is the oldest record.
     pub(super) fn leads(&self, reservation: &Reservation) -> bool {
-        self.count > 0 && self.oldest() == reservation.index && self.holds(reservation)
+        self.count > 0 && self.first == reservation.index && self.holds(reservation)
     }
 
     /// Where what is left of the oldest record's wire bytes lies, how many of them the reader has
@@ -254,10 +227,8 @@ impl<const R: usize> Book<R> {
         let record = self.nth(0)?;
         match record.state {
             State::Published { from, end } => Some((
-                Self::start(record)
-                    .saturating_add(from)
-                    .saturating_add(part),
-                Self::start(record).saturating_add(end),
+                record.at.saturating_add(from).saturating_add(part),
+                record.at.saturating_add(end),
                 part,
                 record.mark,
             )),
@@ -319,10 +290,8 @@ impl<const R: usize> Book<R> {
                 break;
             };
             *span = (
-                Self::start(record)
-                    .saturating_add(from)
-                    .saturating_add(part),
-                Self::start(record).saturating_add(end),
+                record.at.saturating_add(from).saturating_add(part),
+                record.at.saturating_add(end),
             );
             part = 0;
             spans = spans.saturating_add(1);
@@ -354,8 +323,7 @@ impl<const R: usize> Book<R> {
     /// The reader took `taken` more bytes of the oldest record, `whole` where that is the rest.
     pub(super) fn took(&mut self, taken: usize, whole: bool) {
         if whole {
-            let oldest = self.oldest();
-            if let Some(record) = self.records.get_mut(oldest) {
+            if let Some(record) = self.records.get_mut(self.first) {
                 record.state = State::Gone;
             }
             self.part = 0;
