@@ -79,18 +79,20 @@ the copy's loss is the part the step below reaches.
 - `KeyHold::taken` takes the row's count, and `KeyHold::placed_at` goes. A hold names its count
   or holds nothing. The `0` branch of `KeyHold::share` goes, and so do
   `KeyHolds::retain_keyexpr` and its implementations (the cooperative engine's
-  `Session::retain_keyexpr`, `wz-capi-core`'s, the router node's and the tests'). A test that
-  took a hold through the session takes it at the count.
-- The tables keep one exit for a hold, `let_go_of_keyexpr` with the rules its caller holds.
-  `undeclare_keyexpr` goes, and its callers (the unreleased session, the refused tell, the
+  `Session::retain_keyexpr`, `wz-capi-core`'s, the router node's and the tests'), and the
+  port's `HoldRefused`, which only that path answered. A test that took a hold through the
+  session takes it at the count.
+- The tables keep one exit for a hold, `let_go_of_keyexpr`, told by `KeyGoes` whether the
+  session's rules may keep a told declaration `Retired`. `undeclare_keyexpr` goes, and its callers (the unreleased session, the refused tell, the
   replay's refused declaration, `own_key`'s refusal and `wz-capi-core`'s release) call the one
   exit.
-- The door keeps the row, the count's address and the covered length as it does. `Declaration`
-  and `hold_shared` go, and `Covering::take` takes one hold at the count, refused as the count
-  refuses it: `Z_ERR_OVERFLOW` for a full count, and a copy holding nothing for a released row.
+- The door keeps the row, the count's address and the covered length as it does, in
+  `Declaration`. `hold_shared` goes, and `Covering::take` takes one hold at the count, refused
+  as the count refuses it: `Z_ERR_OVERFLOW` for a full count, and a copy holding nothing for a
+  released row.
 
 Deletes: `KeyHolds::retain_keyexpr`, `Session::retain_keyexpr`,
-`SessionTables::undeclare_keyexpr`, `KeyHold::placed_at`, `hold_shared`, `Declaration`.
+`SessionTables::undeclare_keyexpr`, `KeyHold::placed_at`, `hold_shared`, `HoldRefused`.
 Estimate: 250 to 450 B in each case, wz side, from section 3's bodies: the copy's
 `Session::retain_keyexpr` (171), `hold_shared` (155, less the count's retain that stays) and
 `undeclare_keyexpr` (131, less the choice of rules that stays).
@@ -98,8 +100,8 @@ Estimate: 250 to 450 B in each case, wz side, from section 3's bodies: the copy'
 Nothing a program sees changes. A copy of a key whose count is full is refused with
 `Z_ERR_OVERFLOW`, and a copy made after the close holds nothing. The last holder's going
 retracts the declaration. A hold given back on a session a step ended takes the row with nothing
-told. A declaration the tell refused is taken back. The tests that read each of these are kept,
-and each gains the case it lacks in the same commit.
+told. A declaration the tell refused is taken back. The tests that read each of these are kept;
+the port's tests of a hold the session counted read a hold that names no count instead.
 
 ## 6. Boundaries
 
