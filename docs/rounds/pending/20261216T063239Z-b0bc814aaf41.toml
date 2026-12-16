@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land drv-wait T1: a link is told its wait in microseconds, so a session deadline or runtime timer off a whole millisecond is kept exactly.
+'''
+changes = '''
+drv-wait-1216 tip 6f1096e537 on 6200a88601: red test 04a5e076f3 (1.5 ms deadline told 2, 2.5 ms timer told 3) and the fix telling the wait in microseconds.
+'''
+verification = '''
+size-verdict against 2046ddc676: nostd, pdef, api and ship flash +0 and ram +0. Red test observed failing before the fix and passing after it on the lane; prose_feature_gate and facade_forward_gate run at landing.
+'''
+carry = '''
+None.
+'''

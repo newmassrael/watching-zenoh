@@ -4416,12 +4416,6 @@ impl<
         GroupFace::unwaited(self)
     }
 
-    // The session's own due: the rest of an answer the face's records owe is the row's, which
-    // the row's look adds (`Session::group_after`).
-    fn due_us(&self) -> Option<u64> {
-        GroupFace::due_us(self, false)
-    }
-
     fn stop(&self) {
         GroupFace::stop(self);
     }

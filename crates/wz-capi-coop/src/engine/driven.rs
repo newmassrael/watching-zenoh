@@ -215,7 +215,7 @@ where
         #[cfg(feature = "lease-beside-read")]
         {
             let engine: &Session<L, C, Abi> = self;
-            engine.lease_turn().ok().map(|turn| turn.next_in_ms)
+            engine.lease_turn().ok().map(|turn| turn.next_in_us)
         }
         #[cfg(not(feature = "lease-beside-read"))]
         {
