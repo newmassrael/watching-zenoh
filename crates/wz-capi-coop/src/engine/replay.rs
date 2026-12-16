@@ -60,6 +60,8 @@ use super::LinkActions;
 use super::{DynSink, SinkOf};
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 use wz_runtime_coop::ClockSource;
+#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+use wz_session_control::owed::write_ahead;
 #[cfg(not(wz_told_at_once))]
 use wz_session_control::owed::{write_owed, WriteEnd, Wrote};
 #[cfg(all(wz_plans, feature = "group"))]
@@ -343,6 +345,23 @@ pub(super) struct Replay {
     /// link came up, so none is asked.
     #[cfg(feature = "liveliness")]
     asks_from: EntityId,
+    /// What the peer is told ahead of the replay's turns (`Replays::tell_ahead`), while the link
+    /// has not taken it.
+    #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+    ahead: Ahead,
+}
+
+/// What a replay under way tells its peer ahead of its turns (`Replays::tell_ahead`).
+#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ahead {
+    /// Nothing: each declaration in its turn.
+    Nothing,
+    /// The declaration of this row.
+    Row(DeclaredRow),
+    /// Everything the peer is owed, with no turn waited for: a second declaration was asked ahead
+    /// while the link had no room for the first, and one place holds one row.
+    Everything,
 }
 
 /// How many of the session's faces have a replay under way (`Replay::finished` is false): what
@@ -393,6 +412,8 @@ impl Replay {
             next: 0,
             #[cfg(feature = "liveliness")]
             asks_from: 1,
+            #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+            ahead: Ahead::Nothing,
         }
     }
 
@@ -425,6 +446,27 @@ impl Replay {
         #[cfg(not(feature = "liveliness"))]
         let _ = (row, change);
         true
+    }
+
+    /// Tell the peer the declaration of `row` ahead of the turns of the replay under way.
+    #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+    fn put_ahead(&mut self, row: DeclaredRow) {
+        self.ahead = match self.ahead {
+            Ahead::Nothing => Ahead::Row(row),
+            Ahead::Row(first) if first == row => self.ahead,
+            Ahead::Row(_) | Ahead::Everything => Ahead::Everything,
+        };
+    }
+
+    /// Whether the replay waits for the time of its next turn with nothing to tell before it: a
+    /// face such a replay is under way on is owed nothing until then.
+    #[cfg(not(wz_told_at_once))]
+    fn waits_its_turn(&self) -> bool {
+        #[cfg(feature = "replay-cache")]
+        if self.ahead != Ahead::Nothing {
+            return false;
+        }
+        self.next_turn_ms().is_some()
     }
 
     /// Whether the peer was told the row at place `at`, or is to be told it as it is made: not a
@@ -518,6 +560,10 @@ impl Replay {
         if !ReplayPacing::REACHABLE || !self.under_way {
             return Some(usize::MAX);
         }
+        #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+        if self.ahead == Ahead::Everything {
+            return Some(usize::MAX);
+        }
         if self.next_turn_ms.is_some_and(|due_ms| now_ms < due_ms) {
             return None;
         }
@@ -563,6 +609,11 @@ impl Replay {
         under_way: &mut ReplaysUnderWay,
     ) -> TurnEnd {
         self.progressed(told, now_ms);
+        // What the link refuses is the pace's to try again, and holds back nothing behind it.
+        #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+        {
+            self.ahead = Ahead::Nothing;
+        }
         let step = match pacing.filter(|_| ReplayPacing::REACHABLE) {
             Some(pace) => pace.after_refusal(self.last_progress_ms, now_ms),
             None => RefusalStep::EndsLink,
@@ -598,6 +649,10 @@ impl Replay {
         }
         self.under_way = false;
         self.next_turn_ms = None;
+        #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+        {
+            self.ahead = Ahead::Nothing;
+        }
         #[cfg(all(feature = "link-sets", feature = "liveliness"))]
         {
             self.held_back = false;
@@ -754,6 +809,19 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// [`Self::reannounce`] of any declaration that stands, a key expression's among them, the
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
+
+    /// Tell the peer of every link that is up the declaration of the entity `row` names ahead of
+    /// what else the link's replay tells, so a message sent after this finds it told: a face the
+    /// replay has told it, or that is told each change as it is made, is told nothing here. A link
+    /// with no room for it keeps the face owing (`Self::owing_faces`), and what is sent on that
+    /// face waits for it as for room; its replay tells it no more. Where the tables keep nothing of
+    /// what a face was told (`at_once`), the replay tells it again in its place.
+    #[cfg(feature = "replay-cache")]
+    fn tell_ahead(
+        &mut self,
+        row: DeclaredRow,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<(), wz_capi_port::RedeclareRefusal>;
 
     /// The faces' half of [`Self::announce_whole`]: whether a client's one link failed the
     /// declaration `declared` names whole, which no group is told of then.
@@ -1113,6 +1181,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(self.tell_faces_again(declared, legs))
     }
 
+    #[cfg(feature = "replay-cache")]
+    fn tell_ahead(
+        &mut self,
+        row: DeclaredRow,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<(), wz_capi_port::RedeclareRefusal> {
+        if super::tables(&self.app).entity_of(row).is_none() {
+            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        }
+        #[cfg(wz_told_at_once)]
+        at_once::ahead(self, row, legs);
+        #[cfg(not(wz_told_at_once))]
+        let _ = legs;
+        #[cfg(not(wz_told_at_once))]
+        for at in 0..self.faces.places() {
+            let owed = self.owes_changes(at)
+                && self.faces.place(at).is_some_and(|place| {
+                    !place.face.up.replay.finished()
+                        && super::tables(&self.app).owes_row(
+                            at,
+                            link_sets::face_link(place.row),
+                            row,
+                        )
+                });
+            if !owed {
+                continue;
+            }
+            if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+                face.up.replay.put_ahead(row);
+            }
+        }
+        Ok(())
+    }
+
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
         #[cfg(not(wz_told_at_once))]
         let _ = legs;
@@ -1332,6 +1434,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let replay = &mut face.up.replay;
         let turn = !replay.finished();
         let push_id = replay.push_id();
+        // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
+        let mut sends_ended = false;
+        #[cfg(feature = "replay-cache")]
+        if let Ahead::Row(row) = replay.ahead {
+            #[cfg(feature = "link-loss-detail")]
+            face.up.facts.declare_to();
+            #[cfg(feature = "interest-answer")]
+            let mut asked = asked_by(asks, face.up.facts.get(), held.row);
+            let ended = write_ahead(
+                tables,
+                at,
+                link,
+                Telling::Again,
+                row,
+                &mut |read, _, change| {
+                    #[cfg(feature = "interest-answer")]
+                    let took = tell_face_by(
+                        &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
+                        change,
+                        asked.as_mut().map(|peer| (peer.reborrow(), read)),
+                    );
+                    #[cfg(not(feature = "interest-answer"))]
+                    let took = {
+                        let _ = read;
+                        reach.send(&wire, change, push_id, &mut sends_ended)
+                    };
+                    match took {
+                        Some(true) => Wrote::Took,
+                        Some(false) => Wrote::Refused,
+                        None => Wrote::NoRoom,
+                    }
+                },
+            );
+            if ended == WriteEnd::NoRoom {
+                return out;
+            }
+            // One its link refused is the replay's, whose turn tells it and answers the refusal.
+            replay.ahead = Ahead::Nothing;
+        }
         let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
         let Some(budget) = replay.budget(now_ms, pacing) else {
             return out;
@@ -1344,8 +1485,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // How many changes the link took this turn, counted only where a pace of the build can
         // count the end in its burst: what that burst was spent by.
         let mut sent = 0usize;
-        // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
-        let mut sends_ended = false;
         // A turn of the link's replay tells each row again, as zenoh-pico's push to a new peer
         // does; past it, each declaration is told as it is made.
         let telling = if turn {
@@ -1619,7 +1758,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let waits = self
                 .faces
                 .place(at)
-                .is_none_or(|place| place.face.up.replay.next_turn_ms().is_some());
+                .is_none_or(|place| place.face.up.replay.waits_its_turn());
             if waits {
                 owing.clear(at);
             }
@@ -3277,6 +3416,50 @@ mod tests {
         assert!(under_way.none(), "both ended");
     }
     use wz_session_core::session_tables::Retracting;
+
+    /// What a paced replay tells ahead of its turns has the face owing it at once, one row alone; a
+    /// second row asked ahead before the link took the first has the whole replay told with no turn
+    /// waited for, the same row asked twice being one; and a refusal, the replay's end and the
+    /// link's leave nothing ahead. CONTROL: with nothing ahead the replay waits for its turn. Turned
+    /// red by an arm of `Replay::put_ahead` that forgets a row, a `Replay::waits_its_turn` that
+    /// leaves the row to the turn, or an end that keeps it.
+    #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+    #[test]
+    fn a_row_told_ahead_waits_for_no_turn_and_a_second_takes_the_rest_with_it() {
+        let row = |bits| DeclaredRow {
+            table: DeclaredTable::Subscribers,
+            row: core::num::NonZeroU32::new(bits).expect("a row"),
+        };
+        let pacing = ReplayPacing::new(1, 10);
+        let mut under_way = ReplaysUnderWay::NONE;
+        let mut replay = Replay::idle();
+        replay.start(0, &mut under_way);
+        replay.goes_on(true, 0, pacing);
+        assert_eq!(
+            replay.waits_its_turn(),
+            ReplayPacing::REACHABLE,
+            "CONTROL: nothing ahead"
+        );
+        let between = replay.budget(5, pacing);
+        replay.put_ahead(row(1));
+        replay.put_ahead(row(1));
+        assert_eq!(replay.ahead, Ahead::Row(row(1)));
+        assert!(!replay.waits_its_turn(), "owed at once");
+        assert_eq!(replay.budget(5, pacing), between, "the rest in its turn");
+        replay.put_ahead(row(2));
+        assert_eq!(replay.ahead, Ahead::Everything);
+        assert_eq!(replay.budget(5, pacing), Some(usize::MAX), "no turn waited");
+        replay.put_ahead(row(1));
+        assert_eq!(replay.ahead, Ahead::Everything);
+        let _ = replay.refused(true, 5, pacing, &mut under_way);
+        assert_eq!(replay.ahead, Ahead::Nothing, "a refusal holds nothing back");
+        replay.put_ahead(row(1));
+        replay.finish(&mut under_way);
+        assert_eq!(replay.ahead, Ahead::Nothing, "everything was told");
+        replay.put_ahead(row(1));
+        replay.discard(&mut under_way);
+        assert_eq!(replay.ahead, Ahead::Nothing, "the link went");
+    }
 
     /// A write of what a face is owed is paced at the time its caller read, or at the session's
     /// clock read for a replay under way alone: a finished replay's write reads no clock. The

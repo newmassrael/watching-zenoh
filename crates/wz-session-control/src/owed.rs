@@ -16,7 +16,9 @@ use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::session_tables::told::{Owed, OwedAs, Telling};
-use wz_session_core::session_tables::{FilterInterest, RowCallbacks, SessionTables, WireForm};
+use wz_session_core::session_tables::{
+    DeclaredRow, FilterInterest, RowCallbacks, SessionTables, WireForm,
+};
 use wz_session_core::wire_id::{EntityId, ExprId};
 
 use crate::change::Change;
@@ -176,6 +178,77 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
                 tables.settle_owed(at, owed);
                 left = left.saturating_sub(1);
             }
+            Wrote::NoRoom => return WriteEnd::NoRoom,
+            Wrote::Refused => return WriteEnd::Refused,
+        }
+    }
+}
+
+/// The key expression declaration the declaration `row` names its key by, a link's to be told
+/// before it: `None` for a key named whole, and for a row that stands no more.
+pub fn key_row_of<F: RowCallbacks, P: Storage>(
+    tables: &SessionTables<F, P>,
+    row: DeclaredRow,
+) -> Option<DeclaredRow> {
+    match tables.declared_as::<Change<&str, NamedKey<'_>>>(row)? {
+        Change::Entity { key, .. } => tables.keyexpr_by_id(key.wire().id()).map(DeclaredRow::of),
+        _ => None,
+    }
+}
+
+/// Write the face at `at`, whose link is `link`, the declaration `row` names ahead of whatever
+/// else it is owed ([`write_owed`]): the retractions it is owed first, as an id is retracted before a
+/// declaration takes it, then the key expression the row's key is named by, then the row, each
+/// handed to `sink` once and told to the face where the sink took it, so no later walk tells it
+/// again. What the face was told, and a row its link is not told or that stands no more, is written
+/// nothing. `Done` leaves the face whatever else it was owed, the tables told nothing of that.
+pub fn write_ahead<F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    at: usize,
+    link: FaceLink,
+    telling: Telling,
+    row: DeclaredRow,
+    sink: &mut OwedSink<'_, F, P>,
+) -> WriteEnd {
+    if !tables.owes_row(at, link, row) {
+        return WriteEnd::Done;
+    }
+    let key = key_row_of(tables, row);
+    let mut rows = [key, Some(row)].into_iter().flatten();
+    let mut retracts = true;
+    loop {
+        let read: &SessionTables<F, P> = tables;
+        let mut change = None;
+        let retraction = if retracts {
+            read.next_owed(at, link, telling, &mut 0, &mut change)
+                .filter(|owed| matches!(owed, Owed::Retraction(_)))
+        } else {
+            None
+        };
+        let owed = match retraction {
+            Some(owed) => owed,
+            None => {
+                retracts = false;
+                let Some(next) = rows.next() else {
+                    return WriteEnd::Done;
+                };
+                let place = SessionTables::<F, P>::told_place(next);
+                let Some(mut from) = place.filter(|_| read.owes_row(at, link, next)) else {
+                    continue;
+                };
+                let found = read.next_declared(&mut from, link, telling, |_, _| true, &mut change);
+                if found != Some(next) {
+                    continue;
+                }
+                Owed::Declared(next)
+            }
+        };
+        let wrote = match &change {
+            Some(Change::Unnamed) | None => Wrote::Took,
+            Some(change) => sink(read, owed, change),
+        };
+        match wrote {
+            Wrote::Took => tables.settle_owed(at, owed),
             Wrote::NoRoom => return WriteEnd::NoRoom,
             Wrote::Refused => return WriteEnd::Refused,
         }

@@ -22,7 +22,7 @@
 
 use core::num::NonZeroU64;
 
-use wz_capi_port::{PeerLists, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, PeerLists, SubscriberSink, WireKey};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing, SessionPolicy};
@@ -79,14 +79,14 @@ fn final_at(at: usize) -> Vec<usize> {
 
 /// A peer session opened under `policy` and `limits` that holds [`KEYS`] as subscribers, whose
 /// link to a peer is lost and dialled again: the new peer, the session as soon as the new link is
-/// up, the clock at most a millisecond past its coming up, and the subscribers' ids in the order
-/// the first peer was told them. The CONTROL is that the first peer was told every subscriber
+/// up, the clock at most a millisecond past its coming up, the subscribers' ids in the order the
+/// first peer was told them, and their rows in the order of [`KEYS`]. The CONTROL is that the first peer was told every subscriber
 /// once, and one Final where the build sends it.
 fn relinked(
     sim: &Sim,
     policy: SessionPolicy,
     limits: SessionLimits,
-) -> (StandIn, EngineHold<SimEngine>, Vec<u64>) {
+) -> (StandIn, EngineHold<SimEngine>, Vec<u64>, Vec<EntityRow>) {
     let first = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
     let engine = sim.open_under(
         CoopConfig {
@@ -99,8 +99,9 @@ fn relinked(
         },
         policy,
     );
+    let mut rows = Vec::new();
     for key in KEYS {
-        engine
+        let declared = engine
             .declare_entity_on_wire(
                 key,
                 WireKey::literal(),
@@ -111,6 +112,7 @@ fn relinked(
                 ),
             )
             .expect("a session with ids left declares");
+        rows.push(declared.id);
     }
     sim.steps_with_time(
         &engine,
@@ -139,7 +141,7 @@ fn relinked(
     sim.steps_with_time(&engine, 1, "the link to be dialled again", || {
         !engine.peer_identities().is_empty()
     });
-    (second, engine, live)
+    (second, engine, live, rows)
 }
 
 /// Off, the new link's peer reads every declaration and then the Final in the instant the link
@@ -154,7 +156,7 @@ fn an_unpaced_link_is_told_every_declaration_then_the_final_at_once() {
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (peer, engine, live) = relinked(&sim, policy, limits);
+        let (peer, engine, live, _) = relinked(&sim, policy, limits);
         sim.rest(&engine);
         assert_eq!(
             read(&peer),
@@ -179,7 +181,7 @@ fn paced(final_in_burst: DeclarationSyncFinalInBurst) {
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (peer, engine, live) = relinked(&sim, policy, limits);
+        let (peer, engine, live, _) = relinked(&sim, policy, limits);
         sim.rest(&engine);
         assert_eq!(
             read(&peer),
@@ -230,4 +232,89 @@ fn a_paced_link_is_told_the_final_with_its_last_declaration() {
 #[test]
 fn a_paced_link_counting_the_final_in_a_burst_is_told_it_alone_a_turn_later() {
     paced(DeclarationSyncFinalInBurst::On);
+}
+
+/// On, a declaration the program asks ahead of its turn is told the new link at once, no time
+/// passed, with none of those before it, and asked again it is told once; the rest are told in
+/// their turns, and not it again where the session keeps what its peer was told. The CONTROL is
+/// that the first turn told the first declaration alone. Turned red by a
+/// `Replays::tell_ahead` that leaves the row to the replay's turn, one that takes the turns'
+/// pace off the rest, or a walk that tells it twice.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn an_entity_told_ahead_of_its_turn_is_told_at_once_and_the_rest_in_theirs() {
+    let Some((policy, limits)) =
+        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off)
+    else {
+        return;
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+        sim.rest(&engine);
+        assert_eq!(read(&peer).0, live[..1], "CONTROL: one a turn");
+        assert_eq!(engine.tell_entity_ahead(rows[2]), Ok(()));
+        sim.rest(&engine);
+        assert_eq!(
+            read(&peer),
+            (vec![live[0], live[2]], Vec::new()),
+            "seed {seed:#x}: told ahead with no time passed, and it alone"
+        );
+        if !cfg!(wz_told_at_once) {
+            assert_eq!(engine.tell_entity_ahead(rows[2]), Ok(()));
+            assert_eq!(engine.tell_entity_ahead(rows[0]), Ok(()));
+            sim.rest(&engine);
+            assert_eq!(read(&peer).0.len(), 2, "seed {seed:#x}: each told once");
+        }
+        for _ in 0..KEYS.len() {
+            sim.advance_ms(INTERVAL_MS);
+            sim.rest(&engine);
+        }
+        // A build that keeps nothing of what its peer was told tells the row in its turn too.
+        let again = usize::from(cfg!(wz_told_at_once));
+        let told = [live[0], live[2], live[1], live[2]];
+        assert_eq!(
+            read(&peer),
+            (
+                told[..KEYS.len() + again].to_vec(),
+                final_at(KEYS.len() + again + 1)
+            ),
+            "seed {seed:#x}: the rest in their turns"
+        );
+    });
+}
+
+/// A declaration is told ahead while its entity stands and its session is open: undeclared, and
+/// closed, the session refuses it by name and its peer is told nothing for it. The CONTROL is the
+/// entity told while it stood. Turned red by a `Session::tell_entity_ahead` that answers a row of
+/// no entity, or a closed session, as told.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn an_entity_that_went_is_not_told_ahead() {
+    let Some((policy, limits)) =
+        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off)
+    else {
+        return;
+    };
+    use wz_capi_port::RedeclareRefusal;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+        sim.rest(&engine);
+        assert_eq!(engine.tell_entity_ahead(rows[1]), Ok(()), "CONTROL");
+        sim.rest(&engine);
+        assert_eq!(read(&peer).0, live[..2], "CONTROL: told while it stood");
+        let _ = engine.undeclare_entity(rows[2]);
+        assert_eq!(
+            engine.tell_entity_ahead(rows[2]),
+            Err(RedeclareRefusal::Undeclared)
+        );
+        sim.rest(&engine);
+        assert_eq!(read(&peer).0, live[..2], "seed {seed:#x}: nothing of it");
+        engine.close();
+        assert_eq!(
+            engine.tell_entity_ahead(rows[0]),
+            Err(RedeclareRefusal::Closed)
+        );
+    });
 }

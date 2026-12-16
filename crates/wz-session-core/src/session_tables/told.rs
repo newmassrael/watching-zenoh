@@ -1118,6 +1118,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .is_none_or(|found| found.origin.get().allows_remote())
     }
 
+    /// Whether the face at `at`, whose link is `link`, is owed the declaration of the key
+    /// expression or the entity `row` names: it stands, the link is told it ([`Self::tells`]) and
+    /// the face was not told it yet. Never where the tables keep nothing of what a face was told,
+    /// which owe no face anything.
+    pub fn owes_row(&self, at: usize, link: FaceLink, row: DeclaredRow) -> bool {
+        let stands = match row.table {
+            DeclaredTable::Keyexprs => super::KeyexprHandle::from_bits(row.row)
+                .and_then(|handle| self.keyexpr(handle))
+                .is_some(),
+            _ => self.entity_row(row).is_some(),
+        };
+        Self::TOLD_KEPT
+            && stands
+            && self.tells(row, link)
+            && !<<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<P::Key>>::has(
+                &self.told_to(row),
+                at,
+            )
+    }
+
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
     /// the retractions before the declarations, so an id is retracted before a declaration takes
     /// another; the retractions in the order the rows went, so an entity's goes before that of the

@@ -186,3 +186,109 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity", "entity gone"]);
 }
+
+fn write_first(tables: &mut Tables, at: usize, row: DeclaredRow, link: &mut Link) -> WriteEnd {
+    write_ahead(
+        tables,
+        at,
+        LINK,
+        Telling::Again,
+        row,
+        &mut |_, owed, change| link.write(owed, change),
+    )
+}
+
+/// The tables of [`tables`] with a second subscriber, its key named whole, each face owed it.
+fn two_subscribers() -> (Tables, DeclaredRow, DeclaredRow) {
+    let (mut tables, first) = tables();
+    let second = tables
+        .declare_subscriber("other/k", Locality::Any, KeyForm::default(), Quiet)
+        .expect("a subscriber");
+    let second = DeclaredRow::of(second.handle);
+    tables.owe_declared(second);
+    (tables, first, second)
+}
+
+/// A declaration written ahead is written alone, with nothing of what stands before it in the
+/// walk's order, and the walk after it tells the rest and not it again; written ahead twice it is
+/// written once. The CONTROL is that the face is owed the rest still. Turned red by a write that
+/// walks the rows before it, or one that does not settle what the link took.
+#[test]
+fn a_declaration_written_ahead_is_told_alone_and_once() {
+    let (mut tables, _, second) = two_subscribers();
+    let mut link = Link::with_room(8);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert_eq!(link.written, ["entity"], "it alone");
+    assert!(tables.owes_face(0), "CONTROL: owed the rest");
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert_eq!(link.written.len(), 1, "once");
+    assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
+    let rest = tables_owed();
+    assert_eq!(link.written[1..], rest[..rest.len() - 1], "the rest alone");
+}
+
+/// What a face owed the two subscribers of [`two_subscribers`] is written with nothing ahead.
+fn tables_owed() -> Vec<&'static str> {
+    let (mut tables, _, _) = two_subscribers();
+    let mut link = Link::with_room(8);
+    assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
+    link.written
+}
+
+/// A declaration its link had no room for, or refused, is owed still and written once it takes it;
+/// a retraction owed the face goes before it. The CONTROL is the entity told and undeclared, whose
+/// retraction the face is owed. Turned red by a declaration settled whatever the link made of it, or
+/// one written before a retraction.
+#[test]
+fn a_declaration_written_ahead_waits_for_room_behind_the_retractions() {
+    let (mut tables, first, second) = two_subscribers();
+    let mut link = Link::with_room(0);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::NoRoom
+    );
+    link.refuses = true;
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Refused
+    );
+    assert_eq!(link.refused, Some(Owed::Declared(second)));
+    link.refuses = false;
+    link.room = 8;
+    assert_eq!(
+        write_first(&mut tables, 0, first, &mut link),
+        WriteEnd::Done
+    );
+    let told_first = link.written.len();
+    let handle = first.handle().expect("a subscriber's row");
+    let gone = tables.undeclare_subscriber(handle).expect("declared");
+    tables.name_retraction(first, gone.retraction);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert_eq!(link.written[told_first..], ["entity gone", "entity"]);
+}
+
+/// A declaration that stands no more is written nothing, nor is the rest of what the face is owed.
+/// The CONTROL is that it stood and was owed. Turned red by a write that tells the row its place
+/// holds now, or walks on to the next.
+#[test]
+fn a_declaration_that_went_is_written_nothing_ahead() {
+    let (mut tables, _, second) = two_subscribers();
+    assert!(tables.owes_row(0, LINK, second), "CONTROL: owed");
+    let handle = second.handle().expect("a subscriber's row");
+    let _gone = tables.undeclare_subscriber(handle).expect("declared");
+    let mut link = Link::with_room(8);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert!(link.written.is_empty());
+}

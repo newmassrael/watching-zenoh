@@ -23681,6 +23681,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 
+    /// The session's [`SessionApi::tell_entity_ahead`].
+    #[cfg(feature = "replay-cache")]
+    pub fn tell_entity_ahead(&self, row: EntityRow) -> Result<(), wz_capi_port::RedeclareRefusal> {
+        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
+            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        };
+        self.planned(|core, legs| core.tell_ahead(declared, legs))
+            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+    }
+
     /// The session's [`SessionApi::entity_settings`]: read off the row of the subscriber or the
     /// queryable `row` names, as the samples and the queries are matched by it.
     #[cfg(feature = "entity-change")]
@@ -25914,6 +25924,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn redeclare_entity(&self, row: EntityRow) -> Result<usize, wz_capi_port::RedeclareRefusal> {
         Session::redeclare_entity(self, row)
+    }
+
+    #[cfg(feature = "replay-cache")]
+    #[inline(always)]
+    fn tell_entity_ahead(&self, row: EntityRow) -> Result<(), wz_capi_port::RedeclareRefusal> {
+        Session::tell_entity_ahead(self, row)
     }
 
     #[cfg(feature = "entity-change")]

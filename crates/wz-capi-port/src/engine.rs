@@ -617,6 +617,17 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         Err(RedeclareRefusal::Unsupported)
     }
 
+    /// Tell the peer of every link that is up the declaration of the entity `row` names before
+    /// anything the session sends from here on: a link whose own telling of the session's
+    /// declarations has not reached the entity is told it now, ahead of its turn, so what is asked
+    /// of the peer next is asked of one that holds it. A link told it already is told nothing.
+    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that tells
+    /// nothing ahead answers [`RedeclareRefusal::Unsupported`], the provided answer.
+    #[cfg(feature = "replay-cache")]
+    fn tell_entity_ahead(&self, _row: EntityRow) -> Result<(), RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
     /// The settings of the subscriber or queryable `row` names, as samples and queries are
     /// matched by them now. [`ChangeRefusal::Undeclared`] for an entity that no longer stands,
     /// [`ChangeRefusal::NotOfKind`] for one of another kind; an engine that reads no standing

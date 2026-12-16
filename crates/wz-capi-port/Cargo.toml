@@ -132,6 +132,11 @@ entity-change = []
 # out, and an engine without it refuses one by name (`StatementNotHonoured::LinkHistory`). A
 # build without it holds neither in the session's table of operations.
 link-history-gate = []
+# What the replay cache of a message asks of its engine (`SessionApi::tell_entity_ahead`): its
+# subscriber's declaration told a new link before the link's publisher is asked. The cooperative
+# engine's `replay-cache` carries it out, and an engine without it answers that it does not. A
+# build without it holds none of it in the session's table of operations.
+replay-cache = []
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and

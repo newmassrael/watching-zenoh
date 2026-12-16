@@ -381,6 +381,40 @@ pub(super) fn declared<
     refused
 }
 
+/// Tell each face whose link's replay has not reached the entity `row` names its declaration now,
+/// after that of the key expression its key is named by, as a turn of the replay tells them
+/// (`Replays::tell_ahead`). The replay keeps no place but its next, so its walk tells both again
+/// where they stand, which a peer takes as the same declaration; one the link refuses here is met
+/// there.
+#[cfg(feature = "replay-cache")]
+pub(super) fn ahead<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &EngineState<L, C, Abi>,
+    row: DeclaredRow,
+    legs: &Legs<'_, C, L, Abi>,
+) {
+    let key = wz_session_control::owed::key_row_of(tables(&core.app), row);
+    for at in 0..core.faces.places() {
+        for row in [key, Some(row)].into_iter().flatten() {
+            let Some(first) = CoopTables::<Abi>::told_place(row) else {
+                continue;
+            };
+            let walk = core.faces.place(at).and_then(|place| {
+                let replay = &place.face.up.replay;
+                let owed = place.face.up(place.row).is_some() && !replay.reaches(first);
+                owed.then(|| Walk::Replay(replay.push_id()))
+            });
+            if let Some(walk) = walk {
+                let rows = first..first.saturating_add(1);
+                let _ = tell_rows(core, at, legs, rows, usize::MAX, true, walk);
+            }
+        }
+    }
+}
+
 /// Tell the faces' peers `gone`, the retraction of the declaration `row` named, which went, where
 /// `links`, the declaration's, admit the face.
 // Out of line: each operation that takes a row out tells its retraction by this one body.
