@@ -9781,10 +9781,11 @@ def session_profiles_env(value: str) -> list[str]:
         named, found = value, pathlib.Path(value)
     else:
         relative = pathlib.PurePosixPath(value)
-        if ".." in relative.parts:
+        found = ROOT / relative
+        # Where the path lands, not how it is spelled: a step up that comes back stays inside.
+        if not found.resolve().is_relative_to(ROOT.resolve()):
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
         named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
-        found = ROOT / relative
     if not found.is_file():
         raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file")
     return [f"{SESSION_PROFILES_SYMBOL}={named}"]
@@ -15445,6 +15446,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "refused by name",
                    profiles_refused("configs/session-profiles/no-such.toml")
                    and profiles_refused("../session-profiles.toml"))
+            expect("a file of session profiles named by a step up that comes back is taken",
+                   not profiles_refused(f"configs/../{profiles_rel}"))
             expect("the release library names the session profiles of zenoh-pico's make build, and "
                    "its like-for-like twin, built at the numbers its sessions open at, names none",
                    resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin.conf"])) == profiles_rel
