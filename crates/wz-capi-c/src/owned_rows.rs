@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The registry of every owned type and of its null and drop doors, which the gravestone test
-//! walks: one row a type, entered before `main` by the macro that declares the type's
+//! The registry of every owned type and of its null, check and drop doors, which the gravestone
+//! test walks: one row a type, entered before `main` by the macro that declares the type's
 //! [`Owned`](crate::abi::Owned) (`crate::abi::owned_type!` and the opaque macros), and one row a
 //! drop, entered by the drop itself (`crate::abi::owned_row!`), so a new type is walked without a
 //! line of the test naming it, and a type whose drop enters no row is named. The layout table
@@ -10,8 +10,11 @@
 //! must have a row. A test build's alone: the library has no registry.
 //!
 //! The rule every row is held to: zenoh-c's header moves a value by copying it and writing the
-//! source's gravestone with the type's null door; a drop of that gravestone lets nothing go and
-//! leaves it as it was, and the drop of the moved value lets it go once and leaves the gravestone.
+//! source's gravestone with the type's null door, so a move of a gravestone moves a gravestone; a
+//! drop of that gravestone lets nothing go and leaves it as it was, and the drop of the moved value
+//! lets it go once and leaves the gravestone, as zenoh-c's own guide to its concepts states it ("The
+//! source structure is set to an empty "gravestone" state, like after a drop operation"); and the
+//! check door says a gravestone holds nothing and a live value holds one.
 //! The test makes the value up (no release could take it), so the one drop body
 //! ([`retire`](crate::abi::retire)) counts the release it would run instead of running it, on the
 //! thread that asks ([`releases`]).
@@ -48,6 +51,8 @@ pub(crate) struct Doors {
     pub(crate) holds: fn(*const u8) -> bool,
     /// The null door (zenoh-c `z_internal_*_null`): its C name and its call.
     pub(crate) null: (&'static str, fn(*mut u8)),
+    /// The check door (zenoh-c `z_internal_*_check`): its C name and its call.
+    pub(crate) check: (&'static str, fn(*const u8) -> bool),
     /// The drop door (zenoh-c `z_*_drop`), handed the block as its moved slot.
     pub(crate) drop: (&'static str, fn(*mut u8)),
 }
@@ -163,27 +168,64 @@ mod tests {
     fn walk(ty: &str, doors: &Doors) -> Option<String> {
         let size = doors.size;
         let (nulled_by, null) = doors.null;
+        let (checked_by, check) = doors.check;
         let (dropped_by, let_go) = doors.drop;
+        if check(ptr::null()) {
+            return Some(format!(
+                "{ty}: {checked_by} says a null pointer holds a value"
+            ));
+        }
+        null(ptr::null_mut());
         let mut grave = block(size);
         (doors.gravestone)(grave.as_mut_ptr().cast());
         let gravestone = bytes_of(&grave, size);
         if (doors.holds)(grave.as_ptr().cast()) {
             return Some(format!("{ty}: its gravestone holds something"));
         }
+        if check(grave.as_ptr().cast()) {
+            return Some(format!(
+                "{ty}: {checked_by} says its gravestone holds a value"
+            ));
+        }
         let value: Vec<u8> = (0..size).map(live_byte).collect();
         let mut source = block(size);
         let mut target = block(size);
         let source_at = source.as_mut_ptr().cast::<u8>();
         let target_at = target.as_mut_ptr().cast::<u8>();
-        // SAFETY: `source` and `target` hold `size` bytes each.
-        unsafe {
-            ptr::copy_nonoverlapping(value.as_ptr(), source_at, size);
-            // zenoh-c's header move: `*this_ = x->_this; z_internal_*_null(&x->_this);`.
-            ptr::copy_nonoverlapping(source_at, target_at, size);
+        // SAFETY: `source` holds `size` bytes.
+        unsafe { ptr::copy_nonoverlapping(value.as_ptr(), source_at, size) };
+        if !check(source_at) {
+            return Some(format!(
+                "{ty}: {checked_by} says a live value holds nothing"
+            ));
         }
-        null(source_at);
+        // zenoh-c's header move: `*this_ = x->_this; z_internal_*_null(&x->_this);`.
+        let header_move = |to: *mut u8, from: *mut u8| {
+            // SAFETY: two blocks of `size` bytes each.
+            unsafe { ptr::copy_nonoverlapping(from, to, size) };
+            null(from);
+        };
+        header_move(target_at, source_at);
         if bytes_of(&source, size) != gravestone {
             return Some(format!("{ty}: {nulled_by} did not leave the gravestone"));
+        }
+        if check(source_at) || !check(target_at) {
+            return Some(format!(
+                "{ty}: {checked_by} does not say the move left the value in its target alone"
+            ));
+        }
+        let mut again: Vec<u64> = block(size);
+        let again_at = again.as_mut_ptr().cast::<u8>();
+        header_move(again_at, source_at);
+        if bytes_of(&again, size) != gravestone || bytes_of(&source, size) != gravestone {
+            return Some(format!(
+                "{ty}: a move of the gravestone moved more than one"
+            ));
+        }
+        if check(again_at) {
+            return Some(format!(
+                "{ty}: {checked_by} says the gravestone a move carried holds a value"
+            ));
         }
         let freed = releases(|| let_go(source_at));
         if freed != 0 {
@@ -206,6 +248,11 @@ mod tests {
         if bytes_of(&target, size) != gravestone {
             return Some(format!("{ty}: {dropped_by} did not leave the gravestone"));
         }
+        if check(target_at) {
+            return Some(format!(
+                "{ty}: {checked_by} says what {dropped_by} left holds a value"
+            ));
+        }
         let freed = releases(|| let_go(target_at));
         if freed != 0 {
             return Some(format!("{ty}: a second {dropped_by} let go {freed} times"));
@@ -214,13 +261,15 @@ mod tests {
     }
 
     /// Every owned type follows the one rule after the header's move: its null door writes the
-    /// gravestone, a drop of that gravestone lets nothing go, and the drop of the moved value
-    /// lets it go once and leaves the gravestone. A type the layout table names with no row, and
+    /// gravestone, a move of that gravestone moves a gravestone, a drop of it lets nothing go, the
+    /// drop of the moved value lets it go once and leaves the gravestone, and the check door says
+    /// a gravestone holds nothing and a live value holds one. A type the layout table names with no row, and
     /// a type the registry knows of with no drop in it, fail too: its drop is not the rule's
     /// body. Turned red by a drop of its own (a body that does not call `crate::abi::retire`
     /// enters no row), a release that runs for a gravestone (`if !taken.holds()` in
-    /// `crate::abi::retire` gone), a gravestone written after the release, or a null door that
-    /// writes another value than the drop leaves.
+    /// `crate::abi::retire` gone), a gravestone written after the release, a null door that writes
+    /// another value than the drop leaves, or a check door that reads another field than the
+    /// gravestone clears (`z_internal_keyexpr_check` reading anything but the handle).
     #[test]
     fn every_owned_type_leaves_a_gravestone_after_a_move() {
         let (types, drops) = registry();
@@ -255,5 +304,97 @@ mod tests {
         assert!(!counted_instead());
         assert_eq!(releases(|| assert!(counted_instead())), 1);
         assert!(!counted_instead());
+    }
+
+    /// A drop a test closure is made with: never run, as no closure made here is dropped.
+    unsafe extern "C" fn no_drop(_context: *mut std::ffi::c_void) {}
+
+    /// What the check door says of a closure its constructor made with a drop and a context and
+    /// no call.
+    fn checked_with_no_call<T, C: Default>(
+        ctor: unsafe extern "C" fn(
+            *mut T,
+            C,
+            crate::abi::z_closure_drop_callback_t,
+            *mut std::ffi::c_void,
+        ),
+        check: unsafe extern "C" fn(*const T) -> bool,
+    ) -> bool {
+        let mut closure = std::mem::MaybeUninit::<T>::uninit();
+        let mut context = 0u8;
+        // SAFETY: a writable block of the closure, which the constructor fills whole; it is never
+        // dropped, so its drop never runs.
+        unsafe {
+            ctor(
+                closure.as_mut_ptr(),
+                C::default(),
+                Some(no_drop),
+                (&raw mut context).cast(),
+            );
+            check(closure.as_ptr())
+        }
+    }
+
+    /// A closure made with a drop and a context and no call holds something: zenoh-c's check
+    /// reads a closure as empty only when its call, its drop and its context are all unset, so a
+    /// program that made one with no call drops it to run its drop. Turned red by a check that
+    /// reads the call alone (the closure arm of `crate::abi::owned_type!`
+    /// reading `v.call.is_some()` only).
+    #[test]
+    fn a_closure_made_with_no_call_is_checked_as_set() {
+        let mut found = Vec::new();
+        let mut checked = |door: &'static str, set: bool| {
+            if !set {
+                found.push(door);
+            }
+        };
+        checked(
+            "z_internal_closure_sample_check",
+            checked_with_no_call(
+                crate::sub::z_closure_sample,
+                crate::handlers::z_internal_closure_sample_check,
+            ),
+        );
+        checked(
+            "zc_internal_closure_log_check",
+            checked_with_no_call(
+                crate::log::zc_closure_log,
+                crate::log::zc_internal_closure_log_check,
+            ),
+        );
+        checked(
+            "z_internal_closure_zid_check",
+            checked_with_no_call(
+                crate::zid::z_closure_zid,
+                crate::zid::z_internal_closure_zid_check,
+            ),
+        );
+        checked(
+            "z_internal_closure_matching_status_check",
+            checked_with_no_call(
+                crate::matching::z_closure_matching_status,
+                crate::matching::z_internal_closure_matching_status_check,
+            ),
+        );
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        checked(
+            "z_internal_closure_link_check",
+            checked_with_no_call(
+                crate::events::z_closure_link,
+                crate::events::z_internal_closure_link_check,
+            ),
+        );
+        #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+        checked(
+            "ze_internal_closure_miss_check",
+            checked_with_no_call(
+                crate::advanced::ze_closure_miss,
+                crate::advanced::ze_internal_closure_miss_check,
+            ),
+        );
+        assert!(
+            found.is_empty(),
+            "these checks read a closure with no call as empty: {found:?}"
+        );
     }
 }
