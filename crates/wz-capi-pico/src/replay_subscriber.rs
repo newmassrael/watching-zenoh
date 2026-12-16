@@ -17,9 +17,11 @@
 //! # Asking
 //!
 //! A publisher appears when the declaration watch tells a queryable declared on exactly the
-//! suffixed key, by a node it names. It is asked once, by a get on the suffixed key: addressed to
-//! that node when the session's `targeted-query` policy admits it, otherwise asked of every node
-//! that answers the key, whose replies the judge has passed are dropped as duplicates or stale. A
+//! suffixed key, by a node it names. It is asked each time it appears, by a get on the suffixed
+//! key: addressed to that node when the session's `targeted-query` policy admits it, otherwise
+//! asked of every node that answers the key, whose replies the judge has passed are dropped as
+//! duplicates or stale. One whose link was lost appears again as the link comes back, and is asked
+//! again for what it sent meanwhile. A
 //! get asks for every reply, unconsolidated, and ends at the latest after the round deadline. A
 //! publisher whose queryable a link already held when the subscriber was made appears all the
 //! same: the declaration watch tells what each peer holds first, so the subscriber may be made

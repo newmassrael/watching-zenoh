@@ -8,9 +8,12 @@
 //!
 //! A publisher APPEARS when its replay queryable (the message's key plus the suffix the
 //! deployment states) is declared: the host hears it through the declaration watch, with the zenoh
-//! id of the node that declared it, and tells [`ReplaySubscriber::appeared`]. Each publisher is
-//! asked once, by one query addressed to it; a publisher that is declared again on another link
-//! is not asked again, and one that left (its queryable undeclared) and comes back is. At most
+//! id of the node that declared it, and tells [`ReplaySubscriber::appeared`]. Each appearance is
+//! asked once, by one query addressed to the publisher. A publisher declared again has appeared
+//! again, whether its queryable was undeclared or a link that was lost stood up again, which no
+//! one tells the subscriber as a going: what it sent in between reached no one. One declared
+//! again while its query is in flight, which may have gone out over the link that was lost, is
+//! asked once more as that query ends. At most
 //! `quota` queries are in flight at once, a limit's [`Quota`] (the querier's own bound,
 //! `QUERIER_MAX_PENDING_QUERIES`, or a tighter one the caller states, [`Quota::tighter`]); a
 //! publisher that appears while the quota is used waits, and is asked as a query ends.
@@ -127,8 +130,10 @@ const ANSWERED: u8 = 3;
 
 /// Its query belongs to a round that was abandoned: its replies are late.
 const ABANDONED: u8 = 1 << 0;
-/// Its queryable was undeclared: it is asked again when it comes back.
+/// Its queryable was undeclared, so its row is free for another publisher once its query ended.
 const GONE: u8 = 1 << 1;
+/// It was declared again while its query was in flight: it is asked once more as that query ends.
+const AGAIN: u8 = 1 << 2;
 
 /// The two deadlines of a round, in ticks, each 1 to [`MAX_TIMEOUT_TICKS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,8 +425,8 @@ impl<'a> ReplaySubscriber<'a> {
     /// A publisher's replay queryable was declared, under `declaration`, by the node `zid`, at
     /// `now`. Gives the row to ask now, if the quota has room for one (the caller asks it and
     /// tells [`ReplaySubscriber::query_ended`] when the query ends, whatever the way); `None`
-    /// when nothing is to be asked now: the publisher waits for room, or it is being asked or
-    /// was asked already.
+    /// when nothing is to be asked now: the publisher waits for room, or for the query it is being
+    /// asked by to end.
     pub fn appeared(
         &mut self,
         zid: &[u8],
@@ -441,12 +446,15 @@ impl<'a> ReplaySubscriber<'a> {
                     return Ok(None);
                 };
                 row.declaration = declaration;
-                let back = row.state == ANSWERED && row.flags & GONE != 0;
                 row.flags &= !GONE;
-                if !back {
-                    return Ok(None);
+                match row.state {
+                    ANSWERED => row.state = WAITING,
+                    ASKED => {
+                        row.flags |= AGAIN;
+                        return Ok(None);
+                    }
+                    _ => return Ok(None),
                 }
-                row.state = WAITING;
             }
             None => {
                 // A free row, or the row of a publisher that was answered and has left.
@@ -493,7 +501,7 @@ impl<'a> ReplaySubscriber<'a> {
             *row = PublisherSlot::EMPTY;
             self.check_done(now);
         } else {
-            row.flags |= GONE;
+            row.flags = (row.flags & !AGAIN) | GONE;
         }
     }
 
@@ -538,8 +546,9 @@ impl<'a> ReplaySubscriber<'a> {
     pub fn query_ended(&mut self, slot: usize, now: Option<u32>) -> Option<usize> {
         if let Some(row) = self.slots.get_mut(slot) {
             if row.state == ASKED {
-                row.state = ANSWERED;
-                row.flags &= !ABANDONED;
+                let again = row.flags & AGAIN != 0;
+                row.state = if again { WAITING } else { ANSWERED };
+                row.flags &= !(ABANDONED | AGAIN);
                 self.quota.release();
             }
         }

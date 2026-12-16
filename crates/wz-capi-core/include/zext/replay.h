@@ -89,9 +89,11 @@ typedef uint8_t zext_replay_live_t;
  * is over, oldest first, before any later put.
  *
  * THE SUBSCRIBER subscribes to the key, watches the session's peers for a
- * queryable declared on the suffixed key, and asks each such publisher once,
- * as it appears (addressed to it under the targeted-query policy, otherwise of
- * every node answering the key), at most max_in_flight at once. The replies
+ * queryable declared on the suffixed key, and asks each such publisher each
+ * time it appears (addressed to it under the targeted-query policy, otherwise
+ * of every node answering the key), at most max_in_flight at once: one whose
+ * link was lost appears again as the link comes back, and is asked again for
+ * what it sent meanwhile. The replies
  * enter the receive path of the live samples: one receiving judge, which the
  * subscriber takes, judges both, and a reply that repeats the judge's baseline
  * frame, or is behind it by less than depth, is dropped. A round ends when
