@@ -287,7 +287,7 @@ fn interfaces_in(
         Asked::Named(name) => Some(name),
         #[cfg(feature = "udp-iface")]
         Asked::NamedUp(name) => Some(name),
-        Asked::Multicast | Asked::Routable => None,
+        Asked::Multicast | Asked::Up | Asked::Routable => None,
     };
     let unnamed = named.is_none();
     let mut seen = Seen {

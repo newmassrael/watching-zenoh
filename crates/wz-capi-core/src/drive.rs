@@ -8215,12 +8215,10 @@ mod multicast_face_tests {
             socket.extra_joins,
             [IpAddr::V4(Ipv4Addr::new(224, 0, 0, 225))]
         );
-        for refused in ["udp/224.0.0.224:7447#join=ff02::1"] {
-            assert!(
-                ResolvedGroup::link_of(refused, &policy).is_none(),
-                "{refused}"
-            );
-        }
+        assert!(
+            ResolvedGroup::link_of("udp/224.0.0.224:7447#join=ff02::1", &policy).is_none(),
+            "a join of the other family"
+        );
         let mut long = String::from("udp/224.0.0.224:7447#x=");
         while long.len() <= wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN {
             long.push('e');
