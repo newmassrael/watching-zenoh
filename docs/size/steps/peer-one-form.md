@@ -54,7 +54,8 @@ images before it is designed further.
 Sum of O1 to O6: 10,800 to 24,400 B. Of the scout's bytes, the scout lane deletes the one reader
 of a multicast locator (WS-2a, 256 B of its own here, about 350 B with its share) and the erasure
 of the scout port's step (WS-3, not measured on this pair); the rest is the scout door the peer's
-case alone builds, a difference of the cases' features, and is assigned to no step. The other
+case alone builds, a difference of the cases' features, which O7 (section 5) reads against
+zenoh-pico's scout. The other
 4,979 B are to read before any is claimed. With every range at its top, about 24,750 B of the
 48,496, against a floor of 8,642 B (zenoh-pico's peer and scout steps) that no form removes: 62 %
 of what a form can remove at the top of the ranges, 28 % at their bottom.
@@ -83,9 +84,44 @@ session of many faces holds, and the rule that the body kept is the client's.
 | O4 one writer | OL-3, the put (perf-tx); `send_place`'s part moves with OL-6 | the fan-out's own decide and legs |
 | O5 port rows | OL-2d, the engine's row view, for the connectivity job, for the engine's ports and the accept; OL-7 for the address and endpoint texts | the runtime's listener and stream are the transport's and driver's areas, outside the sessions area |
 | O6 lock | OL-5, the threadless image's atomics, counted only once its measurement finds the peer's image threadless | the host lock where the peer's case alone threads |
-| scout | OL-7's WS-2a and WS-3 (`ws-text-scout`) | WS-2a: `parse_multicast_locator`, 256 B of its own on this pair; WS-3: the erasure of the scout port's step, not measured on this pair; the other 6,733 B of its own are the scout door the peer's case alone builds, assigned to no step |
+| scout | OL-7's WS-2a and WS-3 (`ws-text-scout`) | WS-2a: `parse_multicast_locator`, 256 B of its own on this pair; WS-3: the erasure of the scout port's step, not measured on this pair; the other 6,733 B of its own are O7 (section 5), the scout door the peer's case alone builds against zenoh-pico's |
 
-## 5. Order
+## 5. O7: the peer case's scout against zenoh-pico's
+
+The peer case builds the scout door and the client case does not, so the scout's bytes are the
+scout's step on the peer case: 6,989 B of its own here, against zenoh-pico's scout step of 4,850 B
+(`_z_scout_inner` 2,970 with its static helpers inlined, `z_scout` 533, `_z_scout_process_hello`
+380; `docs/c-abi-migration/feat-conn-scout.md` section 1). That lane's SC1, SC3 and SC4 are landed;
+what is left is read here body by body. Two parts are another lane's rows and are not counted in O7:
+the one reader of a multicast locator (WS-2a, `ws-text-scout`: `parse_multicast_locator`, 256 B on
+this pair) and the erasure of the scout port's step (WS-3, `ws-text-scout`: the forwards, the step's
+closure and its vtable shim, measured 621 B on the API case and not on this pair). O7 is the other
+6,733 B.
+
+| work | wz on this pair, B (own) | zenoh-pico | wz-only layer | step |
+|---|---:|---|---|---|
+| the door: `z_scout`, the ask handed on, the hellos lent and kept | 1,175 (`wz-capi-pico` `scout.rs` 1,080: `scout_for` 168, `scout_lent` 104, `lend_hello` 83, `read` 79, `z_hello_locators` 60, `write_at` 59, `z_scout` 57, `keep_hello` 53, `lent` 52, `look_ask` 50; `scout_ask` 76; `hello.rs` 19) | `z_scout` 533, calling `_z_scout` on its thread | the ask carried to the engine and waited for (`scout_for`, `scout_lent`, `look_ask`, `under`); an owned hello's locators as an array of strings (SC7) | O7a, O7d |
+| the window run as a port of the engine | 1,564 (`scout_port.rs` 1,105: `step` 266, `begin` 193, `run_on` 138, `open` 89, `window` 78, `take` 72, `answered` 57, `send` 54, `beside` 51, `drain` 48, `close` 39; `wz-capi-coop` `scout.rs` 459, of it `members_walked` 245) | none: `_z_scout_inner` is a loop on the caller's thread | the port: its begin, run, answer, take and close around the window, beside the session's turn | O7a |
+| the window and its record of hellos | 1,305 (`hello_table` 771: `read_each` 181, `deliver_in_upstream_order` 177, `table` 71; `window` 274; `scouting_host` 154 after WS-2a; the scouting machine 106) | a `while` over the clock and `_z_scout_process_hello` 380, a hello pushed on a list | the hellos staged in chains and read back in another order to be delivered | O7b |
+| the sockets and the interfaces | 1,794 (`interfaces` 899 over eight walks and lookups: `each_interface`, `interfaces_in`, `first_interface_in`, `walk_multicast_interfaces`, `multicast_interface_addresses`, `interface_named`, `index_of_name_bytes`, `interface_index`; `scouting` 383; `multicast` 255; `net/multicast` 220) | `_z_scout_init_links` and `_z_scout_open_link` inside `_z_scout_inner`: one walk of the iterator | the interfaces read by several walks where one walk opens each asker; the group socket and its options where the case builds `scout-group-socket` (row K1 of that lane, a switch off in the zenoh-pico preset) | O7c |
+| the codecs of a Scout and a Hello | 878 (`scouting_hello` 244, `hello` 152, `locator` 146, `ext_entry` 158 with its `clone` 110, `scout` 75, `scouting_scout` 22, and 81 of `Option::map` over extension parts) | `_z_scout_recv`'s decode inside `_z_scout_inner` | a Hello's extensions copied (`ExtEntry::clone`); a Hello read through two readers (`hello::read` and `scouting_hello::read_with`) | O7e |
+
+Steps, each held to the client's image unchanged (the client builds no scout):
+
+| step | deletes | remains | own B (low to high) | assumption |
+|---|---|---|---:|---|
+| O7a the window on the asker's thread | the scout port around the window (`begin`, `run_on`, `answered`, `take`, `beside`, `window`) and the door's hand-off to it (`scout_for`, `scout_lent`, `look_ask`, `under`), WS-3's erasure apart | the window and its members, stepped by `z_scout`'s caller as zenoh-pico's loop is, or, where the engine must turn meanwhile, a port row of the one table (O5) with no port of its own | 600 to 1,100 | the scout needs no turn of the session's engine: it reads its own sockets alone; to be read in `scout_port`'s callers before it is designed |
+| O7b hellos in arrival order | the staged chains and their reorder (`read_each`, `deliver_in_upstream_order`, `read_chains_by`, `stage`, `commit`) | a hello recorded where it is read, the table's one row each | 250 to 450 | the order zenoh-pico and upstream deliver hellos in is read first; if upstream's order is a contract of wz's, the step is the order kept by the record, not refused |
+| O7c one walk of the interfaces | the walks past one (`interfaces_in`, `first_interface_in`, `walk_multicast_interfaces`, `multicast_interface_addresses`, `index_of_name_bytes`) | one walk that opens each asker as it reads an entry, zenoh-pico's `_z_udp_unicast_interface_iterator_next`; the members in fixed storage (SC5) | 350 to 700 | SC3's walk is the one kept; K1's group socket is counted only where the case builds it, read first |
+| O7d an owned hello in one block | the array of strings a kept hello's locators are (`keep_hello`, `keep`, `lent`, `write_at`, `locator_bytes`) | one block of the hello's own: lengths and bytes (SC7) | 150 to 300 | SC7 as designed |
+| O7e one reader of a Hello | the extensions' copy and the second reader | the hello read once in place | 150 to 300 | to be read in the generated codecs' callers |
+
+O7: 1,500 to 2,850 B of its own, about 2,050 to 3,850 B with its share of the inlined library
+code; its high end brings the scout to zenoh-pico's 4,850 within about 1,000 B of its own, the
+remaining difference the window's machine (one machine for both engines, the SCE rule) and the
+verdicts of row K2 where the case builds them.
+
+## 6. Order
 
 O1 first, on its probe: it decides whether the one form of the peer's side holds at no cost to the
 client, which every later step assumes of its own table. O3 is the read lane's and lands with it;
