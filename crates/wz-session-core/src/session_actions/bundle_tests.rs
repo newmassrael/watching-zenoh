@@ -4500,7 +4500,7 @@ mod lent_frame_refusal {
             );
         };
         let joins = |actions: &Actions, value: &'static [u8]| {
-            actions.join_push_qos(key, parts(value), reliable)
+            actions.push_in_one_step(key, parts(value), reliable, true)
         };
         // The frames a window of `in_window` leaves.
         let frames = |in_window: &dyn Fn(&Actions)| {
@@ -4533,7 +4533,7 @@ mod lent_frame_refusal {
                 ..reliable
             };
             assert!(
-                !actions.join_push_qos(key, parts(b"v"), express),
+                !actions.push_in_one_step(key, parts(b"v"), express, true),
                 "an express put"
             );
             let best_effort = super::super::SendAs {
@@ -4541,7 +4541,7 @@ mod lent_frame_refusal {
                 ..reliable
             };
             assert!(
-                !actions.join_push_qos(key, parts(b"v"), best_effort),
+                !actions.push_in_one_step(key, parts(b"v"), best_effort, true),
                 "a put of the other channel"
             );
             let no_head = super::super::PushParts {
@@ -4549,7 +4549,7 @@ mod lent_frame_refusal {
                 ..parts(b"v")
             };
             assert!(
-                !actions.join_push_qos(key, no_head, reliable),
+                !actions.push_in_one_step(key, no_head, reliable, true),
                 "a put with no head"
             );
             assert!(joins(actions, b"c"), "the frame stands");
