@@ -14,7 +14,8 @@ use std::process::{Command, ExitCode};
 
 use wz_cdylib_build::stable_link::{
     expand_args, link_place, link_roots, linker_args, pdb_source_arg, response_file,
-    rustc_link_dir, stable_args, Host, Root, LINK_ROOTS_ENV, RESPONSE_FILE, RUSTC_LINK_TOKEN,
+    rustc_link_dir, search_roots, stable_args, Host, Root, LINK_ROOTS_ENV, RESPONSE_FILE,
+    RUSTC_LINK_TOKEN,
 };
 
 fn main() -> ExitCode {
@@ -63,6 +64,8 @@ fn link() -> Result<ExitCode, Box<dyn Error>> {
             path: dir,
         });
     }
+    let search = search_roots(&args, &roots, host)?;
+    roots.extend(search);
     let mut stable = stable_args(&args, &roots, host)?;
     stable.push(pdb_source_arg());
     let rsp = response_file(&stable)?;
