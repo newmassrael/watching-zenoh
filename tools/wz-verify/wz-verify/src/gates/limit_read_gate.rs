@@ -87,7 +87,7 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-capi-coop/src/held_memory.rs",
-        "parts",
+        "build_rows",
         "the report of the bytes a session's block holds, which holds the key arena at the size the constant gives its storage whatever fewer bytes a session's limits let it fill",
     ),
     Site::new(
