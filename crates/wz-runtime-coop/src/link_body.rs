@@ -16,7 +16,7 @@ use core::ops::{Deref, DerefMut};
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-#[cfg(not(feature = "session-unicast-accept"))]
+#[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
 use wz_session_core::link::LinkRoom;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
@@ -349,11 +349,11 @@ impl<
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         match self {
-            #[cfg(feature = "session-unicast-accept")]
+            #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
             LinkBody::Datagram(flow) => flow.wait_for_room(priority, wait),
             // A datagram socket takes a datagram whole and at once, and a link whose session
             // accepts nothing shares no pool of slots that another link could hold.
-            #[cfg(not(feature = "session-unicast-accept"))]
+            #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
             LinkBody::Datagram(_) => RoomAnswer::at_once(LinkRoom::Free),
             LinkBody::Stream(flow) => flow.wait_for_room(priority, wait),
             LinkBody::Added(link) => link.wait_for_room(priority, wait),
@@ -369,11 +369,11 @@ impl<
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
         match self {
-            #[cfg(feature = "session-unicast-accept")]
+            #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
             LinkBody::Datagram(flow) => flow.wait_for_room_lent(class, priority, wait),
             // Its slots are its own, which the session's lock of the conduit keeps from being
             // taken in between: the room alone, as `wait_for_room` answers it.
-            #[cfg(not(feature = "session-unicast-accept"))]
+            #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
             LinkBody::Datagram(_) => (RoomAnswer::at_once(LinkRoom::Free), None),
             LinkBody::Stream(flow) => flow.wait_for_room_lent(class, priority, wait),
             LinkBody::Added(link) => link.wait_for_room_lent(class, priority, wait),
@@ -505,7 +505,42 @@ impl<
         match self {
             LinkBody::Stream(flow) => flow.tx_last(close),
             LinkBody::Added(link) => link.tx_last(close, reliability, at_once),
-            LinkBody::Datagram(_) => self.send_blocking(close, reliability),
+            LinkBody::Datagram(_flow) => {
+                // The frames kept for the pacing go before the Close, after which the link is
+                // told no time to write them at.
+                #[cfg(feature = "fragment-pacing")]
+                _flow.write_kept_now();
+                self.send_blocking(close, reliability)
+            }
+        }
+    }
+
+    // A datagram link paces its fragments by the time its session tells it; a stream writes no
+    // datagram, and a link the set adds answers for itself.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_fragments(&self, pacer: wz_session_core::fragment_pacing::FragmentPacer) -> bool {
+        match self {
+            LinkBody::Datagram(flow) => flow.pace_fragments(pacer),
+            LinkBody::Stream(_) => false,
+            LinkBody::Added(link) => link.pace_fragments(pacer),
+        }
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_to(&self, now_us: u64) {
+        match self {
+            LinkBody::Datagram(flow) => flow.pace_to(now_us),
+            LinkBody::Stream(_) => {}
+            LinkBody::Added(link) => link.pace_to(now_us),
+        }
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(flow) => flow.paced_due_us(),
+            LinkBody::Stream(_) => None,
+            LinkBody::Added(link) => link.paced_due_us(),
         }
     }
 

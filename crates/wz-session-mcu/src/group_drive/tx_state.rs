@@ -25,6 +25,8 @@ use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::{GroupStats, MulticastStatsRecorder};
 use wz_session_core::qos::Priority;
+#[cfg(feature = "fragment-pacing")]
+use wz_session_core::runtime_cell::WordCell;
 use wz_session_core::runtime_cell::{CountCell, FlagCell};
 #[cfg(any(
     feature = "codec-push",
@@ -71,6 +73,16 @@ pub trait GroupTxPace {
 
     /// Whether the group's session ended, after which nothing drains its socket.
     fn ended(&self) -> bool;
+
+    /// Hold the host's sender `wait_us`, measured by the stack (`GroupTransport::hold_for`):
+    /// whether it held, and how long the hold took. What a sender that waits on the socket waits
+    /// out the gap of a group that paces its fragments with. The provided form holds nothing,
+    /// `(false, 0)`.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, wait_us: u64) -> (bool, u64) {
+        let _ = wait_us;
+        (false, 0)
+    }
 }
 
 /// A group's transmit state over the runtime `R` it is made in and the typed handle `D` on the
@@ -138,6 +150,10 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     /// Whether the send place keeps a datagram the socket refused, as the state's last send left it.
     #[cfg(feature = "multicast-send-hold")]
     held: R::Flag,
+    /// When the fragment the driver refused for its pacing may leave, in the host's microseconds,
+    /// as the state's last send left it: `u64::MAX` while it refused none.
+    #[cfg(feature = "fragment-pacing")]
+    paced_due: R::Word,
 }
 
 impl<R: SessionRuntime> Default for GroupTxCounts<R> {
@@ -155,6 +171,8 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             transmitted: Transmitted::default(),
             #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
+            #[cfg(feature = "fragment-pacing")]
+            paced_due: R::Word::new(u64::MAX),
         }
     }
 }
@@ -226,6 +244,22 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     /// A JOIN of the group left.
     fn tell_announced(&self) {
         self.announced.store(true, Ordering::Release);
+    }
+
+    /// When the fragment the driver refused for its pacing may leave, as its last holder left it.
+    #[cfg(feature = "fragment-pacing")]
+    fn tell_paced_due(&self, due_us: Option<u64>) {
+        self.paced_due
+            .store(due_us.unwrap_or(u64::MAX), Ordering::Release);
+    }
+
+    /// When the fragment the driver refused for its pacing may leave, on the host's clock in
+    /// microseconds, as the state's last send left it: what a holder that sends nothing reads to
+    /// offer the datagram the place keeps again at that time and not at its tick. `None` while the
+    /// driver refused none.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn paced_due_us(&self) -> Option<u64> {
+        Some(self.paced_due.load(Ordering::Acquire)).filter(|&due_us| due_us != u64::MAX)
     }
 
     /// Whether the send place keeps a datagram the socket refused, as its last holder left it.
@@ -331,6 +365,11 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.place.try_with(|place| {
             let answer = f(place, &wire);
             self.counts.tell_held(place.holds());
+            // A due outlives the refusal it was set by where the place kept nothing; told then, a
+            // past due would wake its holder at every step.
+            #[cfg(feature = "fragment-pacing")]
+            self.counts
+                .tell_paced_due(self.driver.paced_due_us().filter(|_| place.holds()));
             answer
         })
     }

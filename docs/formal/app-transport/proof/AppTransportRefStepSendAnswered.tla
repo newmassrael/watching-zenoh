@@ -46,12 +46,46 @@ THEOREM RefInvStepSendAnswered == ASSUME IndInv, RefInv, NEW w \in Writers, Send
       /\ (tk[w].ans # "block" => ~blockedAns[L])
       /\ (fatal[L] /\ m[L] = "Open" => (tk[w].ans \in {"closed", "failed"} \/ (tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n)))
       /\ (m[L] = "Open" => ~freed[L])
-  BY <1>b, <1>0, <1>v DEF TV22, RefInv, R3, R4, R6, LinkInv, L16, L33, OnLink, SendHeld, Machine
+  <2>1. OnLink(w, L) /\ SendHeld(L)
+    BY <1>b, <1>0, <1>v
+  <2>2. L16(L) /\ L33(L)
+    BY DEF LinkInv
+  <2>3. R3(L) /\ R4(L) /\ R6(L)
+    BY DEF RefInv
+  <2>4. tk[w] \in Ticket
+    BY DEF TV22
+  <2>5. m[L] # "Blocked"
+    BY <2>1, <2>2 DEF L16
+  <2>6. sinceBegin[L] = writableSince[L]
+    BY <2>3 DEF R3
+  <2>7. tk[w].ans # "block" => ~blockedAns[L]
+    BY <2>1, <2>3 DEF R4
+  <2>8. fatal[L] /\ m[L] = "Open" => (tk[w].ans \in {"closed", "failed"} \/ (tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n))
+    BY <2>1, <2>3 DEF R6
+  <2>9. m[L] = "Open" => ~freed[L]
+    BY <2>2 DEF L33, Ended
+  <2>. QED
+    BY <2>4, <2>5, <2>6, <2>7, <2>8, <2>9
 <1>f. \A j \in Links : j # L => m'[j] = m[j]
-  BY <1>b DEF SendAnswered, TV1
+  <2>1. \/ m' = m
+        \/ m' = [m EXCEPT ![ll] = "Closed"]
+        \/ m' = [m EXCEPT ![ll] = "Blocked"]
+    BY DEF SendAnswered
+  <2>. QED
+    BY <2>1, <1>b DEF TV1
 <1>1. CASE m[L] = "Open" /\ (tk[w].ans \in {"closed", "failed"} \/ (tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n))
   <2>0. m'[L] = "Closed"
-    BY <1>b, <1>e, <1>1 DEF SendAnswered, TV1
+    <3>1. ~freed[ll] /\ m[ll] = "Open" /\ m[ll] \notin Gone
+      BY <1>b, <1>e, <1>1 DEF Gone
+    <3>2. m' = [m EXCEPT ![ll] = "Closed"]
+      <4>1. CASE tk[w].ans \in {"closed", "failed"}
+        BY <4>1, <3>1 DEF SendAnswered
+      <4>2. CASE tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n
+        BY <4>2, <3>1, <1>b DEF SendAnswered
+      <4>. QED
+        BY <1>1, <4>1, <4>2
+    <3>. QED
+      BY <3>2, <1>b DEF TV1
   <2>1. ASSUME NEW j \in Links PROVE R1(j)'
     BY <1>b, <1>e, <1>f, <2>0, <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>1 DEF SendAnswered, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. ASSUME NEW j \in Links PROVE R2(j)'
@@ -98,7 +132,14 @@ THEOREM RefInvStepSendAnswered == ASSUME IndInv, RefInv, NEW w \in Writers, Send
     BY <2>1, <2>2, <2>3, <2>4, <2>5, <2>6 DEF RefInv
 <1>2. CASE m[L] = "Open" /\ tk[w].ans = "block" /\ ~sinceBegin[L]
   <2>0. m'[L] = "Blocked"
-    BY <1>b, <1>e, <1>2 DEF SendAnswered, TV1, SawNewWritable
+    <3>1. ~freed[ll] /\ m[ll] = "Open" /\ m[ll] \notin Gone
+      BY <1>b, <1>e, <1>2 DEF Gone
+    <3>2. ~SawNewWritable(ll, t)
+      BY <1>b, <1>2 DEF SawNewWritable
+    <3>3. m' = [m EXCEPT ![ll] = "Blocked"]
+      BY <3>1, <3>2, <1>2 DEF SendAnswered
+    <3>. QED
+      BY <3>3, <1>b DEF TV1
   <2>1. ASSUME NEW j \in Links PROVE R1(j)'
     BY <1>b, <1>e, <1>f, <2>0, <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>2 DEF SendAnswered, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. ASSUME NEW j \in Links PROVE R2(j)'
