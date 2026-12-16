@@ -1081,6 +1081,17 @@ mod tests {
             original_default("loss-close", Original::ZenohC),
             Some("never")
         );
+        // zenoh-pico paces a lost session's dial by its mode; zenoh dials at once and backs off,
+        // and zenoh-c's session is zenoh's.
+        assert_eq!(original_default("reconnect", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("reconnect", Original::Zenoh),
+            Some("immediate-backoff")
+        );
+        assert_eq!(
+            original_default("reconnect", Original::ZenohC),
+            Some("immediate-backoff")
+        );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
             original_default("open-initial-sn", Original::ZenohPico),
@@ -1361,6 +1372,9 @@ mod tests {
             build
                 .select_loss_close(own_or_build(original, LossClose::STATED))
                 .expect("inside the domain");
+            build
+                .select_reconnect(own_or_build(original, Reconnect::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1417,6 +1431,7 @@ mod tests {
                     "reply-ext-chain",
                     "tcp-keepalive",
                     "loss-close",
+                    "reconnect",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1820,6 +1835,7 @@ mod tests {
         pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(TcpKeepalive, TcpKeepalive::On);
         pico!(LossClose, LossClose::ClientSessions);
+        pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
