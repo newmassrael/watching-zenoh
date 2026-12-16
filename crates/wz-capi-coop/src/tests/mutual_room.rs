@@ -35,9 +35,10 @@ use crate::{CoopConfig, EngineHold};
 /// behind a send never ends its wait.
 const STALL: Duration = Duration::from_secs(20);
 /// The puts each side's program makes, each of [`SIZE`] bytes: far more than two loopback
-/// sockets and a session's queue hold, so each link fills.
-const PUTS: usize = 4096;
-const SIZE: usize = 8192;
+/// sockets and a session's queue hold, so each link fills. A put fits one of the build's batches,
+/// so no form's fragmentation decides whether it is sent.
+const PUTS: usize = 16_384;
+const SIZE: usize = 1024;
 /// The changes of its declarations each side's second program thread makes while the links are
 /// full.
 const CHANGES: usize = 8;
