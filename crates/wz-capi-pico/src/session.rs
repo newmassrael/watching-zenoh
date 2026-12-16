@@ -5942,7 +5942,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         links,
         tls,
         limits.pico_accept_timeout_ms() as u64,
-        clock.clone(),
+        clock,
     ) {
         Some(links) => links.waited_by_owner(),
         None => return Err(crate::result::Z_EINVAL),

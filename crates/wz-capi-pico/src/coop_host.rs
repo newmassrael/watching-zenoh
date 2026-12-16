@@ -153,7 +153,7 @@ mod os_host {
         links: S,
         tls: &wz_platform::tls_material::SessionTls,
         handshake_ms: u64,
-        clock: C,
+        clock: &C,
     ) -> Option<WithDtls<S, C>>
     where
         C: wz_capi_coop::ClockSource + Clone + 'static,
@@ -163,7 +163,7 @@ mod os_host {
             core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
             tls,
             handshake_ms,
-            clock,
+            clock.clone(),
         )
         .ok()?;
         Some(wz_capi_coop::tls::dtls::with_dtls(links, dtls))
