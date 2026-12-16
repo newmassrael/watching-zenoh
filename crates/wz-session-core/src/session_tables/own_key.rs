@@ -24,9 +24,9 @@ use crate::wire_id::EntityId;
 #[cfg(doc)]
 use super::EntityAsk;
 use super::{
-    DeclaredEntity, FilterAsk, HeldKeyexprs, InterestName, KeyIdRule, KeyexprDeclared, KeyexprGone,
-    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, Plane, Retraction,
-    RowCallbacks, SessionTables,
+    DeclaredEntity, FilterAsk, HeldKeyexprs, InterestName, KeyGoes, KeyIdRule, KeyexprDeclared,
+    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, Plane,
+    Retraction, RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::outbound_key_gate::OutboundKeyGate;
@@ -537,7 +537,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .keyexpr(declared.handle)
                 .is_some_and(|row| self.declare_rules.outbound.refuses(row.key()))
         {
-            self.undeclare_keyexpr(declared.handle);
+            self.let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
             return Err(Unnamed::Outbound);
         }
         told.rows[0] = (declared.new && on_wire).then_some(declared.handle);
