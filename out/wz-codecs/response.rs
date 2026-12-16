@@ -721,6 +721,24 @@ impl<'a> ResponseEnvelopeParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> ResponseParts<'a> {
+    /// The least value of `Response`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        request_id: 0,
+        keyexpr: <super::wireexpr::WireexprParts<'a>>::VACANT,
+        extensions: ::sce_forge_runtime::codec::Maybe::none(),
+        body: ResponsePartsBody::CodecZenohReply(<super::reply::ReplyParts<'a>>::VACANT),
+    };
+}
+
 impl<S: ResponseWrite> ::sce_forge_runtime::__private::Form for ResponseOwned<S> {}
 
 impl<S: ResponseWrite> ResponseEnvelopeForm for ResponseOwned<S> {
@@ -810,34 +828,11 @@ impl ResponseWire {
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_printed<S: ResponseForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         match src.body() {
             ResponseVariantForm::CodecZenohReply(_b) => super::reply::ReplyForm::write_form(_b, w)?,
             ResponseVariantForm::CodecZenohErr(_b) => super::err::ErrForm::write_form(_b, w)?,
             ResponseVariantForm::Default { body: _b, .. } => super::reply::ReplyForm::write_form(_b, w)?,
-        }
-        Ok(())
-    }
-
-    /// The writes [`Self::write_printed`] makes before the body of the arm
-    /// `src` holds, over the fields they read, each handed in as `src`
-    /// returned it: one copy for the values whose fields have these types,
-    /// whatever arm each holds (docs/adr/0126).
-    #[inline(never)]
-    fn write_envelope<K: SceSink>(_s_header: u8, _s_request_id: u32, _s_keyexpr: &impl super::wireexpr::WireexprForm, _s_extensions: Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>, w: &mut K) -> Result<(), K::Error> {
-        let _k_extensions: usize = _s_extensions.clone().map_or(0, |_l| _l.len());
-        let _n_d_header_n_0: usize = usize::from(super::wireexpr::WireexprWire::input_n(_s_keyexpr));
-        let _d_header_m: u8 = match super::wireexpr::WireexprForm::body(_s_keyexpr) { super::wireexpr::WireexprVariantForm::WireexprNonlocal(_) => 0, super::wireexpr::WireexprVariantForm::WireexprLocal(_) => 1 };
-        let _p_header_z_0: bool = _s_extensions.clone().is_some();
-        let _v_header_n: u8 = _n_d_header_n_0 as u8;
-        let _c_header: u8 = (((((_s_header & !0x20) | (_v_header_n << 5)) & !0x40) | (_d_header_m << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
-        ::sce_forge_runtime::cold::put_vle(w, u64::from(_s_request_id), 32)?;
-        super::wireexpr::WireexprForm::write_form(_s_keyexpr, w)?;
-        if let Some(_v) = _s_extensions.clone() {
-            for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
-            }
         }
         Ok(())
     }
@@ -882,7 +877,7 @@ impl ResponseWire {
     /// [`Self::encode_codec_zenoh_reply`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_codec_zenoh_reply<K: SceSink>(src: &ResponseEnvelopeParts<'_>, body: &super::reply::ReplyParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         super::reply::ReplyForm::write_form(body, w)?;
         Ok(())
     }
@@ -924,7 +919,7 @@ impl ResponseWire {
     /// [`Self::encode_codec_zenoh_err`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_codec_zenoh_err<K: SceSink>(src: &ResponseEnvelopeParts<'_>, body: &super::err::ErrParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         super::err::ErrForm::write_form(body, w)?;
         Ok(())
     }
@@ -967,7 +962,7 @@ impl ResponseWire {
     #[doc(hidden)]
     pub fn write_default<K: SceSink>(src: &ResponseEnvelopeParts<'_>, tag: ResponseUnknownTag, body: &super::reply::ReplyParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _ = tag;
-        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         super::reply::ReplyForm::write_form(body, w)?;
         Ok(())
     }
@@ -1241,20 +1236,8 @@ pub const RESPONSE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sc
 #[allow(dead_code)]
 pub type ResponseExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth, the bits of its entry's carrier that end it and the site its
-/// entries are shown to a hook at, as data the runtime's one scan reads.
-static RESPONSE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    RESPONSE_EXTENSIONS_SITE,
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-);
+// The chain `extensions` is scanned by the table other chains of its set state
+// alike, printed once in its entry codec's module (docs/adr/0225, D3).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1277,7 +1260,6 @@ impl<'a> Default for ResponseView<'a> {
         }
     }
 }
-
 #[allow(dead_code)]
 impl<'a> ResponseView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -1295,18 +1277,20 @@ impl<'a> ResponseView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
         Self::read_with(cursor, &mut ())
     }
@@ -1314,11 +1298,32 @@ impl<'a> ResponseView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The view's default is read into by [`Self::read_into_with`], the one
+    /// body of a view that holds a body (docs/adr/0227, amendment of
+    /// 2026-12-13), so no second copy of the body is printed here.
     pub fn read_with<H: ResponseHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        let mut _out = Self::default();
+        Self::read_into_with(cursor, &mut _out, _hook);
+        _out
+    }
+
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
+    }
+
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`, in place where `_out` holds that arm or a present
+    /// body already, as a destination read into frame after frame does. An arm
+    /// `_out` does not hold, or a gated body it holds none of, is first made
+    /// holding its body's default, so each body is read by one call, and this
+    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
+    pub fn read_into_with<H: ResponseHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
         // per-field present_if/tlv-chain/embed/repeat helpers). Peek-byte
@@ -1331,52 +1336,69 @@ impl<'a> ResponseView<'a> {
             raw[0]
         };
         let request_id = ::sce_forge_runtime::cold::read_vle_u32(cursor);
-        #[allow(clippy::needless_late_init)]
-        let keyexpr: WireexprView<'a>;
-        keyexpr = WireexprView::read_with(cursor, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
+        WireexprView::read_into_with(cursor, &mut _out.keyexpr, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &RESPONSE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_0C22E35667DEEFA5, RESPONSE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
         let _peek = cursor.peek_u8();
-        // Dispatch on the tag field; each arm reads its body's view as a value
-        // from the reader and is made of it once, so no arm is installed
-        // holding a default body before its body is read (docs/adr/0128). The
+        // Dispatch on the tag field; each arm reads its body's view where
+        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
+        // another arm, the arm is first made holding its body's default, as
+        // the eager form installs it, so the body is read in place by its read
+        // into place alone and no value read of it is reached from here
+        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
+        // frame after frame holds the arm already and is read as it is. The
         // default arm (when declared) carries the runtime tag value so encode
         // can round-trip it back onto the wire.
-        let body = match _peek & 0x1F {
-            4u8 => ResponseViewVariant::CodecZenohReply(ReplyView::read_with(cursor, _hook)),
-            5u8 => ResponseViewVariant::CodecZenohErr(ErrView::read_with(cursor, _hook)),
-            other => ResponseViewVariant::Default {
-                tag: ResponseUnknownTag(other),
-                body: ReplyView::read_with(cursor, _hook),
-            },
-        };
-        Self {
-            header,
-            request_id,
-            keyexpr,
-            extensions: extensions.into(),
-            body,
+        match _peek & 0x1F {
+            4u8 => {
+                if !matches!(_out.body, ResponseViewVariant::CodecZenohReply(_)) {
+                    _out.body = ResponseViewVariant::CodecZenohReply(ReplyView::default());
+                }
+                if let ResponseViewVariant::CodecZenohReply(_b) = &mut _out.body {
+                    ReplyView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            5u8 => {
+                if !matches!(_out.body, ResponseViewVariant::CodecZenohErr(_)) {
+                    _out.body = ResponseViewVariant::CodecZenohErr(ErrView::default());
+                }
+                if let ResponseViewVariant::CodecZenohErr(_b) = &mut _out.body {
+                    ErrView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            other => {
+                if let ResponseViewVariant::Default { tag: _t, .. } = &mut _out.body {
+                    *_t = ResponseUnknownTag(other);
+                } else {
+                    _out.body = ResponseViewVariant::Default {
+                        tag: ResponseUnknownTag(other),
+                        body: ReplyView::default(),
+                    };
+                }
+                if let ResponseViewVariant::Default { body: _b, .. } = &mut _out.body {
+                    ReplyView::read_into_with(cursor, _b, _hook);
+                }
+            }
         }
+        _out.header = header;
+        _out.request_id = request_id;
+        _out.extensions = extensions.into();
 
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
     pub fn decode_with<H: ResponseHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
-    }
-
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`ResponseIn`] a sender fills and

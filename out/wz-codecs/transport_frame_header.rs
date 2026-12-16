@@ -147,10 +147,8 @@ impl<S: TransportFrameHeaderStorage> Default for TransportFrameHeaderIn<S> {
 #[allow(dead_code)]
 impl<S: TransportFrameHeaderStated> TransportFrameHeaderIn<S> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -166,7 +164,7 @@ impl<S: TransportFrameHeaderStated> TransportFrameHeaderIn<S> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, sn), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<TransportFrameHeaderExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<TransportFrameHeaderExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<TransportFrameHeaderExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<TransportFrameHeaderExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -594,6 +592,22 @@ impl<'a> TransportFrameHeaderParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> TransportFrameHeaderParts<'a> {
+    /// The least value of `TransportFrameHeader`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        sn: 0,
+        extensions: ::sce_forge_runtime::codec::Maybe::none(),
+    };
+}
+
 impl<S: TransportFrameHeaderWrite> ::sce_forge_runtime::__private::Form for TransportFrameHeaderOwned<S> {}
 
 impl<S: TransportFrameHeaderWrite> TransportFrameHeaderForm for TransportFrameHeaderOwned<S> {
@@ -743,10 +757,8 @@ impl TransportFrameHeaderWire {
 #[allow(dead_code)]
 impl<'a> TransportFrameHeaderParts<'a> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -762,7 +774,7 @@ impl<'a> TransportFrameHeaderParts<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, sn), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -998,20 +1010,8 @@ pub const TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE: ::sce_forge_runtime::codec::Ch
 #[allow(dead_code)]
 pub type TransportFrameHeaderExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth, the bits of its entry's carrier that end it and the site its
-/// entries are shown to a hook at, as data the runtime's one scan reads.
-static TRANSPORT_FRAME_HEADER_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE,
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-);
+// The chain `extensions` is scanned by the table other chains of its set state
+// alike, printed once in its entry codec's module (docs/adr/0225, D3).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1030,7 +1030,6 @@ impl<'a> Default for TransportFrameHeaderView<'a> {
         }
     }
 }
-
 #[allow(dead_code)]
 impl<'a> TransportFrameHeaderView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -1048,10 +1047,12 @@ impl<'a> TransportFrameHeaderView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -1095,7 +1096,7 @@ impl<'a> TransportFrameHeaderView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &TRANSPORT_FRAME_HEADER_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_0C22E35667DEEFA5, TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1134,7 +1135,7 @@ impl<'a> TransportFrameHeaderView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &TRANSPORT_FRAME_HEADER_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_0C22E35667DEEFA5, TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1147,16 +1148,31 @@ impl<'a> TransportFrameHeaderView<'a> {
 
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: TransportFrameHeaderHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
+    #[inline(always)]
+    pub fn read_into_with<H: TransportFrameHeaderHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: TransportFrameHeaderHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`TransportFrameHeaderIn`] a sender fills and
@@ -1225,10 +1241,8 @@ impl<'a> TransportFrameHeaderView<'a> {
 #[allow(dead_code)]
 impl<'a> TransportFrameHeaderView<'a> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -1244,7 +1258,7 @@ impl<'a> TransportFrameHeaderView<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, sn), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 

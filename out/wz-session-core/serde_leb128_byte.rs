@@ -20,10 +20,10 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xdbf51d73db241f94;
 #[allow(unused_assignments)]
 pub fn serde_leb128_byte(value: u64, k: u32) -> u8 {
     if k < 10 {
-        let low: u8 = (sce_forge_runtime::algorithm::proven::shr::<u64, _>(value, sce_forge_runtime::algorithm::proven::mul::<u32>(7, k)) & 127) as u8;
+        let low: u8 = (sce_forge_runtime::algorithm::proven::u64::shr(value, sce_forge_runtime::algorithm::proven::u32::mul(7, k)) & 127) as u8;
         if k < 9 {
-            if sce_forge_runtime::algorithm::proven::shr::<u64, _>(value, sce_forge_runtime::algorithm::proven::mul::<u32>(7, sce_forge_runtime::algorithm::proven::add::<u32>(k, 1))) != 0 {
-                return sce_forge_runtime::algorithm::proven::add::<u8>(low, 128);
+            if sce_forge_runtime::algorithm::proven::u64::shr(value, sce_forge_runtime::algorithm::proven::u32::mul(7, sce_forge_runtime::algorithm::proven::u32::add(k, 1))) != 0 {
+                return sce_forge_runtime::algorithm::proven::u8::add(low, 128);
             }
         }
         return low;

@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -387,7 +389,7 @@ impl ThermostatPolicy {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// Build the machine under the session id its host gives: the host's own
@@ -458,8 +460,12 @@ impl StatePolicy for ThermostatPolicy {
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ThermostatPayload;
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ThermostatEventData;
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `ThermostatEventData`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = ThermostatEventData where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -686,7 +692,7 @@ impl StatePolicy for ThermostatPolicy {
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: thermostat.scxml:24 :: _machine"]
 // SCE-MAP: thermostat.scxml:24 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, _state: ::sce_rust_runtime::StateId, _sce_event_data: ThermostatEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
     }
 
     // §scxml-3.10.2: a <history>'s default transition content, run after its
@@ -694,15 +700,14 @@ impl StatePolicy for ThermostatPolicy {
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: thermostat.scxml:24 :: _machine"]
 // SCE-MAP: thermostat.scxml:24 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: ThermostatEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -726,8 +731,8 @@ impl StatePolicy for ThermostatPolicy {
     fn guard_holds(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        sce_event_data: ThermostatEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) -> bool {
         match transition.0 {
             // idle, transition 0
@@ -743,12 +748,11 @@ impl StatePolicy for ThermostatPolicy {
 // SCE-MAP: thermostat.scxml:24 :: _machine
     fn execute_transition_content(
         &mut self,
-        transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _transition: ::sce_rust_runtime::TransitionId,
+        _sce_event_data: ThermostatEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // W3C SCXML 3.13: no transition in this document has content.
-        let _ = (transition, engine);
     }
 
 
@@ -764,6 +768,9 @@ impl StatePolicy for ThermostatPolicy {
 // state's or the transition's number. A hook holds no content of its own, so
 // the stack a step needs is the content it runs.
 impl ThermostatPolicy {
+
+
+
 
 
 
@@ -794,7 +801,7 @@ pub type ThermostatMachine = ThermostatCompiled;
 // which arms and cancels on its delayed-send queue and raises on its internal
 // queue (docs/adr/0168, stage 2).
 impl ThermostatPolicy {
-    fn sce_guard_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
+    fn sce_guard_0(&mut self, sce_event_data: ThermostatEventData) -> bool {
         matches!(sce_event_data, ThermostatEventData::TempReading(ev) if ev.celsius_centi > 3000)
     }
 
@@ -874,7 +881,7 @@ impl ThermostatCompiled {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: ThermostatEvent, event_data: <ThermostatPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: ThermostatEvent, event_data: ThermostatEventData) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -890,7 +897,7 @@ impl ThermostatCompiled {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: ThermostatEvent, lent: ::core::option::Option<<ThermostatPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: ThermostatEvent, lent: ::core::option::Option<ThermostatEventData>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -914,7 +921,7 @@ impl ThermostatCompiled {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: ThermostatEvent, sce_event_data: <ThermostatPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: ThermostatEvent, sce_event_data: ThermostatEventData, untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             ThermostatState::Idle => match event {
                 ThermostatEvent::TempReading => {

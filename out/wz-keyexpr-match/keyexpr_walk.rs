@@ -61,7 +61,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
             }
             if star_star || take {
                 if (pe as usize) < p.len() {
-                    ps = sce_forge_runtime::algorithm::proven::add::<u32>(pe, 1);
+                    ps = sce_forge_runtime::algorithm::proven::u32::add(pe, 1);
                     pe = keyexpr_chunk_end::keyexpr_chunk_end(p, ps);
                     if ps == pe {
                         return 0;
@@ -82,7 +82,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
             }
             if take {
                 if (te as usize) < t.len() {
-                    t_next = sce_forge_runtime::algorithm::proven::add::<u32>(te, 1);
+                    t_next = sce_forge_runtime::algorithm::proven::u32::add(te, 1);
                 } else {
                     t_more = false;
                 }
@@ -97,7 +97,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
                 return 0;
             }
             if (fe as usize) < t.len() {
-                frame_ts = sce_forge_runtime::algorithm::proven::add::<u32>(fe, 1);
+                frame_ts = sce_forge_runtime::algorithm::proven::u32::add(fe, 1);
                 t_next = frame_ts;
             } else {
                 t_more = false;
@@ -123,7 +123,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
             return 0;
         }
         if (pe as usize) < p.len() {
-            ps = sce_forge_runtime::algorithm::proven::add::<u32>(pe, 1);
+            ps = sce_forge_runtime::algorithm::proven::u32::add(pe, 1);
             pe = keyexpr_chunk_end::keyexpr_chunk_end(p, ps);
             if ps == pe {
                 return 0;

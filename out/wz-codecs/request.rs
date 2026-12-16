@@ -1,4 +1,4 @@
-// SCE-MAP: request:121 :: _forge_body
+// SCE-MAP: request:131 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
@@ -23,6 +23,7 @@ use super::wireexpr::WireexprView;
 use super::msg_put::MsgPutView;
 #[cfg(feature = "request-put-del")]
 use super::msg_del::MsgDelView;
+#[cfg(feature = "request-query")]
 use super::query::QueryView;
 
 /// A tag `Request` names no arm for, which its default arm holds: a
@@ -75,6 +76,7 @@ use super::ext_entry::ExtEntryOwned;
 use super::msg_put::MsgPutOwned;
 #[cfg(feature = "request-put-del")]
 use super::msg_del::MsgDelOwned;
+#[cfg(feature = "request-query")]
 use super::query::QueryOwned;
 /// The field `extensions` of `Request`, which a storage profile
 /// answers for by this type.
@@ -82,6 +84,15 @@ use super::query::QueryOwned;
 pub struct RequestExtensionsField;
 
 // `Inline` does not answer for `extensions`: the protocol states no bound of
+// it, so it is held only by a profile whose container grows, or by a deployment
+// that gives it a capacity (docs/adr/0077 §7).
+
+/// The field `crossed_arm` of `Request`, which a storage profile
+/// answers for by this type.
+#[allow(dead_code)]
+pub struct RequestCrossedArmField;
+
+// `Inline` does not answer for `crossed_arm`: the protocol states no bound of
 // it, so it is held only by a profile whose container grows, or by a deployment
 // that gives it a capacity (docs/adr/0077 §7).
 
@@ -225,26 +236,96 @@ pub trait RequestGatedChild3Write {}
 #[cfg(not(feature = "request-put-del"))]
 impl<S> RequestGatedChild3Write for S {}
 
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedChild4: super::query::QueryStorage {}
+
+#[cfg(feature = "request-query")]
+impl<S: super::query::QueryStorage> RequestGatedChild4 for S {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedChild4 {}
+
+#[cfg(not(feature = "request-query"))]
+impl<S> RequestGatedChild4 for S {}
+
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Lent: super::query::QueryLentStorage {}
+
+#[cfg(feature = "request-query")]
+impl<S: super::query::QueryLentStorage> RequestGatedChild4Lent for S {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Lent {}
+
+#[cfg(not(feature = "request-query"))]
+impl<S> RequestGatedChild4Lent for S {}
+
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedChild4From<'f>: super::query::QueryFrom<'f> {}
+
+#[cfg(feature = "request-query")]
+impl<'f, S: super::query::QueryFrom<'f>> RequestGatedChild4From<'f> for S {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedChild4From<'f> {}
+
+#[cfg(not(feature = "request-query"))]
+impl<S> RequestGatedChild4From<'_> for S {}
+
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Stated: super::query::QueryStated {}
+
+#[cfg(feature = "request-query")]
+impl<S: super::query::QueryStated> RequestGatedChild4Stated for S {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Stated {}
+
+#[cfg(not(feature = "request-query"))]
+impl<S> RequestGatedChild4Stated for S {}
+
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Write: super::query::QueryWrite {}
+
+#[cfg(feature = "request-query")]
+impl<S: super::query::QueryWrite> RequestGatedChild4Write for S {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Write {}
+
+#[cfg(not(feature = "request-query"))]
+impl<S> RequestGatedChild4Write for S {}
+
 /// What `RequestIn` and the codecs it holds ask of a storage profile.
 #[allow(dead_code)]
-pub trait RequestStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + super::wireexpr::WireexprStorage + super::ext_entry::ExtEntryStorage + RequestGatedChild2 + RequestGatedChild3 + super::query::QueryStorage {}
+pub trait RequestStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + ::sce_forge_runtime::codec::HoldsBytes<RequestCrossedArmField> + ::sce_forge_runtime::codec::HoldsStaticBytes<RequestCrossedArmField> + super::wireexpr::WireexprStorage + super::ext_entry::ExtEntryStorage + RequestGatedChild2 + RequestGatedChild3 + RequestGatedChild4 {}
 
-impl<S: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + super::wireexpr::WireexprStorage + super::ext_entry::ExtEntryStorage + RequestGatedChild2 + RequestGatedChild3 + super::query::QueryStorage> RequestStorage for S {}
+impl<S: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + ::sce_forge_runtime::codec::HoldsBytes<RequestCrossedArmField> + ::sce_forge_runtime::codec::HoldsStaticBytes<RequestCrossedArmField> + super::wireexpr::WireexprStorage + super::ext_entry::ExtEntryStorage + RequestGatedChild2 + RequestGatedChild3 + RequestGatedChild4> RequestStorage for S {}
 
 /// What `RequestIn<Lent<'a, D>>` asks of the profile `D`: how it holds
 /// the lists of `Request` and of the codecs it holds, since the lent
 /// form borrows every byte string and text from the frame (docs/adr/0077 §7).
 #[allow(dead_code)]
-pub trait RequestLentStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + super::wireexpr::WireexprLentStorage + super::ext_entry::ExtEntryLentStorage + RequestGatedChild2Lent + RequestGatedChild3Lent + super::query::QueryLentStorage {}
+pub trait RequestLentStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + super::wireexpr::WireexprLentStorage + super::ext_entry::ExtEntryLentStorage + RequestGatedChild2Lent + RequestGatedChild3Lent + RequestGatedChild4Lent {}
 
-impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + super::wireexpr::WireexprLentStorage + super::ext_entry::ExtEntryLentStorage + RequestGatedChild2Lent + RequestGatedChild3Lent + super::query::QueryLentStorage> RequestLentStorage for D {}
+impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<RequestExtensionsField> + super::wireexpr::WireexprLentStorage + super::ext_entry::ExtEntryLentStorage + RequestGatedChild2Lent + RequestGatedChild3Lent + RequestGatedChild4Lent> RequestLentStorage for D {}
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside RequestStorage: how it stores each field of that frame.
 /// Where the build reads the value by its table, the profile also states
 /// itself (RequestStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait RequestFrom<'f>: RequestStorage + super::wireexpr::WireexprFrom<'f> + super::ext_entry::ExtEntryFrom<'f> + RequestGatedChild2From<'f> + RequestGatedChild3From<'f> + super::query::QueryFrom<'f> {
+pub trait RequestFrom<'f>: RequestStorage + ::sce_forge_runtime::codec::StoresBytes<'f, RequestCrossedArmField> + super::wireexpr::WireexprFrom<'f> + super::ext_entry::ExtEntryFrom<'f> + RequestGatedChild2From<'f> + RequestGatedChild3From<'f> + RequestGatedChild4From<'f> {
     /// Read a `RequestIn` through `cursor` in the form the build
     /// gives it: by its table, or by its printed body.
     #[doc(hidden)]
@@ -259,7 +340,7 @@ pub trait RequestFrom<'f>: RequestStorage + super::wireexpr::WireexprFrom<'f> + 
         Self: Sized;
 }
 
-impl<'f, S: RequestStorage + super::wireexpr::WireexprFrom<'f> + super::ext_entry::ExtEntryFrom<'f> + RequestGatedChild2From<'f> + RequestGatedChild3From<'f> + super::query::QueryFrom<'f>> RequestFrom<'f> for S {
+impl<'f, S: RequestStorage + ::sce_forge_runtime::codec::StoresBytes<'f, RequestCrossedArmField> + super::wireexpr::WireexprFrom<'f> + super::ext_entry::ExtEntryFrom<'f> + RequestGatedChild2From<'f> + RequestGatedChild3From<'f> + RequestGatedChild4From<'f>> RequestFrom<'f> for S {
     #[inline]
     fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> RequestIn<S> {
         RequestIn::<S>::read(cursor)
@@ -277,16 +358,16 @@ impl<'f, S: RequestStorage + super::wireexpr::WireexprFrom<'f> + super::ext_entr
 /// that read and write a value by its table ask it, and no public signature
 /// does; the profile holds every codec its build keeps printed without it.
 #[allow(dead_code)]
-pub trait RequestStated: RequestStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<RequestExtensionsField> + super::wireexpr::WireexprStated + super::ext_entry::ExtEntryStated + RequestGatedChild2Stated + RequestGatedChild3Stated + super::query::QueryStated {}
+pub trait RequestStated: RequestStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<RequestExtensionsField> + ::sce_forge_runtime::table::StatesBytes<RequestCrossedArmField> + super::wireexpr::WireexprStated + super::ext_entry::ExtEntryStated + RequestGatedChild2Stated + RequestGatedChild3Stated + RequestGatedChild4Stated {}
 
-impl<S: RequestStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<RequestExtensionsField> + super::wireexpr::WireexprStated + super::ext_entry::ExtEntryStated + RequestGatedChild2Stated + RequestGatedChild3Stated + super::query::QueryStated> RequestStated for S {}
+impl<S: RequestStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<RequestExtensionsField> + ::sce_forge_runtime::table::StatesBytes<RequestCrossedArmField> + super::wireexpr::WireexprStated + super::ext_entry::ExtEntryStated + RequestGatedChild2Stated + RequestGatedChild3Stated + RequestGatedChild4Stated> RequestStated for S {}
 
 /// What an encode of `RequestIn` asks of a storage profile beside
 /// RequestStorage: that each codec it holds is written at the profile
 /// too, and where the build writes the value by its table, that the profile
 /// states itself (RequestStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait RequestWrite: RequestStorage + super::wireexpr::WireexprWrite + super::ext_entry::ExtEntryWrite + RequestGatedChild2Write + RequestGatedChild3Write + super::query::QueryWrite {
+pub trait RequestWrite: RequestStorage + super::wireexpr::WireexprWrite + super::ext_entry::ExtEntryWrite + RequestGatedChild2Write + RequestGatedChild3Write + RequestGatedChild4Write {
     /// Write `value` into `w` in the form the build gives it: by its table,
     /// or by its printed body, with the flags a parent sets where the codec
     /// has any (docs/adr/0180, D5).
@@ -296,7 +377,7 @@ pub trait RequestWrite: RequestStorage + super::wireexpr::WireexprWrite + super:
         Self: Sized;
 }
 
-impl<S: RequestStorage + super::wireexpr::WireexprWrite + super::ext_entry::ExtEntryWrite + RequestGatedChild2Write + RequestGatedChild3Write + super::query::QueryWrite> RequestWrite for S {
+impl<S: RequestStorage + super::wireexpr::WireexprWrite + super::ext_entry::ExtEntryWrite + RequestGatedChild2Write + RequestGatedChild3Write + RequestGatedChild4Write> RequestWrite for S {
     #[inline]
     fn write_by_form<K: SceSink>(value: &RequestIn<S>, w: &mut K) -> Result<(), K::Error> {
         RequestWire::write_printed(value, w)
@@ -359,27 +440,169 @@ pub enum RequestVariantIn<S: RequestStorage> {
     CodecZenohMsgPut(MsgPutOwned<S>),
     #[cfg(feature = "request-put-del")]
     CodecZenohMsgDel(MsgDelOwned<S>),
+    #[cfg(feature = "request-query")]
     CodecZenohQuery(QueryOwned<S>),
+    #[cfg(feature = "request-query")]
     Default {
         tag: RequestUnknownTag,
         body: QueryOwned<S>,
     },
+    /// An arm a build without its feature crossed: the tag the frame named and
+    /// the bytes of its body as the frame holds them (docs/adr/0072, amendment
+    /// of 2026-12-15). Written back as it was read.
+    Crossed(::sce_forge_runtime::cross::Crossed<u8, ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<RequestCrossedArmField>>::Bytes, { usize::MAX }>>),
+
 }
 
 
 #[allow(dead_code)]
 pub type RequestOwnedVariant<S> = RequestVariantIn<S>;
 
+#[cfg(feature = "request-query")]
 impl<S: RequestStorage> Default for RequestVariantIn<S> {
     fn default() -> Self {
-        // RFC variant-default-uniformity: pick the declared default
-        // arm (`<sce:arm default="true"/>`) so a freshly-constructed
-        // envelope round-trips byte-exactly through `encode() ->
-        // decode()` — pairs with the inner codec's `<sce:flag value=>`
-        // -baked `Default::default()` to close the dispatch loop.
         Self::CodecZenohQuery(QueryOwned::<S>::default())
     }
 }
+
+// docs/adr/0072, amendment of 2026-12-15: a build without the feature of the
+// arm the value starts at crosses the arm, and the value holds the least frame
+// of its body.
+#[cfg(not(feature = "request-query"))]
+impl<S: RequestStorage> Default for RequestVariantIn<S> {
+    fn default() -> Self {
+        Self::Crossed(::sce_forge_runtime::cross::least::<S, RequestCrossedArmField, _, { usize::MAX }>(3u8, &REQUEST_LEAST))
+    }
+}
+
+
+// The read past each arm of this codec's variant a build without the arm's
+// feature crosses, printed: a function per routine of its program
+// (docs/adr/0072, amendment of 2026-12-15, section H); the size model (docs/adr/0203) counts 704 bytes printed and 6819 as a table.
+
+// The read past a frame of `encoding` by its framing alone.
+#[allow(dead_code)]
+fn cross_encoding(r: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let mut s1 = 0u64;
+    let s0 = r.read_vle_u64();
+    if (s0 & 0x1) != 0 {
+        s1 = r.read_vle_u64();
+    }
+    if (s0 & 0x1) != 0 {
+        ::sce_forge_runtime::cross::skip(r, s1, 0);
+    }
+}
+
+// The read past a frame of `ext_unit` by its framing alone.
+#[allow(dead_code)]
+fn cross_ext_unit(_r: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+}
+
+// The read past a frame of `ext_zbuf` by its framing alone.
+#[allow(dead_code)]
+fn cross_ext_zbuf(r: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let s0 = r.read_vle_u64();
+    ::sce_forge_runtime::cross::skip(r, s0, 0);
+}
+
+// The read past a frame of `ext_zint` by its framing alone.
+#[allow(dead_code)]
+fn cross_ext_zint(r: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    r.read_vle_u64();
+}
+
+// The read past a frame of `query` by its framing alone.
+#[allow(dead_code)]
+fn cross_query(r: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let mut s1 = 0u64;
+    let s0 = ::sce_forge_runtime::cross::fixed(r, 1, 0);
+    if (s0 & 0x20) != 0 {
+        r.read_vle_u64();
+    }
+    if (s0 & 0x40) != 0 {
+        s1 = r.read_vle_u64();
+    }
+    if (s0 & 0x40) != 0 {
+        ::sce_forge_runtime::cross::skip(r, s1, 0);
+    }
+    if (s0 & 0x80) != 0 {
+        ::sce_forge_runtime::cross::chain(r, true, |r, previous| {
+            let entry = cross_query_ext_entry(r, [u64::from(previous == Some(0x4))]);
+            let id = entry[0] & 0xFFFFFFFFFFFFFF7F;
+            ((entry[0] >> 7) & 0x1, Some(id))
+        });
+    }
+}
+
+// The read past a frame of `query_ext_body` by its framing alone.
+#[allow(dead_code)]
+fn cross_query_ext_body(r: &mut ::sce_forge_runtime::codec::SceReader<'_>, [s0]: [u64; 1]) {
+    match s0 {
+        0x0 => {
+            cross_ext_unit(r);
+        }
+        0x1 => {
+            cross_ext_zint(r);
+        }
+        0x2 => {
+            cross_ext_zbuf(r);
+        }
+        _ => {
+            cross_ext_unit(r);
+        }
+    }
+}
+
+// The read past a frame of `query_ext_entry` by its framing alone.
+#[allow(dead_code)]
+fn cross_query_ext_entry(r: &mut ::sce_forge_runtime::codec::SceReader<'_>, [s0]: [u64; 1]) -> [u64; 1] {
+    let start = r.mark();
+    ::sce_forge_runtime::cross::take(r, 1);
+    let s1 = ::sce_forge_runtime::cross::pick(r, start, 0, 1, 0) & 0xFF;
+    match s1 & 0xFFFFFFFFFFFFFF7F {
+        0x43 => {
+            cross_query_value_zbuf(r, [s0 & 0x1]);
+        }
+        _ => {
+            cross_query_ext_body(r, [(s1 >> 5) & 0x3]);
+        }
+    }
+    [s1]
+}
+
+// The read past a frame of `query_value_zbuf` by its framing alone.
+#[allow(dead_code)]
+fn cross_query_value_zbuf(r: &mut ::sce_forge_runtime::codec::SceReader<'_>, [s0]: [u64; 1]) {
+    let mut s2 = 0u64;
+    let s1 = r.read_vle_u64();
+    if (s0 & 0x1) == 0 {
+        ::sce_forge_runtime::cross::skip(r, s1, 0);
+    }
+    if (s0 & 0x1) != 0 {
+        cross_encoding(r);
+    }
+    if (s0 & 0x1) != 0 {
+        s2 = r.read_vle_u64();
+    }
+    if (s0 & 0x1) != 0 {
+        ::sce_forge_runtime::cross::list(r, Some(s2), cross_zbuf_slice);
+    }
+}
+
+// The read past a frame of `zbuf_slice` by its framing alone.
+#[allow(dead_code)]
+fn cross_zbuf_slice(r: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    r.read_vle_u64();
+    let s0 = r.read_vle_u64();
+    ::sce_forge_runtime::cross::skip(r, s0, 0);
+}
+
+
+/// The frame the value made by default holds where it starts at an arm the
+/// build crosses: the least frame of the arm's body.
+#[allow(dead_code)]
+static REQUEST_LEAST: [u8; 1] = [0x03];
+
 
 // `Request` is not a table of its value's layout (docs/adr/0180, D1):
 // the field `keyexpr` holds `codec_zenoh_wireexpr`, a body its caller's tag dispatches, which the row of a body hands nothing, so every build reads and writes it by its printed body.
@@ -519,6 +742,7 @@ impl<S: RequestStorage> RequestIn<S> {
             }
             #[cfg(not(feature = "request-put-del"))]
             2u8 => cursor.fail(CodecError::VariantArmNotBuilt),
+            #[cfg(feature = "request-query")]
             3u8 => {
                 #[allow(unreachable_patterns)]
                 if !matches!(_out.body, RequestVariantIn::CodecZenohQuery(_)) {
@@ -529,6 +753,17 @@ impl<S: RequestStorage> RequestIn<S> {
                     QueryOwned::<S>::read_into(cursor, _b);
                 }
             }
+            #[cfg(not(feature = "request-query"))]
+            3u8 => {
+                let _c = ::sce_forge_runtime::cross::hold::<_, { usize::MAX }>(cursor, 3u8, cross_query);
+                _out.body = RequestVariantIn::Crossed(cursor.hold(_c.store::<S, RequestCrossedArmField>()));
+            }
+            #[cfg(not(feature = "request-query"))]
+            other => {
+                let _c = ::sce_forge_runtime::cross::hold::<_, { usize::MAX }>(cursor, other, cross_query);
+                _out.body = RequestVariantIn::Crossed(cursor.hold(_c.store::<S, RequestCrossedArmField>()));
+            }
+            #[cfg(feature = "request-query")]
             other => {
                 #[allow(irrefutable_let_patterns)]
                 if let RequestVariantIn::Default { tag, .. } = &mut _out.body {
@@ -647,16 +882,50 @@ impl<S: RequestStorage> RequestIn<S> {
 // A default arm's tag is read by the codec that embeds this one and
 // derives its own carrier bits from the arm, which not every build uses.
 #[allow(dead_code)]
-pub enum RequestVariantForm<'s, #[cfg(feature = "request-put-del")] A0: ?Sized, #[cfg(feature = "request-put-del")] A1: ?Sized, A2: ?Sized, D: ?Sized> {
+pub enum RequestVariantForm<'s, #[cfg(feature = "request-put-del")] A0: ?Sized, #[cfg(feature = "request-put-del")] A1: ?Sized, #[cfg(feature = "request-query")] A2: ?Sized, #[cfg(feature = "request-query")] D: ?Sized> {
     #[cfg(feature = "request-put-del")]
     CodecZenohMsgPut(&'s A0),
     #[cfg(feature = "request-put-del")]
     CodecZenohMsgDel(&'s A1),
+    #[cfg(feature = "request-query")]
     CodecZenohQuery(&'s A2),
+    #[cfg(feature = "request-query")]
     Default { tag: RequestUnknownTag, body: &'s D },
+    /// An arm this build crosses: its tag and the bytes of its body.
+    Crossed(::sce_forge_runtime::cross::Crossed<u8, ::sce_forge_runtime::codec::Bytes<'s, { usize::MAX }>>),
 }
 
-#[cfg(not(feature = "request-put-del"))]
+#[cfg(all(not(feature = "request-put-del"), not(feature = "request-query")))]
+impl<'s, > RequestVariantForm<'s, > {
+    /// The tag of the arm this is: the value the document gives a known
+    /// arm, and the tag a default arm holds. It is the tag the encode
+    /// writes, or the one a caller hands the decode for a variant whose
+    /// wire form carries none.
+    pub fn tag(&self) -> u8 {
+        match self {
+            Self::Crossed(_c) => _c.tag(),
+        }
+    }
+}
+
+#[cfg(all(feature = "request-put-del", not(feature = "request-query")))]
+impl<'s, A0: ?Sized, A1: ?Sized> RequestVariantForm<'s, A0, A1> {
+    /// The tag of the arm this is: the value the document gives a known
+    /// arm, and the tag a default arm holds. It is the tag the encode
+    /// writes, or the one a caller hands the decode for a variant whose
+    /// wire form carries none.
+    pub fn tag(&self) -> u8 {
+        match self {
+            #[cfg(feature = "request-put-del")]
+            Self::CodecZenohMsgPut(_) => 1,
+            #[cfg(feature = "request-put-del")]
+            Self::CodecZenohMsgDel(_) => 2,
+            Self::Crossed(_c) => _c.tag(),
+        }
+    }
+}
+
+#[cfg(all(not(feature = "request-put-del"), feature = "request-query"))]
 impl<'s, A2: ?Sized, D: ?Sized> RequestVariantForm<'s, A2, D> {
     /// The tag of the arm this is: the value the document gives a known
     /// arm, and the tag a default arm holds. It is the tag the encode
@@ -664,13 +933,16 @@ impl<'s, A2: ?Sized, D: ?Sized> RequestVariantForm<'s, A2, D> {
     /// wire form carries none.
     pub fn tag(&self) -> u8 {
         match self {
+            #[cfg(feature = "request-query")]
             Self::CodecZenohQuery(_) => 3,
+            #[cfg(feature = "request-query")]
             Self::Default { tag, .. } => tag.get(),
+            Self::Crossed(_c) => _c.tag(),
         }
     }
 }
 
-#[cfg(feature = "request-put-del")]
+#[cfg(all(feature = "request-put-del", feature = "request-query"))]
 impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> RequestVariantForm<'s, A0, A1, A2, D> {
     /// The tag of the arm this is: the value the document gives a known
     /// arm, and the tag a default arm holds. It is the tag the encode
@@ -682,8 +954,11 @@ impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> RequestVariantForm<'s, A
             Self::CodecZenohMsgPut(_) => 1,
             #[cfg(feature = "request-put-del")]
             Self::CodecZenohMsgDel(_) => 2,
+            #[cfg(feature = "request-query")]
             Self::CodecZenohQuery(_) => 3,
+            #[cfg(feature = "request-query")]
             Self::Default { tag, .. } => tag.get(),
+            Self::Crossed(_c) => _c.tag(),
         }
     }
 }
@@ -717,10 +992,16 @@ pub trait RequestEnvelopeForm: ::sce_forge_runtime::__private::Form {
 /// parts ([`RequestParts::of`]).
 #[doc(hidden)]
 pub trait RequestForm: RequestEnvelopeForm {
-    #[cfg(not(feature = "request-put-del"))]
+    #[cfg(all(not(feature = "request-put-del"), not(feature = "request-query")))]
+    /// The arm of the variant this value holds.
+    fn body(&self) -> RequestVariantForm<'_, >;
+    #[cfg(all(feature = "request-put-del", not(feature = "request-query")))]
+    /// The arm of the variant this value holds.
+    fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm>;
+    #[cfg(all(not(feature = "request-put-del"), feature = "request-query"))]
     /// The arm of the variant this value holds.
     fn body(&self) -> RequestVariantForm<'_, impl super::query::QueryForm, impl super::query::QueryForm>;
-    #[cfg(feature = "request-put-del")]
+    #[cfg(all(feature = "request-put-del", feature = "request-query"))]
     /// The arm of the variant this value holds.
     fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm, impl super::query::QueryForm, impl super::query::QueryForm>;
 
@@ -746,11 +1027,19 @@ impl<T: RequestEnvelopeForm + ?Sized> RequestEnvelopeForm for &T {
 }
 
 impl<T: RequestForm + ?Sized> RequestForm for &T {
-    #[cfg(not(feature = "request-put-del"))]
+    #[cfg(all(not(feature = "request-put-del"), not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, > {
+        (**self).body()
+    }
+    #[cfg(all(feature = "request-put-del", not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm> {
+        (**self).body()
+    }
+    #[cfg(all(not(feature = "request-put-del"), feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::query::QueryForm, impl super::query::QueryForm> {
         (**self).body()
     }
-    #[cfg(feature = "request-put-del")]
+    #[cfg(all(feature = "request-put-del", feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm, impl super::query::QueryForm, impl super::query::QueryForm> {
         (**self).body()
     }
@@ -796,9 +1085,13 @@ pub enum RequestPartsBody<'a> {
     CodecZenohMsgPut(super::msg_put::MsgPutParts<'a>) = 0,
     #[cfg(feature = "request-put-del")]
     CodecZenohMsgDel(super::msg_del::MsgDelParts<'a>) = 1,
+    #[cfg(feature = "request-query")]
     CodecZenohQuery(super::query::QueryParts<'a>) = 2,
+    #[cfg(feature = "request-query")]
     /// The tag the grammar could not name, and the body it holds.
     Default { tag: RequestUnknownTag, body: super::query::QueryParts<'a> } = 3,
+    /// An arm this build crosses: its tag and the bytes of its body.
+    Crossed(::sce_forge_runtime::cross::Crossed<u8, ::sce_forge_runtime::codec::Bytes<'a, { usize::MAX }>>) = 4,
 }
 
 /// A value of `Request` held in the types a caller already has, which the
@@ -859,26 +1152,60 @@ impl<'a> RequestEnvelopeForm for RequestParts<'a> {
 }
 
 impl<'a> RequestForm for RequestParts<'a> {
-    #[cfg(not(feature = "request-put-del"))]
+    #[cfg(all(not(feature = "request-put-del"), not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, > {
+        match &self.body {
+            #[cfg(feature = "request-put-del")]
+            RequestPartsBody::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
+            #[cfg(feature = "request-put-del")]
+            RequestPartsBody::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
+            RequestPartsBody::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
+            RequestPartsBody::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestPartsBody::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
+        }
+    }
+    #[cfg(all(feature = "request-put-del", not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm> {
+        match &self.body {
+            #[cfg(feature = "request-put-del")]
+            RequestPartsBody::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
+            #[cfg(feature = "request-put-del")]
+            RequestPartsBody::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
+            RequestPartsBody::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
+            RequestPartsBody::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestPartsBody::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
+        }
+    }
+    #[cfg(all(not(feature = "request-put-del"), feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::query::QueryForm, impl super::query::QueryForm> {
         match &self.body {
             #[cfg(feature = "request-put-del")]
             RequestPartsBody::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
             #[cfg(feature = "request-put-del")]
             RequestPartsBody::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
             RequestPartsBody::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
             RequestPartsBody::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestPartsBody::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
         }
     }
-    #[cfg(feature = "request-put-del")]
+    #[cfg(all(feature = "request-put-del", feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm, impl super::query::QueryForm, impl super::query::QueryForm> {
         match &self.body {
             #[cfg(feature = "request-put-del")]
             RequestPartsBody::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
             #[cfg(feature = "request-put-del")]
             RequestPartsBody::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
             RequestPartsBody::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
             RequestPartsBody::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestPartsBody::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
         }
     }
     #[inline]
@@ -958,26 +1285,60 @@ impl<S: RequestWrite> RequestEnvelopeForm for RequestOwned<S> {
 }
 
 impl<S: RequestWrite> RequestForm for RequestOwned<S> {
-    #[cfg(not(feature = "request-put-del"))]
+    #[cfg(all(not(feature = "request-put-del"), not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, > {
+        match &self.body {
+            #[cfg(feature = "request-put-del")]
+            RequestOwnedVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
+            #[cfg(feature = "request-put-del")]
+            RequestOwnedVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
+            RequestOwnedVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
+            RequestOwnedVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestOwnedVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
+        }
+    }
+    #[cfg(all(feature = "request-put-del", not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm> {
+        match &self.body {
+            #[cfg(feature = "request-put-del")]
+            RequestOwnedVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
+            #[cfg(feature = "request-put-del")]
+            RequestOwnedVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
+            RequestOwnedVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
+            RequestOwnedVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestOwnedVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
+        }
+    }
+    #[cfg(all(not(feature = "request-put-del"), feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::query::QueryForm, impl super::query::QueryForm> {
         match &self.body {
             #[cfg(feature = "request-put-del")]
             RequestOwnedVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
             #[cfg(feature = "request-put-del")]
             RequestOwnedVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
             RequestOwnedVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
             RequestOwnedVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestOwnedVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
         }
     }
-    #[cfg(feature = "request-put-del")]
+    #[cfg(all(feature = "request-put-del", feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm, impl super::query::QueryForm, impl super::query::QueryForm> {
         match &self.body {
             #[cfg(feature = "request-put-del")]
             RequestOwnedVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
             #[cfg(feature = "request-put-del")]
             RequestOwnedVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
             RequestOwnedVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
             RequestOwnedVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestOwnedVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
         }
     }
     #[inline]
@@ -1004,26 +1365,60 @@ impl<'a> RequestEnvelopeForm for RequestView<'a> {
 }
 
 impl<'a> RequestForm for RequestView<'a> {
-    #[cfg(not(feature = "request-put-del"))]
+    #[cfg(all(not(feature = "request-put-del"), not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, > {
+        match &self.body {
+            #[cfg(feature = "request-put-del")]
+            RequestViewVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
+            #[cfg(feature = "request-put-del")]
+            RequestViewVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
+            RequestViewVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
+            RequestViewVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestViewVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
+        }
+    }
+    #[cfg(all(feature = "request-put-del", not(feature = "request-query")))]
+    fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm> {
+        match &self.body {
+            #[cfg(feature = "request-put-del")]
+            RequestViewVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
+            #[cfg(feature = "request-put-del")]
+            RequestViewVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
+            RequestViewVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
+            RequestViewVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestViewVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
+        }
+    }
+    #[cfg(all(not(feature = "request-put-del"), feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::query::QueryForm, impl super::query::QueryForm> {
         match &self.body {
             #[cfg(feature = "request-put-del")]
             RequestViewVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
             #[cfg(feature = "request-put-del")]
             RequestViewVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
             RequestViewVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
             RequestViewVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestViewVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
         }
     }
-    #[cfg(feature = "request-put-del")]
+    #[cfg(all(feature = "request-put-del", feature = "request-query"))]
     fn body(&self) -> RequestVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm, impl super::query::QueryForm, impl super::query::QueryForm> {
         match &self.body {
             #[cfg(feature = "request-put-del")]
             RequestViewVariant::CodecZenohMsgPut(_b) => RequestVariantForm::CodecZenohMsgPut(_b),
             #[cfg(feature = "request-put-del")]
             RequestViewVariant::CodecZenohMsgDel(_b) => RequestVariantForm::CodecZenohMsgDel(_b),
+            #[cfg(feature = "request-query")]
             RequestViewVariant::CodecZenohQuery(_b) => RequestVariantForm::CodecZenohQuery(_b),
+            #[cfg(feature = "request-query")]
             RequestViewVariant::Default { tag, body } => RequestVariantForm::Default { tag: *tag, body },
+            RequestViewVariant::Crossed(_c) => RequestVariantForm::Crossed(_c.lend()),
         }
     }
     #[inline]
@@ -1059,37 +1454,17 @@ impl RequestWire {
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_printed<S: RequestForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         match src.body() {
             #[cfg(feature = "request-put-del")]
             RequestVariantForm::CodecZenohMsgPut(_b) => super::msg_put::MsgPutForm::write_form(_b, w)?,
             #[cfg(feature = "request-put-del")]
             RequestVariantForm::CodecZenohMsgDel(_b) => super::msg_del::MsgDelForm::write_form(_b, w)?,
+            #[cfg(feature = "request-query")]
             RequestVariantForm::CodecZenohQuery(_b) => super::query::QueryForm::write_form(_b, w)?,
+            #[cfg(feature = "request-query")]
             RequestVariantForm::Default { body: _b, .. } => super::query::QueryForm::write_form(_b, w)?,
-        }
-        Ok(())
-    }
-
-    /// The writes [`Self::write_printed`] makes before the body of the arm
-    /// `src` holds, over the fields they read, each handed in as `src`
-    /// returned it: one copy for the values whose fields have these types,
-    /// whatever arm each holds (docs/adr/0126).
-    #[inline(never)]
-    fn write_envelope<K: SceSink>(_s_header: u8, _s_rid: u32, _s_keyexpr: &impl super::wireexpr::WireexprForm, _s_extensions: Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>, w: &mut K) -> Result<(), K::Error> {
-        let _k_extensions: usize = _s_extensions.clone().map_or(0, |_l| _l.len());
-        let _n_d_header_n_0: usize = usize::from(super::wireexpr::WireexprWire::input_n(_s_keyexpr));
-        let _d_header_m: u8 = match super::wireexpr::WireexprForm::body(_s_keyexpr) { super::wireexpr::WireexprVariantForm::WireexprNonlocal(_) => 0, super::wireexpr::WireexprVariantForm::WireexprLocal(_) => 1 };
-        let _p_header_z_0: bool = _s_extensions.clone().is_some();
-        let _v_header_n: u8 = _n_d_header_n_0 as u8;
-        let _c_header: u8 = (((((_s_header & !0x20) | (_v_header_n << 5)) & !0x40) | (_d_header_m << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
-        ::sce_forge_runtime::cold::put_vle(w, u64::from(_s_rid), 32)?;
-        super::wireexpr::WireexprForm::write_form(_s_keyexpr, w)?;
-        if let Some(_v) = _s_extensions.clone() {
-            for (_i, _e) in _v.enumerate() {
-                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
-            }
+            RequestVariantForm::Crossed(_c) => { ::sce_forge_runtime::cold::put_run(w, _c.body().inner())?; }
         }
         Ok(())
     }
@@ -1119,8 +1494,11 @@ impl RequestWire {
             RequestVariantForm::CodecZenohMsgPut(_b) => super::msg_put::MsgPutWire::size_of(_b),
             #[cfg(feature = "request-put-del")]
             RequestVariantForm::CodecZenohMsgDel(_b) => super::msg_del::MsgDelWire::size_of(_b),
+            #[cfg(feature = "request-query")]
             RequestVariantForm::CodecZenohQuery(_b) => super::query::QueryWire::size_of(_b),
+            #[cfg(feature = "request-query")]
             RequestVariantForm::Default { body: _b, .. } => super::query::QueryWire::size_of(_b),
+            RequestVariantForm::Crossed(_c) => _c.body().len(),
         };
         _n
     }
@@ -1139,7 +1517,7 @@ impl RequestWire {
     #[doc(hidden)]
     #[cfg(feature = "request-put-del")]
     pub fn write_codec_zenoh_msg_put<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::msg_put::MsgPutParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::msg_put::MsgPutForm::write_form(body, w)?;
         Ok(())
     }
@@ -1184,7 +1562,7 @@ impl RequestWire {
     #[doc(hidden)]
     #[cfg(feature = "request-put-del")]
     pub fn write_codec_zenoh_msg_del<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::msg_del::MsgDelParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::msg_del::MsgDelForm::write_form(body, w)?;
         Ok(())
     }
@@ -1220,14 +1598,16 @@ impl RequestWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
+    #[cfg(feature = "request-query")]
     pub fn encode_codec_zenoh_query<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::query::QueryParts<'_>, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_query(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_query`] without the guard a parent has already made.
     #[doc(hidden)]
+    #[cfg(feature = "request-query")]
     pub fn write_codec_zenoh_query<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::query::QueryParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::query::QueryForm::write_form(body, w)?;
         Ok(())
     }
@@ -1237,6 +1617,7 @@ impl RequestWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
+    #[cfg(feature = "request-query")]
     pub fn count_codec_zenoh_query(src: &RequestEnvelopeParts<'_>, body: &super::query::QueryParts<'_>) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
@@ -1262,15 +1643,17 @@ impl RequestWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
+    #[cfg(feature = "request-query")]
     pub fn encode_default<K: SceSink>(src: &RequestEnvelopeParts<'_>, tag: RequestUnknownTag, body: &super::query::QueryParts<'_>, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, tag, body, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
+    #[cfg(feature = "request-query")]
     pub fn write_default<K: SceSink>(src: &RequestEnvelopeParts<'_>, tag: RequestUnknownTag, body: &super::query::QueryParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _ = tag;
-        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::query::QueryForm::write_form(body, w)?;
         Ok(())
     }
@@ -1280,6 +1663,7 @@ impl RequestWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
+    #[cfg(feature = "request-query")]
     pub fn count_default(src: &RequestEnvelopeParts<'_>, tag: RequestUnknownTag, body: &super::query::QueryParts<'_>) -> usize {
         let _ = tag;
         let mut _n: usize = 0;
@@ -1568,13 +1952,128 @@ pub trait RequestGatedHook1<'f> {
 #[cfg(not(feature = "request-put-del"))]
 impl<'f, H: ?Sized> RequestGatedHook1<'f> for H {}
 
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedHook2<'f>: super::query::QueryHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if let Some(admits) = <Self as super::query::QueryHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = <Self as super::query::QueryHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        None
+    }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::query::QueryHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::query::QueryHook<'f>>::table_refused(self, entry, site, refused)
+    }
+}
+
+#[cfg(feature = "request-query")]
+impl<'f, H: ?Sized + super::query::QueryHook<'f>> RequestGatedHook2<'f> for H {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedHook2<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+        _bytes: &'f [u8],
+        _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        None
+    }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        _entry: &'static ::sce_forge_runtime::table::TableKey,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        _entry: &'static ::sce_forge_runtime::table::TableKey,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+        _refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "request-query"))]
+impl<'f, H: ?Sized> RequestGatedHook2<'f> for H {}
+
 /// What a read of `RequestView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
 /// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + RequestGatedHook0<'f> + RequestGatedHook1<'f> + super::query::QueryHook<'f> {
+pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + RequestGatedHook0<'f> + RequestGatedHook1<'f> + RequestGatedHook2<'f> {
     /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
     /// reads, judges the entries of a chain by what it admits; `None` for an entry
     /// of a type no chain the read reaches holds.
@@ -1592,7 +2091,7 @@ pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
         if let Some(admits) = <Self as RequestGatedHook1<'f>>::table_admits(self, entry) {
             return Some(admits);
         }
-        if let Some(admits) = <Self as super::query::QueryHook<'f>>::table_admits(self, entry) {
+        if let Some(admits) = <Self as RequestGatedHook2<'f>>::table_admits(self, entry) {
             return Some(admits);
         }
         None
@@ -1620,7 +2119,7 @@ pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
         if let Some(shown) = <Self as RequestGatedHook1<'f>>::show_table_entry(self, site, bytes, entry) {
             return Some(shown);
         }
-        if let Some(shown) = <Self as super::query::QueryHook<'f>>::show_table_entry(self, site, bytes, entry) {
+        if let Some(shown) = <Self as RequestGatedHook2<'f>>::show_table_entry(self, site, bytes, entry) {
             return Some(shown);
         }
         None
@@ -1647,7 +2146,7 @@ pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
         if let Some(set) = <Self as RequestGatedHook1<'f>>::table_admission(self, entry, site) {
             return Some(set);
         }
-        if let Some(set) = <Self as super::query::QueryHook<'f>>::table_admission(self, entry, site) {
+        if let Some(set) = <Self as RequestGatedHook2<'f>>::table_admission(self, entry, site) {
             return Some(set);
         }
         None
@@ -1667,11 +2166,11 @@ pub trait RequestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
             || <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
             || <Self as RequestGatedHook0<'f>>::table_refused(self, entry, site, refused)
             || <Self as RequestGatedHook1<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::query::QueryHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as RequestGatedHook2<'f>>::table_refused(self, entry, site, refused)
     }
 }
 
-impl<'f, H: ?Sized> RequestHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + RequestGatedHook0<'f> + RequestGatedHook1<'f> + super::query::QueryHook<'f> {}
+impl<'f, H: ?Sized> RequestHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + RequestGatedHook0<'f> + RequestGatedHook1<'f> + RequestGatedHook2<'f> {}
 
 /// A `RequestHook` as the hook the table of `RequestView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
@@ -1764,18 +2263,37 @@ pub enum RequestViewVariant<'a> {
     CodecZenohMsgPut(MsgPutView<'a>),
     #[cfg(feature = "request-put-del")]
     CodecZenohMsgDel(MsgDelView<'a>),
+    #[cfg(feature = "request-query")]
     CodecZenohQuery(QueryView<'a>),
+    #[cfg(feature = "request-query")]
     Default {
         tag: RequestUnknownTag,
         body: QueryView<'a>,
     },
+    /// An arm a build without its feature crossed: the tag the frame named and
+    /// the bytes of its body as the frame holds them (docs/adr/0072, amendment
+    /// of 2026-12-15). Written back as it was read.
+    Crossed(::sce_forge_runtime::cross::Crossed<u8, ::sce_forge_runtime::codec::Bytes<'a, { usize::MAX }>>),
+
 }
 
+#[cfg(feature = "request-query")]
 impl<'a> Default for RequestViewVariant<'a> {
     fn default() -> Self {
         Self::CodecZenohQuery(QueryView::default())
     }
 }
+
+// docs/adr/0072, amendment of 2026-12-15: a build without the feature of the
+// arm the value starts at crosses the arm, and the value holds the least frame
+// of its body.
+#[cfg(not(feature = "request-query"))]
+impl<'a> Default for RequestViewVariant<'a> {
+    fn default() -> Self {
+        Self::Crossed(::sce_forge_runtime::cross::lent::<_, { usize::MAX }>(3u8, &REQUEST_LEAST))
+    }
+}
+
 
 /// The site the entries of the chain `extensions` are shown to a hook at
 /// (docs/adr/0130), which a hook that tells its chains apart names rather
@@ -1787,20 +2305,8 @@ pub const REQUEST_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce
 #[allow(dead_code)]
 pub type RequestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth, the bits of its entry's carrier that end it and the site its
-/// entries are shown to a hook at, as data the runtime's one scan reads.
-static REQUEST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    REQUEST_EXTENSIONS_SITE,
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-);
+// The chain `extensions` is scanned by the table other chains of its set state
+// alike, printed once in its entry codec's module (docs/adr/0225, D3).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1823,7 +2329,6 @@ impl<'a> Default for RequestView<'a> {
         }
     }
 }
-
 #[allow(dead_code)]
 impl<'a> RequestView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -1841,18 +2346,20 @@ impl<'a> RequestView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
         Self::read_with(cursor, &mut ())
     }
@@ -1860,11 +2367,32 @@ impl<'a> RequestView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The view's default is read into by [`Self::read_into_with`], the one
+    /// body of a view that holds a body (docs/adr/0227, amendment of
+    /// 2026-12-13), so no second copy of the body is printed here.
     pub fn read_with<H: RequestHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        let mut _out = Self::default();
+        Self::read_into_with(cursor, &mut _out, _hook);
+        _out
+    }
+
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
+    }
+
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`, in place where `_out` holds that arm or a present
+    /// body already, as a destination read into frame after frame does. An arm
+    /// `_out` does not hold, or a gated body it holds none of, is first made
+    /// holding its body's default, so each body is read by one call, and this
+    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
+    pub fn read_into_with<H: RequestHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
         // per-field present_if/tlv-chain/embed/repeat helpers). Peek-byte
@@ -1877,65 +2405,97 @@ impl<'a> RequestView<'a> {
             raw[0]
         };
         let rid = ::sce_forge_runtime::cold::read_vle_u32(cursor);
-        #[allow(clippy::needless_late_init)]
-        let keyexpr: WireexprView<'a>;
-        keyexpr = WireexprView::read_with(cursor, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
+        WireexprView::read_into_with(cursor, &mut _out.keyexpr, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &REQUEST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_0C22E35667DEEFA5, REQUEST_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
         let _peek = cursor.peek_u8();
-        // Dispatch on the tag field; each arm reads its body's view as a value
-        // from the reader and is made of it once, so no arm is installed
-        // holding a default body before its body is read (docs/adr/0128). The
+        // Dispatch on the tag field; each arm reads its body's view where
+        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
+        // another arm, the arm is first made holding its body's default, as
+        // the eager form installs it, so the body is read in place by its read
+        // into place alone and no value read of it is reached from here
+        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
+        // frame after frame holds the arm already and is read as it is. The
         // default arm (when declared) carries the runtime tag value so encode
         // can round-trip it back onto the wire.
-        let body = match _peek & 0x1F {
+        match _peek & 0x1F {
             #[cfg(feature = "request-put-del")]
-            1u8 => RequestViewVariant::CodecZenohMsgPut(MsgPutView::read_with(cursor, _hook)),
-            #[cfg(not(feature = "request-put-del"))]
             1u8 => {
-                cursor.fail(CodecError::VariantArmNotBuilt);
-                RequestViewVariant::default()
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, RequestViewVariant::CodecZenohMsgPut(_)) {
+                    _out.body = RequestViewVariant::CodecZenohMsgPut(MsgPutView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::CodecZenohMsgPut(_b) = &mut _out.body {
+                    MsgPutView::read_into_with(cursor, _b, _hook);
+                }
             }
-            #[cfg(feature = "request-put-del")]
-            2u8 => RequestViewVariant::CodecZenohMsgDel(MsgDelView::read_with(cursor, _hook)),
             #[cfg(not(feature = "request-put-del"))]
+            1u8 => cursor.fail(CodecError::VariantArmNotBuilt),
+            #[cfg(feature = "request-put-del")]
             2u8 => {
-                cursor.fail(CodecError::VariantArmNotBuilt);
-                RequestViewVariant::default()
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, RequestViewVariant::CodecZenohMsgDel(_)) {
+                    _out.body = RequestViewVariant::CodecZenohMsgDel(MsgDelView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::CodecZenohMsgDel(_b) = &mut _out.body {
+                    MsgDelView::read_into_with(cursor, _b, _hook);
+                }
             }
-            3u8 => RequestViewVariant::CodecZenohQuery(QueryView::read_with(cursor, _hook)),
-            other => RequestViewVariant::Default {
-                tag: RequestUnknownTag(other),
-                body: QueryView::read_with(cursor, _hook),
-            },
-        };
-        Self {
-            header,
-            rid,
-            keyexpr,
-            extensions: extensions.into(),
-            body,
+            #[cfg(not(feature = "request-put-del"))]
+            2u8 => cursor.fail(CodecError::VariantArmNotBuilt),
+            #[cfg(feature = "request-query")]
+            3u8 => {
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, RequestViewVariant::CodecZenohQuery(_)) {
+                    _out.body = RequestViewVariant::CodecZenohQuery(QueryView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::CodecZenohQuery(_b) = &mut _out.body {
+                    QueryView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            #[cfg(not(feature = "request-query"))]
+            3u8 => _out.body = RequestViewVariant::Crossed(::sce_forge_runtime::cross::hold::<_, { usize::MAX }>(cursor, 3u8, cross_query)),
+            #[cfg(not(feature = "request-query"))]
+            other => _out.body = RequestViewVariant::Crossed(::sce_forge_runtime::cross::hold::<_, { usize::MAX }>(cursor, other, cross_query)),
+            #[cfg(feature = "request-query")]
+            other => {
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::Default { tag: _t, .. } = &mut _out.body {
+                    *_t = RequestUnknownTag(other);
+                } else {
+                    _out.body = RequestViewVariant::Default {
+                        tag: RequestUnknownTag(other),
+                        body: QueryView::default(),
+                    };
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::Default { body: _b, .. } = &mut _out.body {
+                    QueryView::read_into_with(cursor, _b, _hook);
+                }
+            }
         }
+        _out.header = header;
+        _out.rid = rid;
+        _out.extensions = extensions.into();
 
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
     pub fn decode_with<H: RequestHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
-    }
-
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`RequestIn`] a sender fills and
@@ -1981,6 +2541,7 @@ impl<'a> RequestView<'a> {
                     _b.into_builder(_o)?;
                 }
             }
+            #[cfg(feature = "request-query")]
             RequestViewVariant::CodecZenohQuery(_b) => {
                 _out.body = RequestVariantIn::CodecZenohQuery(Default::default());
                 #[allow(irrefutable_let_patterns)]
@@ -1988,6 +2549,7 @@ impl<'a> RequestView<'a> {
                     _b.into_builder(_o)?;
                 }
             }
+            #[cfg(feature = "request-query")]
             RequestViewVariant::Default { tag, body } => {
                 _out.body = RequestVariantIn::Default {
                     tag: *tag,
@@ -1997,6 +2559,9 @@ impl<'a> RequestView<'a> {
                 if let RequestVariantIn::Default { body: _o, .. } = &mut _out.body {
                     body.into_builder(_o)?;
                 }
+            }
+            RequestViewVariant::Crossed(_c) => {
+                _out.body = RequestVariantIn::Crossed(*_c);
             }
         }
         Ok(())
@@ -2086,8 +2651,11 @@ impl<'a, D> RequestVariantIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: R
             Self::CodecZenohMsgPut(_b) => RequestOwnedVariant::CodecZenohMsgPut(_b.try_into_owned_in::<S>()?),
             #[cfg(feature = "request-put-del")]
             Self::CodecZenohMsgDel(_b) => RequestOwnedVariant::CodecZenohMsgDel(_b.try_into_owned_in::<S>()?),
+            #[cfg(feature = "request-query")]
             Self::CodecZenohQuery(_b) => RequestOwnedVariant::CodecZenohQuery(_b.try_into_owned_in::<S>()?),
+            #[cfg(feature = "request-query")]
             Self::Default { tag, body } => RequestOwnedVariant::Default { tag, body: body.try_into_owned_in::<S>()? },
+            Self::Crossed(_c) => RequestOwnedVariant::Crossed(_c.store::<S, RequestCrossedArmField>()?),
         })
     }
 }
@@ -2131,6 +2699,7 @@ impl<S: RequestStorage> RequestOwnedVariant<S> {
                     _b.try_as_borrowed_into(_o)?;
                 }
             }
+            #[cfg(feature = "request-query")]
             RequestOwnedVariant::CodecZenohQuery(_b) => {
                 *_out = RequestVariantIn::CodecZenohQuery(Default::default());
                 #[allow(irrefutable_let_patterns)]
@@ -2138,12 +2707,16 @@ impl<S: RequestStorage> RequestOwnedVariant<S> {
                     _b.try_as_borrowed_into(_o)?;
                 }
             }
+            #[cfg(feature = "request-query")]
             RequestOwnedVariant::Default { tag, body } => {
                 *_out = RequestVariantIn::Default { tag: *tag, body: Default::default() };
                 #[allow(irrefutable_let_patterns)]
                 if let RequestVariantIn::Default { body: _o, .. } = _out {
                     body.try_as_borrowed_into(_o)?;
                 }
+            }
+            RequestOwnedVariant::Crossed(_c) => {
+                *_out = RequestVariantIn::Crossed(_c.lend());
             }
         }
         Ok(())
@@ -2262,14 +2835,28 @@ pub trait RequestGatedChild3Origin {}
 #[cfg(not(feature = "request-put-del"))]
 impl<S> RequestGatedChild3Origin for S {}
 
+#[cfg(feature = "request-query")]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Origin: super::query::QueryOrigin {}
+
+#[cfg(feature = "request-query")]
+impl<S: super::query::QueryOrigin> RequestGatedChild4Origin for S {}
+
+#[cfg(not(feature = "request-query"))]
+#[allow(dead_code)]
+pub trait RequestGatedChild4Origin {}
+
+#[cfg(not(feature = "request-query"))]
+impl<S> RequestGatedChild4Origin for S {}
+
 /// What the origin projection of `Request` asks of a storage profile
 /// beside RequestStorage: that it is an origin profile, and
 /// that each byte string and text of `Request` and of the codecs it
 /// holds is built from the origin by the container the profile holds it in.
 #[allow(dead_code)]
-pub trait RequestOrigin: RequestStorage + ::sce_forge_runtime::codec::OriginStorage + super::wireexpr::WireexprOrigin + super::ext_entry::ExtEntryOrigin + RequestGatedChild2Origin + RequestGatedChild3Origin + super::query::QueryOrigin {}
+pub trait RequestOrigin: RequestStorage + ::sce_forge_runtime::codec::OriginStorage + ::sce_forge_runtime::codec::OriginBytes<RequestCrossedArmField> + super::wireexpr::WireexprOrigin + super::ext_entry::ExtEntryOrigin + RequestGatedChild2Origin + RequestGatedChild3Origin + RequestGatedChild4Origin {}
 
-impl<S: RequestStorage + ::sce_forge_runtime::codec::OriginStorage + super::wireexpr::WireexprOrigin + super::ext_entry::ExtEntryOrigin + RequestGatedChild2Origin + RequestGatedChild3Origin + super::query::QueryOrigin> RequestOrigin for S {}
+impl<S: RequestStorage + ::sce_forge_runtime::codec::OriginStorage + ::sce_forge_runtime::codec::OriginBytes<RequestCrossedArmField> + super::wireexpr::WireexprOrigin + super::ext_entry::ExtEntryOrigin + RequestGatedChild2Origin + RequestGatedChild3Origin + RequestGatedChild4Origin> RequestOrigin for S {}
 
 #[allow(dead_code)]
 impl<'a, D> RequestVariantIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: RequestLentStorage {
@@ -2281,8 +2868,14 @@ impl<'a, D> RequestVariantIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: R
             Self::CodecZenohMsgPut(_b) => RequestOwnedVariant::CodecZenohMsgPut(_b.try_into_owned_in_origin::<S>(origin)?),
             #[cfg(feature = "request-put-del")]
             Self::CodecZenohMsgDel(_b) => RequestOwnedVariant::CodecZenohMsgDel(_b.try_into_owned_in_origin::<S>(origin)?),
+            #[cfg(feature = "request-query")]
             Self::CodecZenohQuery(_b) => RequestOwnedVariant::CodecZenohQuery(_b.try_into_owned_in_origin::<S>(origin)?),
+            #[cfg(feature = "request-query")]
             Self::Default { tag, body } => RequestOwnedVariant::Default { tag, body: body.try_into_owned_in_origin::<S>(origin)? },
+            Self::Crossed(_c) => RequestOwnedVariant::Crossed(::sce_forge_runtime::cross::Crossed::read(
+                _c.tag(),
+                ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<RequestCrossedArmField>>::bytes_from(origin, _c.bytes()))?,
+            )),
         })
     }
 }

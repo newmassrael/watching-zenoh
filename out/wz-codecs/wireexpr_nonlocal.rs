@@ -318,6 +318,14 @@ impl<S: WireexprNonlocalStorage> WireexprNonlocalIn<S> {
         Self::read_inline(cursor, n)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `WireexprNonlocal` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, n: u8, _hook: &mut H) where S: WireexprNonlocalFrom<'f> {
+        Self::read_into(cursor, _out, n);
+    }
+
     /// The largest frame of this codec: no value encodes to more bytes.
     /// What `encode_to_vec` reserves, and the size of a caller-owned
     /// `SliceSink` that holds every frame.
@@ -451,6 +459,21 @@ impl<'a> WireexprNonlocalParts<'a> {
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         WireexprNonlocalWire::encode_form(self, w)
     }
+}
+
+#[allow(dead_code)]
+impl<'a> WireexprNonlocalParts<'a> {
+    /// The least value of `WireexprNonlocal`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        id: 0,
+        suffix: ::sce_forge_runtime::codec::Maybe::none(),
+    };
 }
 
 impl<S: WireexprNonlocalWrite> ::sce_forge_runtime::__private::Form for WireexprNonlocalOwned<S> {}

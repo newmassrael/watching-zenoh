@@ -25,23 +25,23 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x98020fa7adc12106;
 #[allow(unused_assignments)]
 pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool, bounded: bool, chunk_bound: u32) -> bool {
     let mut at: u32 = 0;
-    while (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at) == sce_forge_runtime::algorithm::proven::at(&b, at) && sce_forge_runtime::algorithm::proven::at(&a, at) != 42 {
-        at = sce_forge_runtime::algorithm::proven::add::<u32>(at, 1);
+    while (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at as i128) == sce_forge_runtime::algorithm::proven::at(&b, at as i128) && sce_forge_runtime::algorithm::proven::at(&a, at as i128) != 42 {
+        at = sce_forge_runtime::algorithm::proven::u32::add(at, 1);
     }
     let mut parts: bool = (at as usize) < a.len() || (at as usize) < b.len();
     if (at as usize) < a.len() {
-        if sce_forge_runtime::algorithm::proven::at(&a, at) == 42 {
+        if sce_forge_runtime::algorithm::proven::at(&a, at as i128) == 42 {
             parts = false;
         }
-        if (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < a.len() && sce_forge_runtime::algorithm::proven::at(&a, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
+        if (sce_forge_runtime::algorithm::proven::u32::add(at, 1) as usize) < a.len() && sce_forge_runtime::algorithm::proven::at(&a, sce_forge_runtime::algorithm::proven::u32::add(at, 1) as i128) == 42 {
             parts = false;
         }
     }
     if (at as usize) < b.len() {
-        if sce_forge_runtime::algorithm::proven::at(&b, at) == 42 {
+        if sce_forge_runtime::algorithm::proven::at(&b, at as i128) == 42 {
             parts = false;
         }
-        if (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&b, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
+        if (sce_forge_runtime::algorithm::proven::u32::add(at, 1) as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&b, sce_forge_runtime::algorithm::proven::u32::add(at, 1) as i128) == 42 {
             parts = false;
         }
     }
