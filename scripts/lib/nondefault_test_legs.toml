@@ -3402,6 +3402,11 @@
 "wz-capi-core:drive:::67d9b8f3 raweth-transport" = ""
 "wz-capi-core:drive:::67d9b8f3 serial-drive-own-thread" = ""
 
+# A multicast group's face in a build that counts what the node received (`resource-snapshot`): what
+# the group delivered is in the session's count, and stays in it once the group has left.
+"wz-capi-core:drive::multicast_face_tests:::a128c2a0" = "wz-capi-core|hook|drive::multicast_face_tests::|"
+"wz-capi-core:drive::multicast_face_tests:::a128c2a0 resource-snapshot" = ""
+
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
@@ -3443,6 +3448,11 @@
 "wz-capi-core:faces::face_reception_tests:::e5734ccf router-node" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf scout" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf shared-key-ids" = ""
+
+# A session that delivers to none of its own subscribers counts none of them, in the build that
+# has neither local value compiled (`local-subscriber`, `local-queryable`), which is zenoh-pico's.
+"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51" = "wz-capi-core|hook|faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them|"
+"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 -default" = ""
 
 # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
 # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
@@ -9649,6 +9659,11 @@
 "wz-tls-mbedtls:tests::es256:::f2e1c77f es256" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f host-lock" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f vendored" = ""
+
+# The material a channel is made of, in the build that runs no channel (`channel` off) and links no
+# runtime: an identity, the roots and a chain's expiry. No filter, so a test added there is claimed.
+"wz-tls-rustls:*:43253f51" = "wz-tls-rustls|hook||"
+"wz-tls-rustls:*:43253f51 -default" = ""
 
 # The wire format where there is no `std`, the build of a node with an allocator alone: its integers
 # at each length of their encoding, which every other field is written with.

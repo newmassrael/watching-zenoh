@@ -26,12 +26,18 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
   of them hold together is its publisher's statement, the copy exists for the one form the graph
   resolves, and a build of it in another form is its publisher's. That a build compiles the copy is
   asked of it as of any package.
+  An arm the crate refuses has no build (`refused_arms`): a `compile_error!` of its library that a
+  build of the arm fires whatever its other features are. One that another feature can answer
+  (`not(any(feature = "a", feature = "b"))`) refuses a combination and no arm.
 * **The forms** (`forms`), each one resolution of features, as a build makes it:
   - each cargo call of each lane of lanes.toml that `lane_digest` reads (`lane_digest.lane_forms`);
     a call it cannot read is in no form, as it is in no lane's key but as opaque;
   - each leg of the legs table (Layer C1bnl's `cargo test -p <pkg> --features <tokens>`, without
     the default set where a token says `-default`);
   - each cargo call a hosted job's step makes itself, outside run-ci.sh, read the same way;
+  - each configuration Layer C1bf clippies (`plan_forms`): the lane's call is computed, from what
+    each member's manifest declares, and `doc_feature_sets.clippy_arguments` reads that
+    declaration, so each member is compiled in each of its largest sets and as it builds alone;
   - each case of the size and capability gate (`capability_cost_gate.CASES`, Layer C1cs), with the
     features `capability_cost_gate.feature_list` resolves for it, which a profile's case reads
     from the one resolver (`wz_config`).
@@ -46,8 +52,8 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
 
 A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
 (`<dir> <feature> on|off`), a program that spawns cargo from an argv list no reader names
-(`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way), or a lane's or a hosted
-job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
+(`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way or `FORMLESS_SPAWNERS` says
+why no lane builds one of its), or a lane's or a hosted job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
 is unknown, so a new one fails as a new gap does, and its features are spelled in the call or read
 from a declaration this gate reads. `GAPS` lists the gaps the tree had when this gate came, each a debt;
 a gap not listed fails (a feature, a `cfg` or a crate added with no build of its arm), and so does
@@ -89,21 +95,41 @@ READ_SPAWNERS = {
     "scripts/lib/capability_cost_gate.py": "each case is a form (case_forms)",
     "scripts/lib/nondefault_legs.py": "each leg is a form (leg_forms)",
 }
+#: The programs that hold a cargo argv list no lane builds a form with, each with why. One no lane
+#: reads such a list of any more is a finding: its row would hide the next one of its name.
+FORMLESS_SPAWNERS = {
+    "scripts/lib/build_inputs.py": "it starts no process: its lists are the commands of builds "
+                                   "others made, which it digests, and its selftest's",
+    "scripts/lib/windows_crate_test.py": "its one build is what WZ_WIN_TEST asks on a Windows machine, "
+                                         "by the hand that asks; a lane runs its selftest alone",
+}
+#: The lane whose cargo calls are the sets the manifests declare (`plan_forms`), and the workspace
+#: whose members it clippies, which is the tree's own.
+PLAN_LANE, PLAN_ROOT = "C1bf", ""
 
 
 def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
     """The rows of the calls no reader names: `spawner <program>` for a program that spawns cargo
-    from an argv list and is not read another way (`READ_SPAWNERS`), `unnamed <lane> <sub>
+    from an argv list and is neither read another way (`READ_SPAWNERS`) nor of no form
+    (`FORMLESS_SPAWNERS`), `unnamed <lane> <sub>
     <package>` for a shell call whose features are computed. Each is a gap: what it builds is unknown."""
     out: set[str] = set()
     for lane, sub, pkg in unnamed:
         if sub.startswith("argv of "):
             program = sub[len("argv of "):]
-            if program not in READ_SPAWNERS:
+            if program not in READ_SPAWNERS and program not in FORMLESS_SPAWNERS:
                 out.add(f"spawner {program}")
         else:
             out.add(f"unnamed {lane} {sub.split()[0]} {pkg}")
     return out
+
+
+def formless_findings(unnamed: Iterable[tuple[str, str, str]]) -> list[str]:
+    """Each row of `FORMLESS_SPAWNERS` that names a program no lane reads a cargo argv list of."""
+    seen = {sub[len("argv of "):] for _, sub, _ in unnamed if sub.startswith("argv of ")}
+    return [f"STALE FORMLESS_SPAWNERS {program}: no lane reads a cargo argv list of it; take its row out"
+            for program in sorted(set(FORMLESS_SPAWNERS) - seen)]
+
 
 #: A feature a cfg names, after comments are taken out.
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"\\]+)"')
@@ -170,6 +196,30 @@ class Arms(NamedTuple):
     path: str
     name: str
     features: frozenset[str]
+    #: the (feature, "on" | "off") no build of the package has (`refused_arms`)
+    refused: frozenset[tuple[str, str]] = frozenset()
+
+
+def _of_one(predicate: tuple, feature: str) -> tuple:
+    """`predicate` with every option but `feature` one that nothing decides."""
+    kind, value = predicate
+    if kind == "feature":
+        return predicate if value == feature else ("other", value)
+    return predicate if kind == "other" else (kind, tuple(_of_one(arg, feature) for arg in value))
+
+
+def refused_arms(tree, directory: str, manifest: dict, features: Iterable[str]) -> frozenset[tuple[str, str]]:
+    """The arms of `features` the library of the package in `directory` refuses by a
+    `compile_error!` that fires with the feature so, whatever the rest of the build is."""
+    import doc_feature_sets as sets
+
+    lib = manifest.get("lib") or {}
+    root = Path(directory, lib.get("path") or "src/lib.rs")
+    if "compile_error!" not in (tree.text(root.as_posix()) or ""):
+        return frozenset()
+    guards = sets.module_guards(lambda path: tree.text(posixpath.normpath(path.as_posix())), root)
+    return frozenset((f, arm) for f in features for arm, on in (("on", {f}), ("off", set()))
+                     if any(sets.evaluate(_of_one(guard, f), on) is True for guard in guards))
 
 
 def patched_copies(root: str, manifest: str) -> set[str]:
@@ -206,7 +256,9 @@ def population(tree, spaces: dict[str, lane_graph.Workspace]) -> dict[str, Arms]
             named: set[str] = set()
             for path in sources.get(key, []):
                 named |= cfg_features(tree.text(path) or "")
-            out[d] = Arms(d, p.name, frozenset((named & declared) - {"default"}))
+            gated = frozenset((named & declared) - {"default"})
+            manifest = lane_graph.read_toml(tree.text(f"{d}/Cargo.toml" if d else "Cargo.toml") or "") if gated else {}
+            out[d] = Arms(d, p.name, gated, refused_arms(tree, d, manifest, gated))
     return out
 
 
@@ -233,9 +285,9 @@ def gaps(arms: dict[str, Arms], built: dict[str, list[tuple[str, frozenset[str] 
             out.append(Gap(d, "*", "built"))
             continue
         for feat in sorted(a.features):
-            if not any(on is None or feat in on for _, on in got):
+            if (feat, "on") not in a.refused and not any(on is None or feat in on for _, on in got):
                 out.append(Gap(d, feat, "on"))
-            if not any(on is not None and feat not in on for _, on in got):
+            if (feat, "off") not in a.refused and not any(on is not None and feat not in on for _, on in got):
                 out.append(Gap(d, feat, "off"))
     return out
 
@@ -282,7 +334,8 @@ def judge(found: list[Gap], listed: set[str], unnamed: set[str] | None = None,
            for line in sorted(now - listed)]
     for line in sorted(listed - now):
         by = held_by(line, built or {})
-        out.append(f"STALE {line}: a declared build compiles it now; take its row out of {GAPS}"
+        out.append(f"STALE {line}: " + ("a declared build compiles it now" if by else "it is no gap now")
+                   + f"; take its row out of {GAPS}"
                    + (f" (compiled by {', '.join(by[:6])}{' ...' if len(by) > 6 else ''})" if by else ""))
     return out
 
@@ -335,6 +388,60 @@ def job_steps(workflows: dict[str, str]) -> list[tuple[str, str]]:
                 if isinstance(run, str) and "cargo" in run:
                     out.append((f"job {name}:{job_id}", run))
     return out
+
+
+def declared_package(name: str, manifest: dict) -> dict:
+    """The part of a package's `cargo metadata` its declared feature sets are read from
+    (`doc_feature_sets`), of its manifest: an optional dependency no feature names with `dep:`
+    is a feature of its own name, as cargo lists it."""
+    features = {f: list(asks) for f, asks in (manifest.get("features") or {}).items()}
+    named = {ask[len("dep:"):] for asks in features.values() for ask in asks if ask.startswith("dep:")}
+    model = [manifest, *(manifest.get("target") or {}).values()]
+    for tables in model:
+        for kind in ("dependencies", "build-dependencies"):
+            for dep, spec in (tables.get(kind) or {}).items():
+                if isinstance(spec, dict) and spec.get("optional") is True and dep not in named:
+                    features.setdefault(dep, [f"dep:{dep}"])
+    return {"name": name, "features": features, "metadata": (manifest.get("package") or {}).get("metadata")}
+
+
+def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
+    """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies, as its
+    planner deals them (`allfeat_clippy_plan`): each declared set of each member, and the member as
+    it builds alone where it declares a feature. A manifest whose sets do not read is unread."""
+    import doc_feature_sets as sets
+
+    out: list[tuple[str, str]] = []
+    unread: list[str] = []
+    for key in ws.members:
+        p = ws.packages[key]
+        try:
+            package = declared_package(p.name, lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or ""))
+            asked = sets.clippy_arguments(package)
+        except (sets.ManifestError, lane_graph.TomlError) as err:
+            unread.append(f"UNREAD lane {PLAN_LANE}: the feature sets of {p.name}: {err}")
+            continue
+        if package["features"]:
+            asked = [*asked, ("default", [sets.ALL_TARGETS])]
+        out += [(f"{p.name} {label}", f"cd {ws.root or '.'}\ncargo clippy -p {p.name} {' '.join(args)} -- -D warnings\n")
+                for label, args in asked]
+    return out, unread
+
+
+def plan_forms(ctx) -> tuple[list[Form], list[str]]:
+    """The forms of `plan_texts`. One whose call is read as no form is unread."""
+    import lane_digest
+
+    if PLAN_LANE not in ctx.decls or PLAN_ROOT not in ctx.spaces:
+        return [], [f"UNREAD lane {PLAN_LANE}: no lane of that name clippies the members of a workspace at the root"]
+    texts, unread = plan_texts(ctx.tree, ctx.spaces[PLAN_ROOT])
+    forms: list[Form] = []
+    for label, text in texts:
+        got = lane_digest.text_forms(ctx, text)
+        forms += [Form(f"lane {PLAN_LANE} {label}", f.root, f.keys, f.ask) for f in got]
+        if not got:
+            unread.append(f"UNREAD lane {PLAN_LANE}: its call for {label} is read as no form")
+    return forms, unread
 
 
 def leg_forms(spaces: dict[str, lane_graph.Workspace], text: str | None) -> tuple[list[Form], list[str]]:
@@ -398,6 +505,9 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     forms, unread = lane_forms(ctx)
     forms += job_forms(ctx, {p.rsplit("/", 1)[1]: tree.text(p) or "" for p in tree.under(WORKFLOWS)
                              if p.endswith((".yml", ".yaml"))})
+    more, why = plan_forms(ctx)
+    forms += more
+    unread += why
     more, why = leg_forms(spaces, tree.text(row_table.LEGS_TABLE))
     forms += more
     unread += why
@@ -405,10 +515,12 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     forms += more
     unread += why
     unread += image_findings(images(tree.text(SIZE_VERDICT)), cases)
+    unread += formless_findings(UNNAMED)
     arms = population(tree, spaces)
     built = compiled(tree, spaces, forms)
     found = gaps(arms, built)
-    stats = {"packages": len(arms), "arms": 2 * sum(len(a.features) for a in arms.values()), "forms": len(forms),
+    stats = {"packages": len(arms), "arms": sum(2 * len(a.features) - len(a.refused) for a in arms.values()),
+             "forms": len(forms),
              "why": {g.line(): why_gap(g, built) for g in found}, "built": built}
     return found, unread, stats
 
@@ -417,6 +529,7 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
 
 
 def selftest() -> int:
+    import doc_feature_sets
     from git_tree import MemoryTree
 
     failures: list[str] = []
@@ -490,7 +603,26 @@ def selftest() -> int:
           found == {"w/lone x off"}, sorted(found))
     check("a gap the list does not hold and a row that is no gap fail",
           judge(gaps(arms, compiled(tree, spaces, alone)), {"w/lone x off", "w/top log off"})
-          == [f"STALE w/top log off: a declared build compiles it now; take its row out of {GAPS}"])
+          == [f"STALE w/top log off: it is no gap now; take its row out of {GAPS}"])
+    refusing = MemoryTree({
+        "w/Cargo.toml": '[workspace]\nmembers = ["r"]\n',
+        "w/r/Cargo.toml": '[package]\nname = "r"\nversion = "0.1.0"\n\n[lib]\npath = "src/root.rs"\n\n'
+                          '[features]\nhost = []\nrtos = []\nold = []\n',
+        "w/r/src/root.rs": '#[cfg(not(feature = "host"))]\ncompile_error!("no engine");\n'
+                           '#[cfg(not(any(feature = "host", feature = "rtos")))]\ncompile_error!("no os");\n'
+                           '#[cfg(feature = "old")]\nmod gone;\n#[cfg(feature = "rtos")]\npub fn r() {}\n',
+        "w/r/src/gone.rs": 'compile_error!("not a guard: no cfg of its own");\n'
+                           '#[cfg(feature = "old")]\ncompile_error!("old is gone");\n',
+        "w/Cargo.lock": 'version = 3\n\n[[package]]\nname = "r"\nversion = "0.1.0"\n',
+    })
+    refusals = population(refusing, lane_graph.workspaces(refusing))["w/r"].refused
+    # Red if a guard another feature answers refuses an arm (`rtos off`), or one under its module's
+    # own cfg refuses none.
+    check("an arm the library refuses whatever the rest of the build is has no build",
+          refusals == {("host", "off"), ("old", "on")}, sorted(refusals))
+    only = {"w/r": Arms("w/r", "r", frozenset({"host", "old", "rtos"}), refusals)}
+    check("and is no gap, where its other arm is",
+          [g.line() for g in gaps(only, {"w/r": [("leg", frozenset({"rtos"}))]})] == ["w/r host on", "w/r rtos off"])
     built_whole = compiled(tree, spaces, whole)
     check("a gap says which forms hold the arm it lacks",
           why_gap(Gap("w/low", "fast", "off"), built_whole) == "on in all 1 form(s) that compile it: lane W"
@@ -504,6 +636,10 @@ def selftest() -> int:
     check("an unnamed call not listed fails, and one listed passes",
           judge([], {"unnamed C1 build wz"}, rows)[0].startswith("NEW spawner scripts/lib/x.py: no reader names")
           and judge([], rows, rows) == [], judge([], {"unnamed C1 build wz"}, rows))
+    formless = {("C0", f"argv of {p}", "a") for p in FORMLESS_SPAWNERS}
+    check("a program of no form is no gap, and its row fails once no lane reads a list of it",
+          unnamed_rows(formless) == set() and formless_findings(formless) == []
+          and len(formless_findings(sorted(formless)[1:])) == 1, formless_findings(sorted(formless)[1:]))
     check("a row that is no gap names the forms that compile its arm",
           judge([], {"w/low fast off"}, set(), compiled(tree, spaces, alone))
           == [f"STALE w/low fast off: a declared build compiles it now; take its row out of {GAPS} "
@@ -511,6 +647,43 @@ def selftest() -> int:
           judge([], {"w/low fast off"}, set(), compiled(tree, spaces, alone)))
     check("a listed gap passes", judge(gaps(arms, compiled(tree, spaces, alone)), {"w/lone x off"}) == [])
     check("and a new one does not", judge(gaps(arms, compiled(tree, spaces, whole)), set())[0].startswith("NEW "))
+
+    planned = MemoryTree({
+        "w/Cargo.toml": '[workspace]\nmembers = ["bare", "both", "pick"]\n',
+        "w/bare/Cargo.toml": '[package]\nname = "bare"\nversion = "0.1.0"\n',
+        "w/both/Cargo.toml": '[package]\nname = "both"\nversion = "0.1.0"\n\n[features]\na = []\n',
+        "w/pick/Cargo.toml": '[package]\nname = "pick"\nversion = "0.1.0"\n\n[package.metadata.wz-docs]\n'
+                             'feature-sets = [\n    { name = "heap", except = ["slot"] },\n'
+                             '    { name = "slot", except = ["heap"], clippy-targets = ["--lib"] },\n]\n\n'
+                             '[dependencies]\nbare = { path = "../bare", optional = true }\n\n'
+                             '[features]\ndefault = ["heap"]\nheap = []\nslot = []\n',
+        "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "bare"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "both"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "pick"\nversion = "0.1.0"\ndependencies = [\n "bare",\n]\n'),
+    })
+    texts, unread = plan_texts(planned, lane_graph.workspaces(planned)["w"])
+    calls = {label: text.splitlines()[1] for label, text in texts}
+
+    def held(members: list[str]) -> str:
+        return " ".join(doc_feature_sets.features_argument(members))
+
+    # Red if a member that declares sets is taken for one every feature holds in, if an optional
+    # dependency's own feature is in no set, or if a member with no feature is planned twice.
+    check("the plan's calls are each member's declared sets and the member alone",
+          not unread and calls == {
+              "bare all": "cargo clippy -p bare --all-targets --all-features -- -D warnings",
+              "both all": "cargo clippy -p both --all-targets --all-features -- -D warnings",
+              "both default": "cargo clippy -p both --all-targets -- -D warnings",
+              "pick heap": f"cargo clippy -p pick --all-targets {held(['default', 'heap', 'bare'])} -- -D warnings",
+              "pick slot": f"cargo clippy -p pick --lib {held(['slot', 'bare'])} -- -D warnings",
+              "pick default": "cargo clippy -p pick --all-targets -- -D warnings"}, (calls, unread))
+    holed = MemoryTree({**{p: planned.text(p) for p in planned.entries},
+                        "w/pick/Cargo.toml": planned.text("w/pick/Cargo.toml").replace('except = ["heap"]',
+                                                                                     'except = ["heap", "bare"]')
+                        .replace('except = ["slot"]', 'except = ["slot", "bare"]')})
+    unread = plan_texts(holed, lane_graph.workspaces(holed)["w"])[1]
+    check("a manifest whose sets leave a feature out is unread, by name",
+          len(unread) == 1 and unread[0].startswith("UNREAD lane C1bf: the feature sets of pick: "), unread)
 
     import row_table
 
