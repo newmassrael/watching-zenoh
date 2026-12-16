@@ -12949,6 +12949,21 @@
       "carry_forward_bullets": [
         "The face crate, the slot and the seven points follow in the ext-points and neutral-move lanes."
       ]
+    },
+    "Round 5989": {
+      "decision_summary": "The sessions area is won by structure: every job is paired with zenoh-pico's same job and bounded by it, and six steps (WS-1 a face's change told where it is made, WS-2 one locator reader in the driver, WS-3 the scout as one stepped body, WS-4 advanced rows of the session's tables, WS-F the engine as no layer, WS-R one relation of the session's rows) are registered with the bytes each takes.",
+      "changes_bullets": [
+        "docs/size/win-design/win-sessions.md; deploy/size_register.toml gains six steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; WS-F is read after the lanes."
+      ]
     }
   },
   "inventory_entries": {
