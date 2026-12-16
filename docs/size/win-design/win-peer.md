@@ -81,7 +81,7 @@ that takes the job to its bound; section 5 says what that structure deletes in t
 | multicast | 1,313 | 85 | +1,228 | +765 | 0 | l3-group-1215 |
 | heap | 2,745 | 1,521 | +1,224 | +217 | 0 | ww-heap (`left-heap`) |
 | codec | 36,843 | 35,703 | +1,140 | +3,572 | +134 | sz-codec-1215 |
-| machines | 1,007 | 0 | +1,007 | +401 | 0 | the handshake lane (5.10) |
+| machines | 1,007 | 0 | +1,007 | +401 | 0 | the handshake lane, a6b35d29acb618a08 (5.10) |
 | text | 10,224 | 9,384 | +840 | +2,708 | +4 | link-words (WP-6), ws-text-scout (`left-text`) |
 | system | 3,696 | 3,070 | +626 | +658 | +121 | none: the peer case's form (5.10) |
 | other | 8 | 0 | +8 | +8 | 0 | none |
@@ -445,8 +445,8 @@ is registered for it.
 - **machines** (+1,007, step +401): the SCE runtime and the generated link machine, the responder
   arm with it. The ledger bounds it at 0, since zenoh-pico's handshake is straight-line code in its
   unicast job; the machine's bytes are judged with the handshake's, under the binding's structure
-  above. Owner: the handshake lane (the coordinator, 2026-12-16), the same seam as the host context
-  lent to a turn.
+  above. Owner: the handshake lane, a6b35d29acb618a08 (the coordinator, 2026-12-16), the same seam as
+  the host context lent to a turn.
 - **system** (+626, step +537), judged against zenoh-pico's system job. zenoh-pico's is the same in
   both builds (`src/system/unix/system.c` 1,876 and `network.c` 444 in each; step +121). wz's
   step is the lock: the client reads `wz_host_sync::raw` 672 B, the peer `wz_host_sync` 762
@@ -456,8 +456,9 @@ is registered for it.
   `os-host,link-udp,link-tcp,peer,scout` (`scripts/lib/capability_cost_gate.py`), so without
   `single-thread` its host lock is the host's lock and not the flag (`wz-host-sync`'s
   `one-thread`), while the case requires a single-threaded image as the client's does. The
-  verdict: no structure; the peer case states `single-thread` as the client's does, a change of
-  the gate's case that moves its readings and is the coordinator's. With it the job is expected at
+  verdict: no structure; the peer case states `single-thread` as the client's does, which this
+  lane's commit after this note's makes (`scripts/lib/capability_cost_gate.py`, the case
+  `pico-peer-coop`), the readings it moves taken at its landing. With it the job is expected at
   about 3,000 against 3,070 (estimate: the lock's 762 + 472 - 672 and the unix half's 134 go), at
   its bound; by the work it is still over, since zenoh-pico's job counts its socket calls
   (`network.c` 444), which wz counts in `links`, and `runtime_cell` grows with the faces
@@ -510,11 +511,11 @@ By the ledger's jobs (3.1), the bound being zenoh-pico's same job:
 | codec | 1,140 | sz-codec-1215 | `codec-parity.md` | by bound |
 | text | 840 | link-words, ws-text-scout | WP-6, `left-text` | by bound |
 | scouting | 4,067 | win-peer, ws-text-scout-1216 | WP-8, WP-9, WS-2, WS-3 | in part: 1,600 to 2,700; the members' open and the interface walk (1,400 to 2,400) have no step (5.9) |
-| machines | 1,007 | the handshake lane | the host context lent to a turn | by bound, with the binding (5.10) |
-| **owned** | **80,378** | | | |
-| system | 626 | none | the peer case stating `single-thread` (the coordinator's) | at its bound once stated (5.10) |
+| machines | 1,007 | the handshake lane, a6b35d29acb618a08 | the host context lent to a turn | by bound, with the binding (5.10) |
+| system | 626 | win-peer | the peer case stating `single-thread` | at its bound once stated (5.10) |
+| **owned** | **81,004** | | | |
 | other | 8 | none | | no |
-| **left with no owner** | **634** | | | |
+| **left with no owner** | **8** | | | |
 
 By the families (3.2) the same split reads 72,712 owned and 17,198 with no owner, of which `rest`
 is 12,501; 3.4 gives most of rest's step to the families its bodies do the work of (scouting, WP-1,
@@ -528,7 +529,7 @@ WP-4). What is left with no owner, the largest first, and the structure that wou
 3. **The rest read by body** (3.4): the step's 1,500 to 2,500 B of engine methods no family names,
    and the client's share (`S4-rest`).
 4. **system** (626): no structure; the peer case states `single-thread` as the client's does
-   (5.10), a change of the gate's case and so the coordinator's.
+   (5.10).
 
 ## 8. Steps registered, and steps with no owner
 
@@ -549,8 +550,8 @@ Owners given by the coordinator on 2026-12-16: WP-3 and WP-7 to pp-wait, WP-6 to
 WP-9 to win-peer, the scouting job being this lane's, and the machines job to the handshake lane
 (the coordinator, 2026-12-16); WS-3 follows WP-8 (agreed with ws-text-scout-1216). What has no
 owner is the scouting job's members and interfaces (5.9) and section 5.10's: the handshake's
-binding (transport), the system job's case form (the coordinator's), and the client's share of
-`rest`.
+binding (transport) and the client's share of `rest`; the system job is the peer case's form,
+stated by this lane (5.10).
 
 Each step is accepted as `docs/design/l3-sessions-1215.md` section 4 accepts its: on its tip
 against its merge base, the four images (nostd, pdef, api, ship) each at or below the base, and the
