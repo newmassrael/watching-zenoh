@@ -401,7 +401,14 @@ pub struct SubscriberPeer<P: Storage = Profile> {
     /// Where a key the peer names by one of its ids with a suffix, or by one of ours, is composed
     /// while one of its messages is delivered: the policy's room ([`Storage::Compose`]), a row
     /// inline in the table, or nothing where the call composes in its frame or the session's room.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(
+        feature = "storage-profile",
+        any(
+            feature = "pubsub-put",
+            feature = "pubsub-delete",
+            all(feature = "codec-declare", any(feature = "alloc", wz_lent_records))
+        )
+    ))]
     compose: P::Compose,
     /// Which peer the image declares this session's peer to be, once the session knows its zid
     /// (`PeerAllowance::class_of`): the row of the
@@ -3353,7 +3360,14 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
-            #[cfg(feature = "storage-profile")]
+            #[cfg(all(
+                feature = "storage-profile",
+                any(
+                    feature = "pubsub-put",
+                    feature = "pubsub-delete",
+                    all(feature = "codec-declare", any(feature = "alloc", wz_lent_records))
+                )
+            ))]
             compose: Default::default(),
             class: None,
             face: FaceLink::UNNAMED,
@@ -3402,7 +3416,14 @@ impl SubscriberPeer<crate::bounded::Static> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
-            #[cfg(feature = "storage-profile")]
+            #[cfg(all(
+                feature = "storage-profile",
+                any(
+                    feature = "pubsub-put",
+                    feature = "pubsub-delete",
+                    all(feature = "codec-declare", any(feature = "alloc", wz_lent_records))
+                )
+            ))]
             compose: (),
             class: None,
             face: FaceLink::UNNAMED,
