@@ -4910,10 +4910,9 @@ fn case_zenoh_c_run(s: &mut Sel) {
             ),
             &[],
         );
-        tree.zenoh_c = ZenohCCheckout {
-            tracer: fx.tracer.clone(),
-            ..zenoh_c_pinned(dir)
-        };
+        // An untraced reader: run() names each read the pinned zenoh-c checkout's, and these
+        // are the selftest's own fixtures.
+        tree.zenoh_c = zenoh_c_pinned(dir);
         tree
     };
     let pin = Some(&fx.pin);
