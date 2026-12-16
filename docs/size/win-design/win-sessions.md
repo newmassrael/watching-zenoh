@@ -291,7 +291,9 @@ twice, once in each layer: DECL (up to 4,059), QUERY (up to 6,544), PUT (up to 5
   registered as a step not started, with no estimate until that reading.
 
 With WS-F at its high end and WS-R taking what is left of the per-kind code, the area reaches its
-bounds; the reading on L3-1's tip decides WS-R's estimate before its code.
+bounds; the reading on L3-1's tip decides WS-R's estimate before its code. The structure that takes
+WS-F and WS-R to their end, with the layers it deletes and its steps' estimates, is
+`sessions-one-layer.md`.
 
 ## 6. The client and the peer
 
