@@ -653,6 +653,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_drop(this_: *mut wz_capi_c_moved_tr
         drop wz_capi_c_owned_transport_t,
         wz_capi_c_moved_transport_t,
         wz_capi_c_internal_transport_null,
+        wz_capi_c_internal_transport_check,
         wz_capi_c_transport_drop,
     );
     let _ = guarded(|| {
