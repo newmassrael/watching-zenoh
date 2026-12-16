@@ -4858,6 +4858,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             actions.close_reason_word(),
         )
         .after_step(took);
+        // Only where the program steps its reads, whose single read answers by the link's flow
+        // (`Session::read_took`).
+        #[cfg(not(feature = "threads"))]
+        {
+            told.datagrams = actions.link_kind().is_some_and(|kind| !kind.is_streamed());
+        }
         // Read only where the build may take a peer's Close as final: elsewhere no life asks it.
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && actions.handshake_loss()
@@ -12588,6 +12594,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             false
         }
+    }
+
+    /// Whether a link of the session is up, as the reads of its faces last told it
+    /// (`SiteFacts::read`), or a group of it is joined, and whether a link up carries datagrams:
+    /// what a read its program steps answers by (`Session::read_took`), read with nothing of the
+    /// session held.
+    #[cfg(not(feature = "threads"))]
+    pub(super) fn links_read(&self) -> (bool, bool) {
+        let read = |face: &DirectFace<L, C, Abi>| {
+            let facts = face.site.facts().read();
+            (facts.established, facts.established && facts.datagrams)
+        };
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let (up, datagrams) = self.direct.walked().map(read).fold(
+            (false, false),
+            |(up, datagrams), (one_up, one_datagrams)| (up || one_up, datagrams || one_datagrams),
+        );
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let (up, datagrams) = read(self.direct.dial());
+        #[cfg(feature = "group")]
+        let up = up || (self.joins_groups && self.groups_joined.load(Ordering::Acquire));
+        (up, datagrams)
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed, as its writers last

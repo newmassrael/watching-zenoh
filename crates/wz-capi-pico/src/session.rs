@@ -69,6 +69,8 @@ use crate::result::{
 use crate::result::{
     Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES, Z_ERR_TRANSPORT_RX_FAILED, Z_NO_DATA_PROCESSED,
 };
+#[cfg(not(feature = "multi-thread"))]
+use wz_capi_coop::ReadTook;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -6954,7 +6956,8 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// - a session with no transport, one closed (its close let its links go) or a client's whose
 ///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing;
 /// - one whose transport carries no peer and joined no group, a peer that listens and that no
-///   peer dialled, answers `_Z_ERR_TRANSPORT_RX_FAILED`, the code of zenoh-pico's guard against
+///   peer dialled, as the read's own facts of its faces tell it, answers
+///   `_Z_ERR_TRANSPORT_RX_FAILED`, the code of zenoh-pico's guard against
 ///   no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 ///   `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`), and reads nothing. That guard never holds
 ///   upstream: the first peer of an empty list is not null
@@ -6990,17 +6993,15 @@ pub unsafe extern "C" fn zp_read(
         if !engine.has_transport() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
-        if engine.links_up() == 0 {
-            return Z_ERR_TRANSPORT_RX_FAILED;
-        }
         let read = engine.read_took(single);
         // The read is over: what it told the library's log is handed on, on the program's thread.
         wz_session_core::diag::flush();
         match read {
-            Ok(true) => Z_OK,
-            Ok(false) if single && engine.reads_datagrams() => Z_ERR_TRANSPORT_RX_FAILED,
-            Ok(false) if single => Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES,
-            Ok(false) => Z_NO_DATA_PROCESSED,
+            Ok(ReadTook::Input) => Z_OK,
+            Ok(ReadTook::NoLink) => Z_ERR_TRANSPORT_RX_FAILED,
+            Ok(ReadTook::NoDatagram) if single => Z_ERR_TRANSPORT_RX_FAILED,
+            Ok(_) if single => Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES,
+            Ok(_) => Z_NO_DATA_PROCESSED,
             // Closed while it read: its links went with the close.
             Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
         }

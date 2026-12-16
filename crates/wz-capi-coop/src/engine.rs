@@ -1304,6 +1304,21 @@ pub struct StepReport {
     pub writes_not_sent: u32,
 }
 
+/// What a read the program made came to ([`Session::read_took`]), which zenoh-pico's read answers
+/// apart.
+#[cfg(not(feature = "threads"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadTook {
+    /// It took input.
+    Input,
+    /// It took nothing, and no link it read carries datagrams.
+    Nothing,
+    /// It took nothing, and a link it read carries datagrams: a single read of it received none.
+    NoDatagram,
+    /// No link of the session was up, and nothing was read.
+    NoLink,
+}
+
 /// What a judgment of whether the session goes on without a locator it could not open or let go
 /// of is made without (`LinkPlan::goes_on_without`).
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -8393,11 +8408,6 @@ struct UpFacts {
     /// read back as the NICs are.
     #[cfg(feature = "link-accessors")]
     priorities: Option<(u8, u8)>,
-    /// Whether the link carries datagrams and no stream (`LinkKind::is_streamed`), as zenoh-pico
-    /// tells a link's flow: what a single read that found nothing answers by
-    /// ([`Session::reads_datagrams`]), which a library whose program steps its reads asks.
-    #[cfg(not(feature = "threads"))]
-    datagrams: bool,
 }
 
 /// The priorities a link serves, as upstream's link reports them (`zenoh/src/api/info.rs` @
@@ -8519,8 +8529,6 @@ impl UpFacts {
             }),
             #[cfg(feature = "link-accessors")]
             priorities: link_priorities(actions),
-            #[cfg(not(feature = "threads"))]
-            datagrams: actions.link_kind().is_some_and(|kind| !kind.is_streamed()),
         }
     }
 
@@ -16621,26 +16629,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a face of the session stands on a link of datagrams: zenoh-pico's single read of
-    /// such a link receives one datagram, and answers its failed receive where none came. False
-    /// once the session is closed.
-    #[cfg(not(feature = "threads"))]
-    pub fn reads_datagrams(&self) -> bool {
-        self.live().is_some_and(|core| {
-            core.0
-                .faces
-                .placed()
-                .filter_map(|(_, place)| place.face.facts(place.row))
-                .any(|facts| facts.datagrams)
-        })
-    }
-
     /// Whether a port of the session listens: a peer of zenoh-pico's whose listen came up holds
     /// the listener as its transport. False once the session is closed, and in a build without
     /// `listen`.
     pub fn listens(&self) -> bool {
-        self.live()
-            .is_some_and(|core| core.0.engine.transport.links.ports_listening())
+        #[cfg(feature = "listen")]
+        {
+            self.live()
+                .is_some_and(|core| core.0.engine.transport.links.ports_listening())
+        }
+        // No port to read the session's state for.
+        #[cfg(not(feature = "listen"))]
+        {
+            false
+        }
     }
 
     /// The endpoints the session listens on, as bound: a port the config named as 0 is the one
@@ -24417,15 +24419,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.read_direct(NO_STEP_BOUND_US)
     }
 
-    /// The session's [`Self::read`], answering whether it took any input: a batch a face's walk
-    /// took or a datagram a group's step read. A read beside a driven read, or one that found the
-    /// reader's seat taken, took none. What a program's read is told apart by, as zenoh-pico's read
-    /// answers one that found nothing apart from one that processed what it read.
+    /// The session's [`Self::read`], answering what it came to ([`ReadTook`]): where no link of
+    /// the session is up, as the reads of its faces last told it, or a group of it joined, nothing
+    /// is read, as zenoh-pico's read reads nothing with no peer
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (curr_peer == NULL) {`). A read
+    /// that took a batch a face's walk took or a datagram a group's step read took input; a read
+    /// beside a driven read, or one that found the reader's seat taken, took none.
     #[cfg(not(feature = "threads"))]
-    pub fn read_took(&self, single: bool) -> Result<bool, SessionClosed> {
+    pub fn read_took(&self, single: bool) -> Result<ReadTook, SessionClosed> {
+        if !self.links_read().0 {
+            return Ok(ReadTook::NoLink);
+        }
         let before = self.units_read.load(Ordering::Relaxed);
         self.read(single)?;
-        Ok(self.units_read.load(Ordering::Relaxed) != before)
+        Ok(if self.units_read.load(Ordering::Relaxed) != before {
+            ReadTook::Input
+        } else if self.links_read().1 {
+            ReadTook::NoDatagram
+        } else {
+            ReadTook::Nothing
+        })
     }
 
     /// Count `units` of input a read took, for [`Self::read_took`].
@@ -27036,8 +27049,6 @@ mod up_facts_tests {
             cert_common_name: None,
             #[cfg(feature = "link-accessors")]
             priorities: None,
-            #[cfg(not(feature = "threads"))]
-            datagrams: false,
         };
         (facts, texts)
     }
