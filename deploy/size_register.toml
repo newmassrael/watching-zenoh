@@ -2948,6 +2948,136 @@ cases = ["*"]
 owner = "ws-text-scout"
 estimate = [2500, 4000]
 
+[[step]]
+id = "OL-8a"
+title = "DECL to its bound: the core's declare, the engine's row and admission"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-decl"
+estimate = [14872, 16087]
+deletes = ["SessionTables::declare", "Session::declare_row", "registry::admit_to", "undeclare_row", "admit_listener", "declare_keyexpr_on"]
+after = ["OL-2a", "OL-3e"]
+
+[[step]]
+id = "OL-8b"
+title = "READ to its bound: the face's link life and the look"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["read-turn", "inbound"]
+cases = ["pico-api-coop-nostd"]
+owner = "readturn"
+estimate = [3354, 3764]
+deletes = ["face_link_at", "SessionState::look", "session_turn", "Session::look", "link_wait", "place_link_session", "engine_of"]
+after = ["OL-3b"]
+
+[[step]]
+id = "OL-8c"
+title = "GROUP to its bound: the group's reads, notes and settling"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+estimate = [9779, 9798]
+deletes = ["StepReads::take", "settle_groups", "GroupNotes::answer_owed", "note_member"]
+after = ["OL-6c"]
+
+[[step]]
+id = "OL-8d"
+title = "PUT to its bound: the core's send place and its verdicts"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "perf-tx"
+estimate = [8606, 8742]
+deletes = ["push_within", "chain_from", "publish_verdicts_at", "send_by_passes"]
+after = ["OL-3a"]
+
+[[step]]
+id = "OL-8e"
+title = "QUERY to its bound: the get, its legs and the replies"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [5293, 8391]
+deletes = ["get_on", "retire_gets_by", "hand_reply", "pin_request", "run_peer_queryable", "Replying::stage"]
+after = ["OL-3c"]
+
+[[step]]
+id = "OL-8f"
+title = "CONN to its bound: the faces' tell and the link's row"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-conn-1216"
+estimate = [577, 772]
+deletes = ["tell_faces", "link_of_row"]
+after = ["OL-2d"]
+
+[[step]]
+id = "OL-8g"
+title = "TEXT to its bound: the socket address and the endpoint's writer"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["text"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-text-scout"
+estimate = [1491, 1491]
+deletes = ["read_socket_addr", "EndpointText::write"]
+after = ["WS-2"]
+
+[[step]]
+id = "OL-8h"
+title = "ADV to its bound: the advanced publisher's stamp"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [876, 1324]
+deletes = ["stamp_and_send"]
+after = ["WS-4"]
+
+[[step]]
+id = "OL-8i"
+title = "SCOUT to its bound: the scout's step"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["scouting"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [77, 675]
+deletes = ["Scouting::step", "Scouting::begin"]
+after = ["WS-3"]
+
+[[step]]
+id = "OL-8j"
+title = "REST to its bound: the small bodies of no job"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-conn-1216"
+estimate = [1758, 1790]
+deletes = ["ResponseWriter::write_layout", "end_held", "end_with_links"]
+after = ["OL-2d"]
+
 
 [[document]]
 path = "docs/size/readings/api-twin-over-peer.md"

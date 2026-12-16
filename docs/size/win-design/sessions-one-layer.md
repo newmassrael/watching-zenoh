@@ -194,6 +194,30 @@ send state is already one (`transport_tx::BatchTx` is `send_place::SendPlace`), 
 second copy on the session's side to delete, and a move of code as it stands only moves bytes
 between areas.
 
+**Each job to its bound (OL-8, 2026-12-16).** The steps above name bodies and fall short of the
+gap. Read by job (section 1), the area reaches the gap only when every job over its bound lands
+at about its bound: at 1.13 times zenoh-pico's same job, the over-bound jobs give back 100,029,
+which covers the 99,819 over with the under-bound jobs (REPLAY, LIVE, TASKS) as they are. Each OL-8
+row is what its job still owes past the steps above (covered, their low ends), owned by the job's
+lane. OL-4b and OL-5 cut across the jobs and are counted inside them, not added.
+
+| row | job | wz | zenoh-pico | owed at 1.13 | covered | OL-8 estimate | owner |
+|---|---|---:|---:|---:|---:|---:|---|
+| OL-8a | DECL | 24,342 | 5,283 | 18,372 | 3,500 | 14,872 to 16,087 | l3-decl |
+| OL-8b | READ | 19,368 | 1,782 | 17,354 | 14,000 | 3,354 to 3,764 | readturn |
+| OL-8c | GROUP | 15,873 | 83 | 15,779 | 6,000 | 9,779 to 9,798 | l3-group |
+| OL-8d | PUT | 15,276 | 593 | 14,606 | 6,000 | 8,606 to 8,742 | perf-tx |
+| OL-8e | QUERY | 25,011 | 13,467 | 9,793 | 4,500 | 5,293 to 8,391 | sz-get |
+| OL-8f | CONN | 5,535 | 848 | 4,577 | 4,000 | 577 to 772 | ws-conn-1216 |
+| OL-8g | TEXT | 3,991 | 0 | 3,991 | 2,500 | 1,491 to 1,491 | ws-text-scout |
+| OL-8h | ADV | 4,076 | 1,947 | 1,876 | 1,000 | 876 to 1,324 | unowned |
+| OL-8i | SCOUT | 4,212 | 2,597 | 1,277 | 1,200 | 77 to 675 | unowned |
+| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 1,758 to 1,790 | ws-conn-1216 |
+| | OPEN, REMOTE, DELIVER | | | | | 0 (covered) | |
+| **sum** | | | | **100,029** | **55,200** | **46,683 to 52,834** | |
+
+With OL-8 the low ends sum to 101,883, at or over the gap of 99,819.
+
 **Cross-check by job.** Under S0 to S3 each over-bound job is one body over one table. By section 1
 it lands between 0.9 and 1.3 times zenoh-pico's same job. The over-bound jobs' bounds sum to
 36,800. The jobs already under their bound hold 13,656. So the area after the steps is
