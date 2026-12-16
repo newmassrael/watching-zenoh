@@ -569,6 +569,11 @@ fn a_link_its_session_closed_sends_and_takes_nothing() {
             }
             write_all(&stream, &unread);
             read_until(&sim, &stream, &mut read, 0x03, "the session's Close");
+            assert_eq!(
+                listener.faces_up(),
+                0,
+                "{case}: the session is over once its Close is read"
+            );
             let (asked, leg) = ask(&listener, "seq/qry", &remote_get(), None);
             assert!(
                 matches!(asked, Ok(0) | Err(_)),
@@ -590,7 +595,6 @@ fn a_link_its_session_closed_sends_and_takes_nothing() {
                 "{case}: nothing behind the Close"
             );
             assert_eq!(heard.counts(), (1, 0), "{case}: nothing handed over");
-            assert_eq!(listener.faces_up(), 0, "{case}");
         }
     });
 }
