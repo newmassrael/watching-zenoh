@@ -601,10 +601,6 @@ const PEER_ROWS: usize =
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
 /// faces come and go each place lies in one block with its set's peer tables.
 const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
-/// The rows of the face table's peers, the members of the groups the session may join
-/// (`group`), lent apart from the table where faces come and go (`wz_face_spans`); a session
-/// whose tables take their memory on use takes them at its first member.
-const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
 /// The links' drivers' cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 1;
 /// The most rows the build keeps of `kind`: its limit's build value ([`entity_rows`] holds the
@@ -673,7 +669,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
-    + FACE_PEER_ROWS
     + CELL_ROWS
     + ABI_PLACE_ROWS
     + LOOKUP_ROWS
