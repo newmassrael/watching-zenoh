@@ -3298,13 +3298,18 @@ mod read_open_tests {
                 ]),
                 Err(OpenRefused::Role)
             );
+            assert_eq!(
+                read(&[(crate::config::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]),
+                Err(OpenRefused::Role),
+                "a listener"
+            );
             assert_eq!(OpenRefused::Role.code(), Z_EINVAL);
         }
         #[cfg(not(feature = "multicast-transport"))]
         {
             // A group's address to dial is a group only where the session joins dialled groups;
             // one to listen on is the group the build has no transport for.
-            let joins = SessionPolicy::defaults().connect_multicast_joins();
+            let joins = super::SessionPolicy::defaults().connect_multicast_joins();
             assert_eq!(
                 read(&[(Z_CONFIG_CONNECT_KEY, "udp/224.0.0.224:7447#iface=lo")])
                     == Err(OpenRefused::Group),
