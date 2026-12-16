@@ -2847,3 +2847,90 @@ fn an_endpoint_is_made_of_parts_read_from_a_text() {
     assert_eq!(refused("{}"), TransferProtocol::parse("{}").err());
     assert!(refused("{}").is_some());
 }
+
+/// [`ASKED`] whose answers to an abort say who gave the transfer up, and whose aborts say it when
+/// `abort`.
+fn initiating(abort: bool) -> &'static str {
+    let mut edits = vec![(
+        r#""abort_answer":{"when":{"op":6},"roles":{"#,
+        r#""abort_answer":{"when":{"op":6},"roles":{"initiator":"about","#,
+    )];
+    if abort {
+        edits.push((
+            r#""reason":"word"}}"#,
+            r#""reason":"word","initiator":"about"}}"#,
+        ));
+    }
+    edited(ASKED, &edits)
+}
+
+/// Who gave a transfer up, as each answer to an abort that `endpoint` puts now says.
+fn initiators(plan: &TransferPlan<'_>, endpoint: &mut Endpoint<'_, '_>) -> Vec<Option<u64>> {
+    let mut out = [0; 1400];
+    let mut said = Vec::new();
+    while let Some(sample) = endpoint.pending(&mut out) {
+        let (channel, bytes) = (sample.channel, sample.bytes.to_vec());
+        endpoint.settle(Outcome::Sent, 0);
+        let message = transfer_message::read(plan, channel, &bytes).expect("a message");
+        if message.class == Class::AbortAnswer {
+            said.push(message.role(Role::Initiator));
+        }
+    }
+    said
+}
+
+/// The answer to an abort says who gave the transfer up as the abort did, whether the receiver
+/// was receiving the transfer, was told it failed, holds it for the program to judge or never had
+/// it; an abort that says no one is its sender's. Turned red by `reply` in `receiving.rs`
+/// writing the answering node, or `sender_aborted` leaving the number of the abort out.
+#[test]
+fn an_answer_to_a_senders_abort_says_who_the_abort_said() {
+    let initiating_abort = |initiator: Option<u64>, id: u64| {
+        let mut given = vec![(Role::Id, id), (Role::Sender, 1), (Role::Receiver, 2)];
+        given.extend(initiator.map(|number| (Role::Initiator, number)));
+        given
+    };
+    let from = Some(node(1));
+    for (states, initiator, wanted) in [(true, Some(1), 1), (true, Some(7), 7), (false, None, 1)] {
+        let plan = plan(initiating(states));
+        for decides in [false, true] {
+            let options = Options {
+                decides,
+                ..options(2)
+            };
+            let mut receiver = endpoint(plan, options, 0, (1, 200));
+            assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+            assert_eq!(initiators(&plan, &mut receiver), [], "nothing is given up");
+            let abort = said(&plan, Class::Abort, &initiating_abort(initiator, 1), &[]);
+            for _ in 0..2 {
+                assert_eq!(receiver.receive(0, &abort, from, 10), Ok(()));
+                assert_eq!(initiators(&plan, &mut receiver), [Some(wanted)]);
+                while receiver.next_event().is_some() {}
+            }
+            let unknown = said(&plan, Class::Abort, &initiating_abort(initiator, 9), &[]);
+            assert_eq!(receiver.receive(0, &unknown, from, 20), Ok(()));
+            assert_eq!(initiators(&plan, &mut receiver), [Some(wanted)]);
+        }
+    }
+}
+
+/// The sender's answer to a receiver's abort says who the abort said, for a transfer it sends,
+/// one that is over and one it never sent; an abort that says no one is the receiver's. Turned
+/// red by `say_as_sender` in `sending.rs` leaving the number of the abort out.
+#[test]
+fn an_answer_to_a_receivers_abort_says_who_the_abort_said() {
+    for (states, initiator, wanted) in [(true, Some(2), 2), (true, Some(7), 7), (false, None, 2)] {
+        let plan = plan(initiating(states));
+        let mut sender = endpoint(plan, options(1), 1, (0, 0));
+        let sent = sender.send(whole(30), 5, None, &receivers(&[2]));
+        assert_eq!(sent, Ok(0));
+        for id in [1, 1, 9] {
+            let mut given = vec![(Role::Id, id), (Role::Sender, 1), (Role::Receiver, 2)];
+            given.extend(initiator.map(|number| (Role::Initiator, number)));
+            let abort = said(&plan, Class::Abort, &given, &[]);
+            assert_eq!(sender.receive(0, &abort, Some(node(2)), 0), Ok(()));
+            assert_eq!(initiators(&plan, &mut sender), [Some(wanted)], "{id}");
+            while sender.next_event().is_some() {}
+        }
+    }
+}

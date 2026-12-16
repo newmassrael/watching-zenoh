@@ -299,6 +299,13 @@ fn total_max(plan: &TransferPlan<'_>, place_bytes: usize) -> u64 {
     plan.total_max.min(place_bytes as u64)
 }
 
+/// Who gave a transfer up, as the abort `message` says; `sender` sent it and did where it says
+/// no one.
+#[inline]
+pub(super) fn given_up_by(message: &Message<'_>, sender: u64) -> u64 {
+    message.role(Role::Initiator).unwrap_or(sender)
+}
+
 /// The transfer `numbers` are of, as the program is told of it.
 fn offer_of(numbers: &Numbers) -> Offer {
     Offer {
@@ -350,7 +357,10 @@ impl Endpoint<'_, '_> {
         };
         let retry_ms = refused.map_or(0, |_| self.options.retry_min_ms);
         numbers.set(Role::Version, self.plan.version.unwrap_or(0));
-        numbers.set(Role::Initiator, self.options.me);
+        // What answers an abort says who gave the transfer up, which its caller read off the abort.
+        if class != Class::AbortAnswer {
+            numbers.set(Role::Initiator, self.options.me);
+        }
         numbers.set(Role::Result, result);
         numbers.set(Role::Room, room);
         numbers.set(Role::RetryMs, retry_ms);
@@ -399,9 +409,12 @@ impl Endpoint<'_, '_> {
     // transfer's numbers and the moves of the reply.
     #[inline(never)]
     fn say_to(&mut self, heard: &Heard<'_>, class: Class, says: Says, moved: u64) {
-        let mut numbers = heard.message.numbers.of_transfer();
+        let message = &heard.message;
+        let sender = message.numbers.or_zero(Role::Sender);
+        let mut numbers = message.numbers.of_transfer();
         numbers.set(Role::Receiver, self.options.me);
         numbers.set(Role::Moved, moved);
+        numbers.set(Role::Initiator, given_up_by(message, sender));
         self.reply(class, heard.from, numbers, says);
     }
 
@@ -877,6 +890,9 @@ impl Endpoint<'_, '_> {
             return;
         };
         if let Some(place) = self.places.get_mut(at) {
+            let sender = message.numbers.or_zero(Role::Sender);
+            let by = given_up_by(message, sender);
+            place.numbers.set(Role::Initiator, by);
             if place.state() == ReceivingState::Receiving {
                 place.said = message.role(Role::Reason);
             }
