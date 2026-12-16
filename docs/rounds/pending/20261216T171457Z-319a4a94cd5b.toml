@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The burst and the gap a paced declaration sync keeps are values a package sets, not numbers of the core.
+'''
+changes = '''
+The configuration rows of the coop pacing and their readers.
+'''
+verification = '''
+Size verdict of 4e0a870cb9 against 86cddbd2f3: 0 bytes of flash and RAM on all four images.
+'''
+carry = '''
+None.
+'''
