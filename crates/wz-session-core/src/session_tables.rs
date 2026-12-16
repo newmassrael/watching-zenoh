@@ -1317,32 +1317,6 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 #[derive(Debug)]
 pub struct KeyexprCount(AtomicU32);
 
-/// The proof of a hold counted at a declaration's row ([`KeyexprCount`]), made only where one
-/// is taken ([`KeyexprCount::retain`]) or held ([`KeyexprCount::held`]), and borrowing the
-/// count. While a hold is counted the row is not removed, and a row that stands stays where it
-/// lies, so its slot is not taken again: what the row's key is read by with no lock of the session
-/// ([`SessionTables::key_held`]) stands as long as the proof does.
-#[derive(Debug, Clone, Copy)]
-#[must_use]
-pub struct RowHeld<'c> {
-    count: &'c KeyexprCount,
-}
-
-impl<'c> RowHeld<'c> {
-    /// The count the hold is counted at.
-    pub fn count(&self) -> &'c KeyexprCount {
-        self.count
-    }
-}
-
-impl PartialEq for RowHeld<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        core::ptr::eq(self.count, other.count)
-    }
-}
-
-impl Eq for RowHeld<'_> {}
-
 /// Why a declaration's row took no more hold at its address ([`KeyexprCount::retain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowHoldRefused {
@@ -1414,7 +1388,7 @@ impl KeyexprCount {
     /// taking none, when the count holds as many as it can, and when the row holds no declaration
     /// at `row`'s generation (its last holder let go of it, or a retraction took it, whatever
     /// took the row's place since).
-    pub fn retain(&self, row: KeyexprHandle) -> Result<RowHeld<'_>, RowHoldRefused> {
+    pub fn retain(&self, row: KeyexprHandle) -> Result<(), RowHoldRefused> {
         let generation = Self::generation_of(row);
         let mut now = self.0.load(core::sync::atomic::Ordering::Relaxed);
         loop {
@@ -1432,19 +1406,10 @@ impl KeyexprCount {
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Relaxed,
             ) {
-                Ok(_) => return Ok(RowHeld { count: self }),
+                Ok(_) => return Ok(()),
                 Err(seen) => now = seen,
             }
         }
-    }
-
-    /// The proof of a hold of the declaration this count counts, for a holder that holds one
-    /// already: what its row's key is read by ([`SessionTables::key_held`]).
-    ///
-    /// # Safety
-    /// The caller holds a hold counted here, which it does not give back while the proof lives.
-    pub unsafe fn held(&self) -> RowHeld<'_> {
-        RowHeld { count: self }
     }
 
     /// Let go of one hold of the declaration in `row` when it is not the last: `false`, taking
@@ -4753,13 +4718,13 @@ fn admit_key<'a, P: Storage>(
 fn take_holds(wanted: [Option<FoundDeclaration<'_>>; 2]) -> Result<(), HeldKeyexprs> {
     let [first, second] = wanted;
     let first = match first.map(|found| (found, found.count.retain(found.handle))) {
-        Some((found, Ok(_))) => Some(found),
+        Some((found, Ok(()))) => Some(found),
         Some((_, Err(RowHoldRefused::Full))) => return Err((None, None)),
         Some((_, Err(RowHoldRefused::Released))) | None => None,
     };
     match second.map(|found| found.count.retain(found.handle)) {
         Some(Err(RowHoldRefused::Full)) => Err((first.and_then(FoundDeclaration::give_back), None)),
-        Some(Ok(_) | Err(RowHoldRefused::Released)) | None => Ok(()),
+        Some(Ok(()) | Err(RowHoldRefused::Released)) | None => Ok(()),
     }
 }
 
@@ -5522,7 +5487,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             Some((handle, row, row.head.count().retain(handle)))
         });
         match found {
-            Some((handle, row, Ok(_))) => {
+            Some((handle, row, Ok(()))) => {
                 return Ok(KeyexprDeclared {
                     handle,
                     id: row.id(),
@@ -5669,20 +5634,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(gone)
     }
 
-    /// The key of the declaration whose row `held` is a hold of, read at the row with no lock of the
-    /// session: the head the count leads lies in its row beside the key, which no one writes while
-    /// the row stands, and the hold keeps the row standing where it is for as long as the proof
-    /// lives ([`RowHeld`]).
+    /// The key of the declaration `count` counts, read at its row with no lock of the session:
+    /// the head the count leads lies in its row beside the key, which no one writes while the row
+    /// stands, and a counted hold keeps the row standing where it is.
     ///
     /// # Safety
-    /// `held` is a hold of a row of tables of this policy `P`, so the head its count leads is the
-    /// `head` of a `KeyexprRow` of `P`'s key.
-    pub unsafe fn key_held<'c>(held: &RowHeld<'c>) -> &'c str {
-        let count = core::ptr::from_ref(held.count()).cast::<u8>();
+    /// `count` is the count of a row of tables of this policy `P`, and a hold counted there is
+    /// not given back, nor the tables let go of, while the key is read.
+    pub unsafe fn key_held<'c>(count: &KeyexprCount) -> &'c str {
+        let head = core::ptr::from_ref(count).cast::<u8>();
         // SAFETY: the caller's: the count is the first field of a `repr(C)` head, the `head` of a
         // row of `P`, read as the facts are read over the head (`KeyexprCount::facts`).
         let row = unsafe {
-            &*count
+            &*head
                 .sub(core::mem::offset_of!(KeyexprRow<P::Key, P::KeyLen>, head))
                 .cast::<KeyexprRow<P::Key, P::KeyLen>>()
         };

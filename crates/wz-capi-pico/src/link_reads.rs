@@ -812,7 +812,7 @@ mod tests {
         /// refused before the session is read, writing nothing. The CONTROL is the key declared on no set, named
         /// for every write. Turned red by a key that keeps no set (`WireDeclaration::links`), a
         /// declaration named outside its set (`Covering::wire`, `held_on`), or a set taken for
-        /// another by the key alone (`declare_up_to`).
+        /// another by the key alone (`declare_on`).
         #[test]
         fn a_key_declared_on_a_set_names_itself_within_its_set_alone() {
             use crate::keyexpr::{

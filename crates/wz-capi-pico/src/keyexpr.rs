@@ -444,6 +444,26 @@ struct Declaration {
     covers: usize,
 }
 
+impl Declaration {
+    /// The hold of a key that names no declaration.
+    const NONE: Self = Self {
+        row: None,
+        head: 0,
+        covers: 0,
+    };
+
+    /// Give the hold back to `engine`, the engine the key that keeps it holds, once: at the row's
+    /// count, or to the session when it is the last. A hold with no engine went with its session.
+    fn give_back(self, engine: Option<&crate::session::EngineHold>) {
+        if let Some(engine) = engine {
+            // SAFETY: the parts are a hold's that its one holder keeps apart and gives back here,
+            // and the engine it was taken of stands for the call, held by the caller.
+            let hold = unsafe { KeyHold::from_parts(self.row, self.head) };
+            hold.release(crate::session::EngineHold::as_ref(engine));
+        }
+    }
+}
+
 /// The declaration a loan's key begins with ([`Lent`]), read the same whatever lent the key:
 /// the engine it was made on, its id, its row and how many bytes it covers, which name the key on
 /// the wire, and the holder a key made of the loan takes one more hold of, when the new key still
@@ -523,38 +543,25 @@ impl<'a> Covering<'a> {
     /// (`vendor/zenoh-pico/src/collections/refcount.c` @ `_Z_ERROR_RETURN(_Z_ERR_OVERFLOW);`) when
     /// the count holds as many holders as it can, as a copy that held nothing would name a
     /// declaration its last counted holder's going retracts; a copy of a declaration no longer held
-    /// (the close took it) holds nothing. For a key the declaration covers whole (`whole`), the
-    /// row's key as well, read under the hold taken: the key's text, which that hold keeps standing.
-    /// The lent hold is its holder's still and is given back by no one here.
-    fn take(self, whole: bool) -> Result<(Declaration, Option<HeldKey>), ZResult> {
+    /// (the close took it) holds nothing. The lent hold is its holder's still and is given back by
+    /// no one here.
+    fn take(self) -> Result<Declaration, ZResult> {
         use wz_session_core::session_tables::{KeyexprCount, RowHoldRefused};
 
         let (row, head) = self.hold;
         // SAFETY: a non-zero address is the count of a standing holder's row (the kept key's, or
         // the record's, which the loan's engine keeps), where it lies while the loan is lent.
         let count = (head != 0).then(|| unsafe { &*(head as *const KeyexprCount) });
-        let held = match row.zip(count).map(|(row, count)| count.retain(row)) {
-            Some(Ok(held)) => held,
+        let (row, head) = match row.zip(count).map(|(row, count)| count.retain(row)) {
+            Some(Ok(())) => (row, head),
             Some(Err(RowHoldRefused::Full)) => return Err(crate::result::Z_ERR_OVERFLOW),
-            Some(Err(RowHoldRefused::Released)) | None => {
-                let none = Declaration {
-                    row: None,
-                    head: 0,
-                    covers: self.prefix_len,
-                };
-                return Ok((none, None));
-            }
+            Some(Err(RowHoldRefused::Released)) | None => (None, 0),
         };
-        // SAFETY: the hold just taken is of a row of the loan's engine, a session of this build's
-        // engine type, and the key that keeps the text keeps that hold: it never hands the text
-        // to an arena or frees it (`DeclaredKeyexpr::drop`).
-        let text = whole.then(|| unsafe { HeldKey::at_row(Engine::key_held(&held)) });
-        let taken = Declaration {
+        Ok(Declaration {
             row,
             head,
             covers: self.prefix_len,
-        };
-        Ok((taken, text))
+        })
     }
 }
 
@@ -573,33 +580,26 @@ fn owned_text(text: &str) -> Result<KeptText, ZResult> {
         .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
 
-/// `text` kept as `ask` asks of `engine`'s key arena, held or shared: a block of it, refused as
-/// [`refusal_of`] answers why the arena kept none, and a copy of its own when the session is
-/// closed, which keeps nothing more. One body for holding and sharing, which differ only in the
-/// ask.
+/// `text` kept for an object of `engine`'s session, held in its key arena: a block of it, refused
+/// as [`refusal_of`] answers why the arena kept none, and a copy of its own when the session is
+/// closed, which keeps nothing more, or for an object of no session ([`owned_text`]).
 #[inline(never)]
-fn kept_text(
-    engine: &crate::session::EngineHold,
-    ask: KeyAsk<'_>,
-    text: &str,
-) -> Result<KeptText, ZResult> {
-    match SessionKeys::key(crate::session::EngineHold::as_ref(engine), ask) {
-        Ok(Some(key)) => Ok((key, Some(engine.clone()))),
-        Err(why) => match refusal_of(why) {
-            Some(code) => Err(code),
-            None => owned_text(text),
-        },
-        Ok(None) => owned_text(text),
-    }
-}
-
-/// `text` kept for an object of `engine`'s session ([`kept_text`]), or a copy of its own for an
-/// object of none ([`owned_text`]); refused as those refuse it.
 fn text_for(engine: Option<&crate::session::EngineHold>, text: &str) -> Result<KeptText, ZResult> {
-    match engine {
-        Some(engine) => kept_text(engine, KeyAsk::Hold(text), text),
-        None => owned_text(text),
+    if let Some(engine) = engine {
+        match SessionKeys::key(
+            crate::session::EngineHold::as_ref(engine),
+            KeyAsk::Hold(text),
+        ) {
+            Ok(Some(key)) => return Ok((key, Some(engine.clone()))),
+            Ok(None) => {}
+            Err(why) => {
+                if let Some(code) = refusal_of(why) {
+                    return Err(code);
+                }
+            }
+        }
     }
+    owned_text(text)
 }
 
 /// The code a key the session kept no room for is refused with, as zenoh-pico refuses what its heap
@@ -671,14 +671,51 @@ impl DeclaredKeyexpr {
         }
     }
 
-    /// This key, holding `declaration` from here on.
-    fn holding(mut self, declaration: Option<Declaration>) -> Self {
-        if let Some(Declaration { row, head, covers }) = declaration {
-            self.marks = head;
-            self.covers = covers;
-            self.row = row;
-        }
-        self
+    /// `literal` as an object of `engine`'s session keeps it, holding `held`, the hold of the
+    /// declaration it begins with, from here on: the declaration's own key, read at its row, for a
+    /// key the declaration covers whole, whose hold keeps the row and with it the text standing;
+    /// the text kept for the key itself otherwise ([`text_for`]). A refused text gives the hold
+    /// back. The one place a key that can hold a declaration is given its text.
+    #[inline(never)]
+    fn keeping(
+        engine: Option<&crate::session::EngineHold>,
+        held: Declaration,
+        literal: &str,
+    ) -> Result<Self, ZResult> {
+        let (text, engine) = match (held.row, engine) {
+            (Some(_), Some(engine)) if held.covers == literal.len() => {
+                // SAFETY: a hold that names its row names the row's count, of a session of this
+                // build's engine type which `engine` keeps; the key made here keeps that hold and
+                // the engine with the text, and never hands the text to an arena or frees it
+                // (`Self::reads_its_row`).
+                let text = unsafe {
+                    let count = held.head as *const wz_session_core::session_tables::KeyexprCount;
+                    HeldKey::at_row(Engine::key_held(&*count))
+                };
+                (text, Some(engine.clone()))
+            }
+            _ => match text_for(engine, literal) {
+                Ok(text) => text,
+                Err(code) => {
+                    held.give_back(engine);
+                    return Err(code);
+                }
+            },
+        };
+        Ok(Self {
+            text,
+            marks: held.head,
+            engine,
+            covers: held.covers,
+            row: held.row,
+        })
+    }
+
+    /// Whether the key's text is its declaration's row's key ([`Self::keeping`]), which goes with
+    /// the row and is let go of by no one here: a key its declaration covers whole, whose hold
+    /// names the row.
+    fn reads_its_row(&self) -> bool {
+        self.row.is_some() && self.covers == self.text.as_str().len()
     }
 
     /// A key with no declaration.
@@ -719,15 +756,13 @@ impl DeclaredKeyexpr {
         }
     }
 
-    /// `literal` kept with what `lent` lends: one more hold of the declaration the lent key begins
-    /// with while `literal` still begins with the bytes it covers ([`Covering::take`]), and the
-    /// text: the declaration's own key, read at its row, for a key it covers whole, else the text
-    /// kept for an object of the lent key's session, or as a copy of its own for none
-    /// ([`text_for`]). Refused as the text and the hold are.
+    /// `literal` kept with what `lent` lends ([`Self::keeping`]), with one more hold of the
+    /// declaration the lent key begins with while `literal` still begins with the bytes it covers
+    /// ([`Covering::take`]). Refused as the hold and the text are.
     ///
     /// Out of line: the one body of a copy and an extension of every kind of loan, of a share of
-    /// a kept key and of a key a record's declaration covers, so the text's keeping and the hold's
-    /// share are reached from one place.
+    /// a kept key and of a key a record's declaration covers, so the hold's share is reached from
+    /// one place.
     #[inline(never)]
     fn kept_with(lent: Lent<'_>, literal: &str) -> Result<Self, ZResult> {
         let named = lent.named;
@@ -735,26 +770,11 @@ impl DeclaredKeyexpr {
             let head = literal.as_bytes().get(..covering.prefix_len);
             head.is_some() && head == named.get(..covering.prefix_len)
         });
-        // A key its declaration covers whole reads its text at the row the hold taken for it
-        // counts, and keeps none of its own; one whose declaration holds nothing any more keeps a
-        // text of its own, as every other key does.
-        if let Some(covering) = covering
-            .filter(|covering| covering.prefix_len != 0 && covering.prefix_len == literal.len())
-        {
-            let (declaration, at_row) = covering.take(true)?;
-            let text = match at_row {
-                Some(text) => (text, Some(covering.engine.clone())),
-                None => text_for(lent.engine, literal)?,
-            };
-            return Ok(Self::of_text(text).holding(Some(declaration)));
-        }
-        // Any other key keeps its text first, and it is the key's from here on: a refused hold
-        // then lets it go with the key.
-        let key = Self::of_text(text_for(lent.engine, literal)?);
-        let declaration = covering
-            .map(|covering| covering.take(false).map(|(declaration, _)| declaration))
-            .transpose()?;
-        Ok(key.holding(declaration))
+        let held = match covering {
+            Some(covering) => covering.take()?,
+            None => Declaration::NONE,
+        };
+        Self::keeping(lent.engine, held, literal)
     }
 
     /// The literal key.
@@ -884,93 +904,36 @@ impl DeclaredKeyexpr {
         existing: Option<&DeclaredKeyexpr>,
         links: LinkRestriction,
     ) -> Result<Self, ZResult> {
-        Self::declare_up_to(shared, literal, existing, literal, links)
-    }
-
-    /// `literal` declared on `shared` up to `prefix`, a prefix of it (the whole key or its
-    /// non-wild prefix), named as text so that no length is cut out of the key by index, told to
-    /// the links of `links`.
-    fn declare_up_to(
-        shared: &crate::session::EngineHold,
-        literal: &str,
-        existing: Option<&DeclaredKeyexpr>,
-        prefix: &str,
-        links: LinkRestriction,
-    ) -> Result<Self, ZResult> {
-        let prefix_len = prefix.len();
         let kept = RowLinks::keeping(links);
-        // A key the session's tables cannot hold is refused before anything is declared.
-        if !fits(literal) {
-            return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        }
-        // Already optimized on THIS session to exactly this prefix: share it
-        // (pico's `_z_declared_keyexpr_is_fully_optimized` /
-        // `_is_non_wild_prefix_optimized` arm).
+        // Already declared whole on THIS session: share it (pico's
+        // `_z_declared_keyexpr_is_fully_optimized` arm).
         if let Some(existing) = existing {
             if existing.declared_on(crate::session::EngineHold::as_ref(shared))
-                && existing.covers == prefix_len
+                && existing.covers == literal.len()
                 && existing.facts().is_some_and(|facts| facts.links() == kept)
             {
                 return existing.share();
             }
         }
-        // A key declared whole keeps no text of its own: it is the declaration's own key, read at
-        // its row under the hold the declaration hands, so one the session has no room for is
-        // refused by the declaration, having sent nothing.
-        if prefix_len != 0 && prefix_len == literal.len() {
-            let hold = shared
-                .acquire_keyexpr_on(prefix, links)
+        // The declaration, its hold kept by the key from here on: none for an empty key (pico's
+        // `_z_keyexpr_declare_prefix`); a refused one sent nothing and answers pico's code for its
+        // cause.
+        let held = if literal.is_empty() {
+            Declaration::NONE
+        } else {
+            let (row, head) = shared
+                .acquire_keyexpr_on(literal, links)
                 .map_err(|refused| {
                     crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
-                })?;
-            // SAFETY: the hold was just taken of `shared`, which the caller holds standing, a
-            // session of this build's engine type; the key that keeps the text keeps the hold and
-            // never hands the text to an arena or frees it (`DeclaredKeyexpr::drop`).
-            let at_row = unsafe { hold.row_held() }
-                .map(|held| unsafe { HeldKey::at_row(Engine::key_held(&held)) });
-            // A hold that proves none counts at no row, and its key keeps a text of its own; one
-            // refused that gives the hold back.
-            let text = match at_row {
-                Some(text) => (text, Some(shared.clone())),
-                None => match kept_text(shared, KeyAsk::Hold(literal), literal) {
-                    Ok(text) => text,
-                    Err(code) => {
-                        hold.release(crate::session::EngineHold::as_ref(shared));
-                        return Err(code);
-                    }
-                },
-            };
-            let (row, head) = hold.into_parts();
-            let declaration = Declaration {
+                })?
+                .into_parts();
+            Declaration {
                 row,
                 head,
-                covers: prefix_len,
-            };
-            return Ok(Self::of_text(text).holding(Some(declaration)));
-        }
-        // A key declared up to a prefix of it is kept before anything is declared, so one the
-        // session's key arena has no room for is refused having sent nothing.
-        let key = Self::of_text(kept_text(shared, KeyAsk::Hold(literal), literal)?);
-        // The declaration of the prefix, its hold kept by this key from here on: none for an empty
-        // prefix (pico's `_z_keyexpr_declare_prefix`); a refused one sent nothing, answers pico's
-        // code for its cause, and the key goes back with its text.
-        let declaration = match prefix_len {
-            0 => None,
-            _ => {
-                let (row, head) = shared
-                    .acquire_keyexpr_on(prefix, links)
-                    .map_err(|refused| {
-                        crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
-                    })?
-                    .into_parts();
-                Some(Declaration {
-                    row,
-                    head,
-                    covers: prefix_len,
-                })
+                covers: literal.len(),
             }
         };
-        Ok(key.holding(declaration))
+        Self::keeping(Some(shared), held, literal)
     }
 }
 
@@ -981,21 +944,13 @@ impl Drop for DeclaredKeyexpr {
     #[inline(never)]
     fn drop(&mut self) {
         let engine = self.engine.as_ref();
-        // A key its declaration covers whole names its row's text, which goes with the row: it
-        // keeps no text to give back.
-        let at_row = self.covers != 0
-            && self.covers == self.text.as_str().len()
-            && self.row.is_some()
-            && self.row_address() != 0;
-        if self.covers != 0 {
-            // SAFETY: the parts are this key's hold, made a hold again once, here; its engine
-            // stands for the call, held by the key.
-            let hold = unsafe { KeyHold::from_parts(self.row, self.row_address()) };
-            match engine {
-                Some(engine) => hold.release(crate::session::EngineHold::as_ref(engine)),
-                None => hold.outlived_its_session(),
-            }
+        let at_row = self.reads_its_row();
+        Declaration {
+            row: self.row,
+            head: self.row_address(),
+            covers: self.covers,
         }
+        .give_back(engine);
         if at_row {
             return;
         }
@@ -3934,7 +3889,7 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// A key its declaration covers in part (a wild key, declared up to its non-wild prefix) keeps
+    /// A key its declaration covers in part (a key extended from a declared one) keeps
     /// a text of its own, and its copy holds the declaration and reads the whole key. The control
     /// of the text a key covered whole does not keep.
     #[test]
@@ -3942,14 +3897,9 @@ mod arena_key_tests {
         use wz_session_core::session_tables::KeyexprCount;
 
         let (session, engine) = listening();
-        let key = DeclaredKeyexpr::declare_up_to(
-            &engine,
-            "demo/part/**",
-            None,
-            "demo/part",
-            LinkRestriction::Any,
-        )
-        .expect("declared");
+        let start = DeclaredKeyexpr::declare(&engine, "demo/part", None).expect("declared");
+        let key = DeclaredKeyexpr::kept_with(start.lent(), "demo/part/**").expect("extended");
+        drop(start);
         assert_eq!(key.covers, "demo/part".len());
         // SAFETY: the declaration's row stands while `key` holds it, to the end of the test.
         let count = unsafe { &*(key.row_address() as *const KeyexprCount) };

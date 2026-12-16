@@ -2005,19 +2005,6 @@ impl KeyHold {
         self.row
     }
 
-    /// The proof of this hold, counted at its row
-    /// ([`RowHeld`](wz_session_core::session_tables::RowHeld)), which the row's key is read by
-    /// while it lives; `None` for a hold that holds nothing.
-    ///
-    /// # Safety
-    /// The session this hold was taken of stands (the caller holds it), so the row this hold
-    /// counts is where it was.
-    pub unsafe fn row_held(&self) -> Option<wz_session_core::session_tables::RowHeld<'_>> {
-        self.row?;
-        // SAFETY: the caller's; the hold the proof stands for is this one, which the proof borrows.
-        unsafe { self.head() }.map(|count| unsafe { count.held() })
-    }
-
     /// A copy of a hold whose session is gone, which holds nothing.
     pub fn unheld(&self) -> Self {
         Self {
@@ -4175,17 +4162,16 @@ mod tests {
             .expect("an index half that is not zero")
     }
 
-    /// A hold that names no count of its row, as a record's named with none does, proves no hold at
-    /// a row, so no row's key is read by it; the hold itself goes back to its session by its row,
-    /// and naming a record's hold of the declaration gives nothing back.
+    /// A hold that names no count of its row, as a record's named with none does, reaches none; the
+    /// hold itself goes back to its session by its row, and naming a record's hold of the
+    /// declaration gives nothing back.
     ///
     /// # Control
     ///
-    /// A `KeyHold::row_held` that proves a hold for a hold that names no count reds the proof's
-    /// assertion; a `named_hold` that names another declaration, row or address reds the first
-    /// assertion; one whose naming gives a hold back reds `released` before the last.
+    /// A `named_hold` that names another declaration, row or address reds the first assertion; one
+    /// whose naming gives a hold back reds `released` before the last.
     #[test]
-    fn a_hold_that_names_no_count_proves_nothing_and_goes_back_to_its_session() {
+    fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
         let own = OwnKey {
             row: row(),
@@ -4200,8 +4186,8 @@ mod tests {
         );
         // SAFETY: the hold names no count, so no row is reached.
         assert!(
-            unsafe { named.row_held() }.is_none(),
-            "a hold that names no count proves no hold at a row"
+            unsafe { named.head() }.is_none(),
+            "a hold that names no count reaches none"
         );
         own.named_hold().outlived_its_session();
         assert!(

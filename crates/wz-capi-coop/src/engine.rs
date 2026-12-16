@@ -25181,17 +25181,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The key of the declaration whose row `held` is a hold of, read at the row with no lock of
-    /// the session
+    /// The key of the declaration `count` counts, read at its row with no lock of the session
     /// ([`SessionTables::key_held`](wz_session_core::session_tables::SessionTables::key_held)):
     /// the text a key its declaration covers whole names, which the row keeps while it is held.
     ///
     /// # Safety
-    /// `held` is a hold of a row of a session of this engine's type, whose tables are of its
-    /// policy.
-    pub unsafe fn key_held<'c>(held: &wz_session_core::session_tables::RowHeld<'c>) -> &'c str {
+    /// `count` is the count of a row of a session of this engine's type, whose tables are of its
+    /// policy, and a hold counted there is not given back, nor the session let go of, while the
+    /// key is read.
+    pub unsafe fn key_held<'c>(count: &wz_session_core::session_tables::KeyexprCount) -> &'c str {
         // SAFETY: the caller's.
-        unsafe { CoopTables::<Abi>::key_held(held) }
+        unsafe { CoopTables::<Abi>::key_held(count) }
     }
 
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
