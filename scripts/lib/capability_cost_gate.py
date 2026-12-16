@@ -4306,9 +4306,11 @@ def cmd_selftest() -> int:
            and config_rustflags(nostd, "aarch64-unknown-linux-gnu", linux_arm64)
            == ["-C", "force-unwind-tables=no", "-C", "panic=abort"]
            and config_linker(nostd, "x86_64-unknown-linux-gnu") is None)
-    expect("the configuration without std links a Windows library by the toolchain's own linker",
+    expect("the configuration without std links a Windows library by the toolchain's own linker, "
+           "with Control Flow Guard",
            all(config_rustflags(nostd, t, cfg)
-               == ["-C", "linker-flavor=lld-link", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
+               == ["-C", "linker-flavor=lld-link", "-C", "control-flow-guard=checks", "-C", "panic=abort",
+                   "-C", NOSTD_LOOP_ALIGNMENT]
                and config_linker(nostd, t) == "rust-lld"
                for t, cfg in ((win, windows_msvc), ("i686-pc-windows-msvc", windows_msvc_x86))))
 
