@@ -25,7 +25,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
-    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
+    member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
+    Table, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -57,17 +58,20 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
     use wz_session_core::multicast_params::GroupJoinRule;
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
 
+    // The group's rule is its snapshot's, and a rule the build's domain leaves out opens no group.
     let quiet = |member: u8, join_rule: GroupJoinRule| {
+        let mut policy = SessionPolicy::defaults();
+        policy.select_group_join_rule(join_rule).ok()?;
         let network = Arc::new(Network::default());
         let mut config = member_config(member, GROUP);
         config.groups[0].profile.lease_ms = 1_500;
         config.groups[0].profile.join_interval_ms = 600_000;
-        config.groups[0].profile.join_rule = join_rule;
-        let engine = open_member(&network, member, config).expect("the member joins");
+        let engine = open_member_under(&network, member, config, policy).expect("the member joins");
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        (network, engine)
+        Some((network, engine))
     };
     let keep_alives = |network: &Network, member: u8| {
         network
@@ -78,23 +82,37 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
             .filter(|(from, datagram)| *from == member && datagram.as_slice() == [T_MID_KEEP_ALIVE])
             .count()
     };
-    let (pico_network, pico) = quiet(1, GroupJoinRule::Pico);
-    let (zenoh_network, zenoh) = quiet(2, GroupJoinRule::Zenoh);
-    eventually("two KeepAlives of the quiet pico group", || {
-        keep_alives(&pico_network, 1) >= 2
-    });
-    assert_eq!(
-        keep_alives(&zenoh_network, 2),
-        0,
-        "a zenoh group keeps no tick"
+    let pico = quiet(1, GroupJoinRule::Pico);
+    let zenoh = quiet(2, GroupJoinRule::Zenoh);
+    if let Some((pico_network, _)) = &pico {
+        eventually("two KeepAlives of the quiet pico group", || {
+            keep_alives(pico_network, 1) >= 2
+        });
+        assert_eq!(
+            pico_network.beacons_of(1),
+            1,
+            "CONTROL: the first JOIN alone"
+        );
+    }
+    if let Some((zenoh_network, _)) = &zenoh {
+        assert_eq!(
+            keep_alives(zenoh_network, 2),
+            0,
+            "a zenoh group keeps no tick"
+        );
+        assert_eq!(
+            zenoh_network.beacons_of(2),
+            1,
+            "CONTROL: the first JOIN alone"
+        );
+    }
+    assert!(
+        pico.is_some() || zenoh.is_some(),
+        "the build's domain holds a rule"
     );
-    assert_eq!(
-        (pico_network.beacons_of(1), zenoh_network.beacons_of(2)),
-        (1, 1),
-        "CONTROL: the first JOINs alone"
-    );
-    SessionDrive::close(&*pico);
-    SessionDrive::close(&*zenoh);
+    for (_, engine) in pico.iter().chain(zenoh.iter()) {
+        SessionDrive::close(&**engine);
+    }
 }
 
 #[test]
@@ -6003,7 +6021,7 @@ mod in_place {
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::locality::Locality;
     use wz_session_core::multicast_join::encode_join;
-    use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+    use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -6027,7 +6045,6 @@ mod in_place {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy,
             limits: SessionLimits::BUILD,

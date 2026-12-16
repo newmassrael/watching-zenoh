@@ -579,7 +579,7 @@ where
                     #[cfg(not(feature = "transport-qos"))]
                     let qos_next_sns = None;
                     let judged = judge_join(&join, params, qos_next_sns.is_some());
-                    let pico = params.join_rule == GroupJoinRule::Pico;
+                    let pico = params.join_rule() == GroupJoinRule::Pico;
                     // The role the judge admitted it by, which its arrival names.
                     let whatami = judged.as_ref().ok().map(|baseline| baseline.whatami);
                     let batch_shared = join_batch_shared(&join, params);
@@ -1754,7 +1754,6 @@ mod batch_walk_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -2474,8 +2473,9 @@ mod batch_walk_tests {
         ];
 
         for (rule, dropped) in [(GroupJoinRule::Pico, true), (GroupJoinRule::Zenoh, false)] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = rule;
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
             let mut d = running::<4>();
             let mut r: ReassemblyDispatcher<4, 4096> =
                 ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
@@ -2673,8 +2673,9 @@ mod batch_walk_tests {
     #[test]
     fn a_late_join_hands_a_members_frame_on_again_under_picos_rule_only() {
         for (rule, again) in [(GroupJoinRule::Pico, 1), (GroupJoinRule::Zenoh, 0)] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = rule;
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
             let mut d = running::<4>();
             let join = peer_join(&[0x22; 4]);
 
@@ -2728,8 +2729,9 @@ mod batch_walk_tests {
         let as_admitted = (WhatAmI::Peer, false);
         for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
             for (what, changed) in &changed {
-                let mut local = params(&[0x11; 4]);
-                local.join_rule = rule;
+                let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                    continue;
+                };
                 let mut d = running::<4>();
                 assert_eq!(heard_of(&mut d, &local, &admitted, 1).arrived, 1);
                 let heard = heard_of(&mut d, &local, changed, 2);
@@ -2767,8 +2769,10 @@ mod batch_walk_tests {
     fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
         use crate::driver_loop::RecordKind;
 
-        let mut local = params(&[0x11; 4]);
-        local.join_rule = GroupJoinRule::Zenoh;
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        let Some(local) = params(&[0x11; 4]).under_rule(GroupJoinRule::Zenoh) else {
+            return;
+        };
         let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
@@ -2858,8 +2862,10 @@ mod batch_walk_tests {
             )
         };
         for admitted in [false, true] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = GroupJoinRule::Zenoh;
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            let Some(mut local) = params(&[0x11; 4]).under_rule(GroupJoinRule::Zenoh) else {
+                return;
+            };
             local.is_qos = true;
             let mut d = running::<4>();
             assert_eq!(
@@ -2887,8 +2893,9 @@ mod batch_walk_tests {
             )
         };
         for rule in [GroupJoinRule::Zenoh, GroupJoinRule::Pico] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = rule;
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
             let ours = local.batch_size;
             let mut d = running::<4>();
             assert_eq!(heard_of(&mut d, &local, &join_of_batch(ours), 1).arrived, 1);
@@ -3849,7 +3856,6 @@ mod held_table_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4187,7 +4193,6 @@ mod counted_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4306,7 +4311,6 @@ mod gated_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4421,7 +4425,6 @@ mod namespaced_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4535,7 +4538,6 @@ mod declared_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,

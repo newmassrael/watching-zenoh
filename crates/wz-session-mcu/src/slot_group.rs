@@ -249,7 +249,6 @@ fn group_params(zid: SessionZid, timing: &GroupTiming, policy: &SessionPolicy) -
         tx_queue: TxQueueConf::of_snapshot(policy, &limits),
         link_rx: LinkRxConf::default(),
         // The MCU session is zenoh-pico's.
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         // zenoh-pico states no cap on a group's members; the table the image declares
         // (`MEMBERS`) is the bound.
         max_sessions: None,

@@ -421,7 +421,7 @@ mod tests {
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
-    use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+    use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     use wz_session_core::multicast_tx::multicast_put_literal;
     use wz_session_core::owned_send::OwnedSend;
@@ -626,7 +626,6 @@ mod tests {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: SessionPolicy::defaults(),
             limits: SessionLimits::BUILD,

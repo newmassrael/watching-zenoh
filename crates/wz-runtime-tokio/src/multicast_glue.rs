@@ -1786,7 +1786,6 @@ fn router_group_params(
                 req_id_res,
                 batch_size,
             },
-        join_rule,
         max_sessions,
         policy,
         limits,
@@ -1803,7 +1802,6 @@ fn router_group_params(
         compression,
         tx_queue,
         link_rx,
-        join_rule,
         max_sessions,
         policy,
         limits,
@@ -1861,8 +1859,6 @@ pub struct RouterGroupProfile {
     pub link_rx: wz_session_core::session_init_params::LinkRxConf,
     /// What the router's beacon states besides its identity.
     pub beacon: GroupBeacon,
-    /// Whose rule the router judges a member's Join by: its preset's upstream's.
-    pub join_rule: GroupJoinRule,
     /// How many members the router holds on the group at once
     /// (`transport/multicast/max_sessions`), or `None` for no cap of the node's own
     /// ([`MulticastParams::max_sessions`]).
@@ -3041,7 +3037,6 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
@@ -3259,7 +3254,6 @@ mod tests {
                 req_id_res: 0x02,
                 batch_size: 2_048,
             },
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
@@ -3296,14 +3290,19 @@ mod tests {
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             beacon,
-            join_rule: GroupJoinRule::Zenoh,
             max_sessions: Some(9),
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
             ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         });
-        assert_eq!(group.join_rule, GroupJoinRule::Zenoh);
+        // The rule is the snapshot's, zenoh's own where the build's domain holds it.
+        let rule = if wz_session_core::multicast_dispatch::ZENOH_JOIN_RULE_BUILT {
+            GroupJoinRule::Zenoh
+        } else {
+            GroupJoinRule::Pico
+        };
+        assert_eq!(group.join_rule(), rule);
         assert_eq!(group.max_sessions, Some(9), "the node's member cap");
         assert_eq!(
             (
@@ -3346,7 +3345,6 @@ mod tests {
                     req_id_res: 0x02,
                     batch_size: 2_048,
                 },
-                join_rule: GroupJoinRule::Pico,
                 max_sessions: None,
                 policy,
                 limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -4191,10 +4189,15 @@ mod tests {
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let clock = TokioTime::new();
         let (seen, sink) = departure_sink();
-        let ours = MulticastParams {
-            join_rule: GroupJoinRule::Zenoh,
-            ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-        };
+        let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if ours
+            .policy
+            .select_group_join_rule(GroupJoinRule::Zenoh)
+            .is_err()
+        {
+            return;
+        }
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -4242,10 +4245,15 @@ mod tests {
         });
         let clock = TokioTime::new();
         let (seen, sink) = departure_sink();
-        let ours = MulticastParams {
-            join_rule: GroupJoinRule::Zenoh,
-            ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-        };
+        let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if ours
+            .policy
+            .select_group_join_rule(GroupJoinRule::Zenoh)
+            .is_err()
+        {
+            return;
+        }
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -4279,10 +4287,10 @@ mod tests {
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let clock = TokioTime::new();
             let (_seen, sink) = departure_sink();
-            let ours = MulticastParams {
-                join_rule: rule,
-                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-            };
+            let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+            if ours.policy.select_group_join_rule(rule).is_err() {
+                continue;
+            }
             let outcome = drive_multicast_session(
                 &mut dispatcher,
                 MulticastDriveConfig {
@@ -4322,10 +4330,10 @@ mod tests {
             );
             let clock = TokioTime::new();
             let (_seen, sink) = departure_sink();
-            let ours = MulticastParams {
-                join_rule: rule,
-                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-            };
+            let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+            if ours.policy.select_group_join_rule(rule).is_err() {
+                continue;
+            }
             let outcome = drive_multicast_session(
                 &mut dispatcher,
                 MulticastDriveConfig {
@@ -4407,7 +4415,6 @@ mod tests {
         };
         let joined = |cap: Option<usize>| {
             let profile = MulticastParams {
-                join_rule: GroupJoinRule::Pico,
                 max_sessions: cap,
                 ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
             };

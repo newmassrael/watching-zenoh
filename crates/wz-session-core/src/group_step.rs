@@ -1231,7 +1231,6 @@ mod tests {
     use super::*;
     use crate::multicast_dispatch::MulticastConfig;
     use crate::multicast_join::encode_join;
-    use crate::multicast_params::GroupJoinRule;
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use alloc::collections::VecDeque;
     use alloc::vec::Vec;
@@ -1254,7 +1253,6 @@ mod tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -2709,17 +2707,21 @@ mod tests {
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn a_zenoh_group_keeps_no_tick() {
+        use crate::multicast_params::GroupJoinRule;
         let pico = params([0xAA, 0xBB, 0xCC, 0xDD]);
         assert_eq!(
             pico.keep_alive().map(|conf| conf.per_lease as usize),
             Some(pico.limits.pico_keepalives_per_lease()),
             "CONTROL: a pico group divides by the build's factor"
         );
-        let mine = MulticastParams {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        let Some(mine) = MulticastParams {
             lease_ms: 3_000,
             join_interval_ms: 60_000,
-            join_rule: GroupJoinRule::Zenoh,
             ..pico
+        }
+        .under_rule(GroupJoinRule::Zenoh) else {
+            return;
         };
         assert_eq!(mine.keep_alive(), None);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
@@ -2759,6 +2761,7 @@ mod tests {
     #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     #[test]
     fn a_group_sends_as_many_keepalives_in_a_lease_as_its_endpoint_states() {
+        use crate::multicast_params::GroupJoinRule;
         let lease_ms = 3_000;
         let pico = u32::try_from(
             params([0xAA, 0xBB, 0xCC, 0xDD])
@@ -2772,11 +2775,13 @@ mod tests {
             (GroupJoinRule::Pico, None, pico),
             (GroupJoinRule::Zenoh, None, 0),
         ] {
-            let mine = MulticastParams {
+            let Some(mine) = MulticastParams {
                 lease_ms,
                 join_interval_ms: 60_000,
-                join_rule,
                 ..params([0xAA, 0xBB, 0xCC, 0xDD])
+            }
+            .under_rule(join_rule) else {
+                continue;
             };
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let mut wire = Wire::default();

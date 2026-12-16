@@ -258,6 +258,13 @@ pub const MISMATCH_ENDS_TRANSPORT: bool =
     <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::DOMAIN
         .contains_index(crate::policy::KnownPeerMismatch::EndTransport as usize);
 
+/// Whether the build's domain of `group-join-rule` holds `zenoh`: only there is a JOIN judged by
+/// zenoh's rule ([`HeardJoin::judges_rejoin`]), so a build of zenoh-pico's rule alone holds none
+/// of its code.
+pub const ZENOH_JOIN_RULE_BUILT: bool =
+    <crate::policy::GroupJoinRule as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::GroupJoinRule::Zenoh as usize);
+
 impl MulticastConfig {
     /// Construct an explicit config. See the field docs for the no-`Default`
     /// rationale. No cap is stated, so a table holds as many members as it has fixed rows, and
@@ -510,7 +517,8 @@ pub struct HeardJoin {
     /// Whether the group follows zenoh's rule (`GroupJoinRule::Zenoh`): a new node at a member's
     /// address replaces it, the cap is met before the terms are read, and a member's later JOIN is
     /// judged against its admission and seeds nothing. Under zenoh-pico's rule a member's JOIN
-    /// re-seeds it.
+    /// re-seeds it. Only a build whose domain of `group-join-rule` holds `zenoh` reads it
+    /// ([`ZENOH_JOIN_RULE_BUILT`]); a caller that states it in another build is in error.
     pub judges_rejoin: bool,
     /// The protocol PATCH level the JOIN's extension chain announced
     /// (`crate::multicast_join::join_patch`), [`crate::extpatch::NO_PATCH`] where it carries none.
@@ -2161,6 +2169,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             patch,
             now_ms,
         } = join;
+        debug_assert!(
+            ZENOH_JOIN_RULE_BUILT || !judges_rejoin,
+            "zenoh's rule stated in a build without it"
+        );
+        let judges_rejoin = ZENOH_JOIN_RULE_BUILT && judges_rejoin;
         let mut found = self.find_by_src(src);
         let (agreed, admits) = match terms {
             JoinTerms::Agreed {
@@ -3734,25 +3747,28 @@ mod tests {
     /// member's rejoin, or by a replaced member whose row is not handed over.
     #[test]
     fn another_nodes_join_at_a_members_address_replaces_it_under_zenohs_rule() {
-        let mut d = running_dispatcher::<4>(5_000);
-        let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), true, 0), |_, _| {});
-        assert_eq!(first.outcome, JoinOutcome::Admitted);
-        let row = d.peer_index_by_src(SRC_A);
-        let mut evicted = None;
-        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |idx, _| {
-            evicted = Some(idx);
-        });
-        assert_eq!(evicted, row, "the replaced member's row is handed over");
-        assert_eq!(
-            met.left.map(|lost| lost.reason),
-            Some(MulticastPeerLostReason::Replaced)
-        );
-        assert_eq!(met.outcome, JoinOutcome::Admitted);
-        assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
-        let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), true, 2), |_, _| {});
-        assert_eq!(other.outcome, JoinOutcome::Admitted);
-        assert_eq!(d.incompatible_joins(), 0);
-        assert_eq!(d.active_peers(), 2);
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if ZENOH_JOIN_RULE_BUILT {
+            let mut d = running_dispatcher::<4>(5_000);
+            let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), true, 0), |_, _| {});
+            assert_eq!(first.outcome, JoinOutcome::Admitted);
+            let row = d.peer_index_by_src(SRC_A);
+            let mut evicted = None;
+            let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |idx, _| {
+                evicted = Some(idx);
+            });
+            assert_eq!(evicted, row, "the replaced member's row is handed over");
+            assert_eq!(
+                met.left.map(|lost| lost.reason),
+                Some(MulticastPeerLostReason::Replaced)
+            );
+            assert_eq!(met.outcome, JoinOutcome::Admitted);
+            assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+            let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), true, 2), |_, _| {});
+            assert_eq!(other.outcome, JoinOutcome::Admitted);
+            assert_eq!(d.incompatible_joins(), 0);
+            assert_eq!(d.active_peers(), 2);
+        }
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
@@ -4986,6 +5002,10 @@ mod tests {
     /// running, is not turned away there.
     #[test]
     fn a_new_member_is_turned_away_at_the_cap_before_its_terms() {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if !ZENOH_JOIN_RULE_BUILT {
+            return;
+        }
         let mut d =
             MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).with_max_sessions(Some(1)));
         let refused = |zid: SessionZid, src: SocketAddr| HeardJoin {
@@ -5748,6 +5768,10 @@ mod tests {
     /// red by a JOIN that seeds the gate, or by one that is not heard.
     #[test]
     fn a_members_join_is_heard_and_moves_no_number_under_zenohs_rule() {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if !ZENOH_JOIN_RULE_BUILT {
+            return;
+        }
         let (mut d, late) = member_past_its_join();
         assert_eq!(
             d.meet_join(heard(ZID_A, SRC_A, late, true, 4_000), |_, _| {}),
@@ -5770,6 +5794,31 @@ mod tests {
             d.walk_to(15_500, |_| {}, |_| {}),
             1,
             "CONTROL: the lease still runs"
+        );
+    }
+
+    /// zenoh's rule is in a build only where its domain of `group-join-rule` holds it: a session
+    /// of zenoh's own snapshot judges by zenoh-pico's rule in a build of that rule alone, so the
+    /// code of zenoh's is reached by no session there. Turned red by a constant that reads another
+    /// value's place, or a snapshot that reaches a rule the domain leaves out.
+    #[test]
+    fn a_build_judges_zenohs_rule_only_where_its_domain_holds_it() {
+        use crate::policy::{GroupJoinRule, Original, SessionPolicy};
+        use crate::policy_binding::PolicyValue;
+        assert_eq!(
+            ZENOH_JOIN_RULE_BUILT,
+            GroupJoinRule::DOMAIN.contains(GroupJoinRule::Zenoh)
+        );
+        let zenohs = SessionPolicy::of_original(Original::Zenoh).group_join_rule();
+        let expected = if ZENOH_JOIN_RULE_BUILT {
+            GroupJoinRule::Zenoh
+        } else {
+            GroupJoinRule::Pico
+        };
+        assert_eq!(zenohs, expected);
+        assert_eq!(
+            SessionPolicy::of_original(Original::ZenohPico).group_join_rule(),
+            GroupJoinRule::Pico
         );
     }
 
@@ -5818,6 +5867,10 @@ mod tests {
         #[test]
         fn meets_a_members_changed_join_under_zenohs_rule() {
             use crate::policy::KnownPeerMismatch;
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            if !ZENOH_JOIN_RULE_BUILT {
+                return;
+            }
             let changed = JoinBaseline {
                 lease_ms: 4_999,
                 ..sn0()
@@ -5871,6 +5924,10 @@ mod tests {
         #[test]
         fn meets_another_nodes_join_at_a_members_address() {
             use crate::policy::KnownPeerMismatch;
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            if !ZENOH_JOIN_RULE_BUILT {
+                return;
+            }
             let mut read = 0;
             if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
                 read += 1;
@@ -5942,6 +5999,10 @@ mod tests {
     /// size that is refused, or a new node admitted by one.
     #[test]
     fn a_join_of_another_batch_size_is_heard_from_a_member_and_admits_no_node() {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if !ZENOH_JOIN_RULE_BUILT {
+            return;
+        }
         let of_member = |zid: SessionZid, src: SocketAddr, now_ms: u64| HeardJoin {
             terms: JoinTerms::OfMember {
                 baseline: sn0(),
@@ -7852,7 +7913,6 @@ mod tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: Some(9),
             policy,
             limits: crate::limits::SessionLimits::BUILD,

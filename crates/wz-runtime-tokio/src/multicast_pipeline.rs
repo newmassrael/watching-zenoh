@@ -1328,7 +1328,6 @@ mod writer_pacing_tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: LinkRxConf::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -1476,7 +1475,6 @@ mod tests {
                 )
             },
             link_rx: LinkRxConf::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,

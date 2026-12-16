@@ -1252,6 +1252,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["end-transport", "forget-peer"],
         "forget-peer",
     ),
+    (
+        "group-join-rule",
+        "WZ_POLICY_GROUP_JOIN_RULE",
+        &["zenoh", "pico"],
+        "pico",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1391,6 +1397,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
     ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh-c", "end-transport"),
     ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh", "end-transport"),
+    ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh-c", "zenoh"),
+    ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh", "zenoh"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

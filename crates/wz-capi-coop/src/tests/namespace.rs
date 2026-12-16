@@ -296,7 +296,6 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,

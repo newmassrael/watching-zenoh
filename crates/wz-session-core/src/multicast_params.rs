@@ -183,9 +183,6 @@ pub struct MulticastParams {
     /// the manager's one `defrag_buff_size`
     /// (`io/zenoh-transport/src/multicast/transport.rs` @ `self.manager.config.defrag_buff_size,`).
     pub link_rx: crate::session_init_params::LinkRxConf,
-    /// Whose rule this node judges a member's Join by: the preset's upstream's
-    /// ([`GroupJoinRule`]).
-    pub join_rule: GroupJoinRule,
     /// `transport/multicast/max_sessions`: how many members this node holds on the group at
     /// once, or `None` for no cap of the deploy's own. zenoh reads the key into its multicast
     /// manager (`io/zenoh-transport/src/multicast/manager.rs` @
@@ -209,7 +206,8 @@ pub struct MulticastParams {
     pub limits: crate::limits::SessionLimits,
 }
 
-/// Whose rule a node judges the Join of a group member by. Both upstreams admit an unknown
+/// Whose rule a node judges the Join of a group member by: the group's `group-join-rule`, read
+/// from its snapshot ([`MulticastParams::join_rule`]). Both upstreams admit an unknown
 /// member only when its protocol version, its two resolutions and its batch size are the node's
 /// own (zenoh `io/zenoh-transport/src/multicast/rx.rs` @ `if join.batch_size != batch_size {`,
 /// zenoh-pico `src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`),
@@ -233,15 +231,16 @@ pub struct MulticastParams {
 ///   such a member is the group's `known-peer-mismatch`, apart from the rule.
 /// * Keep-alive: zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in
 ///   ([`MulticastParams::keep_alive`]); zenoh's sends only its JOINs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupJoinRule {
-    /// zenoh's, the rule of the zenoh and zenoh-c presets and of a node opened from them.
-    Zenoh,
-    /// zenoh-pico's, the rule of the pico preset and of the MCU sessions.
-    Pico,
-}
+pub use crate::policy::GroupJoinRule;
 
 impl MulticastParams {
+    /// Whose rule the group judges its members' Joins by: its snapshot's `group-join-rule`. A
+    /// build whose domain holds one rule decides it when it is compiled, so the code of the other
+    /// rule is not in that build.
+    pub const fn join_rule(&self) -> GroupJoinRule {
+        self.policy.group_join_rule()
+    }
+
     /// How the group keeps itself alive between its JOINs, as its preset's upstream does:
     /// zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in, a tick the
     /// least lease of the group (its own and its members') divided by the factor its build states
@@ -251,7 +250,7 @@ impl MulticastParams {
     /// group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
     /// `_ = join(last_join, config.join_interval) => {`): `None`.
     pub fn keep_alive(&self) -> Option<crate::session_init_params::KeepAliveConf> {
-        match self.join_rule {
+        match self.join_rule() {
             GroupJoinRule::Zenoh => None,
             GroupJoinRule::Pico => Some(crate::session_init_params::KeepAliveConf::pico(
                 u32::try_from(self.limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX),
@@ -268,7 +267,7 @@ impl MulticastParams {
         per_lease: Option<u32>,
     ) -> Option<crate::session_init_params::KeepAliveConf> {
         use crate::session_init_params::KeepAliveConf;
-        match (per_lease, self.join_rule) {
+        match (per_lease, self.join_rule()) {
             (None, _) => self.keep_alive(),
             (Some(per_lease), GroupJoinRule::Zenoh) => Some(KeepAliveConf::zenoh(per_lease)),
             (Some(per_lease), GroupJoinRule::Pico) => Some(KeepAliveConf::pico(per_lease)),
@@ -329,6 +328,16 @@ impl MulticastParams {
         self.seq_num_res != PROTOCOL_DEFAULT_RESOLUTION
             || self.req_id_res != PROTOCOL_DEFAULT_RESOLUTION
             || self.batch_size != PROTOCOL_DEFAULT_BATCH_SIZE
+    }
+}
+
+#[cfg(test)]
+impl MulticastParams {
+    /// These parameters under `rule`, or `None` where the build's domain of `group-join-rule`
+    /// leaves it out.
+    pub(crate) fn under_rule(mut self, rule: GroupJoinRule) -> Option<Self> {
+        self.policy.select_group_join_rule(rule).ok()?;
+        Some(self)
     }
 }
 

@@ -11922,6 +11922,41 @@ zenoh-pico = "forget-peer"
 zenoh-c = "end-transport"
 zenoh = "end-transport"
 
+[[policy]]
+id = "group-join-rule"
+kind = "choice"
+kconfig = "WZ_POLICY_GROUP_JOIN_RULE"
+choices = ["zenoh", "pico"]
+default = "pico"
+upstream = "Reads a member's JOIN against the JOIN that admitted it, and another id, role, lease or offer of conduits than the admission's fails the read (`io/zenoh-transport/src/multicast/rx.rs` @ `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node that offers no per-priority conduits ignores a JOIN that does (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @ `_ = join(last_join, config.join_interval) => {`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the members hear KeepAlives from a group of one rule and none from the other.
+wire = "visible"
+since = 2
+help = '''
+Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
+member's JOIN gives the member its next sequence numbers and its lease, a member
+whose resolutions or batch size changed is one the group can no longer read, and
+the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
+is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
+conduits than its admission's is one the group can no longer read, another
+node's JOIN at a member's address replaces the member, a full table turns a new
+node away before its terms are read, a node that offers no per-priority
+conduits ignores a JOIN that does, and the group sends only its JOINs. What
+becomes of a member the group can no longer read is `known-peer-mismatch`.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico takes a member's next sequence numbers from its JOIN
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`).
+zenoh-pico = "pico"
+zenoh-c = "zenoh"
+zenoh = "zenoh"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and

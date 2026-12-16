@@ -310,7 +310,7 @@ mod tests {
     use wz_runtime_coop::group_transport::GroupTransport;
     use wz_runtime_coop::ClockSource;
     use wz_session_core::limits::SessionLimits;
-    use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+    use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::multicast_tx::multicast_tx_offer_put_literal;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -370,7 +370,6 @@ mod tests {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&policy, &limits),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy,
             limits,

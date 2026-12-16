@@ -15045,7 +15045,6 @@ mod send_deferral_tests {
                 )
             },
             link_rx: Default::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
             max_sessions: None,
             policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: SessionLimits::BUILD,

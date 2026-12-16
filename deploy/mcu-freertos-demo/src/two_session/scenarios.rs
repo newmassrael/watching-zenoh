@@ -51,7 +51,7 @@ use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::multicast_dispatch::MulticastConfig;
-use wz_session_core::multicast_params::{GroupJoinRule, MulticastOutcome, MulticastParams};
+use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_tx::multicast_put_literal;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::SessionInitParams;
@@ -146,9 +146,7 @@ fn group_params(
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(policy, limits),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        // An MCU session judges a Join by zenoh-pico's rule, and its table's rows bound its
-        // members.
-        join_rule: GroupJoinRule::Pico,
+        // An MCU session's table's rows bound its members.
         max_sessions: None,
         policy: *policy,
         limits: *limits,

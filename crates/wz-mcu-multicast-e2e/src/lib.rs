@@ -558,7 +558,6 @@ fn params(zid: SessionZid, policy: &SessionPolicy) -> MulticastParams {
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(policy, &limits),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
         policy: *policy,
         limits,

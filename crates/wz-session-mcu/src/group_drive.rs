@@ -2726,7 +2726,6 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: SessionPolicy::defaults(),
             limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -2941,8 +2940,15 @@ mod tests {
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
         params.join_interval_ms = 10_000;
-        // A zenoh group keeps no keep-alive tick, whose end would be due before either.
-        params.join_rule = GroupJoinRule::Zenoh;
+        // A zenoh group keeps no keep-alive tick, whose end would be due before either; zenoh's
+        // rule is in a build only where its domain of `group-join-rule` holds it.
+        if params
+            .policy
+            .select_group_join_rule(GroupJoinRule::Zenoh)
+            .is_err()
+        {
+            return;
+        }
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());

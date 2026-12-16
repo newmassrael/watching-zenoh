@@ -208,8 +208,6 @@ pub struct GroupProfile {
     /// when that pays: `transport/multicast/compression/enabled`. Multicast has no handshake
     /// to switch it on, so every member of the group must state the same.
     pub compression: bool,
-    /// Whose rule the session judges a member's Join by: the calling ABI's upstream's.
-    pub join_rule: wz_session_core::multicast_params::GroupJoinRule,
 }
 
 impl GroupProfile {
@@ -236,7 +234,6 @@ impl GroupProfile {
             batch_size,
             is_qos,
             compression,
-            join_rule,
         } = self;
         MulticastParams {
             whatami,
@@ -250,7 +247,6 @@ impl GroupProfile {
             compression,
             tx_queue,
             link_rx,
-            join_rule,
             max_sessions,
             policy,
             limits,
@@ -435,7 +431,6 @@ mod tests {
     /// session's own identity, role and snapshot as they were handed in.
     #[test]
     fn a_profile_gives_the_group_session_its_every_field() {
-        use wz_session_core::multicast_params::GroupJoinRule;
         let profile = GroupProfile {
             lease_ms: 7_000,
             join_interval_ms: 300,
@@ -445,7 +440,6 @@ mod tests {
             batch_size: 1_500,
             is_qos: true,
             compression: true,
-            join_rule: GroupJoinRule::Zenoh,
         };
         let policy = SessionPolicy::defaults();
         let zid = wz_session_core::session_zid::SessionZid::from_array([0x5a, 0x5b, 0x5c]);
@@ -471,7 +465,11 @@ mod tests {
         assert_eq!((params.seq_num_res, params.req_id_res), (0x01, 0x03));
         assert_eq!(params.batch_size, 1_500);
         assert!(params.is_qos && params.compression);
-        assert_eq!(params.join_rule, GroupJoinRule::Zenoh);
+        assert_eq!(
+            params.join_rule(),
+            policy.group_join_rule(),
+            "the snapshot's rule"
+        );
         assert_eq!(params.link_rx, LinkRxConf::default());
         assert_eq!(params.policy, policy);
     }
@@ -489,7 +487,6 @@ mod tests {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,

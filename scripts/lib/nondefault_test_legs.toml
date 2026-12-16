@@ -1371,8 +1371,11 @@
 
 # The groups joined on the host's own sockets (`host_group::`, compiled with `group-host`):
 # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
-# policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
+# policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's. zenoh's
+# `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), so a group opened
+# under zenoh's rule of the JOIN is judged here.
 "wz-capi-coop:host_group:::ca30cd31" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::ca30cd31 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-capi-coop:host_group:::ca30cd31 group-host" = ""
 
 # A write filter answered link by link (`filter-links`) and the set of an entity and of a write
@@ -2053,8 +2056,11 @@
 # The multicast groups a session joins (`tests::group::`), compiled with `group` beside
 # `app-transport`, whose links over a transport the program supplies are what the module's
 # members join their group over: two members learn each other by their JOINs, a put crosses
-# the group and a close leaves it, and a group the stack does not join fails the open.
+# the group and a close leaves it, and a group the stack does not join fails the open. zenoh's
+# `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), which the default
+# build leaves out, so a zenoh group's quiet keep-alive is judged here.
 "wz-capi-coop:tests::group:::65bc6508" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::65bc6508 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-capi-coop:tests::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:tests::group:::65bc6508 group" = ""
 
@@ -6841,8 +6847,10 @@
 # Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the session's
 # tests of a retraction the declaring ABI hands a key judge `declared` here. `end-transport` of
-# `known-peer-mismatch` is allowed too, so the group loop's test of a JOIN that ends it runs here.
+# `known-peer-mismatch` is allowed too, so the group loop's test of a JOIN that ends it runs here,
+# and zenoh's `group-join-rule`, so the group loop's tests of zenoh's rule of the JOIN run here.
 "wz-runtime-tokio:*:50964007" = "wz-runtime-tokio|lane||"
+"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on" = ""
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
@@ -7329,7 +7337,10 @@
 # tests of what a retraction names judge `declared` and `whole` here. `end-transport` of
 # `known-peer-mismatch` is allowed too (`WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on`),
 # which the default build leaves out, so the group's tests judge a JOIN that ends the session here.
+# zenoh's `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), which the
+# default build leaves out, so the group's tests of zenoh's rule of the JOIN run here.
 "wz-session-core:*:991a4e99" = "wz-session-core|hook||"
+"wz-session-core:*:991a4e99 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on" = ""
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
@@ -9508,7 +9519,10 @@
 # has no room for kept for the next step with the beacon behind it, the queue bounded by its
 # lanes, and the most urgent lane written first. `transport-multicast` builds the module and
 # `codec-push` the items; the row above is the slot profile, where none of this is built.
+# zenoh's `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), which the
+# default build leaves out, so the pump of a group that keeps no keep-alive tick is judged here.
 "wz-session-mcu:group_drive:::d0e3933f" = "wz-session-mcu|hook|group_drive::|"
+"wz-session-mcu:group_drive:::d0e3933f @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-session-mcu:group_drive:::d0e3933f codec-push" = ""
 "wz-session-mcu:group_drive:::d0e3933f transport-multicast" = ""
 

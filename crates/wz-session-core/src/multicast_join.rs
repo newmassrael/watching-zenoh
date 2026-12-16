@@ -511,7 +511,7 @@ pub fn judge_join(
     if seq_num_res != params.seq_num_res || req_id_res != params.req_id_res {
         return Err(JoinMismatch::Resolution);
     }
-    if params.join_rule == GroupJoinRule::Zenoh && peer_offers_qos && !params.is_qos {
+    if params.join_rule() == GroupJoinRule::Zenoh && peer_offers_qos && !params.is_qos {
         return Err(JoinMismatch::Qos);
     }
     Ok(JoinBaseline {
@@ -574,7 +574,6 @@ mod tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -602,8 +601,9 @@ mod tests {
         );
         let join = decode_join(&bytes).expect("a Join");
         for rule in [GroupJoinRule::Zenoh, GroupJoinRule::Pico] {
-            let mut ours = params(&[0xAA]);
-            ours.join_rule = rule;
+            let Some(mut ours) = params(&[0xAA]).under_rule(rule) else {
+                continue;
+            };
             assert!(!join_batch_shared(&join, &ours), "{rule:?}");
             assert!(judge_join(&join, &ours, false).is_ok(), "{rule:?}");
             ours.batch_size = 8_192;
@@ -623,17 +623,19 @@ mod tests {
             &MulticastTxConduits::new(sn::mask_from_res(0x02)),
         );
         let join = decode_join(&bytes).expect("a Join");
-        let mut ours = params(&[0xAA]);
-        ours.join_rule = GroupJoinRule::Zenoh;
+        if let Some(pico) = params(&[0xAA]).under_rule(GroupJoinRule::Pico) {
+            assert!(judge_join(&join, &pico, true).is_ok(), "zenoh-pico's rule");
+        }
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        let Some(mut ours) = params(&[0xAA]).under_rule(GroupJoinRule::Zenoh) else {
+            return;
+        };
         assert_eq!(
             judge_join(&join, &ours, true).err(),
             Some(JoinMismatch::Qos)
         );
         ours.is_qos = true;
         assert!(judge_join(&join, &ours, true).is_ok(), "a node with QoS");
-        ours.is_qos = false;
-        ours.join_rule = GroupJoinRule::Pico;
-        assert!(judge_join(&join, &ours, true).is_ok(), "zenoh-pico's rule");
     }
 
     /// `encode_join_into` an array of the caller's own writes the datagram

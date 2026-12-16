@@ -2095,6 +2095,59 @@ impl Default for KnownPeerMismatch {
     }
 }
 
+/// `group-join-rule`: Whose rule a group judges its members' JOINs by. `pico` is
+/// zenoh-pico's: a member's JOIN gives the member its next sequence numbers and its lease,
+/// a member whose resolutions or batch size changed is one the group can no longer read,
+/// and the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh` is
+/// zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of conduits
+/// than its admission's is one the group can no longer read, another node's JOIN at a
+/// member's address replaces the member, a full table turns a new node away before its
+/// terms are read, a node that offers no per-priority conduits ignores a JOIN that does,
+/// and the group sends only its JOINs. What becomes of a member the group can no longer
+/// read is `known-peer-mismatch`. The library is built with one value, which no session or
+/// document chooses.
+/// Upstream: Reads a member's JOIN against the JOIN that admitted it, and another id, role,
+/// lease or offer of conduits than the admission's fails the read
+/// (`io/zenoh-transport/src/multicast/rx.rs` @
+/// `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node that
+/// offers no per-priority conduits ignores a JOIN that does
+/// (`io/zenoh-transport/src/multicast/rx.rs` @
+/// `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group sends
+/// only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+/// `_ = join(last_join, config.join_interval) => {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupJoinRule {
+    /// `zenoh`.
+    Zenoh,
+    /// `pico`.
+    Pico,
+}
+
+impl GroupJoinRule {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Zenoh => "zenoh",
+            Self::Pico => "pico",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["zenoh", "pico"];
+    const ALL: [Self; 2] = [Self::Zenoh, Self::Pico];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_GROUP_JOIN_RULE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Pico)
+    }
+}
+
+impl Default for GroupJoinRule {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2211,6 +2264,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("lease-expiry", Original::Zenoh, "after-last-receipt"),
     ("known-peer-mismatch", Original::ZenohC, "end-transport"),
     ("known-peer-mismatch", Original::Zenoh, "end-transport"),
+    ("group-join-rule", Original::ZenohC, "zenoh"),
+    ("group-join-rule", Original::Zenoh, "zenoh"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -2671,6 +2726,16 @@ pub struct SessionPolicy {
     /// (`io/zenoh-transport/src/multicast/link.rs` @
     /// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
     known_peer_mismatch: KnownPeerMismatchBound,
+    /// `group-join-rule`. Upstream: Reads a member's JOIN against the JOIN that admitted
+    /// it, and another id, role, lease or offer of conduits than the admission's fails the
+    /// read (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node
+    /// that offers no per-priority conduits ignores a JOIN that does
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group
+    /// sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `_ = join(last_join, config.join_interval) => {`).
+    group_join_rule: GroupJoinRuleBound,
 }
 
 impl SessionPolicy {
@@ -2770,6 +2835,7 @@ impl SessionPolicy {
             link_activation: Bound::build_default(),
             lease_expiry: Bound::build_default(),
             known_peer_mismatch: Bound::build_default(),
+            group_join_rule: Bound::build_default(),
         }
     }
 
@@ -2823,6 +2889,7 @@ impl SessionPolicy {
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
             known_peer_mismatch: Bound::inside(KnownPeerMismatch::of_original(original)),
+            group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4103,6 +4170,20 @@ impl SessionPolicy {
         value: KnownPeerMismatch,
     ) -> Result<(), OutsideDomain<KnownPeerMismatch>> {
         self.known_peer_mismatch = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `group-join-rule` as this snapshot holds it.
+    pub const fn group_join_rule(&self) -> GroupJoinRule {
+        self.group_join_rule.get()
+    }
+
+    /// Selects `group-join-rule`, when the build's domain holds `value`.
+    pub fn select_group_join_rule(
+        &mut self,
+        value: GroupJoinRule,
+    ) -> Result<(), OutsideDomain<GroupJoinRule>> {
+        self.group_join_rule = Bound::select(value)?;
         Ok(())
     }
 }
@@ -14025,6 +14106,123 @@ impl PolicyField for KnownPeerMismatch {
     }
 }
 
+/// How `group-join-rule` is held: in no byte when its domain is one value.
+type GroupJoinRuleBound = Bound<GroupJoinRule, { GroupJoinRule::HELD }>;
+
+impl PolicyValue for GroupJoinRule {
+    const POLICY: &'static str = "group-join-rule";
+    const ALL: &'static [Self] = &[Self::Zenoh, Self::Pico];
+    const IDS: &'static [&'static str] = &["zenoh", "pico"];
+    const NAMES: &'static str = "group-join-rule\0zenoh\0pico";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+            option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_PICO"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::Pico,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GroupJoinRule {
+    /// Whether the build's environment states `group-join-rule` (`WZ_POLICY_GROUP_JOIN_RULE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_GROUP_JOIN_RULE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Zenoh,
+            Original::Zenoh => Self::Zenoh,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+            Original::Zenoh => option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else the declared default.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::Pico;
+        };
+        let own = match original {
+            Original::ZenohC => Self::Zenoh,
+            Original::Zenoh => Self::Zenoh,
+            _ => Self::Pico,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::Pico
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    GroupJoinRule::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GroupJoinRule>(GroupJoinRule::DEFAULT as usize),
+    "the default of group-join-rule is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for GroupJoinRule {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GroupJoinRule);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_group_join_rule(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.group_join_rule.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 35] = [
@@ -14210,6 +14408,7 @@ pub enum SnapshotField {
     LinkActivation,
     LeaseExpiry,
     KnownPeerMismatch,
+    GroupJoinRule,
 }
 
 impl SnapshotField {
@@ -14343,6 +14542,7 @@ impl SnapshotField {
             Self::LinkActivation => LinkActivation::NAMES,
             Self::LeaseExpiry => LeaseExpiry::NAMES,
             Self::KnownPeerMismatch => KnownPeerMismatch::NAMES,
+            Self::GroupJoinRule => GroupJoinRule::NAMES,
         }
     }
 
@@ -14485,6 +14685,7 @@ impl SnapshotField {
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
             Self::LeaseExpiry => select_at::<LeaseExpiry>(policy, index),
             Self::KnownPeerMismatch => select_at::<KnownPeerMismatch>(policy, index),
+            Self::GroupJoinRule => select_at::<GroupJoinRule>(policy, index),
         }
     }
 
@@ -14618,13 +14819,14 @@ impl SnapshotField {
             Self::LinkActivation => held_at::<LinkActivation>(policy),
             Self::LeaseExpiry => held_at::<LeaseExpiry>(policy),
             Self::KnownPeerMismatch => held_at::<KnownPeerMismatch>(policy),
+            Self::GroupJoinRule => held_at::<GroupJoinRule>(policy),
         }
     }
 }
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 58 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14756,6 +14958,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<LinkActivation>(),
     PolicyEntry::of::<LeaseExpiry>(),
     PolicyEntry::of::<KnownPeerMismatch>(),
+    PolicyEntry::of::<GroupJoinRule>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
@@ -15273,7 +15476,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 92] = [
+const OWN_ZENOH_PICO: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15730,6 +15933,11 @@ const OWN_ZENOH_PICO: [OwnValue; 92] = [
         "forget-peer",
         <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "group-join-rule",
+        "pico",
+        <GroupJoinRule as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -15831,7 +16039,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 92] = [
+const OWN_ZENOH_C: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16287,6 +16495,11 @@ const OWN_ZENOH_C: [OwnValue; 92] = [
         "known-peer-mismatch",
         "end-transport",
         <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-join-rule",
+        "zenoh",
+        <GroupJoinRule as PolicyValue>::DEFAULT as usize,
     ),
 ];
 
@@ -16389,7 +16602,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 92] = [
+const OWN_ZENOH: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16845,6 +17058,11 @@ const OWN_ZENOH: [OwnValue; 92] = [
         "known-peer-mismatch",
         "end-transport",
         <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-join-rule",
+        "zenoh",
+        <GroupJoinRule as PolicyValue>::DEFAULT as usize,
     ),
 ];
 

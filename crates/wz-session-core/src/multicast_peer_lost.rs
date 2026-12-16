@@ -103,11 +103,12 @@ pub enum MulticastPeerLostReason {
     /// carrying traffic. Both are the exact conflation this enum's own doc
     /// calls load-bearing.
     ///
-    /// Given only under zenoh-pico's rule (`GroupJoinRule::Pico`): its
-    /// existing-peer JOIN arm drops the peer when `_seq_num_res` /
-    /// `_req_id_res` / `_batch_size` differ from its own constants
-    /// (`src/transport/multicast/rx.c`). Under zenoh's rule the Join is refused
-    /// and the member kept (see `GroupJoinRule`).
+    /// Given where the group's `known-peer-mismatch` is `forget-peer` and its
+    /// rule reads the member's JOIN as one it can no longer read the member by:
+    /// zenoh-pico's when `_seq_num_res` / `_req_id_res` / `_batch_size`
+    /// differ from its own constants (`src/transport/multicast/rx.c`), zenoh's
+    /// when the role, lease or offer of conduits differ from the admission's
+    /// (see `GroupJoinRule`).
     CapabilitiesChanged,
     /// Another node's JOIN came from the member's address, which is one node's
     /// at a time: the member has gone without a word, and what took its place

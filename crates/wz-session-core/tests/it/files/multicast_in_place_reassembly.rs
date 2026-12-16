@@ -35,7 +35,7 @@ use wz_session_core::driver_loop::{IterationEvent, ReassemblyDropReason};
 use wz_session_core::extfragment::FRAGMENT_FIRST_EXT_ID;
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
-use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_rx::{dispatch_multicast_inbound_reassembling, GroupDatagram};
 use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
 use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -60,7 +60,6 @@ fn params(zid: &[u8]) -> MulticastParams {
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: LinkRxConf::default(),
-        join_rule: GroupJoinRule::Pico,
         max_sessions: None,
         policy: wz_session_core::policy::SessionPolicy::defaults(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
