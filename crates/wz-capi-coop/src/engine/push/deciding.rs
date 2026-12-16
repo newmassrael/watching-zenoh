@@ -199,10 +199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (PutFacts::Plain(params), head, None, plans)
         };
-        if to_links
-            && core.engine.policy.send_without_link().refuses_unlinked()
-            && !Self::transport_under(core)
-        {
+        if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
         PutGoes::Sent(put.decided(key, facts, head, planned, plans))

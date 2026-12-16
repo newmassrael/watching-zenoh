@@ -9688,6 +9688,33 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
     delivers_own(plane_of(plane), policy) && count_local
 }
 
+/// Whether the session `state` is the take of holds a transport, apart from a group joined
+/// (`Session::has_transport`): a peer's stands past its last link once one came up, a client's
+/// is its link's.
+#[inline(always)]
+fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    state.engine.transport_stood
+        || state.engine.transport.holds_transport(
+            &state.faces,
+            #[cfg(feature = "group")]
+            state.engine.groups.joins(),
+        )
+}
+
+/// Whether the session `state` is the take of refuses a write to its links for want of a
+/// transport: it holds none ([`transport_under`]) and its `send-without-link` policy refuses
+/// such a write, which no session of a build whose domain holds only `accept` does.
+#[inline(always)]
+fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+        && state.engine.policy.send_without_link().refuses_unlinked()
+        && !transport_under(state)
+}
+
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
 /// queryables in a build carrying each while `policy` turns `local-subscriber` and
 /// `local-queryable` on.
@@ -12747,7 +12774,9 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// each face's node (`Declarations::peers`), unless the session holds a group it does not ask, which
     /// is sent whatever the filter says (a filter addressed to one node excepted, whose node no
     /// group is), or `write-filter-scope` is off, under which the deployment's peers declare
-    /// nothing and the filter's answer would hold every write back.
+    /// nothing and the filter's answer would hold every write back. Nor does one of a session
+    /// that holds no transport and refuses a write for want of one: the take refuses the write
+    /// (`Session::decide_put`).
     fn publish_verdicts(&self, published: Published<'_>);
 
     /// What the write filters' verdicts are read off as this hold leaves the session
@@ -12983,6 +13012,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(not(feature = "router"))]
         let judged = true;
         let judged = judged && self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
+        // A session that holds no transport, where its policy refuses a write for want of one, has
+        // no peer to judge a write by: its filters hold nothing back, and each write reaches the
+        // take that refuses it whatever its filter says (`Session::decide_put`), as zenoh-pico's
+        // client hands a put to the transport its lost link cleared, its filter keeping what its
+        // router declared (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+        // `_z_transport_clear(&zs->_tp);`). Whether it holds one moves with the links' count the
+        // inputs read.
+        let judged = judged && !refuses_unlinked(self);
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
@@ -24101,21 +24138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
             return !self.closed.load(Ordering::Acquire);
         }
-        self.live()
-            .is_some_and(|core| Self::transport_under(&core.0))
-    }
-
-    /// Whether the session `state` is the take of holds a transport, apart from a group joined
-    /// (`Self::has_transport`): a peer's stands past its last link once one came up, a client's
-    /// is its link's.
-    #[inline(always)]
-    fn transport_under(state: &EngineState<L, C, Abi>) -> bool {
-        state.engine.transport_stood
-            || state.engine.transport.holds_transport(
-                &state.faces,
-                #[cfg(feature = "group")]
-                state.engine.groups.joins(),
-            )
+        self.live().is_some_and(|core| transport_under(&core.0))
     }
 
     /// The session's [`SessionApi::batch_all`]: how many windows took the step
