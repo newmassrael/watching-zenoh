@@ -105,8 +105,11 @@ end read a dial that came up as one the other end did not take, where a session 
 it read the link up and its end in the handshake: the answer depended on when the session looked.
 `OpenAnswerKept` states that an answer once given stays; `AppTransport_mutant_end_forgets_up.cfg`
 puts the one closed state back and fails it. The runs that hold check it beside `Refines`. The
-proofs of `proof/` name the new states in their case splits and definitions; they were not run
-again with them.
+52 modules of `proof/` prove with the new states. Seven needed their cells split for it
+(2026-12-16: `ProgramClosed`, `Release` and `SendAnswered` of both proofs, and the refinement's
+`CoopSendAnswered`): a cell that cites only what it reads has to cite `Gone`, `Ended` or `EndOf`
+too where it reads a set of states by name. In those seven no obligation needs more than a tenth of
+the budget (below); the work of the others was not counted again.
 
 ## Who closes a link both sides end (2026-12-14)
 
