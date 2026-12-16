@@ -23819,7 +23819,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// zenoh-pico's peer writes to sockets that do not block
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
     /// and its step drops what they did not take, which wz writes later whole
-    /// (`docs/upstream-parity.md` section 7).
+    /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
+    /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
     #[cfg(wz_blocking_waits)]
     fn batch_written(&self) -> bool {
         let mut left_us = None;
@@ -23838,19 +23839,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     config.lease_ms,
                 ))
             });
-            // A client holds one face, so the first link that owes is the one.
             let links = &core.0.engine.transport.links;
             links.write_owed_now(&core.0.faces);
+            let owes = links.owes_any(&core.0.faces);
+            // A client holds one face, so the first link that owes is the one.
             let owing = links.first_owing(&core.0.faces);
             drop(core);
-            let Some(on) = owing else {
+            if !owes {
                 return self.has_transport();
-            };
+            }
             let left_us = until_us.saturating_sub(now_us);
             if left_us == 0 {
                 return false;
             }
-            let _ = self.rooms.waits().wait_room(on, left_us);
+            let waits = self.rooms.waits();
+            match owing.filter(|&on| waits.waits_for_room(on)) {
+                Some(on) => {
+                    let _ = waits.wait_room(on, left_us);
+                }
+                // A link that names nothing to wait on, or a stack whose wait for room ends at
+                // once, is given a tick of the session's clock to drain, as a read's wait with
+                // nothing to wait on is: asked again at once, the wait would spin.
+                None => sleep_idle(wz_runtime_coop::session_drive::LOOK_US.min(left_us)),
+            }
         }
     }
 

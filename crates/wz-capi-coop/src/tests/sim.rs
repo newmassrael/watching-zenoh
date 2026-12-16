@@ -1638,6 +1638,11 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        !self.net.state().room_waits_at_once
+    }
+
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
     // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
