@@ -155,7 +155,7 @@ step that crosses several lanes names each lane's part.
 
 | step | deletes (whole) | replaced by | jobs | owner | estimate, image | estimate, place |
 |---|---|---|---|---|---:|---:|
-| **OL-1 the dyn seams out** (WS-F) | the seams crossed through a vtable: `FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies` (3,007 B of bodies); the traits that only group methods of `SessionState` go with the job that owns their bodies (OL-2, OL-3) | concrete calls | all | ws-conn | 500 to 1,200 | - |
+| **OL-1 the dyn seams out** (WS-F; folded into OL-2d and OL-3) | the five seams crossed through a vtable (`FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies`) go with the row view (OL-2d) and the ops (OL-3) that call them; a step that first writes concrete calls OL-2d then deletes is not taken | - | all | ws-conn | 0 apart | - |
 | **OL-2a one relation: declare** (WS-R) | the declarations' per-kind bodies (`declare::*`, `*::in_place`) | S1: one index, one declare and undeclare | DECL, FILTER | L3-1 | 500 to 1,500 | - |
 | **OL-2b one relation: match and deliver** | the core's hand-out copies (`slot_observer`, `row_callback`) and the second dispatcher | S1: one dispatcher, one hand-out | REMOTE, DELIVER | perf-rx | 8,000 to 11,000 | - |
 | **OL-2c one relation: gets** | `query_rows`, `reply_hold` | S1: a get a row | part of QUERY | sz-get | 1,500 to 3,000 | - |
@@ -166,9 +166,9 @@ step that crosses several lanes names each lane's part.
 | **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 15,000 to 18,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
-| **sum** | | | | | **47,600 to 73,400** | **17,600 to 21,900** |
+| **sum** | | | | | **47,100 to 72,200** | **17,600 to 21,900** |
 
-The low ends sum to 65,200, and the high ends (95,300) fall short of the gap.
+The low ends sum to 64,700, and the high ends (94,100) fall short of the gap.
 
 **OL-1 read again (2026-12-16).** The first estimate (9,000 to 12,000) counted the bodies of the
 seam's traits as the seam's cost. Read by symbol, they are `<SessionState<..> as LinkPlan>::open_ports`
@@ -212,9 +212,9 @@ and REST (section 6 of `win-sessions.md`), all of them in OL-1 to OL-3. Estimate
 
 ## 5. Order, and what each step keeps
 
-1. **OL-1 first.** It changes no behaviour (every engine and door test as it stands) and makes
-   the core callable from the doors. Each later step then deletes engine code instead of
-   rewriting it.
+1. **OL-2d after OL-2a, on HB-2's coop face rows.** OL-1 is folded into it and into OL-3 (owner
+   decision 2026-12-16): the seams go with the row view and the ops that call them, so no step
+   writes code a later step deletes. OL-3a, OL-3b, OL-3d, OL-4b and OL-5 follow OL-2d.
 2. **OL-2 next, on L3-1's declaration body.** One relation needs one declare. The told sets and
    the key arena, which already are one table each, are its pattern.
 3. **OL-3 by job, in the lanes that own the job.** PUT, QUERY, OPEN and READ each delete their
