@@ -190,7 +190,7 @@ TOP_KEYS = ["schema", "catalog_version", "built_from", "platform", "profile", "t
             "bundled", "inputs", "artifacts", "headers"]
 # `headers` (the files under INCLUDE_DIR a program compiles against) was added within schema 1, as
 # `bundled` was: a manifest an entry wrote before it has every other key and is read as one that
-# carries no header, which a package holding a pico library may not (`header_findings`).
+# carries no header, which a package holding a pico library may not (`manifest_header_findings`).
 HEADERLESS_TOP_KEYS = TOP_KEYS[:-1]
 HEADER_KEYS = ["path", "sha256", "size"]
 # Where a package of a pico library carries the headers a C program compiles against it (`-I include`),
@@ -751,23 +751,54 @@ def header_entries(files: dict[str, bytes]) -> list[dict]:
             for path, blob in sorted(files.items()) if path.startswith(INCLUDE_DIR + "/")]
 
 
-def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[str]) -> list[str]:
-    """What is wrong with the headers of the package in `out`: a listed header missing, re-measured
-    otherwise, or outside INCLUDE_DIR; headers with no pico library to compile against; and for a pico
-    library, no headers (a manifest written before them included), one of REQUIRED_HEADERS missing, or a
-    config.h other than the render of the build the manifest records (`library_config_h` of the
-    library's features and `build_limits`). Every header's path joins `listed`."""
+def pico_libraries(decl: dict, manifest: dict) -> list[tuple[dict, dict]]:
+    """The artifacts of `manifest` whose package carries headers (`carries_headers`), each with its
+    declared row."""
+    return [(art, row) for art in manifest["artifacts"] for row in decl["artifacts"]
+            if row["id"] == art["id"] and carries_headers(row)]
+
+
+def header_path_stays(path: str) -> bool:
+    """Whether a listed header's path is a relative one inside INCLUDE_DIR."""
+    return safe_relpath(path) and path.startswith(INCLUDE_DIR + "/")
+
+
+def manifest_header_findings(decl: dict, manifest: dict) -> list[str]:
+    """What is wrong with the headers of a package as its manifest alone says, a manifest of this
+    schema's shape (`shape_findings`) and no file of the package read: paths out of order or repeated, or
+    outside INCLUDE_DIR; headers with no pico library to compile against; and for a pico library, no
+    headers (a manifest written before them included) or one of REQUIRED_HEADERS not listed. The one
+    judgement of both readers: of a package (`header_findings`) and of a measured manifest, which is kept
+    without its files (`fixture_findings`)."""
     findings: list[str] = []
-    headers = manifest.get("headers")
-    picos = [(art, row) for art in manifest["artifacts"] for row in decl["artifacts"]
-             if row["id"] == art["id"] and carries_headers(row)]
-    paths = [item["path"] for item in headers or []]
+    paths = [item["path"] for item in manifest.get("headers") or []]
+    picos = pico_libraries(decl, manifest)
     if paths != sorted(set(paths)):
         findings.append(f"headers is {paths}, not one entry per path in path order")
-    for item in headers or []:
+    findings += [f"header {path!r}: not a relative path inside {INCLUDE_DIR}/"
+                 for path in paths if not header_path_stays(path)]
+    if paths and not picos:
+        findings.append("the manifest lists headers and the package carries no pico library to compile against")
+    for art, _ in picos:
+        who = f"artifact {art['id']!r}"
+        if not paths:
+            findings.append(f"{who} is a pico library and the package carries no headers of its build")
+            continue
+        findings += [f"{who} is a pico library and the package carries no {name}"
+                     for name in REQUIRED_HEADERS if name not in paths]
+    return findings
+
+
+def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[str]) -> list[str]:
+    """What is wrong with the headers of the package in `out`: what its manifest alone shows
+    (`manifest_header_findings`), a listed header missing or re-measured otherwise, and for a pico library
+    a config.h other than the render of the build the manifest records (`library_config_h` of the
+    library's features and `build_limits`). The path of every header inside INCLUDE_DIR joins `listed`."""
+    findings = manifest_header_findings(decl, manifest)
+    headers = manifest.get("headers") or []
+    for item in headers:
         who = f"header {item['path']!r}"
-        if not safe_relpath(item["path"]) or not item["path"].startswith(INCLUDE_DIR + "/"):
-            findings.append(f"{who}: not a relative path inside {INCLUDE_DIR}/")
+        if not header_path_stays(item["path"]):
             continue
         listed.add(item["path"])
         file = out / item["path"]
@@ -778,18 +809,10 @@ def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[s
         for key, value in (("sha256", hashlib.sha256(blob).hexdigest()), ("size", len(blob))):
             if item[key] != value:
                 findings.append(f"{who}: {key} is {item[key]!r} in the manifest and {value!r} read now")
-    if paths and not picos:
-        findings.append("the manifest lists headers and the package carries no pico library to compile against")
-    for art, row in picos:
+    if CONFIG_H not in [item["path"] for item in headers] or not (out / CONFIG_H).is_file():
+        return findings
+    for art, row in pico_libraries(decl, manifest):
         who = f"artifact {art['id']!r}"
-        if headers is None or not paths:
-            findings.append(f"{who} is a pico library and the package carries no headers of its build")
-            continue
-        for name in REQUIRED_HEADERS:
-            if name not in paths:
-                findings.append(f"{who} is a pico library and the package carries no {name}")
-        if CONFIG_H not in paths or not (out / CONFIG_H).is_file():
-            continue
         try:
             want = library_config_h(decl, manifest["platform"]["id"], art["features"],
                                     build_limits(decl, row, manifest["profile"]))
@@ -2409,8 +2432,9 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
     """What is wrong with the corpus: synthetic cases that are not what this entry makes now (byte for
     byte, none missing, none more), an index that does not describe the corpus, a case this gate does
     not judge as the index says (a valid one with a finding, an invalid one without its words, or one
-    whose level is not where the defect is), and a measured manifest whose shape is not this schema's
-    or that was not built from a committed tree."""
+    whose level is not where the defect is), and a measured manifest whose shape is not this schema's,
+    whose headers are not what its artifacts need (`manifest_header_findings`, all its files being out of
+    the tree) or that was not built from a committed tree."""
     findings: list[str] = []
     cases = fixture_corpus(decl)
     stale = "regenerate with wz_package.py --write-fixtures"
@@ -2458,7 +2482,7 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
         except ValueError as err:
             findings.append(f"measured/{path.name} is not JSON: {err}")
             continue
-        for problem in shape_findings(manifest):
+        for problem in shape_findings(manifest) or manifest_header_findings(decl, manifest):
             findings.append(f"measured/{path.name}: {problem}: record it again from a build "
                             "(wz_package.py --record-measured DIR)")
         if isinstance(manifest, dict) and manifest.get("schema") != MANIFEST_SCHEMA:
@@ -2472,8 +2496,8 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
 def record_measured(decl: dict, directory: pathlib.Path, root: pathlib.Path = FIXTURES) -> int:
     """Record a package this entry built and verified as a measured fixture: its manifest, named by
     the platform (and the node, for a node package), from a committed tree only. The files stay out of
-    the tree; the measured fixtures are read for their shape and values, the synthetic ones for every
-    level."""
+    the tree; the measured fixtures are read for their shape, their values and the headers their
+    artifacts need, the synthetic ones for every level."""
     findings = verify_dir(directory, decl)
     if findings:
         raise Refusal(f"{directory} does not verify: " + "; ".join(findings))
@@ -3504,6 +3528,8 @@ def _selftest_cases() -> int:
 
     _selftest_bundle(decl, expect, refuses)
 
+    _selftest_measured_headers(decl, expect)
+
     # The fixture corpus: the tracked one is what this entry makes now and is judged as its index says,
     # and the check sees a corpus that drifted, an index that went, and a measured manifest it cannot
     # trust.
@@ -3555,6 +3581,55 @@ def _selftest_cases() -> int:
            all("/" not in a["file"] for a in decl["artifacts"]))
     print("wz-package: selftest OK")
     return 0
+
+
+def _selftest_measured_headers(decl: dict, expect) -> None:
+    """The headers of a manifest kept without its files: each defect the manifest alone shows is found in
+    a measured record as in the package it came from, by one judgement, and a package with no pico library
+    written before `headers` is valid to both."""
+    packages = _fixture_packages(decl)
+    host = packages["host-library-and-executable"][1]
+    node_id, node, node_files = packages["host-declared-node"]
+    older = {key: value for key, value in node.items() if key != "headers"}
+    expect("the form before `headers` is the one of a package with no pico library here",
+           list(older) == HEADERLESS_TOP_KEYS and not pico_libraries(decl, older))
+    with tempfile.TemporaryDirectory(prefix="wz-package-measured-") as work:
+        root = pathlib.Path(work) / "corpus"
+
+        def recorded(manifest: dict) -> list[str]:
+            """What the corpus check finds with `manifest` as its one measured record."""
+            (root / "measured").mkdir(parents=True, exist_ok=True)
+            (root / "measured" / "record.json").write_text(render(manifest), encoding="utf-8")
+            write_fixtures(decl, root)
+            return fixture_findings(decl, root)
+
+        expect("a measured record of a pico library with its headers is clean", recorded(host) == [])
+        for what, words, manifest in (
+                ("of a pico library written before the headers", "carries no headers of its build",
+                 {key: value for key, value in host.items() if key != "headers"}),
+                ("of a pico library with an empty list of headers", "carries no headers of its build",
+                 {**host, "headers": []}),
+                *((f"of a pico library that lists no {name}", f"carries no {name}",
+                   {**host, "headers": [item for item in host["headers"] if item["path"] != name]})
+                  for name in REQUIRED_HEADERS),
+                ("of headers with no pico library", "carries no pico library to compile against",
+                 {**node, "headers": host["headers"]}),
+                ("of headers out of path order", "not one entry per path in path order",
+                 {**host, "headers": host["headers"][::-1]}),
+                ("of a header outside the include directory", f"not a relative path inside {INCLUDE_DIR}/",
+                 {**host, "headers": [*host["headers"], {**host["headers"][0], "path": "lib/zext.h"}]})):
+            found = recorded(manifest)
+            expect(f"a measured record {what} is the one finding, and asks for a build ({found})",
+                   len(found) == 1 and found[0].startswith("measured/record.json: ") and words in found[0]
+                   and "--record-measured" in found[0])
+        expect("a measured record of no pico library written before the headers is clean", recorded(older) == [])
+        _write_case(root, {"path": "older", "files": {**node_files, MANIFEST_NAME: render(older).encode()}})
+        expect("a package of no pico library written before the headers verifies",
+               node_id == older["platform"]["id"] and verify_dir(root / "older", decl) == [])
+    for case in fixture_corpus(decl):
+        if case["expect"].get("level") == "files":
+            expect(f"{case['path']} is a defect no manifest shows",
+                   manifest_header_findings(decl, json.loads(case["files"][MANIFEST_NAME])) == [])
 
 
 def _selftest_artifact_root(decl: dict, expect, refuses) -> None:

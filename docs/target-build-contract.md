@@ -623,8 +623,9 @@ header again, requires `zenoh-pico.h`, `config.h` and `zext.h` of a pico library
 and renders the config.h again from the manifest (the library's `features`, the profile's
 `limits` or those of its ABI's original configuration): a config.h that is not its build's
 is a finding even where its entry was measured again. A manifest written before `headers`
-lacks the key and keeps its shape; a pico library in it is a finding of `--verify`. Nothing
-here was run on a device.
+lacks the key and keeps its shape, and is valid where it holds no pico library; a pico
+library in it is a finding of `--verify`, and of `--check-fixtures` in a measured record.
+Nothing here was run on a device.
 
 ## 5. Steps
 
@@ -768,7 +769,8 @@ the owner approves each use; steps 5 and 6 begin there.
    selftest on every push, remakes the synthetic corpus byte for byte and judges every case
    as indexed, so a schema change, or a change of the declaration a manifest reads, is a
    visible diff (`--write-fixtures` writes it again; `--record-measured DIR` records a
-   verified package). A measured manifest is read for its shape and values only: its
+   verified package). A measured manifest is read for what it shows alone (its shape, its
+   values and the headers its artifacts need, by the function `--verify` asks first): its
    artifacts are megabytes and change with every commit.
 
 ## 5a. What a consumer's placing path supports, and what wz owes (owner's directive)
