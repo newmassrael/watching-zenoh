@@ -79,7 +79,7 @@ fn port_of(key: &[u8]) -> (HostPort<host::UdpSocket, host::Clock>, SocketAddr) {
     );
     let port = host
         .listen(any)
-        .unwrap_or_else(|_| panic!("the port binds"));
+        .unwrap_or_else(|refused| panic!("the port binds: {refused:?}"));
     let at = port.local();
     (port, at)
 }
@@ -203,15 +203,18 @@ fn a_key_is_found_for_its_own_endpoint_alone() {
     assert!(!is_dtls("udp/127.0.0.1:7447"));
 }
 
-/// A `tls/` link takes no `dtls/` endpoint's key: a session whose one endpoint of its own is a
-/// `dtls/` listen of a key carries no `tls/` link, so a `tls/` port of the same address is the
-/// session's own and never sealed by that key. Turned red by a `HostTls` that reads every
-/// endpoint's material (`HostTls::from_session`).
+/// A `tls/` link takes no `dtls/` endpoint's key: a session whose endpoints of their own are a
+/// `dtls/` dial and a `dtls/` listen of a key carries no `tls/` link, so a `tls/` dial or port is
+/// never sealed by that key. Turned red by a `HostTls` that reads every endpoint's material
+/// (`HostTls::from_session`), whose dial of the key is a `tls/` dial.
 #[test]
 fn a_tls_link_takes_no_dtls_endpoints_key() {
     let tls = SessionTls {
         session: CapiTlsConfig::default(),
-        endpoints: vec![own(TlsRole::Listen, 0, "dtls/127.0.0.1:7448", keyed(KEY))],
+        endpoints: vec![
+            own(TlsRole::Dial, 0, DIALLED, keyed(KEY)),
+            own(TlsRole::Listen, 0, "dtls/127.0.0.1:7448", keyed(KEY)),
+        ],
     };
     let made: HostTls<host::TcpDial, host::Clock> =
         HostTls::from_session(host::TcpDial::DEFAULT, &tls, 10_000, &host::Clock)

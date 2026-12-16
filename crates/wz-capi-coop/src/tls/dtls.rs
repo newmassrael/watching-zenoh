@@ -130,7 +130,7 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
                 TlsRole::Listen => {
                     if let Some(at) = parse_listen_locator(&own.endpoint)
                         .ok()
-                        .and_then(|locator| locator.as_ip().map(|ip| ip.at))
+                        .and_then(|locator| locator.as_dtls().map(|dtls| dtls.at))
                     {
                         made.listens.push((at, psk.clone()));
                     }
