@@ -50,8 +50,8 @@ impl Scene {
 
     /// The program run as rustc runs it for a DLL of the build's target directory, its ship rule
     /// naming the work tree and the target directory, the scene's linker first on its path and
-    /// the scene's `tmp` its directory of temporary files.
-    fn link(&self) -> ExitStatus {
+    /// the scene's `tmp` its directory of temporary files; `extra` after rustc's own arguments.
+    fn link(&self, extra: &[String]) -> ExitStatus {
         let ws = self.workspace();
         let target = ws.join("target");
         let rule = self.root.join("ship.args");
@@ -72,6 +72,7 @@ impl Scene {
         Command::new(env!("CARGO_BIN_EXE_wz-stable-link"))
             .args(["-flavor", "link"])
             .arg(format!("/OUT:{}", target.join("wz.dll").display()))
+            .args(extra)
             .env("WZ_LINK_ROOTS", &rule)
             .env("PATH", path)
             .env("TMPDIR", self.root.join("tmp"))
@@ -125,7 +126,7 @@ fn a_link_cut_short_leaves_no_link_in_the_builds_tree() {
     // The linker runs where the link stands, and its process ends the program's as a cancelled
     // build does, before the program clears the place.
     scene.linker("test -f link.rsp || exit 3\nkill -9 \"$PPID\"\nsleep 5");
-    let status = scene.link();
+    let status = scene.link(&[]);
     assert_eq!(status.code(), None, "the program was killed: {status:?}");
     assert_eq!(links_under(&scene.workspace()), Vec::<PathBuf>::new());
     let left = scene.places_left();
@@ -140,8 +141,46 @@ fn a_link_cut_short_leaves_no_link_in_the_builds_tree() {
 fn a_whole_link_leaves_no_place_behind() {
     let scene = Scene::new("whole");
     scene.linker("test -f link.rsp || exit 3");
-    let status = scene.link();
+    let status = scene.link(&[]);
     assert!(status.success(), "the link: {status:?}");
     assert_eq!(links_under(&scene.workspace()), Vec::<PathBuf>::new());
     assert_eq!(scene.places_left(), Vec::<PathBuf>::new());
+}
+
+/// A directory the linker searches for libraries (`/LIBPATH`) that lies in no directory of the
+/// ship rule, as the toolchain's own do (the Visual Studio installation and the Windows SDK rustc
+/// names for an MSVC target), stands under a token of its own: the link reads it there and names
+/// it by the token alone. Turned red by such a directory refused as a path under no root, or
+/// written into the response file as the host spells it.
+#[test]
+fn a_library_directory_outside_the_rule_stands_under_a_token_of_its_own() {
+    let scene = Scene::new("libpath");
+    let tools = scene.root.join("toolchain/lib/x64");
+    fs::create_dir_all(&tools).expect("the toolchain's directory");
+    fs::write(tools.join("marker.lib"), b"").expect("a library of the toolchain");
+    scene.linker(
+        "grep -qx '/LIBPATH:_libpath' link.rsp || exit 4\n\
+         test -f _libpath/marker.lib || exit 5\n\
+         if grep -q toolchain link.rsp; then exit 6; fi",
+    );
+    let status = scene.link(&[format!("/LIBPATH:{}", tools.display())]);
+    assert!(status.success(), "the link: {status:?}");
+    assert_eq!(scene.places_left(), Vec::<PathBuf>::new());
+}
+
+/// An input that lies in no directory of the ship rule is still refused, by name, and the linker
+/// never runs: only a directory the linker searches stands under a token of its own. The CONTROL
+/// of the test above.
+#[test]
+fn an_input_outside_the_rule_is_refused_still() {
+    let scene = Scene::new("input");
+    let stray = scene.root.join("stray.lib");
+    fs::write(&stray, b"").expect("a stray library");
+    scene.linker("exit 7");
+    let status = scene.link(&[stray.display().to_string()]);
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "refused before the linker ran: {status:?}"
+    );
 }
