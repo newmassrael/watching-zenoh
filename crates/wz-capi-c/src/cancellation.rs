@@ -280,6 +280,7 @@ pub unsafe extern "C" fn z_cancellation_token_drop(this_: *mut z_moved_cancellat
         drop z_owned_cancellation_token_t,
         z_moved_cancellation_token_t,
         z_internal_cancellation_token_null,
+        z_internal_cancellation_token_check,
         z_cancellation_token_drop,
     );
     // SAFETY: the caller's contract; a live handle is a leaked `Strong<TokenState>`.

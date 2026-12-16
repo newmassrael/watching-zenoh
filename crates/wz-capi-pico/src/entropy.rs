@@ -291,6 +291,7 @@ crate::abi::impl_type_facts!(
 /// `this_` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_internal_entropy_null(this_: *mut zext_owned_entropy_t) {
+    crate::abi::owned_row!(null zext_owned_entropy_t, zext_internal_entropy_null);
     if !this_.is_null() {
         *this_ = zext_owned_entropy_t::null_value();
     }
@@ -302,6 +303,7 @@ pub unsafe extern "C" fn zext_internal_entropy_null(this_: *mut zext_owned_entro
 /// `this_` is null or an owned entropy source.
 #[no_mangle]
 pub unsafe extern "C" fn zext_internal_entropy_check(this_: *const zext_owned_entropy_t) -> bool {
+    crate::abi::owned_row!(check zext_owned_entropy_t, zext_internal_entropy_check);
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 

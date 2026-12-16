@@ -1301,6 +1301,7 @@ pub unsafe extern "C" fn z_bytes_take_from_loaned(
 /// Zero an owned slice (pico `z_internal_slice_null`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_slice_null(obj: *mut z_owned_slice_t) {
+    crate::abi::owned_row!(null z_owned_slice_t, z_internal_slice_null);
     crate::abi::obj_null(obj.cast(), <z_owned_slice_t>::facts());
 }
 
@@ -1308,6 +1309,7 @@ pub unsafe extern "C" fn z_internal_slice_null(obj: *mut z_owned_slice_t) {
 /// `z_internal_slice_check`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_slice_check(obj: *const z_owned_slice_t) -> bool {
+    crate::abi::owned_row!(check z_owned_slice_t, z_internal_slice_check);
     crate::abi::obj_check(obj.cast())
 }
 
@@ -1917,6 +1919,7 @@ pub unsafe extern "C" fn z_slice_len(slice: *const z_loaned_slice_t) -> usize {
 /// Zero an owned string (pico `z_internal_string_null`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_string_null(obj: *mut z_owned_string_t) {
+    crate::abi::owned_row!(null z_owned_string_t, z_internal_string_null);
     crate::abi::obj_null(obj.cast(), <z_owned_string_t>::facts());
 }
 
@@ -1924,6 +1927,7 @@ pub unsafe extern "C" fn z_internal_string_null(obj: *mut z_owned_string_t) {
 /// `z_internal_string_check`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_string_check(obj: *const z_owned_string_t) -> bool {
+    crate::abi::owned_row!(check z_owned_string_t, z_internal_string_check);
     crate::abi::obj_check(obj.cast())
 }
 

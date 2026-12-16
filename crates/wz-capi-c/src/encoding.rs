@@ -808,6 +808,7 @@ pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
         drop z_owned_encoding_t,
         z_moved_encoding_t,
         z_internal_encoding_null,
+        z_internal_encoding_check,
         z_encoding_drop,
     );
     // SAFETY: the caller's contract; the hint is discarded, the free is the point.
