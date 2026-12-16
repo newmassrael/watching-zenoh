@@ -239,7 +239,13 @@ config WZ_POLICY_DATAGRAM_FRAGMENT_PACING
 	  the link's queue is full, as it is without the policy. QUIC datagrams and
 	  WebSocket are not paced, since their transport paces itself or is a stream.
 	  The tokio engine's timer has a resolution of one millisecond, so a gap is
-	  rounded up to it. Only the tokio engine reads this policy.
+	  rounded up to it. The cooperative engine paces in a build with its
+	  fragment-pacing feature, its time told to the link and its gap waited out in
+	  the socket's own measured hold; an open refuses the policy by name in a build
+	  without the feature, in one that sends only from lent slots, and over a stack
+	  whose datagram sockets or groups cannot hold a waiting sender. wz states
+	  neither number: a package that turns the policy on states both, and an open
+	  under the policy with either left at 0 is refused by that limit's name.
 	  Upstream: Writes the fragments of a large message to a datagram socket back to
 	  back, as fast as the socket takes them, however small the receiver's buffer.
 

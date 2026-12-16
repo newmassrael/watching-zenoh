@@ -496,6 +496,9 @@ pub use engine::HistoryShareRefused;
 /// The thread that runs those turns beside the read, on a host with `std`.
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use engine::LeaseTask;
+/// Why a session's fragments cannot be paced in this build ([`OpenError::FragmentPacing`]).
+#[cfg(feature = "fragment-pacing")]
+pub use engine::PacingRefused;
 /// Why a session runs no task a path asks ([`OpenError::PathTasks`]).
 #[cfg(feature = "link-settings")]
 pub use engine::PathTaskRefused;
