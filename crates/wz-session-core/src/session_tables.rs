@@ -7599,46 +7599,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// The next get at or after `cursor` whose callback `picks` names, standing or ended, and how it
-    /// stands: what a walk that ends the gets of one asker, or every one, reads, one get at a time,
-    /// letting go of the session between two. A walk from cursor `0` to `None` finds each such get
-    /// once, and a get retired on the way is not found again.
-    // Out of line: a cancellation of an asker's gets and the close walk the table by this one body.
-    #[inline(never)]
-    pub fn next_get(
-        &self,
-        cursor: &mut usize,
-        picks: &dyn Fn(&F::Reply) -> bool,
-    ) -> Option<(PendingGetHandle, GetEnd)> {
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if picks(&row.callback) {
-                return Some((handle, row.end));
-            }
-        }
-    }
-
-    /// The next get of `claim` at or after `cursor`, still to be handed out and retired, and how it
-    /// ended: what the hand-out of a hold's ends walks as [`Self::next_get`] is walked. A walk of a
-    /// claim of one get reads no row past it.
-    // Apart from `next_get`, whose test is one a walk names: the hand-out of every get's end makes no
-    // call for it.
-    #[inline(never)]
-    fn next_claimed(
-        &self,
-        cursor: &mut usize,
-        claim: EndedGets,
-    ) -> Option<(PendingGetHandle, GetEnd)> {
-        let word = claim.0.get();
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if row.end != GetEnd::Standing && row.until == EndedGets::number(word) {
-                if word & EndedGets::COUNT == 1 {
-                    *cursor = usize::MAX;
-                }
-                return Some((handle, row.end));
-            }
-        }
+    /// Whether the tables hold a get, standing or ended and not retired yet.
+    pub fn holds_a_get(&self) -> bool {
+        self.next_kept_pending_get(&mut 0).is_some()
     }
 
     /// Retire the get `handle` names, standing or ended (its end handed out, or its asker
@@ -10046,7 +10009,7 @@ pub mod own_key;
 mod plans;
 mod row_fact;
 
-pub use get_end::{GetEndStep, GetEndWalk, GetsPicked, RetiredGet};
+pub use get_end::{EndsGets, GetEndStep, GetEndWalk, GetsPicked, RetiredGet};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

@@ -24,23 +24,36 @@ use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::RowCall;
 use crate::slot_map::Removal;
 
+/// Who ends gets by a walk: which it ends where the walk names none itself ([`GetsPicked::Each`]),
+/// and what it marks each with. One value a walk, so a walk's every step reads its ender as data
+/// and calls nothing through a pointer.
+pub trait EndsGets<F: RowCallbacks> {
+    /// Whether a get handing its replies to `callback` is one this ender ends.
+    fn picks(&self, callback: &F::Reply) -> bool;
+
+    /// Mark a get that stood as `end` says, under the hold that retires it and before it leaves, so
+    /// that no call of it made after reads it unmarked.
+    fn mark(&mut self, callback: &ReplyCallback<F>, end: GetEnd);
+}
+
 /// The gets a walk ends ([`GetEndWalk`]).
-pub enum GetsPicked<'p, F: RowCallbacks> {
+#[derive(Clone, Copy)]
+pub enum GetsPicked {
     /// The gets one hold ended, by the claim it took ([`SessionTables::take_ended_gets`]): each
     /// handed what it held, then its deadline's reply where its deadline ended it, before it is
     /// retired.
     Claim(EndedGets),
     /// The one get a cancel names, standing or ended, read with no walk of the table.
     One(PendingGetHandle),
-    /// Every get, standing or ended, whose callback `picks` names: one owner's, or each one.
-    By(&'p dyn Fn(&F::Reply) -> bool),
+    /// Every get, standing or ended, its ender picks ([`EndsGets::picks`]): one owner's, or each one.
+    Each,
 }
 
 /// A walk that ends gets, carried across the holds of the session it takes: where it reads next,
 /// the get it ends next once a hold found it, and the held reply its last step lent out, which its
 /// next step gives back. A walk that found no get left is over ([`Self::goes_on`]).
-pub struct GetEndWalk<'p, F: RowCallbacks, P: Storage> {
-    picked: GetsPicked<'p, F>,
+pub struct GetEndWalk<P: Storage> {
+    picked: GetsPicked,
     cursor: usize,
     /// Whether a step read the table yet: the first finds the first get.
     started: bool,
@@ -50,9 +63,9 @@ pub struct GetEndWalk<'p, F: RowCallbacks, P: Storage> {
     policy: PhantomData<fn() -> P>,
 }
 
-impl<'p, F: RowCallbacks, P: Storage> GetEndWalk<'p, F, P> {
+impl<P: Storage> GetEndWalk<P> {
     /// A walk of the gets `picked` names, none read yet.
-    pub fn new(picked: GetsPicked<'p, F>) -> Self {
+    pub fn new(picked: GetsPicked) -> Self {
         Self {
             picked,
             cursor: 0,
@@ -118,16 +131,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// One step of `walk`, under the hold its caller took: the held reply the last step lent given
     /// back first; then the get the walk ends next (the first, in its first step), which, in a
     /// walk of a claim whose get hands what it held by `at_deadline`, lends its next held reply
-    /// and begins a call to hand it, and else is retired, `mark` run on its callback with how it
-    /// stood, its deadline's call begun before, and the get after it found in this same hold.
+    /// and begins a call to hand it, and else is retired under `ender`'s mark, its deadline's call
+    /// begun before, and the get after it found in this same hold.
     /// `None` once the walk found no get to end.
     // Out of line: every walk that ends gets steps through this one body.
     #[inline(never)]
     pub fn get_end_step(
         &mut self,
-        walk: &mut GetEndWalk<'_, F, P>,
+        walk: &mut GetEndWalk<P>,
         at_deadline: HeldRepliesAtDeadline,
-        mark: &mut dyn FnMut(&ReplyCallback<F>, GetEnd),
+        ender: &mut impl EndsGets<F>,
     ) -> Option<GetEndStep<F, P>> {
         #[cfg(feature = "storage-profile")]
         if let Some(lent) = walk.lent.take() {
@@ -137,7 +150,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             walk.next.take()
         } else {
             walk.started = true;
-            self.next_to_end(walk)
+            self.next_to_end(walk.picked, &mut walk.cursor, ender)
         };
         let (handle, end) = found?;
         let claim = matches!(walk.picked, GetsPicked::Claim(_));
@@ -159,8 +172,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let timeout = row
             .filter(|_| claim)
             .and_then(|row| Some((row.timeout_reply(handle)?, Self::begin_on(row)?)));
-        let removal = self.cancel_get(handle, |callback| mark(callback, end));
-        walk.next = self.next_to_end(walk);
+        let removal = self.retire_marked(handle, &mut |callback| ender.mark(callback, end));
+        walk.next = self.next_to_end(walk.picked, &mut walk.cursor, ender);
         Some(GetEndStep::Retired(RetiredGet {
             handle,
             end,
@@ -170,16 +183,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }))
     }
 
-    /// The next get `walk` ends, and how it stands, the walk's cursor moved past it: the one get a
-    /// cancel names, once; else the next ended get of a claim, or the next whose callback the walk's
-    /// pick names.
-    fn next_to_end(&self, walk: &mut GetEndWalk<'_, F, P>) -> Option<(PendingGetHandle, GetEnd)> {
-        match walk.picked {
-            GetsPicked::One(get) => {
-                (core::mem::replace(&mut walk.cursor, 1) == 0).then_some((get, GetEnd::Standing))
+    /// The next get at or after `cursor` that a walk of `picked` ends, and how it stands, the
+    /// cursor moved past it: the one get a cancel names, once; else the next ended get of a claim,
+    /// still to be handed out, or the next `ender` picks, standing or ended. A walk from cursor
+    /// `0` to `None` finds each such get once, and a get retired on the way is not found again; a
+    /// walk of a claim of one get reads no row past it.
+    // Out of line: a step finds the first get and the next by this one read of the table.
+    #[inline(never)]
+    pub(super) fn next_to_end(
+        &self,
+        picked: GetsPicked,
+        cursor: &mut usize,
+        ender: &impl EndsGets<F>,
+    ) -> Option<(PendingGetHandle, GetEnd)> {
+        if let GetsPicked::One(get) = picked {
+            return (core::mem::replace(cursor, 1) == 0).then_some((get, GetEnd::Standing));
+        }
+        loop {
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
+            let ends = match picked {
+                GetsPicked::Claim(EndedGets(word)) => {
+                    let claimed =
+                        row.end != GetEnd::Standing && row.until == EndedGets::number(word.get());
+                    if claimed && word.get() & EndedGets::COUNT == 1 {
+                        *cursor = usize::MAX;
+                    }
+                    claimed
+                }
+                GetsPicked::One(_) | GetsPicked::Each => ender.picks(&row.callback),
+            };
+            if ends {
+                return Some((handle, row.end));
             }
-            GetsPicked::Claim(claim) => self.next_claimed(&mut walk.cursor, claim),
-            GetsPicked::By(picks) => self.next_get(&mut walk.cursor, picks),
         }
     }
 }

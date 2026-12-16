@@ -28,6 +28,44 @@ called_while_held!(u32);
 #[cfg(feature = "alloc")]
 called_while_held!(FrameEnds);
 
+/// A walk's ender of a test: it picks the gets whose callback is `owner`'s, each one where it names
+/// none, and notes how each it marks stood.
+#[derive(Default)]
+struct Ender {
+    owner: Option<u32>,
+    marks: Vec<GetEnd>,
+}
+
+impl EndsGets<Calls> for Ender {
+    fn picks(&self, callback: &u32) -> bool {
+        self.owner.is_none_or(|owner| *callback == owner)
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetEnd) {
+        self.marks.push(end);
+    }
+}
+
+impl EndsGets<Latched> for Ender {
+    fn picks(&self, _: &CClosure<u32>) -> bool {
+        true
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetEnd) {
+        self.marks.push(end);
+    }
+}
+
+/// The gets of `owner` a walk finds, each with how it stands.
+fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetEnd)> {
+    let ender = Ender {
+        owner: Some(owner),
+        ..Ender::default()
+    };
+    let mut cursor = 0;
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Each, &mut cursor, &ender)).collect()
+}
+
 /// A C closure whose call is the number `n`, with no context and no drop.
 fn latched(n: u32) -> CClosure<u32> {
     // SAFETY: neither the call, a number, nor the absent drop reads the context.
@@ -3633,21 +3671,23 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     };
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
-    let mut found = Vec::new();
-    let mut cursor = 0;
-    while let Some((handle, _)) = tables.next_get(&mut cursor, &|callback| *callback == 7) {
-        found.push(handle);
-    }
-    assert_eq!(found.len(), 2, "each once");
-    assert!(found.contains(&first));
-    assert!(found.contains(&last), "the ended get too");
-    assert!(!found.contains(&other));
+    assert_eq!(
+        gets_of(&tables, 7),
+        [(first, GetEnd::Standing), (last, GetEnd::Answered)],
+        "each once, the ended get too, and not the other asker's"
+    );
+    assert_eq!(gets_of(&tables, 8), [(other, GetEnd::Standing)]);
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 7),
-        Some((last, GetEnd::Answered)),
+        gets_of(&tables, 7),
+        [(last, GetEnd::Answered)],
         "a retired get is not found again"
     );
+    assert!(tables.holds_a_get());
+    for get in [other, last] {
+        assert!(tables.cancel_get(get, |_| {}).is_some());
+    }
+    assert!(!tables.holds_a_get(), "the last get left");
 }
 
 /// A walk that retires the gets its pick names retires each once, marking each before it leaves,
@@ -3676,14 +3716,17 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("a get ended");
-    let mut marks = Vec::new();
+    let mut ender = Ender {
+        owner: Some(7),
+        ..Ender::default()
+    };
     let mut retired = Vec::new();
-    let mut walk = GetEndWalk::new(GetsPicked::By(&|callback| *callback == 7));
+    let mut walk = GetEndWalk::new(GetsPicked::Each);
     while walk.goes_on() {
         let step = tables.get_end_step(
             &mut walk,
             crate::policy::HeldRepliesAtDeadline::Deliver,
-            &mut |_, end| marks.push(end),
+            &mut ender,
         );
         let Some(GetEndStep::Retired(get)) = step else {
             panic!("a walk of a pick hands nothing held and finds a get each step it takes");
@@ -3697,21 +3740,21 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     }
     assert_eq!(retired, [first, last], "each once, the ended get too");
     assert_eq!(
-        marks,
+        ender.marks,
         [GetEnd::Standing, GetEnd::Answered],
         "each marked before it left, with how it stood"
     );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 8),
-        Some((other, GetEnd::Standing)),
+        gets_of(&tables, 8),
+        [(other, GetEnd::Standing)],
         "CONTROL: another asker's get stands"
     );
     let mut one = GetEndWalk::new(GetsPicked::One(other));
     let step = tables.get_end_step(
         &mut one,
         crate::policy::HeldRepliesAtDeadline::Deliver,
-        &mut |_, _| {},
+        &mut Ender::default(),
     );
     assert!(
         matches!(step, Some(GetEndStep::Retired(RetiredGet { handle, .. })) if handle == other),
@@ -3733,11 +3776,11 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
         )
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
-    let mut walk = GetEndWalk::new(GetsPicked::By(&|_| true));
+    let mut walk = GetEndWalk::new(GetsPicked::Each);
     let step = held.get_end_step(
         &mut walk,
         crate::policy::HeldRepliesAtDeadline::Deliver,
-        &mut |_, _| {},
+        &mut Ender::default(),
     );
     let Some(GetEndStep::Retired(retired)) = step else {
         panic!("a get a call of which runs is retired, not refused");
@@ -3797,13 +3840,13 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "the stale handle reaches no later get"
     );
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 9),
-        Some((later, GetEnd::Standing)),
+        gets_of(&tables, 9),
+        [(later, GetEnd::Standing)],
         "the later get stands"
     );
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 8),
-        Some((other, GetEnd::Standing)),
+        gets_of(&tables, 8),
+        [(other, GetEnd::Standing)],
         "CONTROL: the other get stands"
     );
 }
@@ -4010,14 +4053,14 @@ fn a_claims_walk_hands_what_each_get_held_then_retires_it_with_its_timeout() {
     assert!(tables.time_out_get(silent));
     let claim = tables.take_ended_gets().expect("both gets ended");
     let mut walk = GetEndWalk::new(GetsPicked::Claim(claim));
-    let mut marks = Vec::new();
+    let mut ender = Ender::default();
     let mut handed = Vec::new();
     let mut retired = Vec::new();
     while walk.goes_on() {
         let step = tables.get_end_step(
             &mut walk,
             crate::policy::HeldRepliesAtDeadline::Deliver,
-            &mut |_, end| marks.push(end),
+            &mut ender,
         );
         match step.expect("a step for each held reply and each get") {
             GetEndStep::Held(call) => {
@@ -4058,7 +4101,7 @@ fn a_claims_walk_hands_what_each_get_held_then_retires_it_with_its_timeout() {
         "the timeout's call begun for the get told by reply alone, and retired after it"
     );
     assert_eq!(
-        marks,
+        ender.marks,
         [GetEnd::TimedOut, GetEnd::TimedOut],
         "each marked once"
     );
@@ -4204,7 +4247,9 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
         let claim = tables.take_ended_gets().expect("the get ended");
-        let (ended, end) = tables.next_claimed(&mut 0, claim).expect("the get ended");
+        let (ended, end) = tables
+            .next_to_end(GetsPicked::Claim(claim), &mut 0, &Ender::default())
+            .expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut taken = 0;
         while end.hands_held(at_deadline) {
@@ -11260,8 +11305,9 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 
 /// The gets of `claim` as a hand-out walks them.
 fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
-    let mut cursor = 0;
-    core::iter::from_fn(|| tables.next_claimed(&mut cursor, claim)).collect()
+    let (mut cursor, ender) = (0, Ender::default());
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor, &ender))
+        .collect()
 }
 
 /// A hold takes the gets that ended under it and no other: a claim names each of its gets once, the
@@ -11310,8 +11356,8 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     assert!(tables.cancel_get(gets[3], |_| {}).is_some());
     assert_eq!(claimed(&tables, second), []);
     assert_eq!(
-        tables.next_get(&mut 0, &|_| true),
-        Some((gets[1], GetEnd::Standing)),
+        gets_of(&tables, 1),
+        [(gets[1], GetEnd::Standing)],
         "CONTROL: the get that stood stands"
     );
 }

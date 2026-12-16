@@ -626,7 +626,7 @@ use {
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        GetEnd, GetEndStep, GetEndWalk, GetKind, GetsPicked, LegEnded, PendingGetAsk,
+        EndsGets, GetEnd, GetEndStep, GetEndWalk, GetKind, GetsPicked, LegEnded, PendingGetAsk,
         PendingGetHandle,
     },
     wz_session_core::slot_map::Removal,
@@ -6827,6 +6827,49 @@ enum GetsEnder {
     /// deadline: each handed what it held, then its timeout, and told how it ended, on a session
     /// that stands or one a step ended.
     Ended(EndedGets),
+}
+
+/// A walk's ender as the tables' step reads it ([`EndsGets`]): who ends, whether its caller waits
+/// for a call of a get it retires, and the latch such a wait reads, the last retirement's.
+#[cfg(feature = "query")]
+struct EndingGets {
+    ender: GetsEnder,
+    joins: bool,
+    joined: Option<Joined>,
+}
+
+#[cfg(feature = "query")]
+impl EndingGets {
+    /// The gets its walk ends.
+    fn picked(&self) -> GetsPicked {
+        match self.ender {
+            GetsEnder::Ended(claim) => GetsPicked::Claim(claim),
+            GetsEnder::One(get) => GetsPicked::One(get),
+            GetsEnder::Owner(_) | GetsEnder::Close => GetsPicked::Each,
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
+    fn picks(&self, row: &ReplyRow<Abi>) -> bool {
+        match self.ender {
+            GetsEnder::Owner(owner) => row.owned_by(owner),
+            GetsEnder::Close | GetsEnder::One(_) | GetsEnder::Ended(_) => true,
+        }
+    }
+
+    fn mark(&mut self, row: &GetLatched<Abi>, end: GetEnd) {
+        let outcome = outcome_of(self.ender, end);
+        if let GetsEnder::Ended(_) = self.ender {
+            row.end_as(outcome);
+        } else {
+            if self.joins {
+                self.joined = join_latch(row.join());
+            }
+            row.cancel_as(outcome);
+        }
+    }
 }
 
 /// End the get `get` names under the hold `hand` is, as a cancellation's walk ends each it reads:
@@ -17391,10 +17434,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "liveliness-get"))]
     pub(crate) fn owes_ended_get(&self) -> bool {
         let core = self.lock();
-        let tables = tables(&core.0.app);
-        let mut cursor = 0;
-        core::iter::from_fn(|| tables.next_get(&mut cursor, &|_| true))
-            .any(|(_, end)| end != GetEnd::Standing)
+        tables(&core.0.app)
+            .kept_pending_gets()
+            .is_some_and(|gets| gets.iter().any(|(_, row)| row.end() != GetEnd::Standing))
     }
 
     /// How often the session's links ended a run of Pushes by a later record of its own frame:
@@ -18967,16 +19009,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         let ended_walk = matches!(ender, GetsEnder::Ended(_));
-        let owner = match ender {
-            GetsEnder::Owner(owner) => Some(owner),
-            _ => None,
+        let mut ending = EndingGets {
+            ender,
+            joins,
+            joined: None,
         };
-        let picks = |row: &ReplyRow<Abi>| owner.is_none_or(|owner| row.owned_by(owner));
-        let mut walk = GetEndWalk::new(match ender {
-            GetsEnder::Ended(claim) => GetsPicked::Claim(claim),
-            GetsEnder::One(get) => GetsPicked::One(get),
-            GetsEnder::Owner(_) | GetsEnder::Close => GetsPicked::By(&picks),
-        });
+        let mut walk = GetEndWalk::new(ending.picked());
         while walk.goes_on() {
             let mut core = match ender {
                 GetsEnder::Close => self.lock_called(),
@@ -18992,22 +19030,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
-            let mut joined = None;
-            let step = tables_mut(&mut core.0.app).get_end_step(
-                &mut walk,
-                at_deadline,
-                &mut |row: &GetLatched<Abi>, end| {
-                    let outcome = outcome_of(ender, end);
-                    if ended_walk {
-                        row.end_as(outcome);
-                    } else {
-                        if joins {
-                            joined = join_latch(row.join());
-                        }
-                        row.cancel_as(outcome);
-                    }
-                },
-            );
+            let step =
+                tables_mut(&mut core.0.app).get_end_step(&mut walk, at_deadline, &mut ending);
+            let joined = ending.joined.take();
             let retired = match step {
                 None => break,
                 Some(GetEndStep::Held(call)) => {
@@ -24127,7 +24152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Request that arrives from a peer after the reading is ended by the close as every query
     /// is, since no call of the program's can hold it back.
     fn owes_the_program(&self, core: &EngineState<L, C, Abi>) -> bool {
-        tables(&core.app).next_get(&mut 0, &|_| true).is_some() || self.holds_a_query()
+        tables(&core.app).holds_a_get() || self.holds_a_query()
     }
 
     /// Whether the queryable plane holds a query the program has not answered; a build with no
