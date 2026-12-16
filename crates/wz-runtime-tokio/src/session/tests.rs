@@ -3075,6 +3075,95 @@ fn auto_stamp_covers_the_aliased_publish_body() {
     assert_eq!(ts.zid, vec![0xD1, 0xD2, 0xD3, 0xD4]);
 }
 
+/// Every way a put and a get of a declared key leave the session names it whole on a link whose
+/// peer was not told the declaration yet, from the loss of the last link until the replay ended,
+/// and by the declaration on one that was. The key's two parts lie apart in a frame that names it
+/// by the declaration, so its whole text is in none. Turned red by a way that names the key by what
+/// the session declared and not by what the link's peer was told (`Session::named_on_link`).
+#[cfg(all(
+    feature = "session-reconnect",
+    feature = "declare-keyexpr",
+    feature = "codec-push",
+    feature = "query-get"
+))]
+#[test]
+fn a_put_and_a_get_go_whole_on_a_link_not_told_their_declaration() {
+    let (session, driver) = build_session();
+    session
+        .actions()
+        .send_declare_keyexpr(7, "home/temp")
+        .expect("declared");
+    let whole: &[u8] = b"home/temp/x";
+    let put = || PublishOptions::put().with_locality(Locality::Remote);
+    type Way<'s> = (&'static str, Box<dyn Fn() + 's>);
+    let ways: [Way<'_>; 4] = [
+        (
+            "put",
+            Box::new(|| {
+                session
+                    .publish_aliased_auto(7, Some("/x"), b"v", put())
+                    .expect("sent");
+            }),
+        ),
+        (
+            "put that waits for no room",
+            Box::new(|| {
+                let sent = session
+                    .publish_aliased_auto_probe(7, Some("/x"), b"v", put())
+                    .expect("sent");
+                assert!(matches!(sent, WireProbe::Queued), "CONTROL: {sent:?}");
+            }),
+        ),
+        (
+            "put under reserved room",
+            Box::new(|| {
+                let room = session
+                    .reserve_wire_chain_aliased_auto(7, Some("/x"), b"v", &put())
+                    .expect("asked");
+                let WireRoom::Granted(room) = room else {
+                    panic!("CONTROL: the link has room");
+                };
+                session
+                    .publish_aliased_auto_reserved(7, Some("/x"), b"v", put(), room)
+                    .expect("sent");
+            }),
+        ),
+        (
+            "get",
+            Box::new(|| {
+                session
+                    .query_aliased_auto(
+                        7,
+                        Some("/x"),
+                        QueryOptions::get().with_allowed_destination(Locality::Remote),
+                        |_| {},
+                        |_| {},
+                    )
+                    .expect("asked");
+            }),
+        ),
+    ];
+    let names = |goes_whole: bool, when: &str| {
+        for (way, send) in &ways {
+            let before = driver.frame_count();
+            send();
+            assert_eq!(driver.frame_count(), before + 1, "{way}, {when}: one frame");
+            let frame = driver.frame_bytes(before);
+            assert_eq!(
+                frame.windows(whole.len()).any(|at| at == whole),
+                goes_whole,
+                "{way}, {when}: named whole"
+            );
+        }
+    };
+    names(false, "on the link told the declaration");
+    session.actions().reset_for_reopen();
+    mark_session_established(&session);
+    names(true, "before the replay");
+    assert_eq!(session.actions().replay_declarations().expect("replay"), 1);
+    names(false, "after it");
+}
+
 // ── R234 publish_aliased_auto (outbound mapping table) ──
 
 #[cfg(all(
@@ -6570,10 +6659,15 @@ fn query_aliased_locality_session_local_fires_loopback_only() {
     assert_eq!(driver.frame_count(), 0, "SessionLocal skips wire");
 }
 
-#[cfg(feature = "query-get")]
+#[cfg(all(feature = "query-get", feature = "declare-keyexpr"))]
 #[test]
 fn query_aliased_locality_remote_fires_wire_with_mapping_id() {
     let (session, driver) = build_session();
+    session
+        .actions()
+        .send_declare_keyexpr(7, "home/temp")
+        .expect("declared");
+    let declared = driver.frame_count();
     session
         .query_aliased(
             7,
@@ -6584,14 +6678,14 @@ fn query_aliased_locality_remote_fires_wire_with_mapping_id() {
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
-    assert_eq!(driver.frame_count(), 1, "wire frame emitted");
+    assert_eq!(driver.frame_count(), declared + 1, "wire frame emitted");
 
     // Verify the recorded frame carries the (mapping_id=7, suffix=None) aliased
     // pair. A default query resolves the platform timeout (on a query-timeout
     // build) and the request QoS, so the expected bytes carry both.
     let standalone_bytes =
         expected_query_request_bytes(7, None, wz_session_core::metadata::QueryMetadata::default());
-    let frame = driver.frame_bytes(0);
+    let frame = driver.frame_bytes(declared);
     assert!(
         frame
             .windows(standalone_bytes.len())
@@ -6679,11 +6773,7 @@ fn query_aliased_inline_suffix_passes_through_to_wire_and_loopback() {
         .clone()
         .expect("loopback reply fired");
     assert_eq!(got.keyexpr_literal, "home/temp/kitchen");
-    assert_eq!(
-        driver.frame_count(),
-        1,
-        "wire branch sent the composite pair"
-    );
+    assert_eq!(driver.frame_count(), 1, "the wire branch sent one request");
 }
 
 #[cfg(all(
@@ -6810,10 +6900,19 @@ fn query_aliased_auto_with_inline_suffix_concatenates_for_loopback() {
     assert_eq!(got.keyexpr_literal, "home/temp/kitchen");
 }
 
-#[cfg(all(feature = "query-get", feature = "query-attachment"))]
+#[cfg(all(
+    feature = "query-get",
+    feature = "query-attachment",
+    feature = "declare-keyexpr"
+))]
 #[test]
 fn query_aliased_with_meta_threads_attachment_through_wire() {
     let (session, driver) = build_session();
+    session
+        .actions()
+        .send_declare_keyexpr(7, "home/temp")
+        .expect("declared");
+    let declared = driver.frame_count();
     session
         .query_aliased(
             7,
@@ -6835,7 +6934,7 @@ fn query_aliased_with_meta_threads_attachment_through_wire() {
             ..Default::default()
         },
     );
-    let frame = driver.frame_bytes(0);
+    let frame = driver.frame_bytes(declared);
     assert!(
         frame
             .windows(standalone_bytes.len())
