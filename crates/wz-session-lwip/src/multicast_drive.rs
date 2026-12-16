@@ -49,7 +49,9 @@ pub use wz_session_mcu::group_drive::TransmitPlace;
 pub use wz_session_mcu::group_drive::{
     multicast_pump_task, spawn_multicast_pump, MulticastSpawnRefused,
 };
-pub use wz_session_mcu::group_drive::{GroupTransmit, GroupTransport, MulticastPump};
+pub use wz_session_mcu::group_drive::{
+    GroupTransmit, GroupTransport, MulticastPump, UDP_GROUP_DATAGRAM,
+};
 
 /// The MCU multicast I/O seam: a [`SessionMulticastRxSocket`] (joined to the
 /// group at bind) plus the group `(addr, port)` the loop multicasts to. The
@@ -1463,8 +1465,12 @@ mod tests {
         // of the node's parameters cuts the oversize message into more than one datagram behind
         // its first JOIN, so the round trip below exercises the Fragment RX arm, not the
         // whole-Frame arm (a single frame would ride the admitted-Frame path instead).
-        let probe = GroupTransmit::<FrozenClock>::new(&self_params, None, &self_params.limits)
-            .expect("the heap takes the driver");
+        let probe = GroupTransmit::<FrozenClock>::new(
+            &self_params,
+            UDP_GROUP_DATAGRAM,
+            &self_params.limits,
+        )
+        .expect("the heap takes the driver");
         let mut captured = Captured::default();
         let put = multicast_put_literal("demo/mc", &payload).expect("build put");
         probe.send(&mut captured, &put);

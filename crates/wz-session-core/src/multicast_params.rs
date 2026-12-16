@@ -125,10 +125,8 @@ pub struct MulticastParams {
     /// [`PROTOCOL_DEFAULT_BATCH_SIZE`] (R311kq). The unicast
     /// counterpart is the negotiated-min
     /// `SessionLinkActions::negotiated_batch_mtu`; here the budget is a
-    /// per-deploy constant. (pico additionally floors at the link MTU —
-    /// `min(link MTU, batch)`, multicast/transport.c:73; the wz UDP driver
-    /// exposes no MTU, so the budget alone governs and stays well under
-    /// the 65507-byte UDP datagram ceiling at the default.)
+    /// per-deploy constant, held to the link's datagram where a frame is cut
+    /// ([`Self::batch_on`]).
     pub batch_size: u16,
     /// R311y227 (transport-qos) — whether THIS node offers the per-priority QoS
     /// conduit on the group: its JOIN carries the `ext_qos` advertisement
@@ -279,16 +277,27 @@ impl MulticastParams {
     /// (`io/zenoh-transport/src/common/batch.rs` @ `let _ = writer.write_u8(h.as_u8());`).
     pub const BATCH_HEADER_BYTES: usize = 1;
 
-    /// The bytes of a message batch this group's frames may fill: [`Self::batch_size`] less the
-    /// `BatchHeader` when the group compresses, so that a frame whose batch just fits is not
-    /// sent one byte over the budget the peers read it against.
-    pub fn frame_budget(&self) -> usize {
+    /// The bytes of the batch this group sends over a link whose datagram carries `datagram`
+    /// bytes: the group's own, or the datagram's where it carries less, as zenoh-pico sizes a
+    /// group's write buffer (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+    /// `uint16_t mtu = (zl->_mtu < Z_BATCH_MULTICAST_SIZE) ? zl->_mtu : Z_BATCH_MULTICAST_SIZE;`).
+    /// The group's JOIN states [`Self::batch_size`] either way: it is what the members agree on,
+    /// and bounds what each reads.
+    pub fn batch_on(&self, datagram: u16) -> u16 {
+        self.batch_size.min(datagram)
+    }
+
+    /// The bytes of a message batch this group's frames may fill over a link whose datagram
+    /// carries `datagram` bytes: [`Self::batch_on`] less the `BatchHeader` when the group
+    /// compresses, so that a frame whose batch just fits is not sent one byte over the budget the
+    /// peers read it against.
+    pub fn frame_budget(&self, datagram: u16) -> usize {
         let header = if self.compression {
             Self::BATCH_HEADER_BYTES
         } else {
             0
         };
-        (self.batch_size as usize).saturating_sub(header)
+        usize::from(self.batch_on(datagram)).saturating_sub(header)
     }
 
     /// `datagram`, a transport message no frame carries (the JOIN, the Close), as this group sends
@@ -304,19 +313,6 @@ impl MulticastParams {
             return crate::compression::compress_batch(&datagram);
         }
         datagram
-    }
-
-    /// These parameters with their batch held to a link's `budget`, when the link's datagram
-    /// carries less than [`Self::batch_size`] (a raw Ethernet frame): what a group's pipeline
-    /// frames by over that link, while the group's JOIN still states its batch. `None` when the
-    /// link names no budget or carries the whole batch, and the group frames by these.
-    pub fn framed_to(&self, budget: Option<u16>) -> Option<Self> {
-        budget
-            .filter(|budget| *budget < self.batch_size)
-            .map(|batch_size| Self {
-                batch_size,
-                ..self.clone()
-            })
     }
 
     /// R311kq — whether this node's JOIN must carry the S-flag optionals

@@ -119,7 +119,7 @@ pub use wz_session_core::multicast_params::MulticastOutcome;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use core::net::SocketAddr;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
-use wz::session_lwip::multicast_drive::{GroupTransmit, GroupTransport};
+use wz::session_lwip::multicast_drive::{GroupTransmit, GroupTransport, UDP_GROUP_DATAGRAM};
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
@@ -323,7 +323,7 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
         .map(|i| (i.wrapping_mul(13)) as u8)
         .collect();
     let peer = member_params(&policy);
-    let Some(member_tx) = GroupTransmit::<C>::new(&peer, None, &peer.limits) else {
+    let Some(member_tx) = GroupTransmit::<C>::new(&peer, UDP_GROUP_DATAGRAM, &peer.limits) else {
         let _ = link.leave_multicast_group(group);
         return MulticastE2eReport::no_join();
     };

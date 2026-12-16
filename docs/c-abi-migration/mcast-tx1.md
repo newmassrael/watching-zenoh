@@ -1512,8 +1512,8 @@ Expected: 0 bytes in every build that compiled before; the group-only core build
   (`wz_session_mcu::group_drive`) takes the group's transport, its parameters, the session's
   limits and a pace made from the link's weak handle, and returns the link the session opens and
   the holder keeps, with the stage over a counted driver that reaches the link weakly. It reads the
-  transport's datagram budget once (`MulticastParams::framed_to`): a transport that carries less
-  than the group's batch has the stage's frames and the driver's slots cut to it, where the coop
+  transport's datagram budget once (`MulticastParams::batch_on`): a transport that carries less
+  than the group's batch, a UDP one at `UDP_GROUP_DATAGRAM`, has the stage's frames and the driver's slots cut to it, where the coop
   face read it itself before. The driver's count kind is the runtime's (`LinkSink` names it), so
   the coop engine's driver is still counted against its links and a test's on the heap. The coop
   face's join (`GroupFace::made`) and the stage's tests make the group through it; the face keeps

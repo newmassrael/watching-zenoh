@@ -201,8 +201,8 @@ impl<D: RawEthDevice + 'static, L: RxBytes> GroupTransport for RawEthGroup<D, L>
         false
     }
 
-    fn frame_budget(&self) -> Option<u16> {
-        Some(self.endpoint.frame_budget())
+    fn frame_budget(&self) -> u16 {
+        self.endpoint.frame_budget()
     }
 }
 
@@ -423,7 +423,7 @@ mod tests {
             .expect("a reth group joins")
             .transport;
         assert_eq!(joiner.raweth.opened.borrow().as_slice(), ["eth9"]);
-        assert_eq!(group.frame_budget(), Some(1514 - 16));
+        assert_eq!(group.frame_budget(), 1514 - 16);
         let udp = parse_group_locator("udp/224.0.0.224:7446").expect("udp");
         assert!(matches!(
             joiner.join(&udp, GroupOptions::default(), UNSIZED),
@@ -469,7 +469,7 @@ mod tests {
             "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
              demo/b/x#02:00:00:00:00:bb#0005;whitelist=02:00:00:00:00:03",
         );
-        assert_eq!(group.frame_budget(), Some(1514 - 20));
+        assert_eq!(group.frame_budget(), 1514 - 20);
         let datagram = put(0x25, b"demo/b/x");
         assert_eq!(group.try_send_to_group(&datagram), GroupSend::Sent);
         let sent = medium.borrow().sent.first().cloned().expect("a frame");

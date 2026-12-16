@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{
     BatchStep, FanoutError, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey,
 };
+use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -603,8 +604,8 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
 }
 
 /// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
-/// heap refuse the join's batch (the bytes of the group's send place, one datagram of the profile's
-/// batch, `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
+/// heap refuse the join's batch (the bytes of the group's send place, one datagram of it,
+/// `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
 /// the group and before the group's face is made. The first allocation of the batch's layout after
 /// the stack joined is the batch's: the transport's record of the link the stack answered (the
 /// `Rc` of the link's hold that `AppGroupTransport::join_bounded` makes) is of another layout.
@@ -616,7 +617,7 @@ impl AppPort for BatchRefusedAtJoin {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         let opened = self.0.open(link, kind, locator);
         if opened == ProgramOpen::Up {
-            let batch = usize::from(profile().batch_size);
+            let batch = usize::from(profile().batch_size.min(UDP_GROUP_DATAGRAM));
             let layout = std::alloc::Layout::array::<u8>(batch).expect("a batch's layout");
             super::redial_heap::refuse_after(layout, 0);
         }

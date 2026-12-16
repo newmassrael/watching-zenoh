@@ -674,15 +674,15 @@ pub trait MulticastLinkDriver: LinkDriver {
     /// multicast link.
     fn group_locators(&self) -> std::io::Result<(String, String)>;
 
-    /// Open-debt item 911 — the most a datagram this link sends may hold, or `None` for a link
-    /// with no bound below the group's batch. The transmit side frames to the lesser of the two,
+    /// The most a datagram this link sends may hold. The transmit side frames to the lesser of it
+    /// and the group's batch,
     /// and fragments past it, while the JOIN goes on advertising the group's batch, as
     /// zenoh-pico sizes its multicast write buffer by `min(link MTU, Z_BATCH_MULTICAST_SIZE)`
     /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
     /// `uint16_t mtu = (zl->_mtu < Z_BATCH_MULTICAST_SIZE) ? zl->_mtu : Z_BATCH_MULTICAST_SIZE;`)
-    /// and advertises the batch alone. A UDP datagram holds any batch, so UDP says `None`.
-    fn frame_budget(&self) -> Option<u16> {
-        None
+    /// and advertises the batch alone. The provided answer is a UDP link's, the unicast ones'.
+    fn frame_budget(&self) -> u16 {
+        wz_session_core::link::UDP_LINK_MTU as u16
     }
 
     /// A way for a producer to write one datagram to the group from its own thread, without

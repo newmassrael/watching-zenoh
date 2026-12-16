@@ -56,7 +56,7 @@ use wz_session_core::WhatAmI;
 use crate::links::test_links;
 use crate::multicast_drive::{
     spawn_multicast_session, spawn_multicast_session_seeded, GroupTransmit, GroupTransport,
-    LwipMulticastDriver, MulticastSeed, MulticastSession,
+    LwipMulticastDriver, MulticastSeed, MulticastSession, UDP_GROUP_DATAGRAM,
 };
 use crate::session_drive::{session_actions, spawn_session};
 
@@ -212,7 +212,7 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms);
         Self {
             socket: bind_session_rx(link, own_port).expect("bind member"),
-            transmit: GroupTransmit::new(&params, None, &params.limits)
+            transmit: GroupTransmit::new(&params, UDP_GROUP_DATAGRAM, &params.limits)
                 .expect("the heap takes the member's driver"),
             group: SESSION_MULTICAST_GROUP_DEFAULT,
             port: group_port,

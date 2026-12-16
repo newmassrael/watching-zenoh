@@ -10600,7 +10600,7 @@ mod group_tx_tests {
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
         };
-        let limits = GroupTxLimits::of_group(&params);
+        let limits = GroupTxLimits::of_group(&params, u16::MAX);
         assert_eq!(
             limits.frame_budget, 511,
             "the batch less the compression header"

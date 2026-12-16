@@ -1270,7 +1270,7 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.rx.lends_until_next_receive()
     }
 
-    fn frame_budget(&self) -> Option<u16> {
+    fn frame_budget(&self) -> u16 {
         self.link.frame_budget()
     }
 

@@ -193,8 +193,8 @@ impl<C: RawEthCarrier> MulticastLinkDriver for RawEthGroupDriver<C> {
     }
 
     /// The frame less the widest header a mapping entry makes.
-    fn frame_budget(&self) -> Option<u16> {
-        Some(self.endpoint.frame_budget())
+    fn frame_budget(&self) -> u16 {
+        self.endpoint.frame_budget()
     }
 }
 
@@ -406,7 +406,7 @@ mod tests {
             "reth/02:00:00:00:00:01",
             "reth/02:00:00:00:00:01#mapping=x#02:00:00:00:00:aa#0005",
         );
-        assert_eq!(plain.frame_budget(), Some(1514 - 16));
-        assert_eq!(tagged.frame_budget(), Some(1514 - 20));
+        assert_eq!(plain.frame_budget(), 1514 - 16);
+        assert_eq!(tagged.frame_budget(), 1514 - 20);
     }
 }

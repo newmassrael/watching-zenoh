@@ -149,7 +149,7 @@
 use alloc::rc::Rc;
 #[cfg(not(feature = "session-slot"))]
 use core::mem::MaybeUninit;
-pub use wz_runtime_coop::group_transport::GroupTransport;
+pub use wz_runtime_coop::group_transport::{GroupTransport, UDP_GROUP_DATAGRAM};
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
@@ -324,7 +324,7 @@ mod driver;
     feature = "codec-push"
 ))]
 pub use driver::GroupDriver;
-pub use driver::{GroupLinkDriver, GroupPort, LentPort, FIXED_DATAGRAM_BYTES};
+pub use driver::{GroupLinkDriver, GroupPort, LentPort};
 // The transmit state a group's pump keeps by value, the socket lent to its driver for each send.
 mod lent_tx;
 #[cfg(feature = "session-slot")]
