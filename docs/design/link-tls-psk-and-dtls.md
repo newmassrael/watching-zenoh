@@ -62,3 +62,16 @@ datagrams and the session, unreliable, a link MTU of 1024, and the listener's co
 (HelloVerifyRequest, RFC 6347, 4.2.1) always on. It is built only where the library has DTLS and
 its cookies (`MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_DTLS_HELLO_VERIFY`, `MBEDTLS_SSL_COOKIE_C`)
 and only for Linux and QNX; elsewhere the feature is refused in the build.
+
+### 2.1 Its ground
+
+No upstream link is DTLS, so the link stands on the protocol itself: a link over a standard
+protocol, in a use the protocol is made for. DTLS (RFC 6347 for version 1.2, RFC 9147 for 1.3,
+which obsoletes it) is TLS's security for any application protocol that runs over datagrams, and
+a session's batches are such a protocol: the `udp/` link already carries them one per datagram.
+`dtls/` carries the same batches, each in a record of its own, and adds no message, field or
+rule to the session's protocol; its peer is any end of the standard protocol that holds the key.
+
+The version is 1.2 because the library carries no DTLS 1.3: a configuration of 1.3 alone over
+datagrams is refused (`vendor/mbedtls/library/ssl_tls.c` @ `"DTLS 1.3 is not yet supported."`).
+A library that carries 1.3 moves the link to it with no change to the scheme or its keys.
