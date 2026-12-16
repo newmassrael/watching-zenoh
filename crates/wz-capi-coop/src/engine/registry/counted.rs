@@ -79,8 +79,7 @@ impl super::Sets {
 
     /// Write at `at` the session's table of its faces, none held, of `places` places, each an
     /// allocation of its own made as a face first takes it, these sets building each face's set as
-    /// the face takes a place, the groups' members in `members` rows taken at the first member
-    /// (`group`): written where it lies, never in a frame.
+    /// the face takes a place: written where it lies, never in a frame.
     ///
     /// # Safety
     /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
@@ -89,15 +88,10 @@ impl super::Sets {
         self,
         at: NonNull<FaceTable<Rec>>,
         places: usize,
-        #[cfg(feature = "group")] members: usize,
     ) {
         let store = FacePlaceStore::<Rec>::counted(places);
-        #[cfg(feature = "group")]
-        let members = super::FacePeerRows::counted(members);
-        #[cfg(not(feature = "group"))]
-        let members = wz_session_core::face_table::NoPeers;
         // SAFETY: the caller's contract.
-        unsafe { FaceTable::write_in(at, store, self, members) };
+        unsafe { FaceTable::write_in(at, store, self) };
     }
 }
 
@@ -192,8 +186,6 @@ mod tests {
             sets.write_face_table(
                 NonNull::from(&mut table).cast::<FaceTable<()>>(),
                 plan.peers().sets(),
-                #[cfg(feature = "group")]
-                plan.face_peer_rows(),
             );
             table.assume_init()
         };

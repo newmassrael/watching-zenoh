@@ -299,7 +299,7 @@ pub trait DrivenSession: Send + Sync + 'static {
     fn turn(&self, run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn;
 
     /// Send the keep-alives owed now beside the turns, for a session whose config sends them apart
-    /// from its read: the milliseconds until the next are owed. `None` for a session that sends
+    /// from its read: the microseconds until the next are owed. `None` for a session that sends
     /// them in its turns, or is closed, which owes the driver no further call.
     fn lease_turn(&self) -> Option<u64>;
 
@@ -411,10 +411,10 @@ impl BesideTurns {
         self.lease_at_us = self.lease_at_us.min(now_us);
     }
 
-    /// The keep-alives' turn made at `now_us` said the next is owed `next_in_ms` on, at least a
-    /// millisecond.
-    pub fn leased(&mut self, now_us: u64, next_in_ms: u64) {
-        self.lease_at_us = now_us.saturating_add(next_in_ms.max(1).saturating_mul(1000));
+    /// The keep-alives' turn made at `now_us` said the next is owed `next_in_us` on, at least a
+    /// microsecond, so a turn that owes the next at once is not made again at the same instant.
+    pub fn leased(&mut self, now_us: u64, next_in_us: u64) {
+        self.lease_at_us = now_us.saturating_add(next_in_us.max(1));
     }
 }
 
@@ -543,7 +543,7 @@ mod tests {
     fn a_batch_first_owed_is_written_the_limit_after_it_was_seen() {
         let mut turns = BesideTurns::new(0, Some(LIMIT_US));
         assert_eq!(turns.next(0, false, false), BesideNext::LeaseTurn);
-        turns.leased(0, 10);
+        turns.leased(0, 10_000);
         assert_eq!(
             turns.next(5, false, false),
             BesideNext::Wait {
@@ -579,7 +579,7 @@ mod tests {
             },
             "written: the next batch is owed afresh"
         );
-        turns.leased(9_500, 0);
+        turns.leased(9_500, 1_000);
         assert_eq!(
             turns.next(9_600, true, false),
             BesideNext::Wait {
@@ -587,6 +587,31 @@ mod tests {
                 wakes: false
             },
             "the keep-alive turn comes before the batch's limit"
+        );
+    }
+
+    /// A turn that owes the next at once owes it a microsecond on, not at the instant it was made,
+    /// which would make it again at once; any other next is owed to the microsecond. Turned red by
+    /// a next counted in whole milliseconds, or a turn owed again at its own instant.
+    #[test]
+    fn a_keep_alive_turn_owes_the_next_to_the_microsecond() {
+        let mut turns = BesideTurns::new(0, None);
+        turns.leased(7_250, 0);
+        assert_eq!(
+            turns.next(7_250, false, false),
+            BesideNext::Wait {
+                at_us: 7_251,
+                wakes: false
+            }
+        );
+        assert_eq!(turns.next(7_251, false, false), BesideNext::LeaseTurn);
+        turns.leased(7_251, 1_499);
+        assert_eq!(
+            turns.next(7_300, false, false),
+            BesideNext::Wait {
+                at_us: 8_750,
+                wakes: false
+            }
         );
     }
 
@@ -598,7 +623,7 @@ mod tests {
     fn turns_with_no_window_wait_for_the_keep_alives_and_end_at_the_stop() {
         let mut turns = BesideTurns::new(0, None);
         assert_eq!(turns.next(0, true, false), BesideNext::LeaseTurn);
-        turns.leased(0, 5);
+        turns.leased(0, 5_000);
         assert_eq!(
             turns.next(1, true, false),
             BesideNext::Wait {
@@ -616,7 +641,7 @@ mod tests {
         );
         assert_eq!(turns.next(3, true, true), BesideNext::End);
         let mut paced = BesideTurns::new(0, Some(LIMIT_US));
-        paced.leased(0, 5);
+        paced.leased(0, 5_000);
         assert_eq!(paced.next(1, true, true), BesideNext::End);
     }
 }

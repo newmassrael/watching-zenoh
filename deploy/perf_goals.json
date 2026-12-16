@@ -55,6 +55,23 @@
     },
     {
       "board": "pico-ir",
+      "row": "get/op",
+      "unit": "Ir",
+      "baseline": {
+        "wz": 15134,
+        "reference": 11782,
+        "commit": "40868c0eee",
+        "host": "pc2",
+        "date": "2026-12-13",
+        "run": "opcount"
+      },
+      "target": {
+        "at_most": 11782
+      },
+      "owner": "debt-pico-unicast-receive-and-get-cost"
+    },
+    {
+      "board": "pico-ir",
       "row": "put/op",
       "unit": "Ir",
       "baseline": {
