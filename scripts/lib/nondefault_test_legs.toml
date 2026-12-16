@@ -9014,6 +9014,13 @@
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
 
+# The key-wire forms where the build carries `south-on-interest` (`shared_key_ids::forms_tests`,
+# `keyexpr-declare-on-interest` and its carrier): a link told a declaration at its first use is
+# told one to a node south of it only as that node asked. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 carries-keyexpr-declare-on-interest" = ""
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 keyexpr-declare-on-interest" = ""
+
 # The key-wire forms where the build carries `on-use` (`shared_key_ids::forms_tests`,
 # `keyexpr-declare-on-use`): a link told a declaration at its first use retracts only what it was
 # told. NOT YET MEASURED.

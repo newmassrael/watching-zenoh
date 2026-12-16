@@ -16427,6 +16427,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let declared = text
             .get(..text.len().saturating_sub(rest))
             .unwrap_or_default();
+        // Under `south-on-interest` a node south of this one is told only what it asked for.
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if !self.asked_for_on_link(declared) {
+            return Some(crate::named_key::NamedKey::literal(text).unwrap_or(key));
+        }
         if self.send_declare_keyexpr(id, declared).is_ok() {
             self.with_facts(|facts| {
                 let keys = &mut facts.link_keys;
@@ -16435,6 +16440,48 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Some(key);
         }
         Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+    }
+
+    /// Whether the key expression this session declared as `declared` may be told to this link
+    /// (`LinkKeys::asked_for`), whose peer the session stands north of as their announcements
+    /// say (`shared_key_ids::stands_north_of`).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn asked_for_on_link(&self, declared: &str) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let peer = facts
+                .handshake
+                .peer_whatami
+                .and_then(crate::WhatAmI::from_wire);
+            let keys = &facts.link_keys;
+            keys.asked_for(declared, crate::shared_key_ids::stands_north_of(own, peer))
+        })
+    }
+
+    /// Whether this link keeps its peer's Interests in key expressions: it is under
+    /// `south-on-interest` (`LinkKeys::on_interest`) and the session stands north of its peer,
+    /// the one link whose declarations they gate.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn keeps_key_interests(&self) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let peer = facts
+                .handshake
+                .peer_whatami
+                .and_then(crate::WhatAmI::from_wire);
+            let keys = &facts.link_keys;
+            keys.keeps_key_interests() && crate::shared_key_ids::stands_north_of(own, peer)
+        })
+    }
+
+    /// Read `interest`, an Interest of the peer's in key expressions, into what the link keeps
+    /// of them (`LinkKeys::note_key_interest`): whether it keeps it now.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn note_key_interest(&self, interest: crate::shared_key_ids::KeyInterest<'_>) -> bool {
+        self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.note_key_interest(interest)
+        })
     }
 
     /// Whether this link declares a key expression of the session only before the first message

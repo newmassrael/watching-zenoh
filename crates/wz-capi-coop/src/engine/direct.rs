@@ -242,6 +242,17 @@ pub(crate) trait RecordActions {
     /// own rule, so a group's records note nothing.
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>);
 
+    /// Whether the face's link keeps its peer's Interests in key expressions, under
+    /// `south-on-interest` to a node the session stands north of
+    /// (`SessionLinkActions::keeps_key_interests`). A group keeps none.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn keeps_peer_key_interests(&self) -> bool;
+
+    /// Keep on the face's link what `interest` says of the key expressions its peer asks for
+    /// (`SessionLinkActions::note_key_interest`).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_peer_key_interest(&self, interest: wz_session_core::shared_key_ids::KeyInterest<'_>);
+
     /// The peer the face's records come from, as a declaration watch hears it.
     #[cfg(any(
         feature = "remote-declaration-watch",
@@ -283,6 +294,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[inline(always)]
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
         self.note_peer_final_in(record);
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn keeps_peer_key_interests(&self) -> bool {
+        self.keeps_key_interests()
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_peer_key_interest(&self, interest: wz_session_core::shared_key_ids::KeyInterest<'_>) {
+        let _ = self.note_key_interest(interest);
     }
 
     #[cfg(any(
@@ -350,6 +371,21 @@ where
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
             link.note_peer_final(record);
+        }
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn keeps_peer_key_interests(&self) -> bool {
+        match self {
+            FaceSink::Link(link) => link.keeps_peer_key_interests(),
+            FaceSink::Group(_) => false,
+        }
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_peer_key_interest(&self, interest: wz_session_core::shared_key_ids::KeyInterest<'_>) {
+        if let FaceSink::Link(link) = self {
+            link.note_peer_key_interest(interest);
         }
     }
 
@@ -1441,6 +1477,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if wz_session_core::sn::GAPS_ARE_REACTED_TO && kind == RecordKind::Declare {
             self.records.answer.note_peer_final(*record);
         }
+        // Kept before anything answers it, so the declarations its answer names are told to the
+        // link as the Interest asks.
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if kind == RecordKind::Interest && self.records.answer.keeps_peer_key_interests() {
+            self.note_key_interest(record);
+        }
         match kind {
             // A mesh's topology is the routing host's, which reads it beside the session; a build
             // that gossips reads it under the session's lock below.
@@ -1790,6 +1832,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let engine = self.engine;
         if let Some(mut held) = self.take_session() {
             engine.keep_client_interest(&mut held, &self.records, record);
+        }
+    }
+
+    /// A peer's Interest in key expressions read into what its link keeps of them
+    /// (`Dispatch::note_key_interest`), under the session's lock alone, since nothing of it is
+    /// written to the link; the lock is let go of after, and taken again by what answers the
+    /// Interest. A closed session keeps nothing.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    #[inline(never)]
+    fn note_key_interest(&mut self, record: &InPlaceRecord<'_, '_>) {
+        let engine = self.engine;
+        if let Some(mut held) = self.take_session() {
+            engine.note_key_interest(&mut held, &self.records, record);
         }
     }
 
@@ -13629,6 +13684,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A peer's Interest of the face `records` reads, read under the hold `held` into what the
+    /// face's link keeps of the key expressions its peer asks for (`Dispatch::note_key_interest`).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_key_interest<X: RecordActions>(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        records: &RecordsLent<'_, X, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
+        held.0
+            .hand()
+            .note_key_interest(records.face, record, &mut |interest| {
+                records.answer.note_peer_key_interest(interest)
+            });
+    }
+
     /// What a look at the life of `face` reads at `now_us` (`DirectFace::next_input`); where a
     /// placement owed the made link its handshake, the handshake begun now through the face's read
     /// slot held as `slot`, under `placing`, the hold of the face's send place the read took
@@ -13840,6 +13911,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
             limits: resolve_limits(&state.engine.config),
+            #[cfg(feature = "keyexpr-declare-on-interest")]
+            key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
             #[cfg(feature = "routing-namespace")]
             namespace: state.engine.config.link_namespace(&state.engine.namespace),
             #[cfg(feature = "interceptors")]

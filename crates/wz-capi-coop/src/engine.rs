@@ -2511,6 +2511,24 @@ pub(crate) fn resolve_limits<E>(config: &CoopConfig<E>) -> &SessionLimits {
     &config.limits
 }
 
+/// How many of its peer's Interests in key expressions each link of a session under `policy`
+/// keeps (`LinkKeys::on_interest`): its `MAX_INBOUND_KEY_INTERESTS` under the `south-on-interest`
+/// value of `key-declaration-demand`, `None` under `every-link`, which keeps none.
+#[cfg(feature = "keyexpr-declare-on-interest")]
+pub(crate) fn key_interests_kept<E>(
+    policy: &SessionPolicy,
+    config: &CoopConfig<E>,
+) -> Option<usize> {
+    (policy.key_declaration_demand()
+        == wz_session_core::policy::KeyDeclarationDemand::SouthOnInterest)
+        .then(|| {
+            resolve_limits(config)
+                .max_inbound_key_interests()
+                .most()
+                .unwrap_or(usize::MAX)
+        })
+}
+
 /// Why no session was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
@@ -10776,9 +10794,28 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
+    /// How many of its peer's Interests in key expressions each link keeps under the
+    /// `south-on-interest` value of `key-declaration-demand` (`key_interests_kept`); `None`
+    /// under `every-link`.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    key_interests: Option<usize>,
 }
 
 impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
+    /// `keys`, under the session's `key-declaration-demand`: keeping its peer's Interests in key
+    /// expressions under `south-on-interest` (`LinkKeys::on_interest`), as they are otherwise.
+    #[cfg(feature = "key-wire-forms")]
+    fn keys_on_interest(
+        &self,
+        keys: wz_session_core::shared_key_ids::LinkKeys,
+    ) -> wz_session_core::shared_key_ids::LinkKeys {
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if let Some(bound) = self.key_interests {
+            return keys.on_interest(bound);
+        }
+        keys
+    }
+
     /// What the session's tables are told of the link whose actions are `actions`, made with the
     /// key-wire form `key_form` (`LinkCalls::link_made`).
     fn tell_made<C: ClockSource + 'static, D: ?Sized + DynSink>(
@@ -10834,17 +10871,21 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // so an id of the dictionary the peer sends is read.
         #[cfg(feature = "shared-key-ids")]
         if let Some(key_form) = key_form {
-            actions.install_link_keys(wz_session_core::shared_key_ids::LinkKeys::new(
-                self.key_ids.clone(),
-                key_form,
-                self.limits.link_noted_requests(),
+            actions.install_link_keys(self.keys_on_interest(
+                wz_session_core::shared_key_ids::LinkKeys::new(
+                    self.key_ids.clone(),
+                    key_form,
+                    self.limits.link_noted_requests(),
+                ),
             ));
             self.reads_key_ids = self.key_ids.is_some();
         }
         // A build of the forms alone holds no dictionary: the link takes its form and nothing more.
         #[cfg(all(feature = "key-wire-forms", not(feature = "shared-key-ids")))]
         if let Some(key_form) = key_form {
-            actions.install_link_keys(wz_session_core::shared_key_ids::LinkKeys::of_form(key_form));
+            actions.install_link_keys(
+                self.keys_on_interest(wz_session_core::shared_key_ids::LinkKeys::of_form(key_form)),
+            );
         }
         #[cfg(not(feature = "key-wire-forms"))]
         let _ = key_form;
