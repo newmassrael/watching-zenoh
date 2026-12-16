@@ -2829,6 +2829,8 @@ owner = "readturn"
 estimate = [5000, 7000]
 after = ["OL-2d"]
 
+# LegAfterTake has two makers, the put's LinkLeg (OL-3a) and the get's RequestLeg (OL-3c): the
+# trait and its leg walk through a vtable go with whichever of the two lands later.
 [[step]]
 id = "OL-3c"
 title = "the op once: a get and its replies one method of the core"
