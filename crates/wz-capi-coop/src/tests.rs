@@ -8379,6 +8379,12 @@ mod peer_interests;
 // nothing held.
 #[cfg(all(feature = "push", not(wz_in_place)))]
 mod reader_room;
+// Two sessions whose program threads fill each other's links, each read going on all along.
+#[cfg(all(feature = "push", feature = "listen", feature = "threads"))]
+mod mutual_room;
+// One program thread's declaration and put reach the wire in its order beside another thread.
+#[cfg(all(feature = "push", feature = "threads"))]
+mod program_order;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]
 mod routed_ping;
