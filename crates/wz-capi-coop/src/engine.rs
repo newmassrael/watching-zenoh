@@ -2642,8 +2642,8 @@ pub enum OpenError {
     #[cfg(feature = "scout-answer")]
     ScoutAnswer,
     /// The session's `datagram-fragment-pacing` policy is on, and this build cannot pace its
-    /// datagram links' fragments: see [`PacingRefused`]. Nothing was reserved, bound, joined or
-    /// dialled.
+    /// datagram links' fragments, or the session's limits do not state the numbers it paces by:
+    /// see [`PacingRefused`]. Nothing was reserved, bound, joined or dialled.
     #[cfg(feature = "fragment-pacing")]
     FragmentPacing(PacingRefused),
 }
@@ -2660,15 +2660,21 @@ pub enum PacingRefused {
     /// answered with congestion, never with the room its due frees. Or the stack joins groups
     /// whose transport cannot hold a sender (`GroupJoiner::HOLDS`), whose sends wait out a gap.
     NoHold,
+    /// The session's limits leave a number the policy paces by at 0, which states none: wz holds
+    /// no burst and no gap of its own, so the config that turns the policy on states both.
+    Unstated(wz_session_core::fragment_pacing::PacingUnstated),
 }
 
-/// Whether a session under `policy` may pace the fragments of the datagram links and groups of
-/// the stack `L` in this build: refused where the build sends only from lent slots, where its
-/// senders wait in place over a datagram socket that cannot hold them, and where the stack joins
-/// groups whose transport cannot hold a sender, which a group's sends wait in to the gap.
+/// Whether a session under `policy` and `limits` may pace the fragments of the datagram links
+/// and groups of the stack `L` in this build: refused where the build sends only from lent slots,
+/// where its senders wait in place over a datagram socket that cannot hold them, where the stack
+/// joins groups whose transport cannot hold a sender, which a group's sends wait in to the gap,
+/// and, where the build and the stack can pace, where `limits` leave the burst or the gap
+/// unstated ([`wz_session_core::fragment_pacing::admit`]).
 #[cfg(feature = "fragment-pacing")]
 pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
     policy: &SessionPolicy,
+    limits: &SessionLimits,
 ) -> Result<(), OpenError> {
     if !policy.datagram_fragment_pacing() {
         return Ok(());
@@ -2679,7 +2685,8 @@ pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
     if (cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD) || !L::GROUPS_HOLD {
         return Err(OpenError::FragmentPacing(PacingRefused::NoHold));
     }
-    Ok(())
+    wz_session_core::fragment_pacing::admit(policy, limits)
+        .map_err(|unstated| OpenError::FragmentPacing(PacingRefused::Unstated(unstated)))
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -14957,7 +14964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
         #[cfg(feature = "fragment-pacing")]
-        admit_fragment_pacing::<L>(&policy)?;
+        admit_fragment_pacing::<L>(&policy, resolve_limits(&config))?;
         // What the open reads of its config alone, every refusal of it that costs nothing among
         // it, decided before anything is taken.
         let planned = plan_session(

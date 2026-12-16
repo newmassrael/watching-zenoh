@@ -92,7 +92,9 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
 fn an_open_under_pacing_that_states_no_burst_or_gap_is_refused_by_its_name() {
     let on = under(DatagramFragmentPacing::On);
     let off = under(DatagramFragmentPacing::Off);
-    let unstated = |which| Err(OpenError::FragmentPacing(PacingRefused::Unstated(which)));
+    let unstated = |which: PacingUnstated| -> Result<(), OpenError> {
+        Err(OpenError::FragmentPacing(PacingRefused::Unstated(which)))
+    };
     assert_eq!(
         admit_fragment_pacing::<SimIpLinks>(&on, &stating(4, 1_000)),
         Ok(()),

@@ -2130,6 +2130,14 @@ where
         on_open(Err(&refused));
         return None;
     }
+    // A face whose transmit task would pace its fragments on a number nobody stated never comes
+    // up either.
+    if let Err(refused) = wz_session_core::fragment_pacing::admit(&params.policy, &params.limits) {
+        let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, refused);
+        log::error!("{label}: {refused}; face absent");
+        on_open(Err(&refused));
+        return None;
+    }
     let clock = TokioTime::new();
     let member_keys = match member_keys() {
         Ok(keys) => keys,

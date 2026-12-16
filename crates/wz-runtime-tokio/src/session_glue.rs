@@ -393,6 +393,10 @@ pub enum SessionNotMade {
     /// An end of the link has a locator longer than the readers of a session's links hold
     /// ([`wz_session_core::link::LinkEnds::held_whole`]).
     LocatorTooLong(wz_session_core::link::LocatorTooLong),
+    /// The session's `datagram-fragment-pacing` policy is on and its limits leave the burst or
+    /// the gap unstated ([`wz_session_core::fragment_pacing::admit`]): its links would pace on a
+    /// number nobody stated.
+    FragmentPacing(wz_session_core::fragment_pacing::PacingUnstated),
 }
 
 impl From<wz_session_core::link::HeapRefused> for SessionNotMade {
@@ -404,6 +408,12 @@ impl From<wz_session_core::link::HeapRefused> for SessionNotMade {
 impl From<wz_session_core::link::LocatorTooLong> for SessionNotMade {
     fn from(refused: wz_session_core::link::LocatorTooLong) -> Self {
         Self::LocatorTooLong(refused)
+    }
+}
+
+impl From<wz_session_core::fragment_pacing::PacingUnstated> for SessionNotMade {
+    fn from(refused: wz_session_core::fragment_pacing::PacingUnstated) -> Self {
+        Self::FragmentPacing(refused)
     }
 }
 
@@ -429,13 +439,15 @@ impl From<wz_session_core::link::LocatorTooLong> for SessionNotMade {
 ///
 /// [`SessionNotMade`] when the runtime has no room for the bundle, as every runtime answers
 /// ([`wz_session_core::link::WrapsActions::wrap_actions`]), or when an end of `driver`'s link has
-/// a locator past the build's bound, which no reader of the session's links could be told: the open
-/// that asked is refused.
+/// a locator past the build's bound, which no reader of the session's links could be told, or when
+/// the session's `datagram-fragment-pacing` policy is on and its limits state no burst or no gap:
+/// the open that asked is refused.
 pub fn new_session_actions<T: TimeSource>(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     params: SessionInitParams,
     clock: T,
 ) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
+    wz_session_core::fragment_pacing::admit(&params.policy, &params.limits)?;
     wz_session_core::link::LinkEndsText::ends_held_whole(&*driver)?;
     // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic` now
     // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),

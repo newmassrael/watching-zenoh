@@ -62,6 +62,60 @@ pub const fn is_fragment(datagram: &[u8]) -> bool {
     }
 }
 
+/// A number of the `datagram-fragment-pacing` policy that a session under the policy left at 0,
+/// which states none ([`admit`]). wz holds no burst and no gap of its own: they are the
+/// deployment's, stated by the package that turns the policy on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacingUnstated {
+    /// `DATAGRAM_FRAGMENT_BURST` is 0.
+    Burst,
+    /// `DATAGRAM_FRAGMENT_GAP_US` is 0.
+    Gap,
+}
+
+impl PacingUnstated {
+    /// The name of the limit the session left unstated.
+    pub const fn limit(self) -> &'static str {
+        use crate::limit_binding::LimitSpec;
+        match self {
+            Self::Burst => crate::limits::DatagramFragmentBurst::LIMIT,
+            Self::Gap => crate::limits::DatagramFragmentGapUs::LIMIT,
+        }
+    }
+}
+
+impl core::fmt::Display for PacingUnstated {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "the datagram-fragment-pacing policy is on and {} states no value: state it",
+            self.limit()
+        )
+    }
+}
+
+impl core::error::Error for PacingUnstated {}
+
+/// Whether a session under `policy` and `limits` may be opened as far as the pacing of its
+/// fragments goes: refused, by the name of the first one, when the policy is on and either
+/// number is 0. With the policy off, upstream's behaviour, neither is read. Each engine asks it
+/// where it opens a session, before anything is taken, so that no writer paces on a number
+/// nobody stated.
+pub const fn admit(
+    policy: &crate::policy::SessionPolicy,
+    limits: &crate::limits::SessionLimits,
+) -> Result<(), PacingUnstated> {
+    if !policy.datagram_fragment_pacing() {
+        Ok(())
+    } else if limits.datagram_fragment_burst() == 0 {
+        Err(PacingUnstated::Burst)
+    } else if limits.datagram_fragment_gap_us() == 0 {
+        Err(PacingUnstated::Gap)
+    } else {
+        Ok(())
+    }
+}
+
 /// The pacing of one writer's fragments. See the module note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FragmentPacer {
@@ -89,9 +143,9 @@ impl FragmentPacer {
     /// `DATAGRAM_FRAGMENT_GAP_US`), the snapshot of the session whose link the writer writes.
     /// Whether a writer holds one at all is the `datagram-fragment-pacing` policy's, which an
     /// engine reads as a type (a writer with the policy off, upstream's behaviour, holds none and
-    /// writes as it always did): this is the pacer such a writer holds when it is on. The
-    /// declaration's ranges hold the burst to `1..=u32::MAX` and the gap to `1..=1000000`, so
-    /// both convert without loss.
+    /// writes as it always did): this is the pacer such a writer holds when it is on, in a
+    /// session the open admitted ([`admit`]), which states both. The declaration's ranges hold
+    /// the burst to `u32` and the gap to `..=1000000`, so both convert without loss.
     pub const fn of_limits(limits: &crate::limits::SessionLimits) -> Self {
         Self::new(
             limits.datagram_fragment_burst() as u32,
