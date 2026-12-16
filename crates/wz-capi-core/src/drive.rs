@@ -3346,8 +3346,8 @@ fn dial_config(tls: &CapiTlsConfig, endpoint: &str) -> std::io::Result<DialConfi
 /// What every link the session dials or binds is made of beside its endpoint: the certificate
 /// material of its `tls/` and `quic/` links, and the layer of each link kind its endpoint's own
 /// socket keys are laid over ([`OpenStance::link_defaults`]). One value, so no dial or bind can
-/// be built from the one and not the other.
-#[derive(Debug, Clone, Default)]
+/// be built from the one and not the other. No `Default`: the keepalive is the session's.
+#[derive(Debug, Clone)]
 struct SessionLinks {
     tls: SessionTls,
     layer: LinkDefaults,
@@ -6403,7 +6403,7 @@ mod tests {
         let links = SessionLinks {
             tls: SessionTls::default(),
             layer: layer.clone(),
-            keepalive: TcpKeepalive::default(),
+            keepalive: TcpKeepalive::On,
         };
         assert_eq!(
             links.dial_config(TCP).expect("a dial config").link_defaults,
@@ -6418,10 +6418,13 @@ mod tests {
             layer
         );
         assert_eq!(
-            SessionLinks::default()
-                .dial_config(TCP)
-                .expect("a dial config")
-                .link_defaults,
+            SessionLinks {
+                layer: LinkDefaults::default(),
+                ..links
+            }
+            .dial_config(TCP)
+            .expect("a dial config")
+            .link_defaults,
             LinkDefaults::default(),
             "CONTROL"
         );
@@ -6435,8 +6438,9 @@ mod tests {
         const TCP: &str = "tcp/127.0.0.1:7447";
         for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
             let links = SessionLinks {
+                tls: SessionTls::default(),
+                layer: LinkDefaults::default(),
                 keepalive,
-                ..SessionLinks::default()
             };
             assert_eq!(
                 links.dial_config(TCP).expect("a dial config").tcp_keepalive,

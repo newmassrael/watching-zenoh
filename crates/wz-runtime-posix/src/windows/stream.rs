@@ -288,7 +288,7 @@ impl WindowsTcpSocket {
 /// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
 /// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
 /// endpoint's parameters over its kind's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowsTcpDial {
     #[cfg(feature = "stream-socket-buffers")]
     layer: StreamBuffers,
