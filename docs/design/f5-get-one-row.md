@@ -180,6 +180,22 @@ each step, the figures of the steps after it are fixed again on its tip. A step 
 range raises the next steps' targets by what it missed, so the family is held under 15,454 at every
 reading after F5-6, not only by the estimate.
 
+**The verdict of the four, 2026-12-17.** `784bd28b9a` against `01397011e9`: flash nostd 0, pdef
+-408, api -696, ship -596; RAM nostd 0 and -200 on each of pdef, api and ship. By body on api (the
+per-symbol difference of the two receipts; text -676, RAM -200):
+
+| step | bodies | B |
+|---|---|---:|
+| F5-1, with its ender read as data | `get_end_step` +1,227, `next_to_end` +463; `retire_gets_by` -1,183, `next_get` -195, `next_get_to_end` -150, `next_claimed` -141, `cancel_get`'s mark -71 | -50 |
+| F5-2 | `owe` +188, `take_links` +188, `DirectSink::request` +170, `take` +121, `answer` +118, `get_on` +6; `settle_leg` -183 | +608 |
+| F5-3 and F5-6a | `run_peer_queryable` -694, `RowCall::keep` -319, `send_final` -186, `reply_row` -135, `take_record_apart` -60, `stage` -27, `put_row` -19; `end_answer` +183, five bodies +42; `answering::HEADS` -200 of RAM | -1,215 |
+| none alone | `call_pinned` -16, `lend_view` -3 | -19 |
+| **sum** | | **-676** |
+
+F5-3's look was inlined into `run_peer_queryable`, which F5-6a also changes, so the two are read as
+one. F5-1 now nets -50 where it was read at +405, and F5-2 is unchanged: F5-2r's -400 to -550 still
+stands, and F5-1r is held to what is left of `get_end_step` and `next_to_end` beside the loop.
+
 **The residue walked by job (2026-12-16).** Walked again by job from section 1's reading, after
 F5-1, F5-2's first half, F5-3 and F5-6a were written. The doors' steps of
 `docs/c-abi-migration/doors-l4.md` section 12 (GF-1 to GF-3) count the door crates' bodies, outside
