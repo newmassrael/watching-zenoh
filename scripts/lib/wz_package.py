@@ -1186,6 +1186,8 @@ def rustc_identity() -> tuple[str, str]:
 # The `qcc` variant (its `-V` selector) of each architecture the QNX rows cover: the one the SDP's
 # compiler driver is told to compile C for, which is also the one cc-rs passes for these triples.
 QNX_QCC_VARIANT = {"aarch64": "gcc_ntoaarch64le_cxx"}
+#: The directory of an architecture's libraries under QNX_TARGET.
+QNX_LIBRARY_DIR = {"aarch64": "aarch64le"}
 
 
 def qnx_cc_identity(platform: dict, command: str) -> str | None:
@@ -1391,10 +1393,17 @@ def linker_search_dirs(platform: dict) -> list[str]:
     if not command.strip():
         raise Refusal(f"{variable} is not set, so the SDK's library search cannot be read")
     argv = shlex.split(command)
+    linked_first: list[str] = []
     if platform.get("sdk_kind") == "qnx-sdp":
         variant = QNX_QCC_VARIANT.get(platform["triple"].split("-", 1)[0])
         if variant is None:
             raise Refusal(f"platform {platform['id']}: no qcc variant is known for its architecture")
+        # The io-sock libraries lie in a directory qcc does not search: rustc names it in the link of
+        # that stack's triple, ahead of the driver's own.
+        root = os.environ.get("QNX_TARGET", "")
+        if platform.get("network_stack") == "io-sock" and root:
+            linked_first = [os.path.join(root, QNX_LIBRARY_DIR[platform["triple"].split("-", 1)[0]],
+                                         "io-sock", "lib")]
         with tempfile.TemporaryDirectory(prefix="wz-qcc-link-") as work:
             source = pathlib.Path(work) / "main.c"
             source.write_text("int main(void) { return 0; }\n")
@@ -1409,7 +1418,7 @@ def linker_search_dirs(platform: dict) -> list[str]:
     if not dirs:
         raise Refusal(f"platform {platform['id']}: the linker ({argv[0]}) did not state the directories it "
                       "searches for a library")
-    return dirs
+    return unique(linked_first + dirs)
 
 
 def sdk_library(platform: dict, soname: str) -> pathlib.Path | None:
@@ -1420,6 +1429,30 @@ def sdk_library(platform: dict, soname: str) -> pathlib.Path | None:
         if found.is_file():
             return found
     return None
+
+
+#: The C libraries that give their symbols no versions, so a file linked against one names no version of
+#: what it binds there, and a symbol no library defines looks like any of them: QNX's. The committed
+#: records of real builds show which do (`_selftest_needed_exports`).
+UNVERSIONED_LIBC = frozenset({"nto"})
+
+
+def needed_exports(platform: dict, blob: bytes, locate=None) -> dict[str, frozenset[str] | None] | None:
+    """What each library the built file `blob` needs exports, by SONAME, read from the SDK's file the link
+    took (`sdk_library`), for the judgement of the file's imports (`shipped_names.Rule.exports`): None for
+    a library that is not found or not readable, and None in place of it all for a platform whose C
+    library gives its symbols versions, where the file itself says what it binds."""
+    if platform["libc"] not in UNVERSIONED_LIBC:
+        return None
+    locate = locate or sdk_library
+    exports: dict[str, frozenset[str] | None] = {}
+    for soname in elf_facts.linkage_facts(blob)["needed"]:
+        try:
+            found = locate(platform, soname)
+            exports[soname] = None if found is None else elf_facts.exported_symbols(found.read_bytes())
+        except (Refusal, OSError, elf_facts.ElfError):
+            exports[soname] = None
+    return exports
 
 
 def sdk_bundle_check(platform: dict, locate=None) -> list[str]:
@@ -1523,6 +1556,12 @@ def platform_linker(platform: dict) -> tuple[str, ...]:
     else `cc`, which rustc runs for a GNU/Linux target that names none."""
     command = os.environ.get(linker_variable(platform), "")
     return tuple(shlex.split(command)) if command.strip() else ("cc",)
+
+
+def builds_std(platform: dict, cross: bool) -> bool:
+    """Whether the platform's build compiles the standard library itself: a cross build of a triple
+    that has none prebuilt."""
+    return cross and platform.get("std") == "build-std"
 
 
 @functools.lru_cache(maxsize=None)
@@ -1753,7 +1792,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
         argv += ["--target-dir", str(placed)]
     if cross or own_profile is not None:
         argv += capi_library_build.target_args(platform["triple"])
-    if cross and platform.get("std") == "build-std":
+    if builds_std(platform, cross):
         argv += ["-Z", "build-std=std,panic_abort"]
     return argv + through_dependency(row, extra_args or []) + (["--lib", "--", *laid_out] if laid_out else [])
 
@@ -1972,6 +2011,28 @@ def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path 
                       elf_facts.code_digests(shipped.read_bytes()))
 
 
+def library_ship_rule(platform: dict, cross: bool, row: dict,
+                      remap=build_normalization.ship_remap) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
+    """The ship rule (`build_normalization.ship_remap`) of the C library `row` built for `platform`."""
+    return remap(ROOT / "Cargo.toml", build_package(row), platform["triple"],
+                 target_dir=build_target_dir(row, platform), std_source=builds_std(platform, cross))
+
+
+def shipped_library_findings(platform: dict, row: dict, path: pathlib.Path, root: pathlib.Path,
+                             ship: tuple[pathlib.Path, list[tuple[str, str]], dict],
+                             locate=None) -> tuple[list[str], list[str]]:
+    """What the library at `path` of the package `root`, built by the rule `ship` (`library_ship_rule`),
+    holds that a shipped file must not (`shipped_names.path_findings`), and what of its imports could not
+    be measured (`shipped_names.judged_imports`)."""
+    _, maps, metadata = ship
+    blob = path.read_bytes()
+    rule = shipped_names.Rule(
+        forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
+        internal=shipped_names.internal_names(metadata, build_package(row)), own=(row["file"],),
+        exports=needed_exports(platform, blob, locate))
+    return shipped_names.path_findings(path, rule, root), shipped_names.judged_imports(blob, exports=rule.exports)[1]
+
+
 def keep_frame_descriptions(debug: pathlib.Path, frames: bytes, objcopy: pathlib.Path) -> None:
     """Put `frames` (`unwind_debug_frame.debug_frame_for`) into the debug file `debug` as its
     `.debug_frame`, in place of the one the link wrote and of the routed tables, which `frames`
@@ -2082,9 +2143,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             build = builds[row["id"]]
             # A C library's release build is made by the ship rule and its file held to the check
             # of what it may hold (docs/design/capi-library-shipping.md section 3).
-            ship = (build_normalization.ship_remap(ROOT / "Cargo.toml", build_package(row),
-                                                   platform["triple"],
-                                                   target_dir=build_target_dir(row, platform))
+            ship = (library_ship_rule(platform, cross, row)
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             own = layout.own and row.get("cargo_profile") is not None
             built, features, resolved = cargo_build(
@@ -2133,11 +2192,9 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             # copied without its execute bit is a package that cannot be started.
             shutil.copymode(built, out / sub / want)
             if ship is not None:
-                _, maps, metadata = ship
-                rule = shipped_names.Rule(
-                    forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
-                    internal=shipped_names.internal_names(metadata, build_package(row)), own=(row["file"],))
-                found = shipped_names.path_findings(out / sub / want, rule, out)
+                found, unmeasured = shipped_library_findings(platform, row, out / sub / want, out, ship)
+                for line in unmeasured:
+                    print(f"  wz-package NOT MEASURED: {sub}/{want}: {line}")
                 if found:
                     raise RuntimeError(f"{sub}/{want} holds what a shipped file must not: " + "; ".join(found))
             blob = (out / sub / want).read_bytes()
@@ -3536,6 +3593,7 @@ def _selftest_cases() -> int:
         os.environ.update(saved_y)
     _selftest_multilib(expect, refuses)
     _selftest_loaders(decl, expect)
+    _selftest_needed_exports(decl, expect)
     _selftest_packed_relocs(decl, expect)
 
     _selftest_bundle(decl, expect, refuses)
@@ -3809,6 +3867,98 @@ def _selftest_loaders(decl: dict, expect) -> None:
             expect(f"the corpus check finds a row of {platform['id']} that states another loader",
                    any(f.startswith(f"measured/{platform['id']}.json: an executable's interpreter is ")
                        and "/other/loader" in f for f in measured_findings(other)))
+
+
+def _selftest_needed_exports(decl: dict, expect) -> None:
+    """The exports a library's imports are held to are read where the C library has no symbol versions,
+    and only there; which C libraries those are is what the committed records of real builds show."""
+    by_id = {p["id"]: p for p in decl["platforms"]}
+    for path in sorted((FIXTURES / "measured").glob("*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        libc = by_id[record["platform"]["id"]]["libc"]
+        tags = {tag for a in record["artifacts"] for tag in a["elf"]["os_floor"]["symbol_version_tags"]}
+        # A version of glibc is `GLIBC_2.17`, one of bionic `LIBC`; a library's own name is no C library's.
+        versioned = any(tag.startswith(("GLIBC_", "LIBC")) for tag in tags)
+        expect(f"{path.name}: its files bind symbols of {libc} by version exactly when {libc} is not one "
+               f"without versions ({sorted(tags)})", versioned == (libc not in UNVERSIONED_LIBC))
+
+    qnx = by_id["qnx710-iosock-aarch64"]
+    built = elf_facts.build_test_elf(needed=["libsocket.so.4", "libc.so.5", "libm.so.3"],
+                                     symbols=[("malloc", False, True), ("hook", False, True)])
+    with tempfile.TemporaryDirectory(prefix="wz-package-exports-") as work:
+        root = pathlib.Path(work)
+        (root / "libc.so.5").write_bytes(elf_facts.build_test_elf(soname="libc.so.5", symbols=[("malloc", True, False)]))
+        (root / "libm.so.3").write_bytes(b"no ELF")
+
+        def locate(_platform: dict, soname: str) -> pathlib.Path | None:
+            return root / soname if (root / soname).is_file() else None
+
+        read = needed_exports(qnx, built, locate)
+        expect("each needed library's exports are read from the SDK's file, and one absent or unreadable is said so",
+               read == {"libsocket.so.4": None, "libc.so.5": frozenset({"malloc"}), "libm.so.3": None})
+        expect("with libraries unread, the symbol none of the others exports is not measured, not passed",
+               shipped_names.judged_imports(built, exports=read)
+               == ([], ["whether a library it needs defines 'hook': libsocket.so.4, libm.so.3 could not be read"]))
+        for soname in ("libsocket.so.4", "libm.so.3"):
+            (root / soname).write_bytes(elf_facts.build_test_elf(soname=soname, symbols=[("other", True, False)]))
+        expect("with every library read, it is a finding, and the one a library exports is none",
+               shipped_names.judged_imports(built, exports=needed_exports(qnx, built, locate))
+               == ([shipped_names.IMPORT_KIND + ": 'hook'"], []))
+
+        # The same through what the package step asks of the library it built.
+        pico = next(a for a in decl["artifacts"] if a["id"] == "capi-pico")
+        library = root / "lib" / f"lib{pico['file']}.so"
+        library.parent.mkdir()
+        library.write_bytes(built)
+        ship = (root, [("/sdk/src", "_sysroot")], {"packages": [], "resolve": {"nodes": []}, "workspace_members": []})
+        saved = shipped_names.internal_names
+        try:
+            shipped_names.internal_names = lambda _metadata, _root: ()
+            hook = f"lib/{library.name}: {shipped_names.IMPORT_KIND}: 'hook'"
+            expect("the package step refuses a QNX library that leaves a symbol no library it needs exports",
+                   shipped_library_findings(qnx, pico, library, root, ship, locate) == ([hook], []))
+            (root / "libm.so.3").unlink()
+            expect("and says what it could not measure where a library it needs is not found",
+                   shipped_library_findings(qnx, pico, library, root, ship, locate)
+                   == ([], ["whether a library it needs defines 'hook': libm.so.3 could not be read"]))
+            expect("and holds the same file to its versions on a platform whose C library has them",
+                   len(shipped_library_findings(by_id["android-arm64"], pico, library, root, ship, locate)[0]) == 2)
+        finally:
+            shipped_names.internal_names = saved
+
+        # qcc's own search, and the directory of the io-sock stack before it on that stack alone.
+        driver = root / "qcc"
+        driver.write_text("#!/bin/sh\necho '/s/bin/x-ld -L/t/aarch64le/lib -lc'\n")
+        driver.chmod(0o755)
+        names = {linker_variable(by_id[i]): str(driver) for i in ("qnx710-iosock-aarch64", "qnx710-iopkt-aarch64")}
+        names["QNX_TARGET"] = "/t"
+        before = {name: os.environ.get(name) for name in names}
+        try:
+            os.environ.update(names)
+            expect("the io-sock libraries are looked for where rustc's link of that stack looks first",
+                   linker_search_dirs(qnx) == ["/t/aarch64le/io-sock/lib", "/t/aarch64le/lib"]
+                   and linker_search_dirs(by_id["qnx710-iopkt-aarch64"]) == ["/t/aarch64le/lib"])
+        finally:
+            for name, value in before.items():
+                os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
+
+    def no_sdk(_platform: dict, _soname: str):
+        raise Refusal("no SDK")
+
+    expect("with no SDK every library is unread, so nothing passes by it",
+           set(needed_exports(qnx, built, no_sdk).values()) == {None})
+    expect("a platform whose C library has versions reads no SDK file, and keeps the rule of versions",
+           [needed_exports(p, built, no_sdk) for p in decl["platforms"] if p["libc"] not in UNVERSIONED_LIBC]
+           == [None] * sum(p["libc"] not in UNVERSIONED_LIBC for p in decl["platforms"]))
+    asked = {p["id"]: library_ship_rule(p, True, next(a for a in decl["artifacts"] if a["id"] == "capi-pico"),
+                                        lambda *_args, **named: named["std_source"])
+             for p in decl["platforms"] if p["os"] in ("linux", "android", "nto")}
+    expect(f"the ship rule names the standard library's source where the build compiles it, and there alone ({asked})",
+           asked == {i: by_id[i].get("std") == "build-std" for i in asked} and len(set(asked.values())) == 2)
+    expect("the standard library is compiled from its source for the rows that say so, in a cross build alone",
+           {p["id"] for p in decl["platforms"] if builds_std(p, True)}
+           == {p["id"] for p in decl["platforms"] if p.get("std") == "build-std"} != set()
+           and not any(builds_std(p, False) for p in decl["platforms"]))
 
 
 def _selftest_packed_relocs(decl: dict, expect) -> None:
