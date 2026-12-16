@@ -6682,6 +6682,69 @@ mod staged_replies {
         assert_eq!(keyed.len() - keyless.len(), 1 + key.len());
     }
 
+    /// An Err of an express query goes on the band, and with the express bit, of the QoS it names:
+    /// the query's under `reply-err-qos` = `query`, and its own, which is not express, under
+    /// `data-block`. The reply held for its link names that QoS for its send, and the one sent at
+    /// once waits in the open batch or leaves at once as that QoS says. Turned red by a
+    /// `dispatch_reply_parts` or a `write_reply_into` that reads the QoS of the parts as staged.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_goes_on_the_band_of_the_qos_it_names() {
+        use crate::policy::ReplyErrQos;
+        use crate::policy_binding::PolicyValue as _;
+        use crate::qos::{CongestionControl, Priority};
+        use alloc::sync::Arc;
+        let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true);
+        let err = ReplyParts {
+            qos: asked,
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: b"refused",
+            },
+            ..staged("demo/asked", None)
+        };
+        let mut judged = 0;
+        for (value, named) in [
+            (ReplyErrQos::DataBlock, ReplyParts::DATA_BLOCK_ERR_QOS),
+            (ReplyErrQos::Query, asked),
+        ] {
+            if !ReplyErrQos::DOMAIN.contains(value) {
+                continue;
+            }
+            judged += 1;
+            let link = Arc::new(super::CountingLink::default());
+            let mut params = super::params();
+            params
+                .policy
+                .select_reply_err_qos(value)
+                .expect("inside the domain");
+            let actions =
+                super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
+                    super::sink_of(&link),
+                    params,
+                    super::StillClock,
+                )
+                .expect("the heap has room");
+            actions.enter_established();
+            let mut out = [0u8; 64];
+            let written = actions
+                .write_reply_parts(&err, crate::session_actions::SentReply::Own, &mut out)
+                .expect("the Err is written");
+            assert_eq!(written.qos, named, "{value:?}: held for its link");
+            #[cfg(feature = "transport-batching")]
+            {
+                assert_eq!(actions.batch_start(), Ok(()));
+                actions.send_reply_parts(err);
+                assert_eq!(
+                    link.written.load(Ordering::SeqCst),
+                    usize::from(named.is_express()),
+                    "{value:?}: an Err that is not express waits in the batch"
+                );
+            }
+        }
+        assert!(judged >= 1, "the build's domain holds a value");
+    }
+
     /// A staged reply written from its parts is counted once, as the owned reply of the same parts
     /// is counted by a session that sends that record: one network message, one reply in the space
     /// of the key it is stamped with, by its payload.

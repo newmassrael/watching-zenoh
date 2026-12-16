@@ -294,15 +294,17 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // in its place.
     #[cfg(feature = "codec-response")]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        let reply = MulticastReply::Parts(parts.with_err_form(self.err_form));
-        if self.queue.enqueue_reply(reply) == Enqueued::Taken {
-            return;
-        }
-        self.queue.count_unwritable_reply();
-        if let Some(err) = parts.err_in_place() {
-            let _ = self
-                .queue
-                .enqueue_reply(MulticastReply::Parts(err.with_err_form(self.err_form)));
+        // One call to the backing for both, so its writer is compiled in here once.
+        let (mut next, mut own) = (Some(parts), true);
+        while let Some(parts) = next {
+            let reply = MulticastReply::Parts(parts.with_err_form(self.err_form));
+            if self.queue.enqueue_reply(reply) == Enqueued::Taken {
+                return;
+            }
+            if core::mem::take(&mut own) {
+                self.queue.count_unwritable_reply();
+            }
+            next = parts.err_in_place();
         }
     }
     #[cfg(feature = "codec-response-final")]

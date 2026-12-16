@@ -2952,7 +2952,8 @@ pub enum RoomAsk {
 pub struct WrittenReply {
     /// The bytes of the network message written.
     pub len: usize,
-    /// The QoS of the query the reply answers.
+    /// The QoS the message names, which its send goes on: the query's, or an Err's own where the
+    /// session gives it one (`reply-err-qos`).
     pub qos: crate::sample::QosLevel,
     /// What the link's statistics count it as.
     pub class: crate::stats::NetworkStatsClass,
@@ -3663,6 +3664,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // The parts as the wire carries them: an Err in the form the session's policy states.
         let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
+        // The band, the express bit and the frame are of the one QoS the wire names.
+        let qos = wire.qos;
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
             let response = crate::query::QueryReply::from_parts(&wire)
@@ -3679,7 +3682,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let keys = &mut facts.link_keys;
             keys.reply_key(parts.rid, parts.keyexpr)
         }));
-        let qos = parts.qos;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
             crate::network_message::reply_parts_stats_class(parts),
@@ -18176,6 +18178,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         out: &mut [u8],
     ) -> Result<Option<WrittenReply>, UnwritableReply> {
         let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
+        let qos = wire.qos;
         let writer =
             crate::lent_response::ResponseWriter::new(wire).map_err(|_| UnwritableReply)?;
         #[cfg(feature = "shared-key-ids")]
@@ -18204,13 +18207,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         Ok(Some(WrittenReply {
             len: crate::tx_buf::TxBuf::len(&buf),
-            qos: parts.qos,
+            qos,
             class,
         }))
     }
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
-    /// [`ResponseSink::send_reply_parts`] sends one: on the band of its query's QoS, under the way
+    /// [`ResponseSink::send_reply_parts`] sends one: on the band of the QoS it names, under the way
     /// the caller asks for room (`Self::set_room_ask`).
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
