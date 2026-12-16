@@ -820,14 +820,16 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
 /* Sized by the program: a program compiled before lost_frames sized it to
  * end at reserved, one compiled before messages_lost_this_life to end at
  * lost_frames, one compiled before dispatch_lost to end at
- * messages_lost_this_life, and the function writes no further than its
+ * messages_lost_this_life, one compiled before messages_lost_every_life to
+ * end at dispatch_lost, and the function writes no further than its
  * struct_size.
  * messages_lost_this_life counts the network messages the session accepted
  * for the link and did not put on the wire in the link's current life, for
  * any cause on its own side: every message of a frame the link did not write
  * or of a batch given up, one dropped for want of room, one sent in fragments
- * once. A link that comes back is a new link and starts at 0; a group's member
- * reports its group's link. */
+ * once. A link that comes back is a new link and starts at 0, and
+ * messages_lost_every_life goes on across the links one dial brought up; a
+ * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -846,6 +848,18 @@ typedef struct zext_link_facts_t {
                              link of the path reporting its path's lane;
                              ZEXT_DISPATCH_LOST_UNREAD for a link whose path
                              runs no dispatch task */
+  uint64_t messages_lost_every_life; /* since revision
+                                        @abi-revision(face-loss-lives):
+                                        messages_lost_this_life of this link
+                                        and of each link before it that the
+                                        same dial of the session brought up,
+                                        summed, saturating: a link dialled
+                                        again goes on from the count the one
+                                        before it ended at, an accepted link
+                                        counts its own life alone;
+                                        ZEXT_LINK_LOST_MESSAGES_UNREAD for a
+                                        count the session does not keep, a
+                                        group's member's among them */
 } zext_link_facts_t;
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */

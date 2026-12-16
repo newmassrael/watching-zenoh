@@ -437,9 +437,45 @@ bench_copy_last() {
     echo "pico-compare: the run's files are also in $last"
 }
 
+# bench_log_errors <log>: the first errors <log> holds, each with the lines that follow it, else its last lines. A run
+# through bx leaves its logs in the build host's account, where the person reading bx's own log may not reach them, so
+# a build that failed says its cause beside the line that names the log.
+bench_log_errors() {
+    grep -m 5 -A 12 -E '^error' "$1" 2>/dev/null || tail -n 5 "$1" 2>/dev/null
+}
+
+# THE TREE AS IT LANDS. A lane declares a change of a C ABI's numbers in a pending record (docs/abi/pending/) and
+# commits the files generated from the register as the register states them; the tree that verifies the lane numbers
+# its records with `abi_register.py generate` before it builds anything (docs/design/abi-revision-at-landing.md,
+# section 6.1). Built as committed, a lane whose record retires a capability is not what lands: the generated table
+# still lists the capability live, and a build that turns capability-query on refuses its cfg as a feature the crate
+# no longer declares. So every build here is of the tree as that verification numbers it, by the same step.
+# abi_derive <tree> [command...]: <tree>'s own abi_register.py numbers <tree>'s pending records in place, the command,
+# when given, run first (the build lock taken exclusive, for a tree other runs build from). Nothing runs and nothing
+# changes when the tree holds no pending record, or no register (a tree from before it). What it writes is left
+# uncommitted. A refusal is said, and returns 1.
+abi_derive() {
+    local tree="$1" pending said
+    shift
+    [ -f "$tree/scripts/lib/abi_register.py" ] || return 0
+    pending="$(python3 -I -B "$tree/scripts/lib/abi_register.py" --pending 2>&1)" \
+        || { echo "pico-compare: the pending ABI records of $tree were not listed: $pending"; return 1; }
+    [ -n "$pending" ] || return 0
+    pending=${pending//$'\n'/, }
+    [ "$#" = 0 ] || "$@"
+    said="$(python3 -I -B "$tree/scripts/lib/abi_register.py" generate 2>&1)" \
+        || { echo "pico-compare: the pending ABI records of $tree ($pending) were not numbered: $said"; return 1; }
+    echo "pico-compare: $tree is built as it lands: its pending ABI records ($pending) numbered, uncommitted ($said)"
+}
+
 # Every run reads the shared builds under the lock held shared from here, a run that builds nothing too; a build
-# below converts it.
-[ "${1:-}" = selftest ] || bench_lock -s
+# below converts it. The tree is made the one that lands first, under the lock held exclusive, as its builds read what
+# that writes.
+if [ "${1:-}" != selftest ]; then
+    abi_derive "$root" bench_lock -x \
+        || { echo "pico-compare: NOT-MEASURED, this tree is not built as it lands (said why above)"; exit 2; }
+    bench_lock -s
+fi
 
 # The engine the wz library is built on: one answer for every build of it below (`wz_config.py --bench-engine`,
 # which reads the package's profile unless PICO_CMP_ENGINE names one), whose cargo words come from the same tool
@@ -630,7 +666,8 @@ build_package_arm() {
              echo "pico-compare: NOT-MEASURED, the headers of the profile $package_profile were not had"; exit 2; }
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --first-link "$package_dir/first" --out "$package_dir/package" >"$package_dir/build-package.log" 2>&1 \
-        || { echo "pico-compare: NOT-MEASURED, the profile $package_profile's package did not build (see $package_dir/build-package.log)"; exit 2; }
+        || { bench_log_errors "$package_dir/build-package.log"
+             echo "pico-compare: NOT-MEASURED, the profile $package_profile's package did not build (see $package_dir/build-package.log)"; exit 2; }
     package_arm_said >"$package_dir/build.txt"
     stamp_tree "$package_dir/tree-digest"
 }
@@ -3093,12 +3130,10 @@ parity_fail() {
     exit 2
 }
 
-# parity_fail_log <log> <message>: parity_fail, with the first errors of <log> printed before it. A run through bx
-# leaves its logs in the build host's account, where the person reading bx's own log may not reach them.
+# parity_fail_log <log> <message>: parity_fail, with the first errors of <log> printed before it (bench_log_errors).
 parity_fail_log() {
-    local log="$1"
+    bench_log_errors "$1"
     shift
-    grep -m 5 -A 12 -E '^error' "$log"
     parity_fail "$@"
 }
 
@@ -3492,6 +3527,13 @@ perf_fail() {
     exit 2
 }
 
+# perf_fail_log <log> <message>: perf_fail, with the first errors of <log> printed before it (bench_log_errors).
+perf_fail_log() {
+    bench_log_errors "$1"
+    shift
+    perf_fail "$@"
+}
+
 # perf_external_arm <dir>: arm X, the same program against a library of the pico API this repository does not
 # hold, named by the environment (docs/pico-perf-matrix.md section 1): WZ_PERF_EXTERNAL_LIB the shared library,
 # WZ_PERF_EXTERNAL_INCLUDE its headers with its own zenoh-pico/config.h, WZ_PERF_EXTERNAL_CC_ARGS optional words
@@ -3557,7 +3599,7 @@ perf_wz_arm() {
     # shellcheck disable=SC2086 # the cargo words are words on purpose
     (cd crates && cargo build "${wz_pico_args[@]}" --message-format=json-render-diagnostics -p zenoh-pico-sys \
         -p wz-capi-pico-lib $args) >"$report" 2>"$dir/build-wz-$arm.log" \
-        || perf_fail "wz-capi-pico-lib for arm $arm did not build (see $dir/build-wz-$arm.log)"
+        || perf_fail_log "$dir/build-wz-$arm.log" "wz-capi-pico-lib for arm $arm did not build (see $dir/build-wz-$arm.log)"
     inc="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pico-sys-include "$report")" \
         || perf_fail "the build of arm $arm named no single pico header arm"
     rm -rf "$dir/include-$arm" "$dir/lib-$arm"
@@ -3717,6 +3759,7 @@ perf_src_arms() {
     { mkdir -p "$work/tree" && cp -R "$src/." "$work/tree/" 2>"$dir/copy.log"; } \
         || perf_fail "the tree at $src did not copy (see $dir/copy.log)"
     chmod -R u+w "$work/tree" || perf_fail "the copy of $src cannot be written"
+    abi_derive "$work/tree" || perf_fail "the copy of $src is not built as it lands (said why above)"
     (cd "$work/tree" && python3 -I scripts/host-bench/perf_matrix.py reference --out "$stage" --engine "$wz_engine" \
         --stdlib "$wz_stdlib") >"$dir/build-reference.log" 2>&1 \
         || perf_fail "the reference of $commit did not build (see $dir/build-reference.log)"
@@ -3731,7 +3774,7 @@ perf_src_arms() {
         (cd "$work/tree" && python3 -I scripts/host-bench/perf_matrix.py wz-arm --out "$stage" --arm "$from" \
             --engine "$wz_engine" --stdlib "$wz_stdlib" ${features:+--features "$features"}) \
             >"$dir/build-wz-$to.log" 2>&1 \
-            || perf_fail "arm $to of $commit did not build (see $dir/build-wz-$to.log)"
+            || perf_fail_log "$dir/build-wz-$to.log" "arm $to of $commit did not build (see $dir/build-wz-$to.log)"
         rm -rf "$dir/lib-$to" "$dir/include-$to"
         { mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to"; } \
             || perf_fail "arm $to did not move into $dir"
@@ -3781,7 +3824,7 @@ perf_src_own() {
         (cd "$tree" && python3 -I scripts/host-bench/perf_matrix.py wz-arm --out "$stage" --arm "$from" \
             --engine "$wz_engine" --stdlib "$wz_stdlib" ${features:+--features "$features"} --first-link) \
             >"$dir/build-first-$from.log" 2>&1 \
-            || perf_fail "the first link of arm $from did not build (see $dir/build-first-$from.log)"
+            || perf_fail_log "$dir/build-first-$from.log" "the first link of arm $from did not build (see $dir/build-first-$from.log)"
     done
     perf_wz_probes "$stage" W "$tree/crates/wz-capi-core/include"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$stage" \
@@ -3943,7 +3986,8 @@ perf_package_arm() {
         || perf_fail "arm X's headers of the profile $profile were not had (perf_matrix.py package-include said why above)"
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --first-link "$first" --out "$dir/package-X-first" >"$dir/build-package-X-first.log" 2>&1 \
-        || perf_fail "the first link of the profile $profile's package did not build (see $dir/build-package-X-first.log)"
+        || perf_fail_log "$dir/build-package-X-first.log" \
+            "the first link of the profile $profile's package did not build (see $dir/build-package-X-first.log)"
     # The package carries the program's transport where its profile turns app-transport on, and the reserve cells read
     # a listener over it: arm X is then given its probe over that transport too.
     if grep -q '^CONFIG_WZ_CAP_APP_TRANSPORT=y$' "$root/configs/profiles/$profile.conf"; then
@@ -3963,7 +4007,8 @@ perf_package_arm() {
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --run-text "$dir/run-text-X.ld" --run-text-record "$dir/package-X-layout.json" --out "$laid" \
         >"$dir/build-package-X.log" 2>&1 \
-        || perf_fail "the profile $profile's package linked by its list did not build (see $dir/build-package-X.log)"
+        || perf_fail_log "$dir/build-package-X.log" \
+            "the profile $profile's package linked by its list did not build (see $dir/build-package-X.log)"
     export WZ_PERF_EXTERNAL_LIB="$laid/lib/libwz_capi_pico.so"
     perf_external_arm "$dir"
     [ -f "$dir/bin/perf_probe_X" ] \
@@ -4347,6 +4392,70 @@ selftest_check() {
         selftest_failed=1
     fi
 }
+# selftest_abi_rows <tree> <block>: the names a block of <tree>'s generated capability table lists, the live ones
+# (capabilities) or the retired ones (retired_capabilities).
+selftest_abi_rows() {
+    sed -n "/^$2! {/,/^}/s/^ *[0-9][0-9]* \"\\(.*\\)\"$/\\1/p" "$1/crates/wz-capi-pico/src/capabilities_generated.rs"
+}
+# selftest_abi_sum <tree>: one digest of every file <tree> holds outside its scripts.
+selftest_abi_sum() {
+    (cd "$1" && find crates deploy docs -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1
+}
+# selftest_abi_lay <tree>: this tree's register, catalogs, generated files and abi_register.py in <tree>, no pending
+# record among them.
+selftest_abi_lay() {
+    local path
+    rm -rf "$1"
+    mkdir -p "$1/scripts" "$1/docs/abi/pending"
+    cp -R "$root/scripts/lib" "$1/scripts/lib" || return 1
+    for path in deploy/wz-config.toml docs/abi/capi-pico/register.toml docs/abi/capi-c/register.toml \
+        crates/wz-capi-c/include/wz_capi_c.h crates/wz-capi-c/include/wz_capi_c_revision.h \
+        crates/wz-capi-c/src/revision_generated.rs crates/wz-capi-core/include/zext/revision.h \
+        crates/wz-capi-pico/src/revision_generated.rs crates/wz-capi-pico/src/capabilities_generated.rs; do
+        mkdir -p "$1/${path%/*}" && cp "$root/$path" "$1/$path" || return 1
+    done
+}
+# selftest_abi_derive <dir>: abi_derive on a copy of this tree's ABI register in <dir>, with a pending record that
+# retires the first capability the generated table lists live, as a lane that retires one commits it.
+selftest_abi_derive() {
+    local tree="$1/abi-tree" cap held before
+    selftest_abi_lay "$tree" || { selftest_check "abi_derive: the copy of the register is laid" no yes; return; }
+    cap="$(selftest_abi_rows "$tree" capabilities | head -n 1)"
+    printf '%s\n' "summary = '''" "Every build holds what $cap chose; the capability is retired." "'''" \
+        'change = "break"' "reason = '''" "The capability chooses nothing." "'''" 'approved_by = "the owner"' \
+        "retires = [\"$cap\"]" >"$tree/docs/abi/pending/retire-one.toml"
+    # The red of a lane built as committed: the table still lists the capability live, and a build that turns
+    # capability-query on refuses its cfg once the crate no longer declares the feature.
+    selftest_check "abi_derive: as committed, the table a build compiles lists live the capability a pending record retires" \
+        "$(selftest_abi_rows "$tree" capabilities | grep -cxF -- "$cap")/$(selftest_abi_rows "$tree" retired_capabilities | grep -cxF -- "$cap")" \
+        "1/0"
+    held="$(abi_derive "$tree"; echo "rc=$?")"
+    selftest_check "abi_derive: the record numbered as a verification numbers it, the table lists it retired, not live" \
+        "$(selftest_abi_rows "$tree" capabilities | grep -cxF -- "$cap")/$(selftest_abi_rows "$tree" retired_capabilities | grep -cxF -- "$cap")/$(grep -c "its pending ABI records (retire-one) numbered" <<<"$held")/$(tail -n 1 <<<"$held")" \
+        "0/1/1/rc=0"
+    before="$(selftest_abi_sum "$tree")"
+    held="$(abi_derive "$tree"; echo "rc=$?")"
+    selftest_check "abi_derive: a tree numbered once is numbered again to the same files" \
+        "$(selftest_abi_sum "$tree")/$(tail -n 1 <<<"$held")" "$before/rc=0"
+    selftest_abi_lay "$tree"
+    before="$(selftest_abi_sum "$tree")"
+    selftest_check "abi_derive: a tree with no pending record is left as it is, and nothing is said" \
+        "$(abi_derive "$tree"; echo "rc=$?")/$(selftest_abi_sum "$tree")" "rc=0/$before"
+    printf '%s\n' "summary = '''" "A capability nobody numbered is retired." "'''" 'change = "break"' "reason = '''" \
+        "It was never there." "'''" 'approved_by = "the owner"' 'retires = ["no-such-capability"]' \
+        >"$tree/docs/abi/pending/retire-none.toml"
+    before="$(selftest_abi_sum "$tree")"
+    held="$(abi_derive "$tree"; echo "rc=$?")"
+    case "$held" in
+        *"(retire-none) were not numbered: "*"retires no-such-capability, which the register never numbered"*"rc=1") held=refused ;;
+    esac
+    selftest_check "abi_derive: a record the register refuses is said, returns 1 and changes no file" \
+        "$held/$(selftest_abi_sum "$tree")" "refused/$before"
+    mkdir -p "$1/no-register"
+    selftest_check "abi_derive: a tree from before the register is left as it is" \
+        "$(abi_derive "$1/no-register"; echo "rc=$?")" "rc=0"
+    rm -rf "$tree" "$1/no-register"
+}
 # What opprofile does with an operation by the transport the run is over (A GROUP'S RECORDS), bench_transport left as
 # the last read set it.
 selftest_group_ops() {
@@ -4729,6 +4838,16 @@ time.sleep(30)' "$port" &
     selftest_check "package_arm_refusal: the shipped arm's first link beside it is refused" \
         "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
         "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile host-peer-ext-admin's package"
+    printf '%s\n' "   Compiling wz-capi-pico v0.0.0" "warning: unused import" \
+        "error: unexpected \`cfg\` condition value: \`gone\`" "  --> crates/wz-capi-pico/src/capability.rs:42:1" \
+        "wz-package: FAIL -- the build failed" >"$dir/build.log"
+    selftest_check "bench_log_errors: a log's first error is printed with the lines that follow it" \
+        "$(bench_log_errors "$dir/build.log" | head -n 2 | tr '\n' '|')" \
+        "error: unexpected \`cfg\` condition value: \`gone\`|  --> crates/wz-capi-pico/src/capability.rs:42:1|"
+    printf '%s\n' one two three four five six "wz-package: REFUSED -- no such profile" >"$dir/refused.log"
+    selftest_check "bench_log_errors: a log with no error line has its last lines printed" \
+        "$(bench_log_errors "$dir/refused.log" | tr '\n' '|')" "three|four|five|six|wz-package: REFUSED -- no such profile|"
+    selftest_abi_derive "$dir"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"

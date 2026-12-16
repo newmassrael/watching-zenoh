@@ -11974,6 +11974,13 @@ layer_c1x_cargo_test_routing_routes() {
         _c1x_cargo clippy -p wz-router-core --all-targets --features routing-peer,std --quiet -- -D warnings
     _runci_leg clippy-router-core.routing-peer -- \
         _c1x_cargo clippy -p wz-router-core --features routing-peer --quiet -- -D warnings
+    # The router as it is built, with its tests: their dev-dependency reads a Push off the wire
+    # beside the router's Requests, which the router's own selection does not, so the session
+    # core's lent records are compiled in a form no other leg's selection gives them.
+    _runci_leg clippy-router-core-alltargets.router -- \
+        _c1x_cargo clippy -p wz-router-core --all-targets --features router --quiet -- -D warnings
+    _runci_leg clippy-router-core-alltargets.shared-key-ids.router -- \
+        _c1x_cargo clippy -p wz-router-core --all-targets --features shared-key-ids,router --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.routing-routes -- \
         _c1x_cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.routing-routes.routing-router-hat -- \
@@ -12994,6 +13001,11 @@ layer_c1g_cargo_test_observer() {
         _c1g_cargo clippy -p wz-session-core --all-targets --features session-multicast,codec-join,transport-qos,transport-fragmentation,reassembly --quiet -- -D warnings
     _runci_leg clippy-session-core-alltargets.codec-declare.declare-final.codec-response-final -- \
         _c1g_cargo clippy -p wz-session-core --all-targets --features codec-declare,declare-final,codec-response-final --quiet -- -D warnings
+    # The slot fan's tests over a group's records with a subscriber alone: the group fixture's
+    # helpers compile only beside the tests that call them, which also need a queryable and a
+    # liveliness subscriber, so a test build without those leaves no helper unused.
+    _runci_leg clippy-session-core-alltargets.session-multicast.codec-declare..pubsub-put.declare-subscriber -- \
+        _c1g_cargo clippy -p wz-session-core --all-targets --features session-multicast,codec-declare,codec-frame,codec-join,codec-close,storage-profile,codec-push,pubsub-put,declare-subscriber --quiet -- -D warnings
     _runci_leg clippy-session-core-nodefault-alltargets.alloc.no-std..liveliness-get.session-slot -- \
         _c1g_cargo clippy -p wz-session-core --all-targets --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,declare-subscriber,declare-queryable,query-queryable,codec-response,codec-response-final,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- -D warnings
     _runci_leg clippy-session-core-nodefault-alltargets.alloc.no-std..keyexpr-wildcard-double.session-slot -- \
@@ -15490,11 +15502,12 @@ layer_c1m_session_lwip() {
     # slot table's own four tests run beside it (a full table refuses and counts,
     # the last handle frees a slot, what it held is dropped once, a slot is at least
     # what it holds). Beside it, the same file on the selectors the slot is built
-    # from but without it, which is the instrument's control: there the creation and
-    # handshake windows must cost the heap something, and a Put, idle turns, a
-    # KeepAlive and a Close nothing on either profile (the matcher reads the key as
-    # text since 2026-11-19, and the lend-only send and in-place receive carry a
-    # KeepAlive and a Close with no copy since 2026-11-22).
+    # from but without it, which is the instrument's control: there the creation
+    # window, and the handshake of an acceptor that mints a stateless cookie
+    # (`handshake-cookie = stateless`), must cost the heap something, and a Put,
+    # idle turns, a KeepAlive and a Close nothing on either profile (the matcher
+    # reads the key as text since 2026-11-19, and the lend-only send and in-place
+    # receive carry a KeepAlive and a Close with no copy since 2026-11-22).
     wz_test_args wz-session-lwip session_slot_allocations
     _runci_leg session-slot-alloc -- _runci_guarded_test "C1m session slot alloc" \
         cargo test -p wz-session-lwip \

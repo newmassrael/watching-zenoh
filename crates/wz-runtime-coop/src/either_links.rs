@@ -691,6 +691,18 @@ where
         }
     }
 
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        match self {
+            Self::Left(links) => links.hold_dials_to(wait_ms),
+            Self::Right(links) => links.hold_dials_to(wait_ms),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.hold_dials_to(wait_ms);
+                both.program.hold_dials_to(wait_ms);
+            }
+        }
+    }
+
     #[cfg(feature = "handshake-sieve")]
     fn read_handshakes_through(&mut self, through: bool) {
         match self {

@@ -12784,6 +12784,218 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5978": {
+      "decision_summary": "A listener that is dialled again by a peer it still holds keeps the held link by default, as zenoh-pico does; retiring the held link for the new one is a capability (link-takeover, off by default) a build turns on.",
+      "changes_bullets": [
+        "Link takeover policy keep-held or retire-held, retire-held behind WZ_CAP_LINK_TAKEOVER; docs/abi/pending/link-takeover.toml; redial integration tests dial as a wz client, the mode that dials again."
+      ],
+      "verification_bullets": [
+        "Size at 9900693b39: nostd, pdef, api and ship +0, RAM +0; files::pico_listener_redial_on_wz_capi --ignored at f5677860d7: 2 passed (368.9 s); the lane's own unit tests green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A wz peer does not dial a lost peer again, as zenoh-pico does; a profile that wants upstream zenoh's peer redial turns reconnect-pace on."
+      ]
+    },
+    "Round 5979": {
+      "decision_summary": "A dialled face reports the messages it lost over every life of its link, as messages_lost_every_life beside the link's own messages_lost_this_life; an accepted face has one life, a group member reads the unread mark.",
+      "changes_bullets": [
+        "FaceRecord::life_lost handed at the one place a face lets go of a link; Face lost_earlier under link-facts; LinkFacts and zext_link_facts_t grow one member at offset 40 (pending record face-loss-lives, addition)."
+      ],
+      "verification_bullets": [
+        "Red-first a_dialled_face_counts_what_it_lost_over_every_life_of_its_link; capi-coop 10+1, runtime-coop 1, capi-port 1, capi-pico 12+1 tests; clippy per crate; 16 static gates; size at 4c346119c4: nostd, pdef, api +0, ship +280 (link-facts only, the member the package asked for), RAM +0, accepted."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A face of several joined links (wz_face_joins) counts each joined link's own life only; no test of that form yet."
+      ]
+    },
+    "Round 5980": {
+      "decision_summary": "A link's dial is held to the time its session gives it on every stack: a session-slot dial to its dialler's open time, a Zephyr dial by a non-blocking connect polled to that time; a ws/ head the link itself refuses ends the link as unreadable, not as closed by its peer.",
+      "changes_bullets": [
+        "Bind::hold_dials_to and IpStack dial_wait_ms, tcp/tls/ws slot dials through dial_within_for; Zephyr connect_within and connect_ended with the nonblocking board hook; ws Front::Refused to Unreadable; each stack's bounded connect out of line."
+      ],
+      "verification_bullets": [
+        "Red-first tests for the slot dial and the ws refusal; coop session-slot 30 and ws 78 tests, zephyr 3; clippy per crate and form; size at b3e77efc7c against 29a0997e78: nostd +708, pdef +616, api +696, ship -920, RAM +0, the bounded connect a dial needs, accepted as a correctness fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Zephyr non-blocking connect is read from Zephyr's source and tested on a local pair only; a board run of the deploy build is owed."
+      ]
+    },
+    "Round 5981": {
+      "decision_summary": "A job ceiling is lowered only from a reading with no job over its own ceiling; the ceilings stay where they are (a ceiling only moves down), and every job key over its ceiling is recorded as a red row with the structural lane that takes the bytes back.",
+      "changes_bullets": [
+        "size_ledger_gate lowered() lowers nothing from a reading with a job over its ceiling (over_ceilings); deploy/red-lanes.json gains rows C1cs:case-pico-client-coop-nostd, C1cs:case-pico-api-coop-nostd, C1tw at 24e121a474, each naming every job over its ceiling."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --selftest 252/252, postsubmit --selftest OK, red_lanes --check rc 0; the first submission (item 2421) carried a revert of the lowered ceilings that gate 0s refused as a raise; the revert is dropped."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A green reading taken at another tip can still lower a ceiling: the ceiling row records no reading tip. The red rows are repaid by the structural lanes (L3/F5/F8 sessions, F7/F8 one table, codec)."
+      ]
+    },
+    "Round 5982": {
+      "decision_summary": "Four tests that were red on main are made to read the behaviour they guard: the tokio lease deadline test, the lwIP tx allocation test on Close, and the pump and slot handshake allocation tests; run-ci.sh runs the slot test in its forms.",
+      "changes_bullets": [
+        "Tests only: session_fsm_lease_deadline.rs, session_pump_allocations.rs, session_slot_allocations.rs, wz-session-lwip tx_allocations.rs; scripts/run-ci.sh comment and forms. No library source changes."
+      ],
+      "verification_bullets": [
+        "bx at 6a512a4047: tokio session_fsm_lease_deadline 15 passed; lwip tx_allocations heap 4, tx-lend-only 6 passed; pump/slot allocations heap-control 1+1, stateless cookie 1+1, session-slot 2+6 passed; clippy clean on the same content."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5983": {
+      "decision_summary": "pico-compare builds a lane's tree as it will land: before any build it numbers the tree's pending ABI records with abi_register.py generate, as a verification tree does, without committing; and a build that fails prints its log's first error lines, not only the remote log path.",
+      "changes_bullets": [
+        "scripts/pico-compare.sh: abi_derive (no-op without pending records or without a register), called before every measuring mode and on the perf arms' copied tree; bench_log_errors for the package, perf and parity failure lines; eight selftest arms."
+      ],
+      "verification_bullets": [
+        "bash scripts/pico-compare.sh selftest: passed, the eight new arms ok (the committed table lists live the capability a pending record retires; after derivation it is retired). Static gates 16 rc 0; shellcheck adds no finding. No Rust or image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size and opprofile measurements of lane tips that carry pending ABI records (the put lane's S0 line) can now build their profile packages."
+      ]
+    },
+    "Round 5984": {
+      "decision_summary": "Seven red fixes from the reds lane land together: a Request's publication is lent only to subscribers, an original's values are walked from the declaration, the fuzz targets state the dispatch loss and fill the close deadline, a host name with a link timeout reads as without it, the group fixture's helpers are gated as their tests, and CI clippies the router's tests and a group fan's test build.",
+      "changes_bullets": [
+        "session-core (Request lend, original walk, group fixture gating), fuzz TLS target and close options, runtime-coop host name read, scripts CI clippy forms. Merge of origin/main on top."
+      ],
+      "verification_bullets": [
+        "Size verdict against its base on four images (nostd, pdef, api, ship): flash and RAM delta +0 on each. Lane tests and per-crate clippy run by the reds lane through bx on its tip; prose and facade gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5985": {
+      "decision_summary": "The confidential-vocabulary gate reads the union of the repository's and the home term lists, so a stale list inside a clone can no longer hide the home list; a range git cannot read and a pre-push with no base now fail closed. Its verdict line names each list only by its kind and word count. The feature gate diagnostic places four carries features with no public path.",
+      "changes_bullets": [
+        "scripts/lib/nda-scan.sh and its selftest; scripts/lib/feature_gate_diagnostic.py rows."
+      ],
+      "verification_bullets": [
+        "nda-scan selftest: six new cases fail before the fix and pass after, including the absence of paths and digests in the verdict line; feature_gate_diagnostic --check rc 0 and --selftest OK; prose and facade gates rc 0; bash -n and shellcheck rc 0. No crate source changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "History is kept as it is (owner ruling 2026-12-16)."
+      ]
+    },
+    "Round 5986": {
+      "decision_summary": "A test walking a borrowed chain names the chain's type, so the flag parameter that walk_rejoined gained when it was generalized over CellFlag is inferred again; main compiled no test target of wz-session-core since that generalization.",
+      "changes_bullets": [
+        "wz-session-core driver_loop.rs test: the borrowed chain is bound as ChainBytes<'_> before the walk, the same shape as the neighbouring lying_at test."
+      ],
+      "verification_bullets": [
+        "bx cargo test of wz-session-core reproduced E0283 at the test call before the fix (exit 101); the fix is a test-only type annotation with no product code change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Hosted C1 workspace test and C2 clippy-workspace are to be read on the run of this landing."
+      ]
+    },
+    "Round 5987": {
+      "decision_summary": "The codec area is won by one form: a writer with no parts tree, one hand for a record's lend, and a reply written as a publication with its request id; three steps (AX-5, AX-6, AX-7) are registered and the codec steps' owners named.",
+      "changes_bullets": [
+        "docs/size/steps/codec-one-form.md; deploy/size_register.toml gains AX-5, AX-6, AX-7 and names owners."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-5 needs an SCE writer form (asked); transport read and unread have no design yet."
+      ]
+    },
+    "Round 5988": {
+      "decision_summary": "A package supplies values to a wz build through one extension face: one crate with one version pair and one compatibility rule, a slot the build patches, and a policy value per point that a session's named profile selects; no profile is the preset. Headers are generated from the tables, never owned by hand.",
+      "changes_bullets": [
+        "docs/design/package-extension-points.md only."
+      ],
+      "verification_bullets": [
+        "Documentation only; fourteen static gates pass on the lane tip, prose and facade gates run on the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The face crate, the slot and the seven points follow in the ext-points and neutral-move lanes."
+      ]
+    },
+    "Round 5989": {
+      "decision_summary": "The sessions area is won by structure: every job is paired with zenoh-pico's same job and bounded by it, and six steps (WS-1 a face's change told where it is made, WS-2 one locator reader in the driver, WS-3 the scout as one stepped body, WS-4 advanced rows of the session's tables, WS-F the engine as no layer, WS-R one relation of the session's rows) are registered with the bytes each takes.",
+      "changes_bullets": [
+        "docs/size/win-design/win-sessions.md; deploy/size_register.toml gains six steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; WS-F is read after the lanes."
+      ]
+    },
+    "Round 5990": {
+      "decision_summary": "Land l3-group GKN-4 (gkn5): a group member's join and departure go through one row of the session tables, and the old per-member let-go paths are deleted.",
+      "changes_bullets": [
+        "l3-group-gkn5 tip aedb58fc5f on G4 60387f66b0: seven GKN-4 commits taken by cherry-pick with their Change-Ids (meet_join on free_row and Admitted, one departure, docs GKN-4 closed) and the multicast fix deleting let_go_of_member, which lost its last callers."
+      ],
+      "verification_bullets": [
+        "size-verdict against c37e188d8b: nostd +0, pdef -2,528, api -1,752, ship -616 flash; ram +0 on all four. session-core clippy -D warnings --all-targets in the multicast forms rc 0 on the lane; prose_feature_gate, facade_forward_gate and size_register_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5991": {
+      "decision_summary": "Lay every wire head over the one Layout sink so the hand-written head encoders go (ax-sink, b3557252b8).",
+      "changes_bullets": [
+        "Layout in turn hands one-method sink; Scout, key, handshake and frame heads are laid over Layout",
+        "lent get and reply encode into any sized sink",
+        "stack rules move with the layout's sink"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd -16, pdef -2,648, api -2,640, ship -3,140 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

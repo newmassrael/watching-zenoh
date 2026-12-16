@@ -618,6 +618,25 @@ pub trait StreamDial {
         self.dial(to)
     }
 
+    /// [`Self::dial_for`], whose connection is waited for at most `wait_ms`: one the other end has
+    /// not answered by then is given up and refused ([`LinkOpenError::Refused`]), as one it did not
+    /// take is, so a host that drops the dial holds whoever dials no longer than its session gives
+    /// an endpoint, and not for the stack's own time to give up (minutes, where the stack sends its
+    /// SYN again and again). What a stack calls for every stream it dials in the call that begins
+    /// it, `u64::MAX` until its session tells it the bound (`SessionLinks::hold_dials_to`): that
+    /// bound is none, the connection waited for as long as the stack waits. The provided form is
+    /// [`Self::dial_for`]: a dial whose stack holds its connect to a bound of its own (lwIP's,
+    /// polled to `DIAL_TIMEOUT_MS`), or whose connect cannot be waited on apart.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let _ = wait_ms;
+        self.dial_for(to, peer)
+    }
+
     /// [`Self::dial_started`] of `to` as one address of `peer`, as [`Self::dial_for`] is.
     fn dial_started_for(
         &self,
@@ -1180,6 +1199,9 @@ pub enum Front {
     TooLong,
     /// The peer ended the link inside the framing.
     Closed,
+    /// A unit this end cannot read: the link ends by this end's refusal
+    /// ([`LostCause::Unreadable`]), the peer still reading, and not as the peer's end.
+    Refused,
 }
 
 /// A unit longer than the link's receive buffer, read through as a handshake message whose
@@ -1520,16 +1542,16 @@ impl StreamFraming {
     }
 
     /// What a receive answers a unit it cannot read through, of which the framing read `read`
-    /// bytes: the end of the link, and on a serial line, where the line and not the peer decides
-    /// what a frame holds, those bytes passed over, the reading finding the next frame past the
-    /// next end marker as it finds one past a frame the line damaged.
+    /// bytes: the end of the link by this end's refusal, and on a serial line, where the line and
+    /// not the peer decides what a frame holds, those bytes passed over, the reading finding the
+    /// next frame past the next end marker as it finds one past a frame the line damaged.
     fn unreadable(&self, read: usize) -> Front {
         #[cfg(feature = "serial")]
         if let Self::Serial(_) = self {
             return Front::Skip(read.max(1));
         }
         let _ = read;
-        Front::Closed
+        Front::Refused
     }
 
     /// The batch the last consuming [`Self::front`] answered has been passed over: the bytes
@@ -2025,7 +2047,7 @@ impl Behind {
         match last {
             Some(Front::Batch { .. } | Front::Skip(_)) => Self::WHOLE,
             Some(Front::Partial { need }) => Self::part(need),
-            Some(Front::TooLong | Front::Closed) | None => Self::UNREAD,
+            Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::UNREAD,
         }
     }
 }
@@ -2760,6 +2782,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     self.end(LostCause::PeerClosed);
                     break None;
                 }
+                // A unit this end cannot read ends the link by this end's refusal, with what the
+                // link owes written first as for the peer's end: the link still carries bytes, so
+                // the session's `loss-close` policy may have a Close tell the peer why.
+                Front::Refused => {
+                    if let Some(tx) = self.tx.try_hold() {
+                        self.write_owed(&tx);
+                    }
+                    self.end(LostCause::Unreadable);
+                    break None;
+                }
                 Front::Partial { need } => {
                     // Nothing before the part of a batch is lent any more: it moves to the front,
                     // so the rest is read behind it and the whole batch fits where it lies.
@@ -2909,8 +2941,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
     /// behind the `held` bytes read before, without waiting: `true` once it upgraded the
     /// connection, what followed its head moved to the front and counted in `held`, and what the
-    /// link owes written behind it. An answer that refuses the upgrade or does not fit the buffer,
-    /// and a stream that ended or failed, end the link. Nothing was spent before the answer, so it
+    /// link owes written behind it. An answer that refuses the upgrade, and a stream that ended or
+    /// failed, end the link as the peer's end; one that does not fit the buffer, as this end's
+    /// refusal (`LostCause::Unreadable`). Nothing was spent before the answer, so it
     /// lies at the front, and a read posted into the room behind it is handed the same room again;
     /// a buffer of a pool (`pooled`) is read in the call, as the rest of a batch is
     /// (`Self::read_room`).
@@ -2937,9 +2970,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
                 None => {}
             }
+            // An answer longer than the buffer is one this end cannot read, not the peer's end.
             let room = bytes.get_mut(*held..).unwrap_or_default();
             if room.is_empty() {
-                self.end(LostCause::PeerClosed);
+                self.end(LostCause::Unreadable);
                 return false;
             }
             match self.read_room(room, pooled) {
@@ -5632,7 +5666,7 @@ mod tests {
         link.lean_framing();
         queue(&link, &[0, 1, 0, 0, b'a']);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// The fields of an InitSyn of a client whose zid is four bytes, with its resolution and batch
@@ -5679,7 +5713,7 @@ mod tests {
         frame[1] = 0;
         queue(&link, &batch(&frame));
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A receive of a batch that fits the buffer, whole or in parts, reads nothing of the state of
@@ -5739,7 +5773,7 @@ mod tests {
         let link = link();
         queue(&link, &[batch(&wire), batch(b"next")].concat());
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
         assert_eq!(
             received(&link),
             None,
@@ -5776,7 +5810,7 @@ mod tests {
         ] {
             assert_eq!(
                 link.through_step(through, &mut bytes, start, held),
-                Err(Front::Closed),
+                Err(Front::Refused),
                 "start {start}, held {held}"
             );
             assert_eq!(bytes, [0xee; 16], "start {start}, held {held}");
@@ -6325,7 +6359,7 @@ mod tests {
     /// handshake message, are passed over as a frame that fits is, and the frame behind each is
     /// read: the line, not the peer, decides what a frame holds, so the link stands. The CONTROL
     /// is the decoder's verdict on the damaged frame. Turned red by a refusal that ends the link
-    /// (`StreamFraming::unreadable` answering `Front::Closed` for a serial line), or a reading
+    /// (`StreamFraming::unreadable` answering `Front::Refused` for a serial line), or a reading
     /// that hands on a frame whose CRC is not its payload's.
     #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
     #[test]
@@ -7202,7 +7236,7 @@ mod tests {
             "not ended by the receive that lent a batch"
         );
         assert_eq!(received(&long), None);
-        assert_eq!(long.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(long.lost(), Some(LostCause::Unreadable));
     }
 
     /// A receive reads the front of its buffer once for the batch it lends and once for what lies
@@ -7294,6 +7328,7 @@ mod tests {
         );
         assert_eq!(Behind::after(Some(Front::TooLong)), Behind::UNREAD);
         assert_eq!(Behind::after(Some(Front::Closed)), Behind::UNREAD);
+        assert_eq!(Behind::after(Some(Front::Refused)), Behind::UNREAD);
         assert_eq!(Behind::after(None), Behind::UNREAD);
     }
 
@@ -7614,12 +7649,16 @@ mod tests {
         );
     }
 
+    /// A length the buffer cannot hold ends the link by this end's refusal, not as the peer's end
+    /// of its stream: the cause a face's departure tells, and the one the session's `loss-close`
+    /// policy reads, is the link's own. Turned red by a receive that ends such a link as
+    /// `PeerClosed` (`StreamFraming::unreadable` answering `Front::Closed`).
     #[test]
     fn a_length_the_buffer_cannot_hold_ends_the_link() {
         let link = link();
         queue(&link, &batch(&[7u8; 33]));
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A failed read ends the link with the host's number its stream gave, which is what a face's
@@ -7665,6 +7704,7 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::Unreadable,
             LostCause::Stated(wz_session_core::link::LinkCause::new(
                 wz_session_core::link::LinkCauseKind::Refused,
                 -3,

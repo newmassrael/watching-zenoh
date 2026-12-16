@@ -999,6 +999,15 @@ accept-pending-close = [
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
+# `link-takeover`: a link taken off a port from a node the session holds an established link from,
+# taken off a port too, takes that link's place once its handshake is done, for a session whose
+# policy of the same name is `retire-held`. Off, or with the policy `keep-held`, the held link
+# stands until its lease ends it, as zenoh-pico's peer keeps each link.
+link-takeover = [
+    "peer",
+    "wz-capi-coop?/link-takeover",
+    "wz-session-core/carries-link-takeover",
+]
 # `handshake-regions`: the region extensions of the unicast establishment, which zenoh-pico's
 # transport does not have: the peer's region name and the bound it announces for this node read,
 # a malformed one refusing the handshake, and the bound this node announces for the peer decided
@@ -1895,6 +1904,7 @@ pinning-lock = [
     "dial-address-reader",
     "listen-in-background",
     "accept-pending-close",
+    "link-takeover",
     "handshake-regions",
     "lease-expiry-close",
     "close-tells-peers",

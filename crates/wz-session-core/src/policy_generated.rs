@@ -1409,6 +1409,65 @@ impl Default for LossClose {
     }
 }
 
+/// `link-takeover`: What a listening session does with a link taken off its port from a
+/// node it holds an established link from that it took off a port too: the node opened a
+/// new session, its end of the held one having gone with no word that reached this end.
+/// `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link standing until its
+/// lease ends it: the new link is a face of its own beside it, as zenoh-pico's peer keeps
+/// each link, or is refused as link-admission says, as zenoh refuses an inbound link past
+/// its one with MAX_LINKS. `retire-held` has the new link take the node's place once its
+/// handshake is done: each held link goes, its face and what it declared with it, and the
+/// new link is kept, before the held link's lease could end it. Nothing more is written on
+/// the held link, so no Close of it reaches whatever answers at the held link's address
+/// now. Under link-admission on, the admission supersedes the held links in place of
+/// refusing the new one. A link this session dialled to the node is no link to take over:
+/// two that went opposite ways are judged by link-admission and crossing-links as before. A
+/// node that dials one listener over two endpoints with no admission of its own would have
+/// each link take the other's place; a wz node's dial role yields to a link that holds its
+/// node. A behaviour of the cooperative engine, which the pico ABI runs on: the tokio
+/// engine keeps the held link whatever is named. A build without the link-takeover
+/// capability has only keep-held.
+/// Upstream: A link taken off a port from a node held already keeps the held one standing
+/// until its lease ends it: zenoh hands it to the transport it holds to the node
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
+/// which refuses an inbound link past its one with MAX_LINKS
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), and zenoh-pico's peer adds
+/// it as a peer of its own beside the held one (`vendor/zenoh-pico/src/transport/peer.c` @
+/// `z_result_t _z_transport_peer_unicast_add(`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTakeover {
+    /// `keep-held`.
+    KeepHeld,
+    /// `retire-held`.
+    RetireHeld,
+}
+
+impl LinkTakeover {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::KeepHeld => "keep-held",
+            Self::RetireHeld => "retire-held",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["keep-held", "retire-held"];
+    const ALL: [Self; 2] = [Self::KeepHeld, Self::RetireHeld];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LINK_TAKEOVER");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::KeepHeld)
+    }
+}
+
+impl Default for LinkTakeover {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is zenoh's: every
 /// Declare the session writes carries the QoS extension of a declaration, control priority
 /// and blocking, and a Declare that arrives without one is read at the default QoS.
@@ -2608,6 +2667,16 @@ pub struct SessionPolicy {
     /// `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each
     /// other hold two links.
     link_admission: LinkAdmissionBound,
+    /// `link-takeover`. Upstream: A link taken off a port from a node held already keeps
+    /// the held one standing until its lease ends it: zenoh hands it to the transport it
+    /// holds to the node (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self.init_existing_transport_unicast(`), which refuses an inbound link past its one
+    /// with MAX_LINKS (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), and zenoh-pico's peer
+    /// adds it as a peer of its own beside the held one
+    /// (`vendor/zenoh-pico/src/transport/peer.c` @
+    /// `z_result_t _z_transport_peer_unicast_add(`).
+    link_takeover: LinkTakeoverBound,
     /// `handshake-regions`. Upstream: zenoh-pico's transport has no region extension: its
     /// Init and Open decoders skip an extension that is not mandatory
     /// (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
@@ -2813,6 +2882,7 @@ impl SessionPolicy {
             group_tx_coalesce: Bound::build_default(),
             govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
+            link_takeover: Bound::build_default(),
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
             outbound_key_canon: Bound::build_default(),
@@ -2892,6 +2962,131 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             ..Self::from_build()
         }
+    }
+
+    /// Selects each policy an original's own build gives a value of its own (`ORIGINAL_DEFAULTS`),
+    /// the policies [`Self::of_original`] opens at that value, at the value `pick` gives it: a
+    /// test's road to the snapshot of an original other than `of_original`'s, over the same
+    /// rows of the declaration. `Err` names the first policy whose value the build's domain
+    /// does not hold.
+    #[cfg(test)]
+    pub(crate) fn select_original_values(
+        &mut self,
+        pick: &mut impl super::OriginalPick,
+    ) -> Result<(), &'static str> {
+        pick.select(self, Self::select_tcp_keepalive, TcpKeepalive::STATED)?;
+        pick.select(
+            self,
+            Self::select_tx_expiry_keeps_session,
+            TxExpiryKeepsSession::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_multicast_link_requires_iface,
+            MulticastLinkRequiresIface::STATED,
+        )?;
+        pick.select(self, Self::select_crossing_links, CrossingLinks::STATED)?;
+        pick.select(self, Self::select_handshake_cookie, HandshakeCookie::STATED)?;
+        pick.select(
+            self,
+            Self::select_held_publish_drop,
+            HeldPublishDrop::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_querier_matching_includes,
+            QuerierMatchingIncludes::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_aggregate_filter_match,
+            AggregateFilterMatch::STATED,
+        )?;
+        pick.select(self, Self::select_local_subscriber, LocalSubscriber::STATED)?;
+        pick.select(self, Self::select_local_queryable, LocalQueryable::STATED)?;
+        pick.select(
+            self,
+            Self::select_scout_wildcard_ask,
+            ScoutWildcardAsk::STATED,
+        )?;
+        pick.select(self, Self::select_handshake_sieve, HandshakeSieve::STATED)?;
+        pick.select(self, Self::select_interest_future, InterestFuture::STATED)?;
+        pick.select(self, Self::select_interest_answer, InterestAnswer::STATED)?;
+        pick.select(
+            self,
+            Self::select_lookup_after_loss,
+            LookupAfterLoss::STATED,
+        )?;
+        pick.select(self, Self::select_reconnect, Reconnect::STATED)?;
+        pick.select(self, Self::select_loss_close, LossClose::STATED)?;
+        pick.select(
+            self,
+            Self::select_listen_in_background,
+            ListenInBackground::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_accept_pending_close,
+            AcceptPendingClose::STATED,
+        )?;
+        pick.select(self, Self::select_concurrent_reads, ConcurrentReads::STATED)?;
+        pick.select(
+            self,
+            Self::select_group_tx_coalesce,
+            GroupTxCoalesce::STATED,
+        )?;
+        pick.select(self, Self::select_link_admission, LinkAdmission::STATED)?;
+        pick.select(
+            self,
+            Self::select_tls_material_at_link,
+            TlsMaterialAtLink::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_tls_empty_roots_refused,
+            TlsEmptyRootsRefused::STATED,
+        )?;
+        pick.select(self, Self::select_declare_qos_ext, DeclareQosExt::STATED)?;
+        pick.select(
+            self,
+            Self::select_held_replies_at_deadline,
+            HeldRepliesAtDeadline::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_redeclared_key_announce,
+            RedeclaredKeyAnnounce::STATED,
+        )?;
+        pick.select(self, Self::select_reply_err_key, ReplyErrKey::STATED)?;
+        pick.select(
+            self,
+            Self::select_retraction_naming,
+            RetractionNaming::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_entity_key_declaration,
+            EntityKeyDeclaration::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_initial_push_interest_id,
+            InitialPushInterestId::STATED,
+        )?;
+        pick.select(self, Self::select_link_refusal, LinkRefusal::STATED)?;
+        pick.select(
+            self,
+            Self::select_establishment_failure,
+            EstablishmentFailure::STATED,
+        )?;
+        pick.select(self, Self::select_lease_expiry, LeaseExpiry::STATED)?;
+        pick.select(
+            self,
+            Self::select_known_peer_mismatch,
+            KnownPeerMismatch::STATED,
+        )?;
+        pick.select(self, Self::select_group_join_rule, GroupJoinRule::STATED)?;
+        Ok(())
     }
 
     /// `multicast-loopback` as this snapshot holds it.
@@ -3862,6 +4057,20 @@ impl SessionPolicy {
         value: LinkAdmission,
     ) -> Result<(), OutsideDomain<LinkAdmission>> {
         self.link_admission = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `link-takeover` as this snapshot holds it.
+    pub const fn link_takeover(&self) -> LinkTakeover {
+        self.link_takeover.get()
+    }
+
+    /// Selects `link-takeover`, when the build's domain holds `value`.
+    pub fn select_link_takeover(
+        &mut self,
+        value: LinkTakeover,
+    ) -> Result<(), OutsideDomain<LinkTakeover>> {
+        self.link_takeover = Bound::select(value)?;
         Ok(())
     }
 
@@ -11799,6 +12008,75 @@ impl PolicyField for LinkAdmission {
     }
 }
 
+/// How `link-takeover` is held: in no byte when its domain is one value.
+type LinkTakeoverBound = Bound<LinkTakeover, { LinkTakeover::HELD }>;
+
+impl PolicyValue for LinkTakeover {
+    const POLICY: &'static str = "link-takeover";
+    const ALL: &'static [Self] = &[Self::KeepHeld, Self::RetireHeld];
+    const IDS: &'static [&'static str] = &["keep-held", "retire-held"];
+    const NAMES: &'static str = "link-takeover\0keep-held\0retire-held";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-link-takeover"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::KeepHeld,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LinkTakeover {
+    /// The domain the build states of `link-takeover`, read as though it carried
+    /// `carries-link-takeover`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    LinkTakeover::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LinkTakeover>(LinkTakeover::DEFAULT as usize),
+    "the default of link-takeover is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-link-takeover")]
+impl PolicyField for LinkTakeover {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkTakeover);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_link_takeover(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.link_takeover.get()
+    }
+}
+
 /// `handshake-regions` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeRegions {
@@ -14225,7 +14503,7 @@ impl PolicyField for GroupJoinRule {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 35] = [
+const CARRIED: [bool; 36] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14254,6 +14532,7 @@ const CARRIED: [bool; 35] = [
     cfg!(feature = "carries-group-tx-coalesce"),
     cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
+    cfg!(feature = "carries-link-takeover"),
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
     cfg!(feature = "carries-outbound-key-canon"),
@@ -14379,6 +14658,8 @@ pub enum SnapshotField {
     GovernMulticast,
     #[cfg(feature = "carries-link-admission")]
     LinkAdmission,
+    #[cfg(feature = "carries-link-takeover")]
+    LinkTakeover,
     #[cfg(feature = "carries-handshake-regions")]
     HandshakeRegions,
     #[cfg(feature = "carries-ext-body-rules")]
@@ -14513,6 +14794,8 @@ impl SnapshotField {
             Self::GovernMulticast => GovernMulticast::NAMES,
             #[cfg(feature = "carries-link-admission")]
             Self::LinkAdmission => LinkAdmission::NAMES,
+            #[cfg(feature = "carries-link-takeover")]
+            Self::LinkTakeover => LinkTakeover::NAMES,
             #[cfg(feature = "carries-handshake-regions")]
             Self::HandshakeRegions => HandshakeRegions::NAMES,
             #[cfg(feature = "carries-ext-body-rules")]
@@ -14652,6 +14935,8 @@ impl SnapshotField {
             Self::GovernMulticast => select_at::<GovernMulticast>(policy, index),
             #[cfg(feature = "carries-link-admission")]
             Self::LinkAdmission => select_at::<LinkAdmission>(policy, index),
+            #[cfg(feature = "carries-link-takeover")]
+            Self::LinkTakeover => select_at::<LinkTakeover>(policy, index),
             #[cfg(feature = "carries-handshake-regions")]
             Self::HandshakeRegions => select_at::<HandshakeRegions>(policy, index),
             #[cfg(feature = "carries-ext-body-rules")]
@@ -14790,6 +15075,8 @@ impl SnapshotField {
             Self::GovernMulticast => held_at::<GovernMulticast>(policy),
             #[cfg(feature = "carries-link-admission")]
             Self::LinkAdmission => held_at::<LinkAdmission>(policy),
+            #[cfg(feature = "carries-link-takeover")]
+            Self::LinkTakeover => held_at::<LinkTakeover>(policy),
             #[cfg(feature = "carries-handshake-regions")]
             Self::HandshakeRegions => held_at::<HandshakeRegions>(policy),
             #[cfg(feature = "carries-ext-body-rules")]
@@ -14929,6 +15216,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
     PolicyEntry::of::<LinkAdmission>(),
+    #[cfg(feature = "carries-link-takeover")]
+    PolicyEntry::of::<LinkTakeover>(),
     #[cfg(feature = "carries-handshake-regions")]
     PolicyEntry::of::<HandshakeRegions>(),
     #[cfg(feature = "carries-ext-body-rules")]
@@ -14965,7 +15254,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 89] = [
+pub const STATABLE_POLICY_NAMES: [&str; 90] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -15036,6 +15325,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 89] = [
     GroupTxCoalesce::NAMES,
     GovernMulticast::NAMES,
     LinkAdmission::NAMES,
+    LinkTakeover::NAMES,
     HandshakeRegions::NAMES,
     ExtBodyRules::NAMES,
     OutboundKeyCanon::NAMES,
@@ -15162,6 +15452,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
+        #[cfg(feature = "carries-link-takeover")]
+        Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
@@ -15302,6 +15594,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
+        #[cfg(feature = "carries-link-takeover")]
+        Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
@@ -15438,6 +15732,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "on"),
+        #[cfg(feature = "carries-link-takeover")]
+        Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "on"),
         #[cfg(feature = "carries-ext-body-rules")]
@@ -15476,7 +15772,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 93] = [
+const OWN_ZENOH_PICO: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15824,6 +16120,11 @@ const OWN_ZENOH_PICO: [OwnValue; 93] = [
         <LinkAdmission as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "link-takeover",
+        "keep-held",
+        <LinkTakeover as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "handshake-regions",
         "off",
         <HandshakeRegions as PolicyValue>::DEFAULT as usize,
@@ -16015,6 +16316,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "off"),
+        Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),
@@ -16039,7 +16341,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 93] = [
+const OWN_ZENOH_C: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16385,6 +16687,11 @@ const OWN_ZENOH_C: [OwnValue; 93] = [
         "link-admission",
         "on",
         <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-takeover",
+        "keep-held",
+        <LinkTakeover as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "handshake-regions",
@@ -16578,6 +16885,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
+        Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),
@@ -16602,7 +16910,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 93] = [
+const OWN_ZENOH: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16950,6 +17258,11 @@ const OWN_ZENOH: [OwnValue; 93] = [
         <LinkAdmission as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "link-takeover",
+        "keep-held",
+        <LinkTakeover as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "handshake-regions",
         "off",
         <HandshakeRegions as PolicyValue>::DEFAULT as usize,
@@ -17141,6 +17454,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("group-tx-coalesce", "on"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
+        Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),

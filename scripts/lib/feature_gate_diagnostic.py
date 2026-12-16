@@ -550,6 +550,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
+            "carries-reconnect-pace",
+            "carries-peer-close-final",
+            "carries-close-tells-peers",
+            "carries-initial-final-every-peer-link",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
@@ -1269,6 +1273,14 @@ DEFERRED: dict[str, dict[str, str]] = {
         "publish-fallback": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
             "or a field, with no `module::name` path to import"
+        ),
+        # `carries-link-takeover` lets a link taken off a port take the place of the ones its node
+        # held. What it gates in public is the METHODS `LinkBook::take_over_links` and
+        # `LinkRegistry::taking_over`, and beside them a private field: the admission's types are
+        # in every build that has the admission, so every path stays.
+        "carries-link-takeover": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import"
         ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "

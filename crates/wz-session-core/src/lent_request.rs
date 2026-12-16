@@ -96,7 +96,7 @@ impl<'a> RequestWriter<'a> {
     /// `LengthOutOfRange`, before a byte is written, for what the owned builder refuses: a key
     /// suffix past the protocol's `u16` length, parameters, a value or an attachment past its
     /// `u32` length, a schema past the codec's 255 bytes, and a source info whose id is not 1 to 16 bytes.
-    pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
+    pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
         let mut out = Layout::in_turn(sink);
         self.write_layout(&mut out)?;
         out.finish()

@@ -25,9 +25,10 @@ use crate::stream::ZephyrTcpDial;
 
 /// Zephyr's sockets as the session shell's links on the heap profile, `udp/` and `tcp/` alike:
 /// `wz_runtime_coop::ip_stack`'s `IpLinks` at [`ZephyrUdpSocket`] and [`ZephyrTcpDial`], made
-/// with `ZephyrIpLinks::new(local, ZephyrTcpDial)`. A dial opens the link of the protocol its
-/// locator names, a `tcp/` listener takes connections off its port, and each link allocates its
-/// buffers when it opens. The twin of `wz-runtime-posix`'s `PosixLinks`, and what a program with an
+/// with `ZephyrIpLinks::new(local, ZephyrTcpDial::DEFAULT)`, or a dial kept alive as the
+/// session's `tcp-keepalive` states (`ZephyrTcpDial::keeping_alive`). A dial opens the link of
+/// the protocol its locator names, a `tcp/` listener takes connections off its port, and each
+/// link allocates its buffers when it opens. The twin of `wz-runtime-posix`'s `PosixLinks`, and what a program with an
 /// allocator on Zephyr (the pico C ABI over the cooperative engine) gives the session shell.
 pub type ZephyrIpLinks<N = OneTask> =
     wz_runtime_coop::ip_stack::IpLinks<ZephyrUdpSocket, ZephyrTcpDial, NoDial, NoGroups, N>;
@@ -69,7 +70,7 @@ mod tests {
     /// socket, and its links are the heap profile's.
     #[test]
     fn zephyrs_sockets_are_the_shells_links_on_the_heap_profile() {
-        let links = ZephyrIpLinks::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), ZephyrTcpDial)
+        let links = ZephyrIpLinks::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), ZephyrTcpDial::DEFAULT)
             .waited_by_owner()
             .with_tx_buffers(2, 2048);
         shell_links(&links);

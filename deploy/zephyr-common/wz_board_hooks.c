@@ -568,8 +568,9 @@ int wz_net_socket_family_refused(void)
 
 /* The numbers `zephyr_sys::errno` holds, which the Rust side reads a refused datagram send in:
  * an image whose C library numbers them otherwise does not build. */
-BUILD_ASSERT(EAGAIN == 11 && ENOBUFS == 105 && EMSGSIZE == 122,
+BUILD_ASSERT(EAGAIN == 11 && ENOBUFS == 105 && EMSGSIZE == 122 && EINPROGRESS == 119,
 	     "zephyr_sys::errno holds other numbers than this image's C library");
+BUILD_ASSERT(ZSOCK_SO_ERROR == 4, "zephyr_sys::socket::SO_ERROR is not this image's");
 
 /* The calling thread's errno, read right after the call that set it: whether a refused datagram
  * send lost that datagram alone or the socket is read from it. errno is a macro Rust cannot
@@ -577,6 +578,21 @@ BUILD_ASSERT(EAGAIN == 11 && ENOBUFS == 105 && EMSGSIZE == 122,
 int wz_net_errno(void)
 {
 	return errno;
+}
+
+/* Have the socket fd wait in no call (on != 0), or wait again: a dial begins its connect without
+ * waiting and polls for its end within the time its session gives. 0 on success, -1 when the
+ * stack refuses. zsock_fcntl is a syscall wrapper Rust cannot name, and the POSIX fcntl needs
+ * CONFIG_POSIX_FD_MGMT, which not every image has. */
+int wz_net_set_nonblocking(int fd, int on)
+{
+	int flags = zsock_fcntl(fd, ZVFS_F_GETFL, 0);
+
+	if (flags < 0) {
+		return -1;
+	}
+	flags = on ? (flags | ZVFS_O_NONBLOCK) : (flags & ~ZVFS_O_NONBLOCK);
+	return zsock_fcntl(fd, ZVFS_F_SETFL, flags) < 0 ? -1 : 0;
 }
 
 #endif /* CONFIG_NET_SOCKETS */

@@ -906,6 +906,10 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.links.hold_dials_to(wait_ms);
+    }
+
     // The stack's own links and those of the stack it wraps are told alike.
     #[cfg(feature = "handshake-sieve")]
     fn read_handshakes_through(&mut self, through: bool) {

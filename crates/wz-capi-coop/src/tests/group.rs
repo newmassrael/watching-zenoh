@@ -467,9 +467,10 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 
 /// A member of a group reports the messages its group's link lost in the join's life, a count the
 /// session keeps (the test's network loses none), and no frames, which the group's link counts for
-/// no member; the session counts the group's link once beside the walk of its rows. Turned red by
-/// a member read as the port's unstated facts, or an engine that answers the port's provided
-/// counts, which keep none.
+/// no member, nor a count over every life, as no face of its own holds the group's joins; the
+/// session counts the group's link once beside the walk of its rows. Turned red by a member read
+/// as the port's unstated facts, or an engine that answers the port's provided counts, which keep
+/// none, or a member that reports its group's join as a face's every life.
 #[cfg(feature = "link-facts")]
 #[test]
 fn lost_messages_of_a_group_member_are_its_group_links() {
@@ -490,6 +491,10 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         facts.messages_lost_this_life,
         Some(0),
         "the group's link's count, kept and nothing lost"
+    );
+    assert_eq!(
+        facts.messages_lost_every_life, None,
+        "no member's count over every life"
     );
     assert_eq!(
         SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,

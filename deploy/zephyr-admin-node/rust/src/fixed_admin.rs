@@ -604,6 +604,8 @@ fn start() -> Result<Running, i32> {
         clock: clock_ms,
         timeout_ms: ACCEPT_TIMEOUT_MS,
     };
+    let policy = resolve_policy();
+    let dial = ZephyrTcpDial::DEFAULT.keeping_alive(policy.tcp_keepalive());
     let stack = fixed_tls::accepting_stack(
         address,
         &STORAGE.rx,
@@ -611,14 +613,17 @@ fn start() -> Result<Running, i32> {
         &STORAGE.rings,
         channel,
         budget,
+        dial,
     );
-    let Ok(port) =
-        ZephyrTcpListener::listen(core::net::SocketAddr::from((address, TLS_PORT)), BACKLOG)
-    else {
+    let Ok(port) = ZephyrTcpListener::listen_with(
+        core::net::SocketAddr::from((address, TLS_PORT)),
+        BACKLOG,
+        policy.tcp_keepalive(),
+    ) else {
         log(c"wz: FAIL - the node could not listen on its secure port");
         return Err(3);
     };
-    let Ok(listener) = TlsDial::new(ZephyrTcpDial, channel)
+    let Ok(listener) = TlsDial::new(dial, channel)
         .with_accept(budget)
         .with_rings(&STORAGE.rings)
         .listener(port)
@@ -643,7 +648,6 @@ fn start() -> Result<Running, i32> {
             3
         })?;
     let host: &'static Host = host;
-    let policy = resolve_policy();
     let factory = STORAGE
         .run
         .put(|| {

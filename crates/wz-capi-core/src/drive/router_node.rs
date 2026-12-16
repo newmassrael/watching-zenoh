@@ -862,6 +862,7 @@ pub(crate) fn open_router_blocking(
                 SessionLinks {
                     tls: SessionTls::from(tls),
                     layer: link_defaults,
+                    keepalive: link_conf.policy.tcp_keepalive(),
                 },
                 link_conf,
                 offer,
@@ -1096,7 +1097,9 @@ async fn run_router(
         }
     }
     let dial_config = match connect.first().map(|endpoint| links.dial_config(endpoint)) {
-        None => DialConfig::default(),
+        // A locator the node learns is dialled with its stream sockets kept alive as a configured
+        // one's are.
+        None => DialConfig::default().with_tcp_keepalive(links.keepalive),
         Some(Ok(config)) => config,
         Some(Err(error)) => {
             log_open_failure("dial configuration of the router node", &error);

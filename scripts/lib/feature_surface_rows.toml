@@ -188,6 +188,7 @@
 # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
 # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
 "axis_reachable wz-runtime-coop link-settings" = ""
+"axis_reachable wz-runtime-coop link-takeover" = ""
 
 # `link-times` joins with its OFF_AXIS row: methods of `pub mod faces` and of its site.
 "axis_reachable wz-runtime-coop link-times" = ""
@@ -1177,6 +1178,7 @@
 "off_axis wz-runtime-coop link-loss-count" = ""
 "off_axis wz-runtime-coop link-pipeline" = ""
 "off_axis wz-runtime-coop link-settings" = ""
+"off_axis wz-runtime-coop link-takeover" = ""
 
 # `link-times` joins: a link's wait for room told to its face's place and read back
 # (`faces::SiteFacts`'s methods), selected by `wz-capi-coop`'s feature of the same name; sites

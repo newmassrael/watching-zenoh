@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 106,
+ "revision": 108,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -81,6 +81,14 @@
     "type zext_engine_t removed",
     "macro ZEXT_ENGINE_COOPERATIVE removed",
     "macro ZEXT_ENGINE_TOKIO removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 107,
+   "reason": "unicast-batch-opening: A break, approved by the owner's delegate, 2026-12-15: The unicast batch is a term of a session's handshake, as the group batch is a term of its Join: a\nsession opens at the batch of zenoh-pico built with CMake whatever capacity the build holds, so the\nheader states the number a session advertises with nothing stated, as it states the group batch.",
+   "breaks": [
+    "macro Z_BATCH_UNICAST_SIZE: = 65535 -> = 2048"
    ]
   }
  ],
@@ -1727,7 +1735,7 @@
   "struct <zext_limit_violation_t>": "struct <zext_limit_violation_t> size=64 {limit@0:char[48]; stated@48:size_t; bound@56:size_t}",
   "struct <zext_link_address_t>": "struct <zext_link_address_t> size=24 {family@0:zext_link_address_family_t; reserved@1:uint8_t; port@2:uint16_t; scope_id@4:uint32_t; address@8:uint8_t[16]}",
   "struct <zext_link_cause_t>": "struct <zext_link_cause_t> size=16 {struct_size@0:size_t; kind@8:zext_link_cause_kind_t; reserved@9:uint8_t[3]; native@12:int32_t}",
-  "struct <zext_link_facts_t>": "struct <zext_link_facts_t> size=40 {struct_size@0:size_t; role@8:zext_link_role_t; declarations_synced@9:_Bool; reserved@10:uint8_t[6]; lost_frames@16:uint64_t; messages_lost_this_life@24:uint64_t; dispatch_lost@32:uint64_t}",
+  "struct <zext_link_facts_t>": "struct <zext_link_facts_t> size=48 {struct_size@0:size_t; role@8:zext_link_role_t; declarations_synced@9:_Bool; reserved@10:uint8_t[6]; lost_frames@16:uint64_t; messages_lost_this_life@24:uint64_t; dispatch_lost@32:uint64_t; messages_lost_every_life@40:uint64_t}",
   "struct <zext_link_outcome_t>": "struct <zext_link_outcome_t> size=24 {slot@0:uint8_t; outcome@1:zext_send_outcome_t; result@2:z_result_t; reason@3:zext_send_reason_t; reserved@4:uint8_t[4]; node@8:z_id_t}",
   "struct <zext_link_report_t>": "struct <zext_link_report_t> size=48 {struct_size@0:size_t; entries@8:zext_link_outcome_t *; capacity@16:size_t; count@24:size_t; past_capacity@32:size_t; group_entries@40:uint8_t; reserved_group_entries@41:uint8_t[7]}",
   "struct <zext_link_set_t>": "struct <zext_link_set_t> size=8 {slots@0:uint64_t}",
@@ -2864,7 +2872,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 106",
+  "ZEXT_ABI_REVISION": "= 108",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2940,6 +2948,7 @@
   "ZEXT_CAP_LINK_REPORT": "= 124",
   "ZEXT_CAP_LINK_SETTINGS": "= 65",
   "ZEXT_CAP_LINK_SET_READS": "= 70",
+  "ZEXT_CAP_LINK_TAKEOVER": "= 170",
   "ZEXT_CAP_LINK_TASKS": "= 140",
   "ZEXT_CAP_LINK_TCP": "= 126",
   "ZEXT_CAP_LINK_TIMES": "= 157",
@@ -3241,6 +3250,7 @@
   "ZEXT_FEATURE_LINK_REPORT": "= 1",
   "ZEXT_FEATURE_LINK_SETTINGS": "= 1",
   "ZEXT_FEATURE_LINK_SET_READS": "= 1",
+  "ZEXT_FEATURE_LINK_TAKEOVER": "= 0",
   "ZEXT_FEATURE_LINK_TASKS": "= 0",
   "ZEXT_FEATURE_LINK_TIMES": "= 0",
   "ZEXT_FEATURE_LINK_TLS": "= 1",
@@ -3614,7 +3624,7 @@
   "ZP_PLATFORM_SOCKET_LINKS_ENABLED": "= 1",
   "ZP_PLATFORM_SOCKET_POSIX": "= 1",
   "Z_BATCH_MULTICAST_SIZE": "= 2048",
-  "Z_BATCH_UNICAST_SIZE": "= 65535",
+  "Z_BATCH_UNICAST_SIZE": "= 2048",
   "Z_CONFIG_ADD_TIMESTAMP_DEFAULT": "text \"false\"",
   "Z_CONFIG_ADD_TIMESTAMP_KEY": "= 74",
   "Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT": "text \"true\"",
