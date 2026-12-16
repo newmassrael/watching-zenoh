@@ -13120,6 +13120,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6000": {
+      "decision_summary": "A Push and a Reply that carry one body hand a program the same fields, held by a test before the two readings become one.",
+      "changes_bullets": [
+        "A test module of wz-session-core reply::in_place."
+      ],
+      "verification_bullets": [
+        "The named test ran once and passed; clippy of the same feature form rc 0; 14 static gates rc 0. Test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
