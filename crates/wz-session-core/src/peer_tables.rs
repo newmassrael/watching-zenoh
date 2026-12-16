@@ -2731,7 +2731,7 @@ mod lent_tests {
         feature = "codec-declare",
         feature = "declare-subscriber"
     ))]
-    fn declare_composed(tables: &mut PeerTables<Lent>, id: u64, base: u64, suffix: &str) {
+    fn declare_composed(tables: &mut PeerTables<Lent>, id: u64, base: u16, suffix: &str) {
         use crate::transport_profile::owned::DeclareOwnedVariant;
         use wz_codecs::wireexpr::WireexprOwnedVariant;
         use wz_session_core_test_support as fx;
