@@ -377,7 +377,9 @@ impl World {
         let mut waits = Vec::new();
         for (key, driver, run) in drivers {
             let turn = driver.turn(run, TURN_BOUND_MS, &mut waits);
-            let lease_in_ms = driver.lease_turn();
+            // The world's clock moves by whole milliseconds: a turn owed within one is owed at the
+            // next.
+            let lease_in_ms = driver.lease_turn().map(|in_us| in_us.div_ceil(1000));
             let mut state = self.state();
             match turn {
                 DrivenTurn::Wait { ms } => {

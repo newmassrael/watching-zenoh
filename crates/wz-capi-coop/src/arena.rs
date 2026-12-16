@@ -203,8 +203,6 @@ use crate::engine::gossip::held as gossip_rows;
 #[cfg(wz_face_spans)]
 use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
-#[cfg(all(feature = "group", wz_face_spans))]
-use crate::engine::FACE_PEER_ROW_BYTES;
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
 use crate::image::ImageTail;
@@ -434,7 +432,6 @@ pub enum ArenaPart {
     HandedLegs,
     PeerTables,
     FaceRows,
-    FacePeers,
     PeerAliasPool,
     PeerDeclarationPools,
     PeerInterestPool,
@@ -523,7 +520,6 @@ impl ArenaPart {
             Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
             Self::PeerTables => (c"peer tables", c""),
             Self::FaceRows => (c"face rows", c"MAX_FACES + 1"),
-            Self::FacePeers => (c"face peers", c"MAX_TASKS * MAX_GROUP_MEMBERS"),
             Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
@@ -2549,14 +2545,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let buffers = group_rows(shape.groups);
             let bytes = shape.group_batch.saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
-            // A row of the face table's peers for each member each group may hold, lent apart
-            // from the table (`Self::face_peer_rows`).
-            #[cfg(wz_face_spans)]
-            self.put(
-                ArenaPart::FacePeers,
-                self.face_peer_rows(),
-                FACE_PEER_ROW_BYTES,
-            );
             // Where the tables take their memory on use none is laid out: each group takes its
             // own buffer of the batch as it is joined (`TransportRows::groups_sized`).
             #[cfg(not(wz_on_use))]
@@ -2894,16 +2882,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// each.
     pub fn peers(&self) -> FacePeers {
         self.session.peers
-    }
-
-    /// The rows of the face table's peers: a row for each member (`MAX_GROUP_MEMBERS`) of each
-    /// group the plan counts, none for a plan that counts no group.
-    #[cfg(feature = "group")]
-    pub const fn face_peer_rows(&self) -> usize {
-        self.transport
-            .group_rx
-            .0
-            .saturating_mul(caps::MAX_GROUP_MEMBERS)
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
