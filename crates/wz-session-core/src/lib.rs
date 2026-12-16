@@ -931,9 +931,10 @@ pub mod accept_state;
 // and the `sha2` it hashes with is already a dependency of every build.
 pub mod credential_identity;
 
-// What a handshake step does with a handshake message it does not await (the
-// `handshake-stray-message` policy). Ungated: a pure judgement on values.
-pub mod handshake_stray;
+// What a unicast link takes by where it stands: the one table of its step and the message that
+// came (the `handshake-stray-message` policy among its inputs). Ungated: a pure judgement on
+// values.
+pub mod link_step;
 // One row of what a transport keeps for one peer it receives from, a link's peer and a group's
 // member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
 // allocates nothing and reads only ungated modules.

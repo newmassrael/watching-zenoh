@@ -485,6 +485,8 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
         ] {
             let case = format!("seed {seed:#x} {name}");
             let sim = Sim::new(seed);
+            // The open waits inside its own call, so its waits move the clock.
+            sim.spend_idle_waits();
             let at = SocketAddr::new(host(9), 7447);
             let peer = answer.map(|answer| Answering::at(at, vec![answer]));
             let _beside = peer

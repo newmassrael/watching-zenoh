@@ -65,7 +65,7 @@ No other fact of the establishment has two owners: the effects are the actions' 
    which handshake message the current step takes, and every pre-classifying check keys on that
    answer instead of naming a state of its own (F1). The judge already guarantees the link between
    the two: a handshake message passes it only when it is the awaited one or arrives outside the
-   establishment (`handshake_stray::judge`).
+   establishment (`link_step::judge`).
 2. **The record follows the verdict.** What a handshake message carries is recorded only once the
    step judge has let it through (F3), in both reads (in place and copying), so a dropped message
    takes nothing and the policy's text holds.

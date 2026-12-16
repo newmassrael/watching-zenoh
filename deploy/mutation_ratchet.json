@@ -22,7 +22,7 @@
       "package": "wz-session-core",
       "files": [
         "crates/wz-session-core/src/accept_state.rs",
-        "crates/wz-session-core/src/handshake_stray.rs",
+        "crates/wz-session-core/src/link_step.rs",
         "crates/wz-session-core/src/link_admission.rs"
       ],
       "timeout_multiplier": 3,

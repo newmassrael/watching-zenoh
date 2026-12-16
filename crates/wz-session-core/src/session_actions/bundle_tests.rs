@@ -13663,7 +13663,7 @@ mod stray_init {
     /// not offer off (the CONTROL, which shows each merge reads it); the same InitAck reaching the
     /// established session is taken by no step, ends nothing and merges nothing, so the session
     /// keeps every capability and the patch level it negotiated. Turned red by any merge of an
-    /// Init the step does not take (`drive::judge_handshake_step`).
+    /// Init the step does not take (`crate::link_step`).
     #[test]
     fn an_init_ack_past_the_establishment_merges_none_of_its_extensions() {
         let Some((actions, mut engine)) = failing_after([E::OutboundStart, E::LinkOpened]) else {
@@ -13710,7 +13710,7 @@ mod stray_init {
     /// (the CONTROL); the same OpenAck reaching the established session is taken by no step, so
     /// neither the lease nor the RX baseline moves and a frame already delivered stays a
     /// duplicate. Turned red by an OpenAck admitted where no step awaits one
-    /// (`drive::judge_handshake_step`).
+    /// (`crate::link_step`).
     #[test]
     fn an_open_ack_past_the_establishment_takes_nothing() {
         let lease = |actions: &Actions| actions.fact_peer_open_lease_ms(|slot| *slot);

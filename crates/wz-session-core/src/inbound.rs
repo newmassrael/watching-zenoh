@@ -1114,25 +1114,6 @@ type ReadList<'a> =
 type ReadChainIter<'a> =
     Option<sce_forge_runtime::codec::ListIter<'a, wz_codecs::ext_entry::ExtEntryWalk, 0>>;
 
-impl ControlFacts<'_> {
-    /// The establishment message these facts are of, if they are of one.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-    pub fn handshake_message(&self) -> Option<crate::handshake_stray::HandshakeMessage> {
-        use crate::handshake_stray::HandshakeMessage as M;
-        match self {
-            #[cfg(feature = "codec-init-body")]
-            ControlFacts::Init(InitFacts { is_ack: false, .. }) => Some(M::InitSyn),
-            #[cfg(feature = "codec-init-body")]
-            ControlFacts::Init(InitFacts { is_ack: true, .. }) => Some(M::InitAck),
-            #[cfg(feature = "codec-open-body")]
-            ControlFacts::Open(OpenFacts { is_ack: false, .. }) => Some(M::OpenSyn),
-            #[cfg(feature = "codec-open-body")]
-            ControlFacts::Open(OpenFacts { is_ack: true, .. }) => Some(M::OpenAck),
-            _ => None,
-        }
-    }
-}
-
 impl InboundFrame {
     /// The extension chain the session's judgement reads beside [`Self::control_facts`]: an
     /// Init's or an Open's, and an empty one for any other message, whose chain the judgement
@@ -2442,7 +2423,7 @@ pub(crate) fn control_event(
         ))]
         ControlFacts::Data => None,
         // Neither is a step of the establishment. An established session reads on past the first
-        // instead, which its receive decides by the machine's state (`drive::unicast_reads_past`)
+        // instead, which its receive decides by the machine's state (`crate::link_step`)
         // and this projection, told none, cannot.
         ControlFacts::Unhandled | ControlFacts::Unread(_) => Some(E::FramingError),
     }
@@ -4726,10 +4707,6 @@ mod control_read_tests {
         let read: ControlFacts<'_> = *message.facts();
         let held: ControlFacts<'_> = frame.control_facts();
         assert_eq!(format!("{read:?}"), format!("{held:?}"));
-        assert_eq!(
-            read.handshake_message(),
-            Some(crate::handshake_stray::HandshakeMessage::InitSyn)
-        );
         // A `session-slot` build without `handshake-regions` keeps the patch level alone, an
         // extension it does not read being dropped by both reads.
         let kept = if cfg!(all(
