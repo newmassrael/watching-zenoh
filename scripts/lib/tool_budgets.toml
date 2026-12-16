@@ -1110,6 +1110,30 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."opcount_lowered.py"]
+mem_mb = 128
+where = "local"
+
+[tool."opcount_lowered.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."opcount_ratchet.py"]
+mem_mb = 512
+where = "local"
+
+[tool."opcount_ratchet.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."opcount_waits.py"]
+mem_mb = 512
+where = "local"
+
+[tool."opcount_waits.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."oracle_pin_gate.py"]
 mem_mb = 512
 where = "local"
