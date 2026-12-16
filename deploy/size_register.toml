@@ -2402,6 +2402,19 @@ measured = ["pico-client-coop-nostd=-336", "pico-api-coop-nostd=-368"]
 deletes = ["KeyHolds::retain_keyexpr", "Session::retain_keyexpr", "SessionTables::undeclare_keyexpr", "KeyHold::placed_at", "hold_shared", "HoldRefused"]
 
 [[step]]
+id = "KH-2"
+title = "a declared key's text read at its row, held by its one count"
+design = "docs/size/steps/key-hold-one-life.md"
+section = "7"
+status = "not-started"
+families = ["doors", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "edge-doors"
+estimate = [150, 300]
+after = ["KH-1"]
+deletes = ["KeyAsk::Share", "HeldKey::share", "HeldKey::uncounted", "KeyHold::share", "KeyHolds::counted_at_row"]
+
+[[step]]
 id = "rx-route"
 title = "a peer's sample handed by its key's route, not the walk of every row"
 design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
