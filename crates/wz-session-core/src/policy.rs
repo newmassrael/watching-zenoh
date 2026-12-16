@@ -143,6 +143,18 @@ impl SendWithoutLink {
     pub fn fails_unsent(self, whatami: crate::WhatAmI) -> bool {
         matches!(self, Self::Refuse) && whatami == crate::WhatAmI::Client
     }
+
+    /// Whether a write a session makes while it holds no transport at all is answered as the
+    /// failed send it is, whatever the session's role: under `refuse`, as zenoh-pico answers a
+    /// write once its transport was cleared, its send finding none
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`)
+    /// and its put answering that failure
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). A
+    /// peer that lost its last peer still holds its transport and is not asked. Under `accept`
+    /// such a write is answered as sent, as zenoh's put is.
+    pub fn refuses_unlinked(self) -> bool {
+        matches!(self, Self::Refuse)
+    }
 }
 
 impl SnResolution {
@@ -1927,5 +1939,13 @@ mod send_without_link_tests {
             assert!(!SendWithoutLink::Refuse.fails_unsent(role), "{role:?}");
             assert!(!SendWithoutLink::Accept.fails_unsent(role), "{role:?}");
         }
+    }
+
+    /// A write made while the session holds no transport is refused under `refuse` alone.
+    /// Turned red by a rule that answers it by the session's role, or refuses it under `accept`.
+    #[test]
+    fn a_write_with_no_transport_is_refused_under_refuse_alone() {
+        assert!(SendWithoutLink::Refuse.refuses_unlinked());
+        assert!(!SendWithoutLink::Accept.refuses_unlinked());
     }
 }

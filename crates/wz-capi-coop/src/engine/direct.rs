@@ -7092,7 +7092,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the session's lock, which the window's step reads the faces that are up under after
             // writing it (`Session::batching`).
             if self.engine.batching.load(Ordering::SeqCst) {
-                super::batch_link(&*records.actions, BatchStep::Start);
+                // A start opens the window and sends nothing, so it has no loss to answer.
+                let _ = super::batch_link(&*records.actions, BatchStep::Start);
             }
             // The window the session's senders pace is the link's from its first send, its replay
             // among them (`Session::pace_batches`).

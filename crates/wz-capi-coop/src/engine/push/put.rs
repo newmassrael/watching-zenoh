@@ -1468,6 +1468,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
+        // A put no link took on a session that holds no transport is answered by the session's
+        // policy (`Self::unlinked_put`) before its own subscribers are handed it, as zenoh-pico
+        // hands them a put only after its send succeeded. A router speaks for the session on its
+        // faces below, and listens, so it is not asked.
+        #[cfg(feature = "router")]
+        let routed = self.router().is_some();
+        #[cfg(not(feature = "router"))]
+        let routed = false;
+        if remote && sent == 0 && !routed {
+            if let Some(lost) = self.unlinked_put() {
+                return FilteredPut::Sent(Err(lost));
+            }
+        }
         // The faces' leg of a put the router speaks for the session on, which no face's leg above
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]

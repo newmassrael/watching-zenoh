@@ -372,8 +372,9 @@ const STANDING_WRITES: [Write; 7] = [
 /// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`); under accept a put, a delete and a
 /// publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
-/// closed session's code: pico's own put, delete and batch doors read no session check and answer
-/// `Z_OK` for a write the closed session lost, which wz does not keep.
+/// closed session's code: upstream's put, delete and batch doors read no session check and still
+/// send on the transport its close leaves standing, answering `Z_OK`; wz's `z_close` ends the
+/// session's links, so it cannot send the write and answers `Z_ERR_SESSION_CLOSED`.
 fn ruled(standing: Standing, write: Write, accept: bool) -> ZResult {
     match standing {
         Standing::Closed => Z_ERR_SESSION_CLOSED,

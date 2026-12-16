@@ -16986,24 +16986,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a write (a put, a delete, a get) made now is refused because the session holds no
-    /// transport, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
-    /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
-    /// with no transport. A transport is what the batch doors ask of the session too
-    /// (`wz_capi_port::SessionApi::has_transport`): a link up, a port that listens or a group joined, so a
-    /// session that only joins a group takes a write once the group is joined, and, for a session
-    /// that is not a client, a link that came up once, so a peer takes a write after its last
-    /// link is lost. A declaration is
-    /// not a write: the session's tables keep it, and the link that comes up is told it as a link
-    /// that comes up again is. `false` in any other session.
+    /// Whether a get made now asks nobody because the session holds no transport, in a session
+    /// opened with [`OpenUntil::DialBegun`]: such a get is counted ([`Self::take_writes_not_sent`])
+    /// and the caller answers it as zenoh-pico answers a get with no one to ask. A transport is
+    /// what the batch doors ask of the session too (`wz_capi_port::SessionApi::has_transport`): a
+    /// link up, a port that listens or a group joined, so a session that only joins a group takes
+    /// a write once the group is joined, and, for a session that is not a client, a link that came
+    /// up once, so a peer takes a write after its last link is lost. A declaration is not a write:
+    /// the session's tables keep it, and the link that comes up is told it as a link that comes up
+    /// again is. `false` in any other session. A put with no transport is the engine's to answer,
+    /// whoever drives the session (`Self::unlinked_put`).
     pub fn write_unlinked(&self) -> bool {
         if !self.program_drive.drives.load(Ordering::Relaxed) || self.has_transport() {
             return false;
         }
-        self.program_drive
-            .writes_not_sent
-            .fetch_add(1, Ordering::Relaxed);
+        self.count_unsent_write();
         true
+    }
+
+    /// Count a write the session sent nowhere for want of a transport, where the program drives
+    /// the session and reads the count in its step's report.
+    fn count_unsent_write(&self) {
+        if self.program_drive.drives.load(Ordering::Relaxed) {
+            self.program_drive
+                .writes_not_sent
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// How many writes [`Self::write_unlinked`] refused since the last take, counted anew from
@@ -24096,15 +24104,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
             return !self.closed.load(Ordering::Acquire);
         }
-        // A peer's transport stands past its last link once one came up; a client's is its link's.
-        self.live().is_some_and(|core| {
-            core.0.engine.transport_stood
-                || core.0.engine.transport.holds_transport(
-                    &core.0.faces,
-                    #[cfg(feature = "group")]
-                    core.0.engine.groups.joins(),
-                )
-        })
+        self.live()
+            .is_some_and(|core| Self::transport_under(&core.0))
+    }
+
+    /// Whether the session `state` is the take of holds a transport, apart from a group joined
+    /// (`Self::has_transport`): a peer's stands past its last link once one came up, a client's
+    /// is its link's.
+    #[inline(always)]
+    fn transport_under(state: &EngineState<L, C, Abi>) -> bool {
+        state.engine.transport_stood
+            || state.engine.transport.holds_transport(
+                &state.faces,
+                #[cfg(feature = "group")]
+                state.engine.groups.joins(),
+            )
+    }
+
+    /// What a put sent to no link meets where the session holds no transport
+    /// (`Self::has_transport`), read under one take: counted where the program drives the session
+    /// (`Self::take_writes_not_sent`), and lost (`FanoutError::LinkLost`) under
+    /// `send-without-link = refuse` (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`),
+    /// as zenoh-pico's client answers a put once the loss of its link cleared its transport.
+    /// `None` where the session holds a transport, is closed (its write is answered as one on a
+    /// closed session is), or accepts such a put.
+    // Out of line: asked only of a put no link took.
+    #[cfg(feature = "push")]
+    #[inline(never)]
+    pub(in crate::engine) fn unlinked_put(&self) -> Option<FanoutError> {
+        #[cfg(feature = "group")]
+        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
+            return None;
+        }
+        let refuses = self.live().and_then(|core| {
+            (!Self::transport_under(&core.0))
+                .then(|| core.0.engine.policy.send_without_link().refuses_unlinked())
+        })?;
+        self.count_unsent_write();
+        refuses.then_some(FanoutError::LinkLost)
     }
 
     /// The session's [`SessionApi::batch_all`]: how many windows took the step
