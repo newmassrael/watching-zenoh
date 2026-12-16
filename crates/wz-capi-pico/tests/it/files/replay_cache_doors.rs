@@ -641,6 +641,375 @@ fn the_publisher_doors_refuse_by_name() {
     }
 }
 
+/// What a side of the scenarios below wrote on a link, by what they read of it.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Told {
+    /// A subscriber declared on the key.
+    Subscriber(String),
+    /// A query.
+    Request,
+    /// A reply of a query.
+    Reply,
+    /// The end of a query's replies.
+    Final,
+    /// A live sample.
+    Put,
+}
+
+/// The network messages of the batches `bytes` carries, each batch behind its length in two
+/// bytes, little-endian; a batch of no frame (the handshake's, a keep-alive's) carries none.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+fn messages_in(bytes: &[u8]) -> Vec<wz_session_core::network_message::NetworkMessage> {
+    use wz_session_core::network_message::parse_frame_payload;
+    /// What follows the zenoh int at the start of `bytes`, and its value.
+    fn zint(bytes: &[u8]) -> (usize, &[u8]) {
+        let mut value = 0usize;
+        for (at, byte) in bytes.iter().enumerate() {
+            value |= usize::from(byte & 0x7f) << (7 * at);
+            if byte & 0x80 == 0 {
+                return (value, &bytes[at + 1..]);
+            }
+        }
+        (value, &[])
+    }
+    let mut messages = Vec::new();
+    let mut rest = bytes;
+    while let [low, high, tail @ ..] = rest {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        let (batch, after) = tail.split_at(length.min(tail.len()));
+        rest = after;
+        let Some((&header, body)) = batch.split_first() else {
+            continue;
+        };
+        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+            continue;
+        }
+        let mut payload = zint(body).1;
+        let mut more = header & 0x80 != 0;
+        while let (true, [extension, after @ ..]) = (more, payload) {
+            payload = match (extension >> 5) & 0x3 {
+                1 => zint(after).1,
+                2 => {
+                    let (len, body) = zint(after);
+                    &body[len.min(body.len())..]
+                }
+                _ => after,
+            };
+            more = extension & 0x80 != 0;
+        }
+        messages.extend(parse_frame_payload(payload).expect("a frame the session wrote"));
+    }
+    messages
+}
+
+/// What the recorded transport of `streams` wrote on each of its links, the links in the order
+/// they were first written on.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+fn told(streams: &Streams) -> Vec<Vec<Told>> {
+    use crate::streams::Handed;
+    use wz_codecs::declare::DeclareOwnedVariant as Declared;
+    use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
+    use wz_session_core::network_message::NetworkMessage;
+
+    fn named(key: &WireexprOwned) -> (u64, &str) {
+        let (id, suffix) = match &key.body {
+            WireexprOwnedVariant::WireexprLocal(arm) => (arm.id, arm.suffix.as_option()),
+            WireexprOwnedVariant::WireexprNonlocal(arm) => (arm.id, arm.suffix.as_option()),
+        };
+        let suffix = suffix.map_or("", |text| text.as_text().into_inner().as_str());
+        (u64::from(id), suffix)
+    }
+
+    let mut links: Vec<(u64, Vec<u8>)> = Vec::new();
+    for (link, handed) in streams.handed() {
+        let Handed::Bytes(sent) = handed else {
+            continue;
+        };
+        match links.iter_mut().find(|(at, _)| *at == link) {
+            Some((_, bytes)) => bytes.extend_from_slice(&sent),
+            None => links.push((link, sent)),
+        }
+    }
+    let of_link = |bytes: &[u8]| {
+        let mut keys = std::collections::HashMap::new();
+        let mut told = Vec::new();
+        for message in messages_in(bytes) {
+            told.push(match &message {
+                NetworkMessage::Declare(declare) => match &declare.body {
+                    Declared::CodecZenohDeclKexpr(key) => {
+                        keys.insert(key.id, named(&key.keyexpr).1.to_owned());
+                        continue;
+                    }
+                    Declared::CodecZenohDeclSubscriber(subscriber) => {
+                        let (id, suffix) = named(&subscriber.keyexpr);
+                        let prefix = keys.get(&id).map_or("", String::as_str);
+                        Told::Subscriber(format!("{prefix}{suffix}"))
+                    }
+                    _ => continue,
+                },
+                NetworkMessage::Request(_) => Told::Request,
+                NetworkMessage::Response(_) => Told::Reply,
+                NetworkMessage::ResponseFinal(_) => Told::Final,
+                NetworkMessage::Push(_) => Told::Put,
+                _ => continue,
+            });
+        }
+        told
+    };
+    links.iter().map(|(_, bytes)| of_link(bytes)).collect()
+}
+
+/// A config with each of `policies` stated, or `None` when the build's domain of one does not
+/// hold the value.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+unsafe fn config_under(policies: &[(&CStr, &CStr)]) -> Option<z_owned_config_t> {
+    let mut cfg = config();
+    for (policy, value) in policies {
+        let stated = wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(&mut cfg),
+            policy.as_ptr(),
+            value.as_ptr(),
+        );
+        if stated != Z_OK {
+            wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
+            return None;
+        }
+    }
+    Some(cfg)
+}
+
+/// Under `replay-serve-holds-sends = on` what another thread puts while the cache answers is held,
+/// and is on the link after the answer's final: a peer that has the final has the whole answer,
+/// and what comes after it is live. The put is made inside the send of the answer's first reply,
+/// so the answer is under way whatever the threads do. The CONTROL is what the put was told, that
+/// it is held. Turned red by a cache that sends what it held as its queryable's callback returns,
+/// which is before the query's final.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[test]
+fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
+    use wz_session_core::network_message::NetworkMessage;
+
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: as the test above; the cache outlives the thread that puts on it, which the send
+    // joins.
+    unsafe {
+        let Some(mut cfg) = config_under(&[(c"replay-serve-holds-sends", c"on")]) else {
+            return;
+        };
+        let listener = Listener::listen(&world, &streams);
+        streams.record_next();
+        let session = streams.open_dialling(&world, &mut cfg);
+        world.until("the dialler's link to come up", || {
+            world.faces_up(&session) > 0
+        });
+        let peer = Peer::on(session);
+        for counter in 1..=3 {
+            peer.record(counter, counter * 10);
+        }
+        let dispatched = Arc::new(Mutex::new(Vec::new()));
+        let cache = core::ptr::from_ref(&peer.cache) as usize;
+        let noted = Arc::clone(&dispatched);
+        streams.before_each_send(move |bytes| {
+            let replies = |message: &NetworkMessage| matches!(message, NetworkMessage::Response(_));
+            if !noted.lock().unwrap().is_empty() || !messages_in(bytes).iter().any(replies) {
+                return;
+            }
+            let noted = Arc::clone(&noted);
+            std::thread::spawn(move || {
+                for counter in 4..=5u64 {
+                    let bytes = frame(counter);
+                    let mut dispatch = u8::MAX;
+                    assert_eq!(
+                        zext_replay_publisher_put(
+                            zext_replay_publisher_loan(cache as *const _),
+                            0,
+                            counter * 10,
+                            bytes.as_ptr(),
+                            bytes.len(),
+                            ZEXT_REPLAY_SEND_EVENT,
+                            &mut dispatch,
+                        ),
+                        Z_OK
+                    );
+                    noted.lock().unwrap().push(dispatch);
+                }
+            })
+            .join()
+            .expect("the thread puts");
+        });
+        peer.serve();
+        let got = listener.wait(&world, "the answer and what was held", |got| got.len() >= 5);
+        assert_eq!(
+            *dispatched.lock().unwrap(),
+            [ZEXT_REPLAY_DEFERRED, ZEXT_REPLAY_DEFERRED],
+            "CONTROL: the answer was under way"
+        );
+        let counters: Vec<u64> = got.iter().map(|g| g.counter).collect();
+        assert_eq!(counters, [1, 2, 3, 4, 5]);
+        assert_eq!(replays(&got), [1, 2, 3]);
+        assert_eq!(
+            zext_replay_publisher_get_phase(zext_replay_publisher_loan(&peer.cache)),
+            ZEXT_REPLAY_SERVING_IDLE,
+            "what was held is sent"
+        );
+        let mut wrote: Vec<Told> = told(&streams).concat();
+        wrote.retain(|told| matches!(told, Told::Reply | Told::Final | Told::Put));
+        wrote.dedup();
+        assert_eq!(
+            wrote,
+            [Told::Reply, Told::Final, Told::Put],
+            "the replies, their final, and then what was held"
+        );
+        listener.finish(&world);
+        peer.finish(&world);
+    }
+}
+
+/// A publisher whose link was lost and stood up again is asked again: what it sent while the link
+/// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing
+/// is handed on twice. Turned red by a round that holds the publisher for answered until its
+/// queryable is undeclared, which a lost link never does.
+#[cfg(feature = "link-tcp")]
+#[test]
+fn a_publisher_whose_link_was_lost_and_stood_up_again_is_asked_again() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: as the test above.
+    unsafe {
+        let peer = Peer::on(streams.open_listening(&world, &mut config()));
+        peer.record(1, 10);
+        peer.serve();
+        // A client dials its node again once the link to it is lost.
+        let mut cfg = config();
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(&mut cfg),
+                wz_capi_pico::Z_CONFIG_MODE_KEY,
+                c"client".as_ptr(),
+            ),
+            Z_OK
+        );
+        let listener = Listener::on(streams.open_dialling(&world, &mut cfg));
+        listener.wait(&world, "the first answer", |got| replays(got) == [1]);
+        listener.wait(&world, "the first round over", |_| {
+            listener.phase() == ZEXT_REPLAY_ROUND_LIVE
+        });
+
+        streams.lose();
+        world.until("the publisher's session to see its link go", || {
+            world.faces_up(&peer.session) == 0
+        });
+        peer.record(2, 20);
+        peer.record(3, 30);
+        world.until("the link to stand up again", || {
+            world.faces_up(&peer.session) > 0
+        });
+        let got = listener.wait(&world, "what was sent while the link was down", |got| {
+            replays(got).len() >= 3
+        });
+        assert_eq!(replays(&got), [1, 2, 3], "each once");
+        assert_eq!(got.len(), 3);
+        listener.wait(&world, "the second round over", |_| {
+            listener.phase() == ZEXT_REPLAY_ROUND_LIVE
+        });
+        listener.finish(&world);
+        peer.finish(&world);
+    }
+}
+
+/// A publisher is asked on a link only after the subscriber of its message is declared on it,
+/// whatever pace the session tells a new link its declarations at: what the publisher sends once
+/// it has answered is live, and a publisher told of no subscriber sends it to no one. The session
+/// holds more declarations than a turn of the pace tells, made before the message's, so a paced
+/// link is told the message's subscriber turns after the publisher's queryable is heard. Turned
+/// red, under `declaration-sync-pacing = on`, by a subscriber that asks as it hears the queryable.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[test]
+fn a_publisher_is_asked_after_its_link_is_told_the_subscriber() {
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
+        z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_move, z_undeclare_subscriber,
+    };
+    unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut c_void) {}
+
+    let _program = crate::programs::admit();
+    let key = KEY.to_str().expect("a key");
+    for pacing in [c"on", c"off"] {
+        let world = World::new();
+        let streams = Streams::new();
+        // SAFETY: as the test above; each extra subscriber is undeclared once.
+        unsafe {
+            let Some(mut cfg) = config_under(&[(c"declaration-sync-pacing", pacing)]) else {
+                continue;
+            };
+            streams.record_next();
+            let session = streams.open_listening(&world, &mut cfg);
+            let mut others = Vec::new();
+            for number in 0..12 {
+                let text = CString::new(format!("demo/other/{number}")).expect("a key");
+                let ke = view(&text);
+                let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(unheard), None, std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut other: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*session),
+                        &mut other,
+                        z_view_keyexpr_loan(&ke),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                others.push(other);
+            }
+            let listener = Listener::on(session);
+            // The subscriber is live, and then a publisher dials it.
+            let first = Peer::dial(&world, &streams);
+            first.serve();
+            listener.wait(&world, "the first round over", |_| {
+                listener.phase() == ZEXT_REPLAY_ROUND_LIVE
+            });
+            let second = Peer::dial(&world, &streams);
+            second.record(5, 50);
+            second.serve();
+            listener.wait(&world, "the second ring", |got| replays(got) == [5]);
+            world.for_ms(500);
+
+            let links = told(&streams);
+            assert_eq!(links.len(), 2, "a link to each publisher");
+            for (at, link) in links.iter().enumerate() {
+                let asked = link.iter().position(|told| *told == Told::Request);
+                let subscribed = link
+                    .iter()
+                    .position(|told| matches!(told, Told::Subscriber(on) if on == key));
+                assert!(
+                    matches!((subscribed, asked), (Some(told), Some(asked)) if told < asked),
+                    "{pacing:?}, link {at}: told {subscribed:?}, asked {asked:?}: {link:?}"
+                );
+                let subscribers = link
+                    .iter()
+                    .filter(|told| matches!(told, Told::Subscriber(_)))
+                    .count();
+                assert_eq!(subscribers, 13, "{pacing:?}, link {at}: each told once");
+            }
+            for mut other in others {
+                assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut other)), Z_OK);
+            }
+            listener.finish(&world);
+            first.finish(&world);
+            second.finish(&world);
+        }
+    }
+}
+
 /// What the replay doors read of a session they read through the extension interface: the
 /// session's own snapshot of the build's policies, the querier's bound and the replay depth's,
 /// open and then closed.
