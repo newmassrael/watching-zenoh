@@ -108,9 +108,9 @@ leave the engine's reach:
   back, finds the next get the ender picks, and lends its next held reply with a begun call where
   it hands held replies. Otherwise it maps its outcome, begins its timeout call, and retires it
   with the ender's mark. `EndStep` is either `Held { call, lent }` or
-  `Retired { handle, outcome, timeout, removal }`. `next_get`, `next_claimed`,
-  `retire_next_get_of`, `timeout_reply_of`, `lend_held` and `give_held_back` become private to
-  it.
+  `Retired { handle, outcome, timeout, removal }`. The ender is one value the step reads as data
+  (`EndsGets`), and one find of the next get (`next_to_end`) takes the place of `next_get` and
+  `next_claimed`; `timeout_reply_of`, `lend_held` and `give_held_back` become private to the step.
 
 **The engine keeps one door per direction:**
 
@@ -152,7 +152,7 @@ family would change the reading and not the image, and the whole image is read b
 
 | step | structure | deletes | family now | estimate | accepted when |
 |---|---|---|---:|---:|---|
-| F5-1 | the end in L3: `get_end_step`, and the engine's walk (`retire_gets_by`, its name kept where the run's text layout names it) a loop of steps | `retire_gets_by`'s own walk of the table, `hand_held_of`, `next_get_to_end`; `next_claimed`, `retire_next_get_of`, `timeout_reply_of`, `lend_held` as engine entries | 3,228 | -700 to -1,500 | the end's bodies at or under 2,500 family B |
+| F5-1 | the end in L3: `get_end_step`, and the engine's walk (`retire_gets_by`, its name kept where the run's text layout names it) a loop of steps | `retire_gets_by`'s own walk of the table, `hand_held_of`, `next_get_to_end`, `retire_next_get_of`, `next_get`, `next_claimed`; `timeout_reply_of`, `lend_held` as engine entries | 3,228 | -700 to -1,500 | the end's bodies at or under 2,500 family B |
 | F5-2 | the legs of the issue owed and taken back as one column each (`SessionTables::owe_legs`, `SessionTables::settle_get_issue`) | the engine's per-place `owe_leg` and `unsent_leg` calls of the issue, its take-back loops | 7,068 | -200 to -400 | the issue's column writes one call each |
 | F5-2t | the Request written by the one face write a put takes (S3-6 step 1c, `docs/size/steps/s3-6-put-lane.md` section 7.2), each face's answer its send's own (`Result<Probed, SendWireError>`), in the commit of that step | `RequestLeg`, `GetSend::send_to`, `GetSend::told` and the cells it fills | inside F5-2's 7,068 and the send's bodies | -800 to -1,300 | set with step 1c |
 | F5-2g | the groups asked in the hold that counts their members, on the one member table of the group lane's G1 | the get's own round of the groups (a turn, a hold and a find of the group per row) | inside F5-2's 7,068 | -800 to -1,500 | set after G1 |
@@ -163,11 +163,22 @@ family would change the reading and not the image, and the whole image is read b
 | F5-6 | one answer turn and one route of a reply: a queryable's reply staged, written and its Final owed by one writer, whatever answers (the program, the admin space, the advanced cache), and the door's marshal holding the session and the row it is answered by, the call's and then the keep's (the door half of `docs/c-abi-migration/doors-l4.md` section 12's GF-2, taken into this step) | `Replying::stage` and `reply_row` as two stagings, `end_answer`'s closures, the per-answerer reply closures (`QueryMarshal::reply`, the admin space's and the cache's `answer` closures, `keyed_meta_run`), `RowCall::keep`'s copy of the row's answer; the `QueryCall` trait, `RowCall`, `lend_call`, `set_call`, `set_session` and the reply's match of two routes | 4,690 | -1,500 to -2,300 | set on F5-7's tip |
 | F5-7 | one decision of an operation: a put and a get fill one record of what they send (the key, the reach, the message, a Push or a Request, the report and the shared buffer), decided under the take by the one body both call (`decided`); the get keeps its row's begin and its own legs (the session's, the router's) as members of the plan's column | the issue's own decision (`ask_legs`'s closure: the closing check, the key's wire form, `passes_ended`, the reach and its filter, the report's notes), `GetSend`'s cells for them, the get's own `Reach` beside the put's | about 4,300 of the issue's 6,093 excess left after F5-2 | -1,500 to -3,000 | set on F5-2t's tip; a dialler's get made in one wait (section 6) |
 | F5-8 | a get's calls by the one hand-out: a reply, a held reply and a get's end are arms of the walk every sample, token, query and verdict is handed by (`call_pinned`), on the get's row as on an entity's | `make_get_call`, `end_get_call`, `get_call_ended`, `hand_ended_gets`' own delivery, `end_gets` and `end_held`, `retire_gets_by`'s loop (its name kept where the run's text layout places it, or the layout changed with it) | about 1,800 of the end's and 629 of the hand-out's excess left after F5-1 | -800 to -1,800 | set on F5-6's tip |
+| F5-2r | the issue's legs owed and taken back by the decision's one column write: `OwedLegs`'s `owe`, `take_links`, `take` and `answer` no longer four bodies beside `settle_leg`, and the request's own `DirectSink::request` folded into the one face write | what F5-2 added out of line on the api image (`owe` +188, `take_links` +188, `take` +121, `answer` +118, `DirectSink::request` +170, against `settle_leg` -183) | F5-2's net of about +610 | -400 to -550 | required: F5-2 grew where its estimate fell |
+| F5-1r | the end's step and its loop one body: the state a walk carries between its holds (`GetEndWalk`), the step's two answers (`GetEndStep`, `RetiredGet`) and `retire_gets_by`'s match of them folded, since one loop alone takes the step | what F5-1 left beside its new body (`get_end_step` +1,331 where `retire_gets_by` fell by 1,052 and the finds by 206) | F5-1's net of about +405, less what its ender read as data took back | -400 to -800 | required: F5-1 grew where its estimate fell |
 
-**The sum.** -6,700 to -10,400 family B, which puts the family at 15,326 to 11,626. The low end is
-under zenoh-pico's 15,454. After each step, the figures of the steps after it are fixed again on
-its tip. A step that lands under its range raises the next steps' targets by what it missed, so
-the family is held under 15,454 at every reading after F5-6, not only by the estimate.
+**The sum, read again on 2026-12-17.** F5-1, F5-2, F5-3 and F5-6a were measured together on
+`d64ab1b37d` against `01397011e9`: api flash -176 and pdef +144, RAM -200 on each, where their
+estimates asked -1,600 to -3,150. By body on api, F5-3 and F5-6a met their estimates (about -1,270
+of text); F5-1 (about +405, 88 of it the tables of its two pointed-to closures) and F5-2 (about
++610) grew where their estimates fell. F5-1's pick and mark are read as data since, in the same
+bundle, which deletes those tables; F5-1r and F5-2r take back the rest and are required steps, not
+margin. The steps left, with the repays: F5-2t -800 to -1,300, F5-7 -1,500 to -3,000, F5-2r -400 to
+-550, F5-6 -1,500 to -2,300, F5-8 -800 to -1,800, F5-1r -400 to -800, F5-2g -800 to -1,500, F5-4 and
+F5-5 -900 to -1,400: with the -176 read, -7,276 to -12,826 against the gap of 6,572. Without the two
+repays the low end, -6,476, misses the gap, so no step may be read as landed without them. After
+each step, the figures of the steps after it are fixed again on its tip. A step that lands under its
+range raises the next steps' targets by what it missed, so the family is held under 15,454 at every
+reading after F5-6, not only by the estimate.
 
 **The residue walked by job (2026-12-16).** Walked again by job from section 1's reading, after
 F5-1, F5-2's first half, F5-3 and F5-6a were written. The doors' steps of
@@ -182,7 +193,8 @@ latter. What the planned steps leave, and the step that takes it:
 | a reply handed to the program | 629 | none | 629 | F5-8 |
 | a reply read and admitted | 923 | F5-4 | 200 to 500 | the codec's lanes: a Response read as a Push with its request id |
 
-The order from here is F5-2t, F5-7, F5-6, then F5-8. Each figure is set again on its step's tip.
+The order from here is F5-1r and F5-2r, which need nothing of the put's write, then F5-2t, F5-7, F5-6
+and F5-8. Each figure is set again on its step's tip.
 
 ## 5. What stays, and why
 

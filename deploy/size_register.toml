@@ -371,7 +371,7 @@ design = "docs/design/f5-get-one-row.md"
 section = "4"
 status = "branch"
 branch = "sz-f6"
-change = "I5b7691061a1a26c777aa5d229a99e250d2194e6b"
+change = "I3156fb7d1ffca57540e8fb542b8a3fcd87ac016d"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
@@ -503,6 +503,30 @@ cases = ["pico-api-coop-nostd"]
 owner = "sz-get-1215"
 estimate = [800, 1800]
 after = ["F5-6"]
+
+[[step]]
+id = "F5-2r"
+title = "the issue's column written by the one settle: no body of its own a change of a leg"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [400, 550]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-1r"
+title = "the end's step and its one loop one body, with no state carried between two"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [400, 800]
+after = ["F5-1"]
 
 [[step]]
 id = "rem-P3"
