@@ -3245,6 +3245,12 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
 
+# A peer that never ends its initial declarations under each value of `declaration-sync-timeout`
+# (`declaration-sync-lose-link`), over a link accepted and one dialled. NOT YET MEASURED.
+"wz-capi-coop:tests::sync_timeout:::5576e5dd" = "wz-capi-coop|hook|tests::sync_timeout::|"
+"wz-capi-coop:tests::sync_timeout:::5576e5dd declaration-sync-lose-link" = ""
+"wz-capi-coop:tests::sync_timeout:::5576e5dd listen" = ""
+
 # The session's node clock the open builds from its config's ask and keeps in the engine's place
 # (`node-clock`, which gates `NodeClockAsk` and `Session::node_clock`): an ask stamps over
 # the session's zid and one clock, a config that asks for none leaves a clock that stamps

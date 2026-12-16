@@ -8084,6 +8084,14 @@ mod listen_host;
     )
 ))]
 mod gap_after_sync;
+// A peer that never ends its initial declarations under each value of
+// `declaration-sync-timeout`, over a link the session accepted and one it dialled.
+#[cfg(all(
+    feature = "declaration-sync-lose-link",
+    feature = "listen",
+    feature = "push"
+))]
+mod sync_timeout;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(
