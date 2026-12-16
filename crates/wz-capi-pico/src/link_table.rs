@@ -200,10 +200,8 @@ impl EntitySets {
     /// The set the entity of `kind` on `key` is declared on: the one its door stated, and for a
     /// door that stated none the set its row of the closed key set names, or none. An entity of no
     /// kind the key set declares (`None`, a liveliness subscriber's), and one the key set does
-    /// not declare, keeps what its door stated.
-    // One body for the four doors: the two advanced doors name a constant kind, and an inlined
-    // copy of both key set searches in each of them outweighs the call.
-    #[inline(never)]
+    /// not declare, keeps what its door stated. Read by every door that declares an entity through
+    /// its prologue (`crate::session::declaration_prologue`), the one way an entity's set is read.
     pub(crate) fn entity_set(
         &self,
         kind: Option<EntityKind>,
@@ -1020,9 +1018,10 @@ pub(crate) mod tests {
         /// Each kind of entity of the key set declared by its upstream call takes the set its row
         /// names, an entity whose row names none keeps none, a liveliness subscriber, which no row
         /// of a key set declares, keeps none, a zext door handed NULL options takes its row's set
-        /// and one handed a set keeps its own. Turned red by a declaration path that does not read
-        /// the row (`declare_entity`, `door_entity`), one that asks the row of another kind, or a
-        /// querier door whose NULL set writes over the row's.
+        /// and one handed a set keeps its own. Turned red by a door whose prologue does not read the
+        /// row (`declare_entity`, `door_entity`, `crate::session::declaration_prologue`), one that
+        /// asks the row of another kind (`EntityFacts::gated_kind`), or a querier door whose NULL
+        /// set writes over the row's.
         #[test]
         fn an_entity_declared_with_no_set_takes_the_set_its_row_names() {
             static SETS: [zext_link_set_t; 2] = [

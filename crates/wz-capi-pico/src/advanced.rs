@@ -77,7 +77,7 @@ use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
+use crate::session::{engine_held, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
@@ -572,15 +572,10 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
-        };
-        let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_EINVAL;
-        };
         // pico validates this before declaring anything, and so must wz: a
         // heartbeat mode with a zero period is a publisher that would beacon in
-        // a tight loop (`advanced_publisher.c:234-238`).
+        // a tight loop (`advanced_publisher.c:234-238`), judged before the
+        // session and the key are read, as pico judges it.
         if !options.is_null()
             && (*options).sample_miss_detection.is_enabled
             && (*options).sample_miss_detection.heartbeat_mode
@@ -598,12 +593,26 @@ pub(crate) unsafe fn declare_advanced_publisher(
         } else {
             &(*options).publisher_options
         });
-        // The same outbound gate every declare in this crate hoists, so a key
-        // no peer could take is refused with the code a plain publisher gives
-        // it before anything is declared.
-        if let Err(code) = crate::keyexpr::outbound_key(ke, handle.ext.key_gate()) {
-            return code;
-        }
+        // The session and the key read as every declaration reads them, the key
+        // judged by the same outbound gate, so a key no peer could take is
+        // refused with the code a plain publisher gives it before anything is
+        // declared; and the set the publisher's own row of the closed key set
+        // names, which every part of it takes.
+        #[cfg(feature = "entity-link-table")]
+        let mut links = wz_session_core::link_restriction::LinkRestriction::Any;
+        let (handle, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+            #[cfg(feature = "entity-link-table")]
+            (
+                Some(wz_session_core::key_gate::EntityKind::Publisher),
+                &mut links,
+            ),
+        ) {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
         let session = PicoSession::of(handle);
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
@@ -622,15 +631,9 @@ pub(crate) unsafe fn declare_advanced_publisher(
             link_history,
             ..advanced_publisher_options(options)
         };
-        // The set the publisher's own row of the closed key set names, which every part of it
-        // takes.
         #[cfg(feature = "entity-link-table")]
         let block_options = BlockOptions {
-            links: handle.ext.entity_sets.entity_set(
-                Some(wz_session_core::key_gate::EntityKind::Publisher),
-                ke,
-                wz_session_core::link_restriction::LinkRestriction::Any,
-            ),
+            links,
             ..block_options
         };
         match declare_advanced_in(
@@ -1592,9 +1595,23 @@ unsafe fn declare_subscriber_state(
         None => None,
     };
 
-    // A closed session takes no declaration; the closure consumed above runs its drop.
-    let (handle, ke) =
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+    // A closed session takes no declaration; the closure consumed above runs its drop. The set
+    // the subscriber's own row of the closed key set names is read with its key, and every entity
+    // of it takes it.
+    #[cfg(feature = "entity-link-table")]
+    let mut links = LinkRestriction::Any;
+    #[cfg(not(feature = "entity-link-table"))]
+    let links = LinkRestriction::Any;
+    let (handle, ke) = crate::session::declaration_prologue(
+        zs,
+        keyexpr,
+        crate::session::OnClosed::Refuse,
+        #[cfg(feature = "entity-link-table")]
+        (
+            Some(wz_session_core::key_gate::EntityKind::Subscriber),
+            &mut links,
+        ),
+    )?;
     let engine = engine_held(handle);
     // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
     #[cfg(feature = "advanced-lent-storage")]
@@ -1673,16 +1690,6 @@ unsafe fn declare_subscriber_state(
             (*kept).losses
         )))
     };
-    // The set the subscriber's own row of the closed key set names, which every entity of it
-    // takes.
-    #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_sets.entity_set(
-        Some(wz_session_core::key_gate::EntityKind::Subscriber),
-        ke,
-        LinkRestriction::Any,
-    );
-    #[cfg(not(feature = "entity-link-table"))]
-    let links = LinkRestriction::Any;
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.

@@ -238,17 +238,20 @@ pub(crate) unsafe fn door_entity<'a>(
     kind: wz_session_core::key_gate::EntityKind,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<DoorEntity<'a>, ZResult> {
+    #[cfg(feature = "entity-link-table")]
+    let mut set = links.set();
     // SAFETY: the caller's.
     let (handle, key) = unsafe {
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
+        crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+            #[cfg(feature = "entity-link-table")]
+            (Some(kind), &mut set),
+        )
     }?;
     #[cfg(feature = "entity-link-table")]
-    let links = links.with_set(
-        handle
-            .ext
-            .entity_sets
-            .entity_set(Some(kind), key, links.set()),
-    );
+    let links = links.with_set(set);
     #[cfg(not(feature = "entity-link-table"))]
     let _ = kind;
     Ok(DoorEntity {
