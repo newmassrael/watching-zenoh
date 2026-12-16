@@ -341,6 +341,73 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
     });
 }
 
+/// What `side` says of its one link: the messages it lost in its current life, and over every
+/// life of its face.
+#[cfg(feature = "link-facts")]
+fn messages_lost(side: &IpEngine) -> Option<(Option<u64>, Option<u64>)> {
+    side.face_link_facts_at(0).map(|(_, _, facts)| {
+        (
+            facts.messages_lost_this_life,
+            facts.messages_lost_every_life,
+        )
+    })
+}
+
+/// The client's face counts the messages it lost over every life of its link, where each life's
+/// own count starts again at zero: the put a batch window held when the first link dropped is
+/// counted once and stays counted after the link is lost and dialled again twice, while the third
+/// life counts none of its own. The listener's face is one accepted link, whose one life is its
+/// whole count. The CONTROL is the first life before the drop, which lost nothing. Turned red by a
+/// face's count read from its link's life alone (`EngineState::face_link_facts_at`), or a face
+/// that is not handed what each link it lets go of lost (`LinkSupervisor::link_in`,
+/// `FaceRecord::life_lost`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn a_dialled_face_counts_what_it_lost_over_every_life_of_its_link() {
+    use wz_capi_port::BatchStep;
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, _), at) = linked(seed);
+        assert_eq!(
+            messages_lost(&client),
+            Some((Some(0), Some(0))),
+            "CONTROL: seed {seed:#x}: the first life lost nothing"
+        );
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        assert_eq!(put(&client, b"held"), Ok(()));
+        sim.turns_to_rest();
+        sim.end_stream_at(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        let _ = client.batch_all(BatchStep::Stop);
+        sim.turns_to_rest();
+        assert_eq!(
+            messages_lost(&client).and_then(|(_, every)| every),
+            Some(1),
+            "seed {seed:#x}: the held put counted once over the face's lives"
+        );
+
+        let again = sim
+            .dialled_from(DIALLER_HOST, LISTENER_AT)
+            .expect("the client dialled the listener again");
+        sim.end_stream_at(again);
+        sim.turns_until("the client to dial its link a third time", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 3 && both_up(&listener, &client)
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            messages_lost(&client),
+            Some((Some(0), Some(1))),
+            "seed {seed:#x}: the third life lost none of its own, and the face's count goes on"
+        );
+        assert_eq!(
+            messages_lost(&listener),
+            Some((Some(0), Some(0))),
+            "seed {seed:#x}: the accepted face's one life is its whole count"
+        );
+    });
+}
+
 /// A put too long for a batch, made while the program's batch window holds a put before it, is
 /// heard after that put and before the put made after it: the receiver hands them in the order
 /// they were sent. The CONTROL is the window holding the first put unwritten.

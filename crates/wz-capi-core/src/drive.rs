@@ -43,7 +43,7 @@ use wz_runtime_tokio::accept_loop::{
 use wz_runtime_tokio::limits::SessionLimits;
 use wz_runtime_tokio::link_socket::LinkDefaults;
 use wz_runtime_tokio::node_clock::{NodeHlc, TimestampingEnabled};
-use wz_runtime_tokio::policy::{SessionPolicy, SnResolution};
+use wz_runtime_tokio::policy::{SessionPolicy, SnResolution, TcpKeepalive};
 use wz_runtime_tokio::retry_period::RetryPolicy;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::LocalDeliveryDrain;
@@ -101,6 +101,10 @@ struct Dialer {
     /// The layer of each link kind, under a found locator's own keys as under a configured one's.
     #[cfg(feature = "node-scouting")]
     layer: LinkDefaults,
+    /// `tcp-keepalive` of the session, kept so a locator it finds is dialled with its stream
+    /// socket kept alive as a configured one's is.
+    #[cfg(feature = "node-scouting")]
+    keepalive: TcpKeepalive,
     /// What the node presents to a peer it dials (`transport/auth/usrpwd/{user,password}`),
     /// installed on every session this dialer opens before its first wire byte.
     auth: Option<crate::node_auth::NodeAuth>,
@@ -174,7 +178,8 @@ impl Dialer {
         let dial_cfg = dial_over(
             dial_config(&self.tls, locator)
                 .map_err(|_| OpenError::LinkFailed)?
-                .with_link_defaults(self.layer.clone()),
+                .with_link_defaults(self.layer.clone())
+                .with_tcp_keepalive(self.keepalive),
             &self.app,
         );
         self.open_with(locator, &dial_cfg, Some(expected))
@@ -1595,6 +1600,8 @@ fn prepare_dial(
         tls: links.tls.session.clone(),
         #[cfg(feature = "node-scouting")]
         layer: links.layer.clone(),
+        #[cfg(feature = "node-scouting")]
+        keepalive: links.keepalive,
         auth: ctx.shared.node_auth().cloned(),
         #[cfg(feature = "routing-namespace")]
         namespace: ctx.shared.node_namespace().cloned(),
@@ -3344,22 +3351,29 @@ fn dial_config(tls: &CapiTlsConfig, endpoint: &str) -> std::io::Result<DialConfi
 struct SessionLinks {
     tls: SessionTls,
     layer: LinkDefaults,
+    /// `tcp-keepalive` of the session ([`OpenStance::session_policy`]): whether each stream
+    /// socket it dials or listens on is kept alive.
+    keepalive: TcpKeepalive,
 }
 
 impl SessionLinks {
     /// What a dial of `endpoint` is made with: the material of its link ([`dial_config`]) over
-    /// the layer of its kind.
+    /// the layer of its kind, its stream sockets kept alive as the session's policy states.
     fn dial_config(&self, endpoint: &str) -> std::io::Result<DialConfig> {
-        dial_config(self.tls.for_link(TlsRole::Dial, endpoint), endpoint)
-            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+        dial_config(self.tls.for_link(TlsRole::Dial, endpoint), endpoint).map(|cfg| {
+            cfg.with_link_defaults(self.layer.clone())
+                .with_tcp_keepalive(self.keepalive)
+        })
     }
 
     /// What a listener on `endpoint` is bound with: the material of its link
-    /// ([`listen_accept_config`]) over the layer of its kind.
+    /// ([`listen_accept_config`]) over the layer of its kind, kept alive as a dial is.
     #[cfg(feature = "peer")]
     fn accept_config(&self, endpoint: &str) -> std::io::Result<AcceptConfig> {
-        listen_accept_config(self.tls.for_link(TlsRole::Listen, endpoint))
-            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+        listen_accept_config(self.tls.for_link(TlsRole::Listen, endpoint)).map(|cfg| {
+            cfg.with_link_defaults(self.layer.clone())
+                .with_tcp_keepalive(self.keepalive)
+        })
     }
 }
 
@@ -4969,6 +4983,7 @@ pub fn open_blocking(
     let links = SessionLinks {
         tls,
         layer: link_defaults,
+        keepalive: session_policy.tcp_keepalive(),
     };
     #[cfg(feature = "app-transport")]
     let app: AppSlot = app_transport.map(|transport| {
@@ -5851,6 +5866,7 @@ mod tests {
                 clock: TokioTime::new(),
                 tls: CapiTlsConfig::default(),
                 layer: LinkDefaults::default(),
+                keepalive: TcpKeepalive::default(),
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6005,6 +6021,8 @@ mod tests {
                 tls: CapiTlsConfig::default(),
                 #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
+                #[cfg(feature = "node-scouting")]
+                keepalive: TcpKeepalive::default(),
                 #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
@@ -6193,6 +6211,8 @@ mod tests {
                 #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
                 #[cfg(feature = "node-scouting")]
+                keepalive: TcpKeepalive::default(),
+                #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6298,6 +6318,8 @@ mod tests {
                 #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
                 #[cfg(feature = "node-scouting")]
+                keepalive: TcpKeepalive::default(),
+                #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6381,6 +6403,7 @@ mod tests {
         let links = SessionLinks {
             tls: SessionTls::default(),
             layer: layer.clone(),
+            keepalive: TcpKeepalive::default(),
         };
         assert_eq!(
             links.dial_config(TCP).expect("a dial config").link_defaults,
@@ -6402,6 +6425,34 @@ mod tests {
             LinkDefaults::default(),
             "CONTROL"
         );
+    }
+
+    /// Every dial and every listener the session makes keeps its stream sockets alive as the
+    /// session's `tcp-keepalive` states, whichever value the build defaults to. Turned red by a
+    /// dial or a bind config that leaves the build's value whatever the session's policy holds.
+    #[test]
+    fn a_sessions_dials_and_listeners_keep_alive_as_its_policy_states() {
+        const TCP: &str = "tcp/127.0.0.1:7447";
+        for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
+            let links = SessionLinks {
+                keepalive,
+                ..SessionLinks::default()
+            };
+            assert_eq!(
+                links.dial_config(TCP).expect("a dial config").tcp_keepalive,
+                keepalive,
+                "a dial under {keepalive:?}"
+            );
+            #[cfg(feature = "peer")]
+            assert_eq!(
+                links
+                    .accept_config(TCP)
+                    .expect("a listen config")
+                    .tcp_keepalive,
+                keepalive,
+                "a listen under {keepalive:?}"
+            );
+        }
     }
 
     fn runtime() -> tokio::runtime::Runtime {

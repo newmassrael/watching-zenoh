@@ -8231,6 +8231,11 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     /// begins it (`Session::look_input`).
     #[cfg(wz_place_waits)]
     handshake_owed: bool,
+    /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
+    /// face that dials again holds the link of each life in turn, each counting its own from zero
+    /// (`link-facts`).
+    #[cfg(feature = "link-facts")]
+    lost_earlier: u64,
 }
 
 /// What a face's record keeps of the face beside its link: the telling of the session's
@@ -8284,6 +8289,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 opened: _,
                 #[cfg(wz_place_waits)]
                     handshake_owed: _,
+                #[cfg(feature = "link-facts")]
+                    lost_earlier: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -8296,6 +8303,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).opened).write(None);
             #[cfg(wz_place_waits)]
             core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
+            #[cfg(feature = "link-facts")]
+            core::ptr::addr_of_mut!((*at).lost_earlier).write(0);
             &mut *at
         }
     }
@@ -8582,6 +8591,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self, told: &registry::Told) -> bool {
         told.owes_departure()
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn life_lost(&mut self, loss: wz_runtime_coop::faces::LinkLoss) {
+        self.lost_earlier = self.lost_earlier.saturating_add(loss.messages_this_life);
     }
 }
 
@@ -15211,6 +15225,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
             .judging(policy.link_admission())
         };
+        // A link taken off a port supersedes the ones its node held where the session's
+        // `link-takeover` says so.
+        #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
+        let admission = admission.taking_over(
+            policy.link_takeover() == wz_session_core::policy::LinkTakeover::RetireHeld,
+        );
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
@@ -15284,6 +15304,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]
         links.dial_in_flight(policy.dial_in_flight());
+        // A stream dial made in the call that begins it waits for its connection no longer than
+        // the session gives one endpoint, and not for the stack's own time to give up; told before
+        // the session dials, under either `dial-in-flight` value.
+        links.hold_dials_to(config.open_timeout_ms);
         // A link keeps no more of the interfaces its stack names than the process's runtime
         // lends, told before the session dials.
         #[cfg(feature = "link-interfaces")]
@@ -15416,6 +15440,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // each link's handshake asks the admission only then.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).admit_links(policy.link_admission());
+            // A link taken off a port takes the place of one taken from the same node before it
+            // where the session's `link-takeover` says so.
+            #[cfg(feature = "link-takeover")]
+            (*addr_of_mut!((*transport).links)).take_over_links(policy.link_takeover());
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
             #[cfg(feature = "link-admission")]

@@ -93,6 +93,7 @@ unsafe extern "C" fn read_link(link: *mut z_loaned_link_t, context: *mut c_void)
         lost_frames: 0xA5A5,
         messages_lost_this_life: 0xA5A5,
         dispatch_lost: 0xA5A5,
+        messages_lost_every_life: 0xA5A5,
     };
     let code = zext_link_get_facts(z_session_loan(read.session), link, &mut out);
     read.facts.lock().unwrap().push((code, out));
@@ -198,6 +199,14 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
         ),
         (0, 0, 0, 0, 0, 0),
         "nor any message"
+    );
+    assert_eq!(
+        (
+            accepted[0].1.messages_lost_every_life,
+            dialled[0].1.messages_lost_every_life
+        ),
+        (0, 0),
+        "nor any over every life of either link"
     );
     let detail_read = if cfg!(feature = "link-loss-detail") {
         Z_OK

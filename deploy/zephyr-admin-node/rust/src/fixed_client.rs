@@ -403,6 +403,7 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
         return Err(1);
     };
 
+    let policy = crate::resolve_policy();
     #[cfg(not(feature = "tls"))]
     let stack = Stack::new(
         address,
@@ -411,7 +412,14 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
         wz_runtime_coop::stream_link::NoDial,
     );
     #[cfg(feature = "tls")]
-    let stack = crate::fixed_tls::stack(address, &storage.rx, &storage.tx, &RINGS, channel);
+    let stack = crate::fixed_tls::stack(
+        address,
+        &storage.rx,
+        &storage.tx,
+        &RINGS,
+        channel,
+        wz::runtime_zephyr::stream::ZephyrTcpDial::DEFAULT.keeping_alive(policy.tcp_keepalive()),
+    );
     let stack = if IDLE_WAIT_MS > 0 {
         stack.with_idle_wait_ms(IDLE_WAIT_MS)
     } else {
@@ -434,7 +442,7 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
         plane: NoPlane,
         identity,
         batch_size: BATCH_SIZE,
-        policy: crate::resolve_policy(),
+        policy,
         limits: crate::resolve_limits(),
         entropy: || ZephyrEntropy,
         endpoints: &ENDPOINTS,

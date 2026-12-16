@@ -521,6 +521,11 @@ fn rival_says(
 /// established from then on. The initiator's reservation (at the InitAck) is a claim that the
 /// rival acceptor of the same node respects, and it is established at [`LinkBook::confirm`].
 ///
+/// A node whose `link-takeover` is `retire-held` admits a link taken off a port over the
+/// established links taken off a port from its node, and supersedes them
+/// (`LinkBook::take_over_links`, in a build that carries the capability): the node opened a new
+/// session, its end of the held one gone with no word that reached this one.
+///
 /// A node whose `link-admission` policy is off judges none of this ([`LinkBook::judge_links`]):
 /// each link is admitted as it comes, but the one its dial role dials, which is refused at its
 /// InitAck where a link to the same node is established. The dial role dials for a session with
@@ -556,6 +561,10 @@ pub struct LinkBook {
     /// off, only the dial role's link is asked about, and refused by an established link to its
     /// node alone ([`Self::judge_links`]).
     judges: bool,
+    /// Whether a link taken off a port takes the place of the established ones taken from the
+    /// same node, the node's `link-takeover` policy `retire-held` ([`Self::take_over_links`]).
+    #[cfg(feature = "carries-link-takeover")]
+    takes_over: bool,
 }
 
 #[cfg(feature = "alloc")]
@@ -588,6 +597,8 @@ impl LinkBook {
             rows,
             links: Vec::new(),
             judges: true,
+            #[cfg(feature = "carries-link-takeover")]
+            takes_over: false,
         }
     }
 
@@ -597,6 +608,16 @@ impl LinkBook {
     /// node it reaches ([`Self::open_dial_role`]). A table judges every link until told.
     pub fn judge_links(&mut self, judges: bool) {
         self.judges = judges;
+    }
+
+    /// Have a link taken off a port take the place of the established links taken off a port from
+    /// the same node where `takes_over`, the node's `link-takeover` `retire-held`: where the
+    /// table judges every link, those are no rivals of it, and are superseded once it is admitted
+    /// ([`Self::reserve`]), their faces ended by the engine as the new link comes up. A table
+    /// takes nothing over until told.
+    #[cfg(feature = "carries-link-takeover")]
+    pub fn take_over_links(&mut self, takes_over: bool) {
+        self.takes_over = takes_over;
     }
 
     /// The bytes each row the table reserves takes.
@@ -677,17 +698,31 @@ impl LinkBook {
         if self.judges {
             let ranks = Ranks::of(self.order, &self.local_zid, remote_zid);
             let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
+            // A link taken off a port, where the node takes over, is no rival's to refuse of the
+            // established links taken off a port from its node: it takes their place.
+            #[cfg(feature = "carries-link-takeover")]
+            let takes_over = self.takes_over && !dialled;
+            #[cfg(not(feature = "carries-link-takeover"))]
+            let takes_over = false;
+            let taken_over = |rival: &LinkRow| {
+                takes_over
+                    && rival.token != token
+                    && !rival.dialled
+                    && rival.zid.as_ref() == Some(&key)
+                    && rival.state == LinkState::Established
+                    && !(way.1 && joins(rival))
+            };
             // Every rival is read before any is superseded: a link that is refused changes
             // nothing.
             if self
                 .links
                 .iter()
-                .any(|rival| says(rival) == Some(SecondLink::Refuse))
+                .any(|rival| !taken_over(rival) && says(rival) == Some(SecondLink::Refuse))
             {
                 return false;
             }
             for rival in self.links.iter_mut() {
-                if says(rival) == Some(SecondLink::Replace) {
+                if taken_over(rival) || says(rival) == Some(SecondLink::Replace) {
                     rival.state = LinkState::Superseded;
                 }
             }
@@ -804,6 +839,15 @@ impl<R: Runtime> LinkRegistry<R> {
     /// otherwise asking only the dial role's link ([`LinkBook::judge_links`]).
     pub fn judging(self, judges: bool) -> Self {
         R::with_mutex_mut(&self.book, |book| book.judge_links(judges));
+        self
+    }
+
+    /// The admission with a link taken off a port taking the place of the established links taken
+    /// off a port from the same node where `takes_over`, the node's `link-takeover`
+    /// `retire-held` ([`LinkBook::take_over_links`]).
+    #[cfg(feature = "carries-link-takeover")]
+    pub fn taking_over(self, takes_over: bool) -> Self {
+        R::with_mutex_mut(&self.book, |book| book.take_over_links(takes_over));
         self
     }
 
@@ -1074,6 +1118,74 @@ mod book_tests {
                 );
             }
         }
+    }
+
+    /// Where the table takes over, a link taken off a port is admitted over the established one
+    /// taken off a port from its node, which is superseded. Refused as before, superseding
+    /// nothing: a new link this node dialled; a new link taken off a port where the node holds an
+    /// established link it dialled beside the one taken; and, the CONTROL, every new link of a
+    /// table that takes nothing over. Turned red by a reserve that reads no takeover, or that
+    /// supersedes a link before another refuses the new one.
+    #[cfg(feature = "carries-link-takeover")]
+    #[test]
+    fn taking_over_a_link_taken_off_a_port_supersedes_the_one_its_node_held() {
+        let state = |node: &LinkBook, token: u64| {
+            node.links
+                .iter()
+                .find(|link| link.token == token)
+                .map(|link| link.state)
+        };
+        for takes_over in [true, false] {
+            let mut node = book(&LOW);
+            node.take_over_links(takes_over);
+            let held = node.open(false);
+            assert!(node.reserve(held, &HIGH));
+            let dialled = node.open(true);
+            assert!(
+                !node.reserve(dialled, &HIGH),
+                "taking over {takes_over}: a link this node dialled takes nothing over"
+            );
+            let new = node.open(false);
+            let want = if takes_over {
+                (
+                    true,
+                    Some(LinkState::Superseded),
+                    Some(LinkState::Established),
+                )
+            } else {
+                (
+                    false,
+                    Some(LinkState::Established),
+                    Some(LinkState::Handshaking),
+                )
+            };
+            assert_eq!(
+                (
+                    node.reserve(new, &HIGH),
+                    state(&node, held),
+                    state(&node, new)
+                ),
+                want,
+                "taking over {takes_over}: a link taken off a port after the held one"
+            );
+        }
+        // A node that holds an established link it dialled beside the one it took, as one whose
+        // admission judged neither: the dialled one refuses the new link, which supersedes nothing.
+        let mut node = book(&LOW);
+        node.take_over_links(true);
+        let held = node.open(false);
+        assert!(node.reserve(held, &HIGH));
+        node.judge_links(false);
+        let mine = node.open(true);
+        assert!(node.reserve(mine, &HIGH));
+        assert!(node.confirm(mine));
+        node.judge_links(true);
+        let new = node.open(false);
+        assert_eq!(
+            (node.reserve(new, &HIGH), state(&node, held)),
+            (false, Some(LinkState::Established)),
+            "an established link this node dialled refuses the new one first"
+        );
     }
 
     #[test]

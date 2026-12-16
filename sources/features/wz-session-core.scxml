@@ -39,6 +39,7 @@
   <sce:feature name="carries-interest-answer"/>
   <sce:feature name="carries-interest-future"/>
   <sce:feature name="carries-link-admission"/>
+  <sce:feature name="carries-link-takeover"/>
   <sce:feature name="carries-listen-in-background"/>
   <sce:feature name="carries-local-queryable"/>
   <sce:feature name="carries-local-subscriber"/>

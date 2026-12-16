@@ -172,6 +172,7 @@ capabilities! {
     167 "task-deadlines"
     168 "reconnect-pace"
     169 "peer-close-final"
+    170 "link-takeover"
 }
 
 retired_capabilities! {

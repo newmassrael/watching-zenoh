@@ -34,6 +34,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::limits::RuntimeLimits;
 #[cfg(feature = "routing-namespace")]
 use wz_session_core::namespace::Namespace;
+use wz_session_core::policy::TcpKeepalive;
 // R311y473 — the single dialable-locator scheme table `advertised_locator`
 // delegates to (and the adminspace per-link emitter shares).
 use wz_session_core::link::LinkKind;
@@ -341,6 +342,10 @@ pub struct DialConfig {
     /// ([`RuntimeLimits::BUILD`]) unless the node states its own
     /// ([`Self::with_runtime_limits`]).
     pub runtime_limits: RuntimeLimits,
+    /// `tcp-keepalive` of the session that dials with this config: whether each stream socket a
+    /// dial opens is kept alive. The build's (`TcpKeepalive::default`) unless the session states
+    /// its own ([`Self::with_tcp_keepalive`]).
+    pub tcp_keepalive: TcpKeepalive,
 }
 
 impl Default for DialConfig {
@@ -355,6 +360,7 @@ impl Default for DialConfig {
             #[cfg(feature = "transport-link-app")]
             app: None,
             runtime_limits: RuntimeLimits::BUILD,
+            tcp_keepalive: TcpKeepalive::default(),
         }
     }
 }
@@ -471,9 +477,16 @@ impl DialConfig {
         self
     }
 
+    /// Keep each stream socket a dial with this config opens alive as `keepalive` says: the value
+    /// of `tcp-keepalive` in the snapshot of the session that dials.
+    pub fn with_tcp_keepalive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.tcp_keepalive = keepalive;
+        self
+    }
+
     /// R2592 — a dialed locator's socket options, resolved on this node's
     /// defaults for its link kind: the ONE place a dial arm gets its
-    /// [`LinkSocket`], so no arm can skip the layer.
+    /// [`LinkSocket`], so no arm can skip the layer, nor the session's `tcp-keepalive`.
     async fn link_socket<'a>(
         &'a self,
         options: &'a LinkSocketOptions,
@@ -486,6 +499,7 @@ impl DialConfig {
             LinkSide::Dial,
         )
         .await
+        .map(|socket| socket.keeping_alive(self.tcp_keepalive))
     }
 
     /// Supply the TLS client material for a `tls/...` dial. Chain onto
@@ -692,6 +706,9 @@ pub struct AcceptConfig {
     /// the system's sockets, the accept mirror of [`DialConfig::app`].
     #[cfg(feature = "transport-link-app")]
     pub app: Option<SessionTransport>,
+    /// `tcp-keepalive` of the session that listens with this config, the accept mirror of
+    /// [`DialConfig::tcp_keepalive`]: the listening socket's, which a stream it accepts takes.
+    pub tcp_keepalive: TcpKeepalive,
 }
 
 impl AcceptConfig {
@@ -710,6 +727,13 @@ impl AcceptConfig {
         self
     }
 
+    /// Keep each stream socket a listen with this config binds alive as `keepalive` says, the
+    /// accept mirror of [`DialConfig::with_tcp_keepalive`].
+    pub fn with_tcp_keepalive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.tcp_keepalive = keepalive;
+        self
+    }
+
     /// R2592 — a listened locator's socket options, resolved on this node's
     /// defaults for its link kind, the accept mirror of the dial helper.
     async fn link_socket<'a>(
@@ -724,6 +748,7 @@ impl AcceptConfig {
             LinkSide::Listen,
         )
         .await
+        .map(|socket| socket.keeping_alive(self.tcp_keepalive))
     }
 
     /// Supply the TLS server material for a `tls/...` acceptor. Chain onto
@@ -7162,6 +7187,42 @@ pub async fn open_session_static_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dial and a listen made with a config keep their stream sockets alive as the session's
+    /// `tcp-keepalive` states, whichever value the build defaults to; the CONTROL is a config that
+    /// states none, which keeps the build's. Turned red by a `link_socket` that resolves the
+    /// locator's options with the build's value whatever the config holds.
+    #[tokio::test]
+    async fn a_config_keeps_its_stream_sockets_alive_as_its_session_states() {
+        let options = LinkSocketOptions::NONE;
+        assert_eq!(
+            DialConfig::default()
+                .link_socket(&options, Proto::Tcp)
+                .await
+                .expect("a tcp dial's options"),
+            LinkSocket::NONE,
+            "CONTROL: the build's"
+        );
+        for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
+            let dial = DialConfig::default().with_tcp_keepalive(keepalive);
+            assert_eq!(
+                dial.link_socket(&options, Proto::Tcp)
+                    .await
+                    .expect("a tcp dial's options"),
+                LinkSocket::NONE.keeping_alive(keepalive),
+                "a dial under {keepalive:?}"
+            );
+            let listen = AcceptConfig::default().with_tcp_keepalive(keepalive);
+            assert_eq!(
+                listen
+                    .link_socket(&options, Proto::Tcp)
+                    .await
+                    .expect("a tcp listen's options"),
+                LinkSocket::NONE.keeping_alive(keepalive),
+                "a listen under {keepalive:?}"
+            );
+        }
+    }
 
     /// A dial config holds the build's runtime limits until the node states its own, and then
     /// the node's, which the loop that dials with it reads.

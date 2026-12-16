@@ -326,8 +326,11 @@ fn the_link_names_itself_a_websocket_and_frames_no_length() {
 }
 
 /// The link ends on what zenoh's link ends on, and on what RFC 6455 tells an end to fail: a Close
-/// (answered with a Close of the status it named first), a Text message, a frame masked the wrong
-/// way for its end, a reserved opcode. Turned red by a link that reads on past any of them.
+/// (answered with a Close of the status it named first), the peer's own end; and a Text message, a
+/// frame masked the wrong way for its end, a reserved opcode, each refused by this end
+/// (`LostCause::Unreadable`), which its session may tell the peer. Turned red by a link that
+/// reads on past any of them, or by a refusal of this end's answered `Front::Closed`, which
+/// reads as the peer's end.
 #[test]
 fn the_link_ends_on_a_close_a_text_message_or_a_frame_masked_the_wrong_way() {
     let (link, wire) = open(WsFraming::server());
@@ -346,7 +349,7 @@ fn the_link_ends_on_a_close_a_text_message_or_a_frame_masked_the_wrong_way() {
         let (link, wire) = open(WsFraming::server());
         wire.pieces.borrow_mut().push_back(bytes);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     let (client, wire) = open(WsFraming::client(MaskKeys::seeded(&[0; MASK_SEED_LEN])));
@@ -354,7 +357,7 @@ fn the_link_ends_on_a_close_a_text_message_or_a_frame_masked_the_wrong_way() {
         .borrow_mut()
         .push_back(frame(true, OP_BINARY, b"masked", Some(KEY)));
     assert_eq!(received(&client), None);
-    assert_eq!(client.lost(), Some(LostCause::PeerClosed));
+    assert_eq!(client.lost(), Some(LostCause::Unreadable));
 }
 
 /// A link that closes writes a Close of status 1000 behind what it owed, as zenoh's link closes
@@ -414,10 +417,11 @@ fn a_long_handshake_in_frames_with_a_ping_between_is_read_through() {
     }
 }
 
-/// A message longer than the buffer that is no handshake message ends the link, as one is
-/// refused that is a Text message, or carries a Close among its frames. The CONTROL is the
-/// handshake message, read through. Turned red by a reading that hands on what is no handshake
-/// message, or reads past a Close.
+/// A message longer than the buffer that is no handshake message ends the link by this end's
+/// refusal, as one that is a Text message does; one that carries a Close among its frames ends it
+/// as the peer's end. The CONTROL is the handshake message, read through. Turned red by a reading
+/// that hands on what is no handshake message, reads past a Close, or tells the two ends apart
+/// otherwise.
 #[cfg(feature = "handshake-sieve")]
 #[test]
 fn a_long_message_that_is_no_handshake_ends_the_link() {
@@ -430,14 +434,20 @@ fn a_long_message_that_is_no_handshake_ends_the_link() {
     let mut closed = frame(false, OP_BINARY, &message[..60], Some(KEY));
     closed.extend(frame(true, OP_CLOSE, &[0x03, 0xE8], Some(KEY)));
     closed.extend(frame(true, OP_CONTINUATION, &message[60..], Some(KEY)));
-    for refused in [
-        frame(true, OP_BINARY, &[0x05; 100], Some(KEY)),
-        frame(true, wz_session_core::ws_link::OP_TEXT, &message, Some(KEY)),
-        closed,
+    for (refused, cause) in [
+        (
+            frame(true, OP_BINARY, &[0x05; 100], Some(KEY)),
+            LostCause::Unreadable,
+        ),
+        (
+            frame(true, wz_session_core::ws_link::OP_TEXT, &message, Some(KEY)),
+            LostCause::Unreadable,
+        ),
+        (closed, LostCause::PeerClosed),
     ] {
         let (link, wire) = open_with(WsFraming::server(), 40);
         wire.pieces.borrow_mut().push_back(refused);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(cause));
     }
 }
