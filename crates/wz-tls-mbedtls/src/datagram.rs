@@ -577,6 +577,9 @@ struct Peer<S: DatagramSocket, C> {
     heard_ms: u64,
 }
 
+/// The places of a port's peers' sessions, each empty or held.
+type Peers<S, C, const PEERS: usize> = RefCell<[Option<Peer<S, C>>; PEERS]>;
+
 /// A datagram socket a port listens on, every datagram of which is a DTLS 1.2 record of the
 /// session of the peer that sent it, sealed with a pre-shared key: at most `PEERS` peers' sessions
 /// at once, each made of a client hello that carried the cookie this port made for the peer's
@@ -596,7 +599,7 @@ pub struct DtlsPort<S: DatagramSocket, C: ClockSource, const PEERS: usize> {
     below: Box<Below<S, C>>,
     psk: Box<Psk>,
     cookies: &'static Cookies,
-    peers: Box<RefCell<[Option<Peer<S, C>>; PEERS]>>,
+    peers: Box<Peers<S, C, PEERS>>,
 }
 
 impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS> {
