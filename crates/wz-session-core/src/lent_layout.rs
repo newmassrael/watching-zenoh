@@ -46,7 +46,7 @@ pub(crate) struct Layout<'w> {
     /// in turn and of a count. Saturated: a count past `usize` is a window no buffer lends.
     beyond: usize,
     /// The sink a store past the window is written to, in turn.
-    sink: Option<&'w mut dyn SceSink<Error = CodecError>>,
+    sink: Option<&'w mut dyn InTurnSink>,
     /// The first refusal of the sink: nothing is written to it after one.
     refused: Option<CodecError>,
 }
@@ -65,7 +65,7 @@ impl<'w> Layout<'w> {
     }
 
     /// A layout written into `sink` in turn.
-    pub(crate) fn in_turn(sink: &'w mut dyn SceSink<Error = CodecError>) -> Self {
+    pub(crate) fn in_turn(sink: &'w mut dyn InTurnSink) -> Self {
         Self {
             rest: Default::default(),
             overflow: Self::past_into_sink,
@@ -165,8 +165,23 @@ impl<'w> Layout<'w> {
             return;
         };
         if self.refused.is_none() {
-            self.refused = sink.write_bytes(value).err();
+            self.refused = sink.put(value).err();
         }
+    }
+}
+
+/// What a layout in turn writes each store past its window to: the store's bytes, after the ones
+/// before it. A layout holds its sink as this and not as the codec's `dyn SceSink`: a table of
+/// that trait holds every method of the codec's sink, its fixed-width and QUIC writes included,
+/// for each buffer type made one, where a layout in turn hands its sink bytes alone.
+pub(crate) trait InTurnSink {
+    /// `bytes` after what the sink holds, or the sink's refusal.
+    fn put(&mut self, bytes: &[u8]) -> Result<(), CodecError>;
+}
+
+impl<S: SceSink<Error = CodecError> + ?Sized> InTurnSink for S {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        self.write_bytes(bytes)
     }
 }
 
