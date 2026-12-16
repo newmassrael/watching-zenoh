@@ -2727,6 +2727,119 @@ cases = ["*"]
 owner = "unowned"
 
 [[step]]
+id = "WW-E"
+title = "one transport chart: a link and its session one machine, its deadlines its states"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["transport", "platform", "peers"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [3200, 5390]
+deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "SessionActionsBinding", "HandshakeDeadlineTracker", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial"]
+
+[[step]]
+id = "WW-R1"
+title = "the life stepped by what meets it, never looked at: no look a row"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [5000, 7500]
+deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
+after = ["WW-E"]
+
+[[step]]
+id = "WW-R2"
+title = "the reader the row's only writer: no try and no debt of a face's place"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [1000, 2000]
+deletes = ["Session::owe_placing", "FaceSite::empty_or_next"]
+
+[[step]]
+id = "WW-U"
+title = "one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers"
+design = "docs/size/win-design/win-wire.md"
+section = "5.1"
+status = "not-started"
+families = ["transport", "inbound", "read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [500, 1500]
+deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with", "LinkRx::take_held", "LinkRx::serve"]
+after = ["WW-L"]
+
+[[step]]
+id = "WW-L"
+title = "one link flow: a stream's and a datagram's link one body, the framing its data"
+design = "docs/size/win-design/win-wire.md"
+section = "5.1"
+status = "not-started"
+families = ["links", "read-turn", "publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [800, 2000]
+deletes = ["DatagramFlow", "LinkBody::Datagram", "LinkPlace::stream", "LinkPlace::datagram"]
+
+[[step]]
+id = "WW-RL"
+title = "one row through the three layers: the runtime's, the core's and the engine's"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "folded"
+into = ["WW-U"]
+families = ["read-turn", "peers", "inbound", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [1000, 2000]
+deletes = ["FaceRx", "EventSink", "SessionDatagramLink", "LinkWaits"]
+after = ["WW-U", "WW-L"]
+
+[[step]]
+id = "WW-ROW"
+title = "the transport is the row: one record a link, written once, its layers' views gone"
+design = "docs/size/win-design/win-wire.md"
+section = "5.2"
+status = "not-started"
+families = ["peers", "read-turn", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [2500, 4500]
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced"]
+after = ["WW-L", "WW-U"]
+
+[[step]]
+id = "WW-S"
+title = "a scout a group row's read, with no port of its own"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [800, 1500]
+deletes = ["scout_port::open", "scout_port::drain", "ScoutMembers::open_asker"]
+
+[[step]]
+id = "WW-H"
+title = "one store of blocks: every fixed place a chunk of one table, one count head"
+design = "docs/size/win-design/win-wire.md"
+section = "7"
+status = "not-started"
+families = ["heap", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [2800, 4300]
+deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "object_slot::Lender", "process_pool::Reserved", "image::take_block", "image::take_tail"]
+
+[[step]]
 id = "WS-1"
 title = "the faces' watchers one table: a listener a row of the session's plane"
 design = "docs/size/win-design/win-sessions.md"
@@ -3033,6 +3146,10 @@ about = "Windows I/O structure: the data path that wins every Windows cell"
 [[document]]
 path = "docs/size/win-budget/windows-verdict-2026-11-25.md"
 about = "what the Windows rows measured, x86 against x64, and the same-feature rows"
+
+[[document]]
+path = "docs/size/win-design/win-wire.md"
+about = "the wire layers by job against the reference, each job over its bound won by a structure that deletes"
 
 [[document]]
 path = "docs/size/win-design/win-sessions.md"
