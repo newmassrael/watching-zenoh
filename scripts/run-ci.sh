@@ -4279,6 +4279,10 @@ layer_c0_test_discipline() {
     # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
     _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest
     _runci_leg crate_layer_gate --after crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --check
+    # The face a package implements and the slot its crate takes (docs/design/package-extension-points.md,
+    # section 7): the gate's fixtures, then the tree's crates, lock, patch and carried input.
+    _runci_leg package_face_gate.selftest -- python3 scripts/lib/package_face_gate.py --selftest
+    _runci_leg package_face_gate --after package_face_gate.selftest -- python3 scripts/lib/package_face_gate.py --check
     # The row tables (scripts/lib/row_table.py): the reader's fixtures, then every table of the tree
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
