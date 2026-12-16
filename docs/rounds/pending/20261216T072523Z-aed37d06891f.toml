@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land the opcount ratchet (inherited from opcount-ratchet-1214, rebuilt on main): the per-operation instruction counts of the pico comparison are held by a ratchet the nightly measures.
+'''
+changes = '''
+inherit-opcount-ratchet tip 9599eb7f69 on 01397011e9: nine commits of opcount-ratchet-1214 by cherry-pick and ec426cfaed (hosted() takes its clock as an argument; a system-layer row for the derive the selftest runs). Ratchet section moved to pico-perf-matrix 3.3 with its four citations; nightly and bx.toml derive lists hold both sides of the merge.
+'''
+verification = '''
+Scripts and docs only, no image changes. Selftests opcount_lowered 25/25, opcount_ratchet 103/103, opcount_waits 9/9, land_flow_stats 53/53; --check opcount_ratchet, derive_outputs_gate (8 derives), apt_package_census rc 0; 14 static gates rc 0 on the lane. prose_feature_gate and facade_forward_gate run at landing.
+'''
+carry = '''
+None.
+'''
