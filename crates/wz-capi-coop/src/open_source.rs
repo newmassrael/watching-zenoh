@@ -26,21 +26,27 @@ use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 pub use wz_runtime_coop::faces::EndpointRole;
 
-/// What a config holds of a list of endpoints: how many there are, and how many of them are
-/// `udp/` ones.
+/// What a config holds of a list of endpoints: how many there are, and how many of them a listen
+/// binds a datagram port for.
 pub trait EndpointList {
     /// How many endpoints the list names.
     fn count(&self) -> usize;
 
-    /// How many of them are `udp/` endpoints: what a session that listens on the list binds a
-    /// udp port for, each port reading into the datagram slots its arena lends
+    /// How many of them a session that listens on the list binds a datagram port for
+    /// ([`binds_datagram_port`]), each port reading into the datagram slots its arena lends
     /// (`crate::arena::PlanShape::udp_listens`).
     fn udp(&self) -> usize;
 }
 
-/// Whether `endpoint` is a `udp/` one: the scheme the stack opens a udp port for when a session
-/// listens on it (`wz_runtime_coop::ip_stack`).
-pub fn is_udp(endpoint: &str) -> bool {
+/// Whether a session that listens on `endpoint` binds a datagram port for it
+/// (`wz_runtime_coop::ip_stack`): a `udp/` endpoint, and a `dtls/` one where the build carries
+/// that link, whose port is a `udp/` port's over a socket that seals its peers' datagrams
+/// (`wz_runtime_coop::dtls_link`).
+pub fn binds_datagram_port(endpoint: &str) -> bool {
+    #[cfg(feature = "link-dtls")]
+    if crate::tls::dtls::is_dtls(endpoint) {
+        return true;
+    }
     endpoint.starts_with("udp/")
 }
 
@@ -51,17 +57,19 @@ impl EndpointList for Vec<String> {
     }
 
     fn udp(&self) -> usize {
-        self.iter().filter(|endpoint| is_udp(endpoint)).count()
+        self.iter()
+            .filter(|endpoint| binds_datagram_port(endpoint))
+            .count()
     }
 }
 
-/// A list of endpoints of which a config holds only how many there are and how many of them are
-/// `udp/` ones: the texts are where the ABI keeps them, which its [`OpenEndpoints`] name.
+/// A list of endpoints of which a config holds only how many there are and how many of them a
+/// listen binds a datagram port for: the texts are where the ABI keeps them, which its [`OpenEndpoints`] name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counted {
     /// How many endpoints the list names.
     pub count: usize,
-    /// How many of them are `udp/` endpoints.
+    /// How many of them a listen binds a datagram port for ([`binds_datagram_port`]).
     pub udp: usize,
 }
 
@@ -75,7 +83,9 @@ impl Counted {
     pub fn and<'a>(self, texts: impl IntoIterator<Item = &'a str>) -> Self {
         texts.into_iter().fold(self, |counted, endpoint| Self {
             count: counted.count.saturating_add(1),
-            udp: counted.udp.saturating_add(usize::from(is_udp(endpoint))),
+            udp: counted
+                .udp
+                .saturating_add(usize::from(binds_datagram_port(endpoint))),
         })
     }
 }
@@ -456,5 +466,22 @@ mod tests {
             written(&["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"], &[]).write_into(&mut rows);
         assert_eq!(refused, Err(OpenError::Arena(ArenaRefused::TooLarge)));
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
+    }
+
+    /// A `dtls/` endpoint is counted with the `udp/` ones a listen binds a datagram port for,
+    /// where the build carries that link. Turned red by a count that leaves it out, whose port
+    /// then finds no slots lent and is refused at the open.
+    #[cfg(feature = "link-dtls")]
+    #[test]
+    fn a_dtls_endpoint_is_counted_as_a_datagram_port() {
+        let counted = super::Counted::of([
+            "udp/127.0.0.1:7447",
+            "dtls/127.0.0.1:7448",
+            "tcp/127.0.0.1:7449",
+            "tls/127.0.0.1:7450",
+        ]);
+        assert_eq!((counted.count, counted.udp), (4, 2));
+        let texts: alloc::vec::Vec<String> = ["dtls/127.0.0.1:7448".into()].into();
+        assert_eq!(super::EndpointList::udp(&texts), 1);
     }
 }

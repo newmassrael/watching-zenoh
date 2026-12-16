@@ -71,7 +71,7 @@ where
 
 /// Whether the text `endpoint` names a `dtls/` link: its material is a `dtls/` link's alone,
 /// and never a `tls/` link's of the same address.
-pub(super) fn is_dtls(endpoint: &str) -> bool {
+pub(crate) fn is_dtls(endpoint: &str) -> bool {
     read_endpoint(endpoint).scheme == Scheme::Dtls
 }
 
