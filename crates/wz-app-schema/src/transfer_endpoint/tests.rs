@@ -850,6 +850,37 @@ fn a_place_that_remembers_a_failure_is_kept_until_it_stops_lingering() {
     assert_eq!(net.ends().last(), Some(&(2, End::Released, Some(1))));
 }
 
+/// A protocol whose `not_held` names the value of another result answers the end of a failed
+/// transfer with it, and its sender ends refused at once rather than ask until it gives up; in
+/// either order of the results, and never with the value of `accepted`, which another result
+/// shares neither. Turned red by `result_holding` in `transfer_protocol.rs` refusing a value
+/// `not_held` shares, or letting `accepted` or two other results share one.
+#[test]
+fn a_result_not_held_may_name_the_value_of_another() {
+    let shared = edited(
+        ASKED,
+        &[(r#""not_held":9"#, r#""not_held":3"#), ("strict", "any")],
+    );
+    let mut net = Net::of(shared, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.now, 0, "it was not asked again");
+
+    let parses = |edits: &[(&str, &str)]| TransferProtocol::parse(edited(ASKED, edits)).is_ok();
+    let first = |value: &str| {
+        let named: &'static str = format!(r#""not_held":{value},"accepted":1"#).leak();
+        [(r#","not_held":9"#, ""), (r#""accepted":1"#, named)]
+    };
+    assert!(parses(&first("2")), "not_held before the busy it shares");
+    assert!(parses(&[(r#""not_held":9"#, r#""not_held":2"#)]));
+    assert!(!parses(&first("1")), "accepted after not_held");
+    assert!(!parses(&[(r#""not_held":9"#, r#""not_held":1"#)]));
+    assert!(!parses(&[(r#""no_room":3"#, r#""no_room":2"#)]));
+}
+
 /// A place that lingers counts its time again from each word of its transfer it hears: a sender
 /// that still asks still finds it. Turned red by `heard` not moving the time a place lingers.
 #[test]
