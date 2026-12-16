@@ -5935,6 +5935,23 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
     }
 }
 
+/// Wait, with nothing of the session held, for a link that owes its stack the rest of a frame of a
+/// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
+/// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
+/// on or its stack's wait ends at once, since a caller that asked again at once would spin. One body
+/// for each such wait: a flush's (`Session::batch_written`) and a change told as it is made
+/// (`replay::at_once`).
+#[cfg(wz_blocking_waits)]
+#[inline(never)]
+fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64) {
+    match on.filter(|&on| waits.waits_for_room(on)) {
+        Some(on) => {
+            let _ = waits.wait_room(on, left_us);
+        }
+        None => sleep_idle(wz_runtime_coop::session_drive::LOOK_US.min(left_us)),
+    }
+}
+
 /// The longest a blocking send waits with nothing held between two looks of its own at its links
 /// (`Session::look_for_room`): a millisecond, a tick of the clocks the waits count in.
 #[cfg(wz_behind_waiters)]
@@ -23882,27 +23899,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             let links = &core.0.engine.transport.links;
             links.write_owed_now(&core.0.faces);
-            let owes = links.owes_any(&core.0.faces);
             // A client holds one face, so the first link that owes is the one.
-            let owing = links.first_owing(&core.0.faces);
+            let owed = links.first_owed(&core.0.faces);
             drop(core);
-            if !owes {
+            let Some(on) = owed else {
                 return self.has_transport();
-            }
+            };
             let left_us = until_us.saturating_sub(now_us);
             if left_us == 0 {
                 return false;
             }
-            let waits = self.rooms.waits();
-            match owing.filter(|&on| waits.waits_for_room(on)) {
-                Some(on) => {
-                    let _ = waits.wait_room(on, left_us);
-                }
-                // A link that names nothing to wait on, or a stack whose wait for room ends at
-                // once, is given a tick of the session's clock to drain, as a read's wait with
-                // nothing to wait on is: asked again at once, the wait would spin.
-                None => sleep_idle(wz_runtime_coop::session_drive::LOOK_US.min(left_us)),
-            }
+            wait_owed(self.rooms.waits(), on, left_us);
         }
     }
 

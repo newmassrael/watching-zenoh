@@ -28,7 +28,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 #[cfg(not(wz_in_place))]
-use wz_runtime_coop::session_drive::{LinkWaits, WaitOn, LOOK_US};
+use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_in_place))]
 use wz_session_core::link::{LinkCause, LinkCauseKind};
@@ -42,7 +42,7 @@ use wz_session_core::session_tables::DeclaredTable;
 use wz_session_core::WhatAmI;
 
 #[cfg(not(wz_in_place))]
-use super::super::{blocking_wait_us, sleep_us, LinkSessionOf, SinkOf, Timing};
+use super::super::{blocking_wait_us, LinkSessionOf, SinkOf, Timing};
 use super::super::{link_sets, tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
 use super::SendTo;
@@ -212,12 +212,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             return Sent::Refused;
         }
         // The send made after the wait writes what the link owes before it asks for room.
-        match room_of(core, at) {
-            Some(on) => {
-                let _ = core.engine.rooms.waits().wait_room(on, left_us);
-            }
-            None => sleep_us(LOOK_US),
-        }
+        super::super::wait_owed(core.engine.rooms.waits(), room_of(core, at), left_us);
         wire.actions.offer_kept();
     }
 }
