@@ -692,7 +692,7 @@ families = ["codec"]
 # pico-peer-coop by the same reading: its record walk, lend_next 420 and lend_slot 182 and the
 # read_* heads at f4a5cf0e13, is pull::lend_view 5,435 B at 59a1f16e3d, the walk this step reads.
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "sz-codec-1210"
+owner = "ax-form-1216"
 estimate = [0, 700]
 after = ["codec-C6"]
 
@@ -2238,9 +2238,69 @@ section = "4.2"
 status = "not-started"
 families = ["query", "codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "sz-codec-1210"
+owner = "ax-form-1216"
 estimate = [2000, 4000]
 after = ["codec-C6"]
+
+[[step]]
+id = "AX-5"
+title = "the writer reads the session's record: no parts tree"
+design = "docs/size/steps/codec-one-form.md"
+section = "2"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["AX-2b"]
+
+[[step]]
+id = "AX-6"
+title = "the codec's record the one record of the receive: one hand"
+design = "docs/size/steps/codec-one-form.md"
+section = "3"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["codec-C8"]
+
+[[step]]
+id = "AX-7"
+title = "a reply's body a publication's body: the reply a publication with a rid"
+design = "docs/size/steps/codec-one-form.md"
+section = "4"
+status = "not-started"
+families = ["query", "codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [500, 1200]
+after = ["codec-C6"]
+
+[[step]]
+id = "AX-8"
+title = "a transport message read by its view alone: no second form of its facts"
+design = "docs/size/steps/codec-one-form.md"
+section = "6"
+status = "not-started"
+families = ["codec", "transport"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [1000, 2000]
+after = ["codec-C8", "codec-C6"]
+
+[[step]]
+id = "AX-9"
+title = "the codec's unread bytes named on the generated walk, and owned"
+design = "docs/size/steps/codec-one-form.md"
+section = "7"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [0, 4430]
+after = ["codec-C8"]
 
 [[step]]
 id = "AX-3"
@@ -2666,6 +2726,191 @@ families = ["sieve", "multicast"]
 cases = ["*"]
 owner = "unowned"
 
+[[step]]
+id = "WW-E"
+title = "one transport chart: a link and its session one machine, its deadlines its states"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["transport", "platform", "peers"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [3200, 5390]
+deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "SessionActionsBinding", "HandshakeDeadlineTracker", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial"]
+
+[[step]]
+id = "WW-R1"
+title = "the life stepped by what meets it, never looked at: no look a row"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [5000, 7500]
+deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
+after = ["WW-E"]
+
+[[step]]
+id = "WW-R2"
+title = "the reader the row's only writer: no try and no debt of a face's place"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [1000, 2000]
+deletes = ["Session::owe_placing", "FaceSite::empty_or_next"]
+
+[[step]]
+id = "WW-U"
+title = "one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers"
+design = "docs/size/win-design/win-wire.md"
+section = "5.1"
+status = "not-started"
+families = ["transport", "inbound", "read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [500, 1500]
+deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with", "LinkRx::take_held", "LinkRx::serve"]
+after = ["WW-L"]
+
+[[step]]
+id = "WW-L"
+title = "one link flow: a stream's and a datagram's link one body, the framing its data"
+design = "docs/size/win-design/win-wire.md"
+section = "5.1"
+status = "not-started"
+families = ["links", "read-turn", "publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [800, 2000]
+deletes = ["DatagramFlow", "LinkBody::Datagram", "LinkPlace::stream", "LinkPlace::datagram"]
+
+[[step]]
+id = "WW-RL"
+title = "one row through the three layers: the runtime's, the core's and the engine's"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "folded"
+into = ["WW-U"]
+families = ["read-turn", "peers", "inbound", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [1000, 2000]
+deletes = ["FaceRx", "EventSink", "SessionDatagramLink", "LinkWaits"]
+after = ["WW-U", "WW-L"]
+
+[[step]]
+id = "WW-ROW"
+title = "the transport is the row: one record a link, written once, its layers' views gone"
+design = "docs/size/win-design/win-wire.md"
+section = "5.2"
+status = "not-started"
+families = ["peers", "read-turn", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [2500, 4500]
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced"]
+after = ["WW-L", "WW-U"]
+
+[[step]]
+id = "WW-S"
+title = "a scout a group row's read, with no port of its own"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [800, 1500]
+deletes = ["scout_port::open", "scout_port::drain", "ScoutMembers::open_asker"]
+
+[[step]]
+id = "WW-H"
+title = "one store of blocks: every fixed place a chunk of one table, one count head"
+design = "docs/size/win-design/win-wire.md"
+section = "7"
+status = "not-started"
+families = ["heap", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [2800, 4300]
+deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "object_slot::Lender", "process_pool::Reserved", "image::take_block", "image::take_tail"]
+
+[[step]]
+id = "WS-1"
+title = "the faces' watchers one table: a listener a row of the session's plane"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.1"
+status = "not-started"
+families = ["rest", "declare", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-conn-1216"
+estimate = [1500, 2200]
+deletes = ["Connectivity", "Connectivity::admit", "Connectivity::next_listener", "Connectivity::take", "Connectivity::let_go", "Connectivity::fan", "Connectivity::on_face_row", "connectivity::Table", "connectivity::ListenerRow", "connectivity::KeptListener", "hub_watch", "tell_hub", "face_plane::Watchers", "SessionApi::begin_face_history", "SessionApi::announced_face_link_at", "SessionApi::end_face_history", "FaceRecord::begin_history"]
+
+[[step]]
+id = "WS-2"
+title = "one locator reader, in the driver, for links, groups and scouts"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.2"
+status = "not-started"
+families = ["text", "multicast", "scouting"]
+cases = ["*"]
+owner = "ws-text-scout-1216"
+estimate = [2100, 3200]
+deletes = ["read_endpoint", "EndpointView::link_config", "EndpointView::host_port", "parse_group_locator", "parse_multicast_locator", "LinkTexts::copied", "Session::dialled_text"]
+
+[[step]]
+id = "WS-3"
+title = "the scout one stepped body over the stack's datagram sockets"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.3"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "ws-text-scout-1216"
+estimate = [1200, 1800]
+deletes = ["LookupPort", "PortPlace", "Taker::take", "HelloRecord::stage", "HelloRecord::commit"]
+
+[[step]]
+id = "WS-4"
+title = "the advanced subscriber and publisher rows of the session's tables"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.4"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-adv-1216"
+estimate = [1000, 2100]
+deletes = ["declare_subscriber_state", "AdvSubState::keyexpr", "detect_publishers_on", "Rows::retract"]
+
+[[step]]
+id = "WS-F"
+title = "the session engine no layer: the doors call the core through one guard"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.5"
+status = "not-started"
+families = ["declare", "peers", "interest-replay", "lease", "rest"]
+cases = ["*"]
+owner = "win-sessions-1216"
+estimate = [4000, 9000]
+deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets"]
+
+[[step]]
+id = "WS-R"
+title = "one relation of the session's rows, the kind a column of static facts"
+design = "docs/size/win-design/win-sessions.md"
+section = "5"
+status = "not-started"
+families = ["declare", "query", "matching", "publish-tx"]
+cases = ["*"]
+owner = "unowned"
+after = ["WS-F"]
+
+
 [[document]]
 path = "docs/size/readings/api-twin-over-peer.md"
 about = "The API twin over the peer: what its planes add, and the excess each adds"
@@ -2741,6 +2986,10 @@ about = "a link's close by one path, and the read turn's wait"
 [[document]]
 path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
+
+[[document]]
+path = "docs/size/steps/codec-one-form.md"
+about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
 [[document]]
 path = "docs/size/steps/face-site-lends.md"
@@ -2897,6 +3146,14 @@ about = "Windows I/O structure: the data path that wins every Windows cell"
 [[document]]
 path = "docs/size/win-budget/windows-verdict-2026-11-25.md"
 about = "what the Windows rows measured, x86 against x64, and the same-feature rows"
+
+[[document]]
+path = "docs/size/win-design/win-wire.md"
+about = "the wire layers by job against the reference, each job over its bound won by a structure that deletes"
+
+[[document]]
+path = "docs/size/win-design/win-sessions.md"
+about = "The sessions area won by structure: every job at or under zenoh-pico's same job"
 
 # ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----
 

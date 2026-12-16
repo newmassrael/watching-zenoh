@@ -1,0 +1,6 @@
+{
+  "about": "Readings below their rows of deploy/opcount_ratchet.json (scripts/lib/opcount_ratchet.py, \"The rows that went down\"), written by a lane as a receipt and by the landing's filing into deploy/opcount-ratchet/lowered.json, never by hand.",
+  "schema": "wz-opcount-lowered/1",
+  "cells": {},
+  "instruments": {}
+}
