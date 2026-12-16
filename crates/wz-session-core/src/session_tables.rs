@@ -7148,6 +7148,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some((handle, row))
     }
 
+    /// Whether an answer to `request` from the face at place `at` is waited for: a query whose legs
+    /// carry it stands, and that face still owes it a Final. A Response or a ResponseFinal of a
+    /// request that is not is dropped (`Self::admit_reply`, [`Self::answer_leg`]).
+    pub fn awaits_answer(&self, request: RequestId, at: usize) -> bool {
+        use crate::get_legs::LegColumn;
+        self.pending_get(request).is_some_and(|(_, row)| {
+            row.is_query() && row.end == GetEnd::Standing && row.owed.owes(at)
+        })
+    }
+
     #[cfg(feature = "storage-profile")]
     /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
     /// snapshot's) that came from the face at place `at`, to the get `handle` names, with the

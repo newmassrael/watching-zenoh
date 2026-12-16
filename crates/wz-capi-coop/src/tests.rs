@@ -508,6 +508,9 @@ enum Command {
     /// Final after it, as a node whose Final is still to come.
     #[cfg(feature = "query")]
     TellTimeout(wz_session_core::wire_id::RequestId),
+    /// End the replies to request `.0`, asked or not.
+    #[cfg(feature = "query")]
+    EndReplies(wz_session_core::wire_id::RequestId),
     /// Answer no Interest from now on, as a peer gone quiet: a frame that carries one is dropped
     /// (after it is counted).
     #[cfg(feature = "liveliness-get")]
@@ -2192,6 +2195,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.silent.set(true);
                 self.seen.lock().unwrap().settled = true;
             }
+            #[cfg(feature = "query")]
+            Command::EndReplies(rid) => self
+                .actions
+                .send_response_final(rid, wz_session_core::sample::QosLevel::DEFAULT),
             #[cfg(feature = "query")]
             Command::TellTimeout(rid) => {
                 let err =
@@ -8309,6 +8316,9 @@ mod send_lock;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
+// What the log says of a peer's message the session drops with the link kept.
+#[cfg(feature = "query")]
+mod dropped;
 // A link placed while a send holds the dial role's send place: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
@@ -8381,6 +8391,12 @@ mod snapshot;
 mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
+// The session's warnings, as the tests that read them do.
+#[cfg(any(
+    feature = "query",
+    all(feature = "liveliness-get", feature = "open-plan")
+))]
+mod warnings;
 // Two threads of the host step one session at once.
 #[cfg(all(feature = "push", feature = "threads"))]
 mod step_host;

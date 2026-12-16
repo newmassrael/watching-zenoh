@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What the log says of a message of the link's peer the session drops with the link kept: a
+//! network message of a kind the build does not read, and a reply or the end of the replies to a
+//! request no get waits for. Each is told once with the link it came by, a repeat at each doubling,
+//! and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
+//! reply and Final are told of nowhere.
+//!
+//! No build sends a kind it does not know, so the world rewrites one on its way
+//! (`Sim::rewrite_next`): the peer's ResponseFinal becomes a message of the same length whose id
+//! names no kind.
+
+use super::get::{ask, remote_get, settle};
+use super::sim::{each_seed, Sim, SimEngine, StandIn};
+use super::{warnings, CatchAll, Command};
+use crate::EngineHold;
+
+/// A request no get of the session carries.
+const UNASKED: wz_session_core::wire_id::RequestId = 999;
+
+/// The ResponseFinal of [`UNASKED`] on the wire, its id in the header's low five bits.
+const FINAL: [u8; 3] = [0x1A, 0xE7, 0x07];
+
+/// A session of the world and the stand-in it dials, which answers a get on `demo/dropped/**`.
+fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
+    warnings::keep();
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    settle(
+        sim,
+        &router,
+        &engine,
+        Command::Answer("demo/dropped/**", b"r"),
+    );
+    assert_eq!(warnings::take(), [""; 0], "CONTROL: nothing dropped yet");
+    (router, engine)
+}
+
+/// A get the peer answers is answered and ends, and the log is told nothing of it.
+fn answers_on(sim: &Sim, engine: &EngineHold<SimEngine>) {
+    let (issued, leg) = ask(engine, "demo/dropped/a", &remote_get(), None);
+    assert_eq!(issued, Ok(1), "one leg: the link's peer");
+    sim.reads_until(engine, "CONTROL: the get to end", || {
+        leg.lock().unwrap().ended
+    });
+    assert_eq!(leg.lock().unwrap().replies.len(), 1, "CONTROL: its reply");
+    assert_eq!(warnings::take(), [""; 0], "CONTROL: an answer waited for");
+}
+
+/// The one warning written since the last look: it names a link, and `what` it dropped.
+fn told(what: &str) {
+    let warned = warnings::take();
+    assert_eq!(warned.len(), 1, "{what}: {warned:?}");
+    assert!(
+        warned[0].starts_with("link to ") && warned[0].contains(what),
+        "{what}: {warned:?}"
+    );
+}
+
+/// A message of each of two kinds the build does not read is told with its kind and its bytes, and
+/// the link reads on. Turned red by a walk that passes over the message and tells nothing
+/// (`EachRecord::leave_undecoded`), or by an engine that hands the event to its planes
+/// (`DirectSink::event`).
+#[test]
+fn a_kind_not_read_is_told_with_the_link_it_came_by() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        for kind in [0x17, 0x18] {
+            sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
+            settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
+            told(&format!("a network message of kind {kind:#04x}"));
+        }
+        answers_on(&sim, &engine);
+    });
+}
+
+/// A reply and the end of the replies to a request no get carries are each told with the request,
+/// and the link reads on. Turned red by a session that drops them with no word
+/// (`dropped::tell_unasked`).
+#[test]
+fn an_answer_nobody_waits_for_is_told_with_its_request() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        settle(&sim, &router, &engine, Command::TellTimeout(UNASKED));
+        told("a reply to request 999,");
+        settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
+        told("the end of the replies to request 999,");
+        answers_on(&sim, &engine);
+    });
+}
+
+/// A peer that repeats one is told of at the first and at each doubling of their count. Turned red
+/// by a count read anew for each message (`DroppedLog::count`, the face's row).
+#[test]
+fn a_repeated_drop_is_told_at_each_doubling() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        for _ in 0..7 {
+            settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
+        }
+        let warned = warnings::take();
+        assert_eq!(warned.len(), 3, "{warned:?}");
+        for (line, so_far) in warned.iter().zip([1, 2, 4]) {
+            assert!(line.ends_with(&format!("; {so_far} so far")), "{warned:?}");
+        }
+        answers_on(&sim, &engine);
+    });
+}
