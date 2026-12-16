@@ -143,11 +143,10 @@ fn until(what: &str, mut done: impl FnMut() -> bool, state: impl Fn() -> String)
     }
 }
 
-/// A config whose links carry a fill's put in one batch, whose blocking sends wait past
-/// [`STALL`] before their expiry settles them, and whose keepalives stay quiet for the run.
+/// A config whose blocking sends wait past [`STALL`] before their expiry settles them, and whose
+/// keepalives stay quiet for the run. A fill's put is a chain of the build's batches.
 fn tuned(config: CoopConfig) -> CoopConfig {
     CoopConfig {
-        batch_size: u16::MAX,
         lease_ms: 120_000,
         tx_queue: TxQueueConf {
             wait_before_close_us: 60_000_000,
