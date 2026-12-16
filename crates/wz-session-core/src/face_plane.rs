@@ -216,6 +216,17 @@ struct WatchRows {
     rows: [Row; MAX_WATCHERS],
 }
 
+/// A watch the plane refused: what the watcher was to be made of, handed back for the caller to
+/// let go of with no lock of the plane held.
+pub type WatchRefused<W> = CapacityFull<<W as PlaneWatcher>::Making>;
+
+/// A watcher written in its row: its id, its row and the row's storage.
+struct Admitted<'a, W> {
+    id: u64,
+    at: usize,
+    kept: &'a Kept<W>,
+}
+
 /// The storage of the watcher of one row: written as the row is taken, read by the calls the row
 /// counts, and ended where it lies, each under the plane's lock or while the row counts the reader
 /// or marks it ending.
@@ -475,11 +486,7 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     /// quota is.
     // The number of changes taken out is read under the watchers' lock, so a change taken out
     // after it is told to the watcher and none before is.
-    fn admit(
-        &self,
-        making: W::Making,
-        calls: usize,
-    ) -> Result<(u64, usize, &Kept<W>), CapacityFull<W::Making>> {
+    fn admit(&self, making: W::Making, calls: usize) -> Result<Admitted<'_, W>, WatchRefused<W>> {
         let rank = W::rank(&making);
         K::with(&self.watchers, |watchers| {
             let held = watchers.rows.iter().filter(|row| row.tells(rank)).count();
@@ -505,7 +512,7 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
                 };
             }
             watchers.last = id;
-            Ok((id, at, kept))
+            Ok(Admitted { id, at, kept })
         })
     }
 
@@ -513,8 +520,8 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     /// that stops it: from 1, one past the last watcher's. Refused, with `making` handed back to
     /// be let go of by the caller with no lock of the plane held and no id taken, when the plane
     /// holds [`MAX_WATCHERS`] or as many of its rank as its quota admits.
-    pub fn watch(&self, making: W::Making) -> Result<u64, CapacityFull<W::Making>> {
-        self.admit(making, 0).map(|(id, _, _)| id)
+    pub fn watch(&self, making: W::Making) -> Result<u64, WatchRefused<W>> {
+        self.admit(making, 0).map(|admitted| admitted.id)
     }
 
     /// [`Self::watch`], with a call of the watcher counted in its row for the caller to tell it
@@ -525,8 +532,8 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     pub fn watch_held(
         &self,
         making: W::Making,
-    ) -> Result<(u64, Called<'_, K, W>), CapacityFull<W::Making>> {
-        self.admit(making, 1).map(|(id, at, kept)| {
+    ) -> Result<(u64, Called<'_, K, W>), WatchRefused<W>> {
+        self.admit(making, 1).map(|Admitted { id, at, kept }| {
             (
                 id,
                 Called {
