@@ -241,7 +241,45 @@ struct KindFacts {
     certified: bool,
 }
 
+/// The kinds whose row of [`LinkKind::facts`] answers yes to one question, a bit each at the kind's
+/// place in the enum: the answer of any kind is a shift of one word, where a match over the rows
+/// would keep a byte of the image for each kind.
+#[derive(Clone, Copy)]
+struct KindSet(u32);
+
+impl KindSet {
+    /// Whether the kind's row answers yes.
+    const fn holds(self, kind: LinkKind) -> bool {
+        (self.0 >> kind as u32) & 1 != 0
+    }
+}
+
+/// The [`KindSet`] of one yes-or-no column of [`LinkKind::facts`], read off the rows as the crate
+/// is compiled.
+macro_rules! kinds_where {
+    ($column:ident) => {{
+        let mut set = 0;
+        let mut kinds = LinkKind::ALL;
+        while let [kind, rest @ ..] = kinds {
+            if kind.facts().$column {
+                set |= 1 << *kind as u32;
+            }
+            kinds = rest;
+        }
+        KindSet(set)
+    }};
+}
+
 impl LinkKind {
+    /// The kinds that carry a byte stream.
+    const STREAMED: KindSet = kinds_where!(streamed);
+
+    /// The kinds that deliver reliably.
+    const RELIABLE: KindSet = kinds_where!(reliable);
+
+    /// The kinds that name their peer by the certificate it proved.
+    const CERTIFIED: KindSet = kinds_where!(certified);
+
     /// Every kind. Its completeness is held by
     /// `every_link_kind_is_listed_in_all`, whose exhaustive `match` stops
     /// compiling when a kind is added -- the same device `InterceptorLink::ALL`
@@ -391,7 +429,7 @@ impl LinkKind {
     /// Whether the link names its peer by the common name of the leaf certificate the peer
     /// proved: a TLS or a QUIC link, upstream's `LinkAuthId::Tls` and `LinkAuthId::Quic`.
     pub const fn names_peer_by_certificate(self) -> bool {
-        self.facts().certified
+        Self::CERTIFIED.holds(self)
     }
 
     /// R2259 (open-debt item 593) — whether this protocol carries a BYTE STREAM
@@ -436,7 +474,7 @@ impl LinkKind {
     /// rows here and the gate grades each against the upstream ARM it stands
     /// for rather than skipping the link.
     pub const fn is_streamed(&self) -> bool {
-        self.facts().streamed
+        Self::STREAMED.holds(*self)
     }
 
     /// R2259 (open-debt item 593) — whether this protocol delivers RELIABLY,
@@ -456,7 +494,7 @@ impl LinkKind {
     /// streamed twin) — `io/zenoh-links/zenoh-link-ws/src/lib.rs`
     /// @ `IS_RELIABLE`. The table on `is_streamed` carries both columns.
     pub const fn is_reliable(&self) -> bool {
-        self.facts().reliable
+        Self::RELIABLE.holds(*self)
     }
 
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
@@ -4785,6 +4823,18 @@ mod tests {
             assert_eq!(subject.protocol(), Some(InterceptorLink::Quic));
             assert!(subject.matches_protocols(&[InterceptorLink::Quic]));
             assert!(!subject.matches_protocols(&[InterceptorLink::Udp]));
+        }
+    }
+
+    /// Each kind's answer is its own row's, whatever place it holds in the enum. Turned red by a
+    /// set that leaves a kind out, reads another column, or puts a kind's bit at another's place.
+    #[test]
+    fn each_kind_answers_its_own_row() {
+        for &kind in LinkKind::ALL {
+            let row = kind.facts();
+            assert_eq!(kind.is_streamed(), row.streamed, "{kind:?}");
+            assert_eq!(kind.is_reliable(), row.reliable, "{kind:?}");
+            assert_eq!(kind.names_peer_by_certificate(), row.certified, "{kind:?}");
         }
     }
 
