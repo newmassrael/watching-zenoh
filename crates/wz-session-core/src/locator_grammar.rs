@@ -784,8 +784,6 @@ pub enum LinkKey {
     RetryPeriodMaxMs,
     /// `retry_period_increase_factor`: what each wait is the last one times, upstream's.
     RetryPeriodIncreaseFactor,
-    /// `exit_on_failure`: whether the open fails with the endpoint's dial, upstream's.
-    ExitOnFailure,
     /// [`RECONNECT_ATTEMPT_TIMEOUT_KEY`].
     ReconnectAttemptTimeoutMs,
     /// [`WAIT_BEFORE_CLOSE_KEY`].
@@ -832,44 +830,158 @@ pub enum LinkKey {
 }
 
 impl LinkKey {
-    /// Every row, in the order a key is looked up.
-    const ALL: [Self; 35] = [
-        Self::Tout,
-        Self::Iface,
-        Self::SoSndbuf,
-        Self::SoRcvbuf,
-        Self::BatchSize,
-        Self::Batching,
-        Self::Join,
-        Self::Ttl,
-        Self::Bind,
-        Self::Dscp,
-        Self::RetryPeriodInitMs,
-        Self::RetryPeriodMaxMs,
-        Self::RetryPeriodIncreaseFactor,
-        Self::ExitOnFailure,
-        Self::ReconnectAttemptTimeoutMs,
-        Self::WaitBeforeCloseMs,
-        Self::TxNoProgressWindowUs,
-        Self::RootCaCertificate,
-        Self::RootCaCertificateBase64,
-        Self::ListenPrivateKey,
-        Self::ListenPrivateKeyBase64,
-        Self::ListenCertificate,
-        Self::ListenCertificateBase64,
-        Self::EnableMtls,
-        Self::ConnectPrivateKey,
-        Self::ConnectPrivateKeyBase64,
-        Self::ConnectCertificate,
-        Self::ConnectCertificateBase64,
-        Self::VerifyNameOnConnect,
-        Self::Baudrate,
-        Self::Exclusive,
-        Self::ReleaseOnClose,
-        Self::Ethtype,
-        Self::Mapping,
-        Self::Whitelist,
+    /// Every row, in the order a key is looked up, with whether the build reads it: a key of
+    /// zenoh-pico's links (`tout`, `iface`, `join`, zenoh-pico's `tcp.h` and `udp.h`) in every
+    /// build; one only zenoh's links read where the build's `endpoint-pair-rule` may be zenoh's,
+    /// whose reader passes over a key it does not read; and one a capability of the build reads
+    /// where that capability is built. A row the build does not read is not in its table
+    /// ([`Self::TABLE`]), so no byte of the image names it, and a span's pair of it is a key no
+    /// link reads.
+    const DECLARED: [(Self, bool); 34] = [
+        (Self::Tout, true),
+        (Self::Iface, true),
+        (Self::SoSndbuf, ZENOH_RULE),
+        (Self::SoRcvbuf, ZENOH_RULE),
+        (Self::BatchSize, cfg!(feature = "link-settings")),
+        (Self::Batching, cfg!(feature = "link-settings")),
+        (Self::Join, true),
+        (Self::Ttl, GROUP_KEYS),
+        (Self::Bind, GROUP_KEYS),
+        (Self::Dscp, GROUP_KEYS),
+        (Self::RetryPeriodInitMs, cfg!(feature = "link-times")),
+        (Self::RetryPeriodMaxMs, cfg!(feature = "link-times")),
+        (
+            Self::RetryPeriodIncreaseFactor,
+            cfg!(feature = "link-times"),
+        ),
+        (
+            Self::ReconnectAttemptTimeoutMs,
+            cfg!(feature = "link-times"),
+        ),
+        (Self::WaitBeforeCloseMs, cfg!(feature = "link-times")),
+        (Self::TxNoProgressWindowUs, cfg!(feature = "link-times")),
+        (Self::RootCaCertificate, TLS_KEYS),
+        (Self::RootCaCertificateBase64, TLS_KEYS),
+        (Self::ListenPrivateKey, TLS_KEYS),
+        (Self::ListenPrivateKeyBase64, TLS_KEYS),
+        (Self::ListenCertificate, TLS_KEYS),
+        (Self::ListenCertificateBase64, TLS_KEYS),
+        (Self::EnableMtls, TLS_KEYS),
+        (Self::ConnectPrivateKey, TLS_KEYS),
+        (Self::ConnectPrivateKeyBase64, TLS_KEYS),
+        (Self::ConnectCertificate, TLS_KEYS),
+        (Self::ConnectCertificateBase64, TLS_KEYS),
+        (Self::VerifyNameOnConnect, TLS_KEYS),
+        (Self::Baudrate, SERIAL_KEYS),
+        (Self::Exclusive, SERIAL_KEYS && ZENOH_RULE),
+        (Self::ReleaseOnClose, SERIAL_KEYS && ZENOH_RULE),
+        (Self::Ethtype, RAWETH_KEYS),
+        (Self::Mapping, RAWETH_KEYS),
+        (Self::Whitelist, RAWETH_KEYS),
     ];
+
+    /// How many rows the build reads.
+    const BUILT: usize = {
+        let (mut rows, mut count): (&[(Self, bool)], usize) = (&Self::DECLARED, 0);
+        while let [(_, built), rest @ ..] = rows {
+            if *built {
+                count = count.wrapping_add(1);
+            }
+            rows = rest;
+        }
+        count
+    };
+
+    /// The rows the build reads ([`Self::DECLARED`]), each with its name and the reader of its
+    /// value: the one table a span is walked against, laid out when the build is compiled.
+    const TABLE: [KeyRow; Self::BUILT] = {
+        let mut table = [KeyRow {
+            key: Self::Tout,
+            name: "",
+            read: None,
+        }; Self::BUILT];
+        let mut rows: &[(Self, bool)] = &Self::DECLARED;
+        let mut places: &mut [KeyRow] = &mut table;
+        while let [(key, built), rest @ ..] = rows {
+            if *built {
+                places = match places {
+                    [place, after @ ..] => {
+                        *place = KeyRow {
+                            key: *key,
+                            name: key.name(),
+                            read: key.reader(),
+                        };
+                        after
+                    }
+                    none => none,
+                };
+            }
+            rows = rest;
+        }
+        table
+    };
+
+    /// The place of `key` in the build's table, `None` for a key the build does not read.
+    const fn slot(key: Self) -> Option<usize> {
+        let (mut rows, mut at): (&[KeyRow], usize) = (&Self::TABLE, 0);
+        while let [row, rest @ ..] = rows {
+            if row.key as u8 == key as u8 {
+                return Some(at);
+            }
+            rows = rest;
+            at = at.wrapping_add(1);
+        }
+        None
+    }
+
+    /// The key as a span names it, read off the build's table: the name a reading writes back. A
+    /// key the build does not read has none here, and no reading takes a value of it.
+    pub fn written(self) -> &'static str {
+        Self::slot(self)
+            .and_then(|at| Self::TABLE.get(at))
+            .map_or("", |row| row.name)
+    }
+
+    /// The reader of the key's value into its member of [`LinkConfigRow`]; `None` for a key a
+    /// reader reads by its own rules from the words a walk took ([`LinkWords`]).
+    const fn reader(self) -> Option<RowReader> {
+        match self {
+            Self::SoSndbuf => Some(read_so_sndbuf),
+            Self::SoRcvbuf => Some(read_so_rcvbuf),
+            Self::BatchSize => Some(read_batch_size),
+            Self::Batching => Some(read_batching),
+            Self::Tout
+            | Self::Iface
+            | Self::Join
+            | Self::Ttl
+            | Self::Bind
+            | Self::Dscp
+            | Self::RetryPeriodInitMs
+            | Self::RetryPeriodMaxMs
+            | Self::RetryPeriodIncreaseFactor
+            | Self::ReconnectAttemptTimeoutMs
+            | Self::WaitBeforeCloseMs
+            | Self::TxNoProgressWindowUs
+            | Self::RootCaCertificate
+            | Self::RootCaCertificateBase64
+            | Self::ListenPrivateKey
+            | Self::ListenPrivateKeyBase64
+            | Self::ListenCertificate
+            | Self::ListenCertificateBase64
+            | Self::EnableMtls
+            | Self::ConnectPrivateKey
+            | Self::ConnectPrivateKeyBase64
+            | Self::ConnectCertificate
+            | Self::ConnectCertificateBase64
+            | Self::VerifyNameOnConnect
+            | Self::Baudrate
+            | Self::Exclusive
+            | Self::ReleaseOnClose
+            | Self::Ethtype
+            | Self::Mapping
+            | Self::Whitelist => None,
+        }
+    }
 
     /// The key as written in a span.
     pub const fn name(self) -> &'static str {
@@ -887,7 +999,6 @@ impl LinkKey {
             Self::RetryPeriodInitMs => "retry_period_init_ms",
             Self::RetryPeriodMaxMs => "retry_period_max_ms",
             Self::RetryPeriodIncreaseFactor => "retry_period_increase_factor",
-            Self::ExitOnFailure => "exit_on_failure",
             Self::ReconnectAttemptTimeoutMs => RECONNECT_ATTEMPT_TIMEOUT_KEY,
             Self::WaitBeforeCloseMs => WAIT_BEFORE_CLOSE_KEY,
             Self::TxNoProgressWindowUs => TX_NO_PROGRESS_WINDOW_KEY,
@@ -1031,52 +1142,55 @@ pub struct LinkConfigRow {
     pub unbatched: bool,
 }
 
-impl LinkConfigRow {
-    /// `value`, the one the walk took for `key`, read into its member by the key's row; a key whose
-    /// word its reader reads by its own rules has none.
-    fn take<'a>(&mut self, key: LinkKey, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
-        match key {
-            LinkKey::Tout
-            | LinkKey::Iface
-            | LinkKey::Join
-            | LinkKey::Ttl
-            | LinkKey::Bind
-            | LinkKey::Dscp
-            | LinkKey::RetryPeriodInitMs
-            | LinkKey::RetryPeriodMaxMs
-            | LinkKey::RetryPeriodIncreaseFactor
-            | LinkKey::ExitOnFailure
-            | LinkKey::ReconnectAttemptTimeoutMs
-            | LinkKey::WaitBeforeCloseMs
-            | LinkKey::TxNoProgressWindowUs
-            | LinkKey::RootCaCertificate
-            | LinkKey::RootCaCertificateBase64
-            | LinkKey::ListenPrivateKey
-            | LinkKey::ListenPrivateKeyBase64
-            | LinkKey::ListenCertificate
-            | LinkKey::ListenCertificateBase64
-            | LinkKey::EnableMtls
-            | LinkKey::ConnectPrivateKey
-            | LinkKey::ConnectPrivateKeyBase64
-            | LinkKey::ConnectCertificate
-            | LinkKey::ConnectCertificateBase64
-            | LinkKey::VerifyNameOnConnect
-            | LinkKey::Baudrate
-            | LinkKey::Exclusive
-            | LinkKey::ReleaseOnClose
-            | LinkKey::Ethtype
-            | LinkKey::Mapping
-            | LinkKey::Whitelist => {}
-            LinkKey::SoSndbuf => self.buffers.send = Some(SO_SNDBUF.value(value)?),
-            LinkKey::SoRcvbuf => self.buffers.receive = Some(SO_RCVBUF.value(value)?),
-            LinkKey::BatchSize => self.batch = u16::try_from(BATCH_SIZE.value(value)?).ok(),
-            LinkKey::Batching => {
-                BATCHING.word(value)?;
-                self.unbatched = true;
-            }
-        }
-        Ok(())
-    }
+/// What reads a key's value into its member of a [`LinkConfigRow`] ([`LinkKey::reader`]).
+type RowReader = for<'a> fn(&mut LinkConfigRow, &'a str) -> Result<(), BadStreamBuffer<'a>>;
+
+/// A row of the build's table of keys ([`LinkKey::TABLE`]).
+#[derive(Clone, Copy)]
+struct KeyRow {
+    key: LinkKey,
+    name: &'static str,
+    read: Option<RowReader>,
+}
+
+/// Whether the build's `endpoint-pair-rule` may be zenoh's, whose links read keys zenoh-pico's
+/// do not.
+const ZENOH_RULE: bool =
+    <crate::policy::EndpointPairRule as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::EndpointPairRule::Zenoh as usize);
+
+/// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets
+/// (`multicast-locator-keys`), or to be refused by name under zenoh's rule, whose link reads them.
+const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys") || ZENOH_RULE;
+
+/// Whether the build has a link made of a `tls/` endpoint's material.
+const TLS_KEYS: bool = cfg!(feature = "carries-tls-material-at-link");
+
+/// Whether the build has a `serial/` link.
+const SERIAL_KEYS: bool = cfg!(feature = "transport-link-serial");
+
+/// Whether the build has a `reth/` link.
+const RAWETH_KEYS: bool = cfg!(feature = "transport-link-raweth");
+
+fn read_so_sndbuf<'a>(row: &mut LinkConfigRow, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
+    row.buffers.send = Some(SO_SNDBUF.value(value)?);
+    Ok(())
+}
+
+fn read_so_rcvbuf<'a>(row: &mut LinkConfigRow, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
+    row.buffers.receive = Some(SO_RCVBUF.value(value)?);
+    Ok(())
+}
+
+fn read_batch_size<'a>(row: &mut LinkConfigRow, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
+    row.batch = u16::try_from(BATCH_SIZE.value(value)?).ok();
+    Ok(())
+}
+
+fn read_batching<'a>(row: &mut LinkConfigRow, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
+    BATCHING.word(value)?;
+    row.unbatched = true;
+    Ok(())
 }
 
 /// Which value of a key written twice in a span a reader takes.
@@ -1143,18 +1257,20 @@ impl crate::policy::EndpointPairRule {
 /// The raw value the walk took of each key read, as written: a reader that reads a key by rules of
 /// its own (a group's `join` list, its `bind` address) reads it from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkWords<'a>([Option<&'a str>; LinkKey::ALL.len()]);
+pub struct LinkWords<'a>([Option<&'a str>; LinkKey::BUILT]);
 
 impl Default for LinkWords<'_> {
     fn default() -> Self {
-        Self([None; LinkKey::ALL.len()])
+        Self([None; LinkKey::BUILT])
     }
 }
 
 impl<'a> LinkWords<'a> {
-    /// The value taken of `key`, `None` where the span states none or `key` was not read.
+    /// The value taken of `key`, `None` where the span states none, `key` was not read, or the
+    /// build reads no such key.
+    #[inline]
     pub fn get(&self, key: LinkKey) -> Option<&'a str> {
-        self.0.get(key as usize).copied().flatten()
+        LinkKey::slot(key).and_then(|at| self.0.get(at).copied().flatten())
     }
 }
 
@@ -1215,9 +1331,9 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
                 }
             }
         };
-        let Some(row) = LinkKey::ALL
-            .into_iter()
-            .find(|row| keys.has(*row) && row.name() == key)
+        let Some(row) = LinkKey::TABLE
+            .iter()
+            .position(|row| keys.has(row.key) && row.name == key)
         else {
             read.left = true;
             if rule.unknown == UnknownKey::Stop {
@@ -1225,7 +1341,7 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
             }
             continue;
         };
-        if let Some(word) = read.words.0.get_mut(row as usize) {
+        if let Some(word) = read.words.0.get_mut(row) {
             if word.is_none() || rule.repeated == RepeatedKey::Last {
                 *word = Some(value);
             }
@@ -1239,9 +1355,9 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
     if rule.unknown == UnknownKey::PassOver {
         read.taken = config.len();
     }
-    for key in LinkKey::ALL {
-        if let Some(value) = read.words.get(key) {
-            if let Err(bad) = read.row.take(key, value) {
+    for (row, word) in LinkKey::TABLE.iter().zip(read.words.0) {
+        if let (Some(reader), Some(value)) = (row.read, word) {
+            if let Err(bad) = reader(&mut read.row, value) {
                 read.bad.get_or_insert(bad);
             }
         }

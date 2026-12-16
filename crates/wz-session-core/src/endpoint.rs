@@ -407,7 +407,7 @@ impl EndpointText<'_> {
                         continue;
                     };
                     out.put(before);
-                    out.put(key.name());
+                    out.put(key.written());
                     out.put("=");
                     out.put(value);
                     before = ";";
