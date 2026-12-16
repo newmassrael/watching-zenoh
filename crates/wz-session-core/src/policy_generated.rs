@@ -1120,6 +1120,56 @@ impl Default for KeyWireForm {
     }
 }
 
+/// `declaration-sync-timeout`: What a node does when the peer of a link has not ended its
+/// initial declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up.
+/// `give-up-interest` goes on with the link and counts the sync as given up, as zenoh does.
+/// `lose-link` takes a peer that could not finish its first sync in that time as one that
+/// is not alive: a link this node dialled is lost and dialled again as the session's
+/// reconnect says, and a link it accepted is closed with a Close whose reason is generic.
+/// The time is counted from the link's establishment once, and a declaration that arrives
+/// does not restart it; it is apart from DECLARATION_SYNC_RX_NO_PROGRESS_MS, which a
+/// declaration restarts. The sync is awaited where the reliable-gap-reconnect policy awaits
+/// it: on a link this node accepted and on one it dialled to a peer; a link it dialled to a
+/// router or a client is settled from its start and never lost this way. A build without
+/// the declaration-sync-lose-link capability has only `give-up-interest`.
+/// Upstream: zenoh gives up on an Interest its peer has not answered once
+/// routing/interests/timeout passes, ends it as answered and goes on with the link
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`):
+/// `give-up-interest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclarationSyncTimeout {
+    /// `give-up-interest`.
+    GiveUpInterest,
+    /// `lose-link`.
+    LoseLink,
+}
+
+impl DeclarationSyncTimeout {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::GiveUpInterest => "give-up-interest",
+            Self::LoseLink => "lose-link",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["give-up-interest", "lose-link"];
+    const ALL: [Self; 2] = [Self::GiveUpInterest, Self::LoseLink];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::GiveUpInterest)
+    }
+}
+
+impl Default for DeclarationSyncTimeout {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `key-declaration-demand`: Which links a key expression the node declares is told to.
 /// `every-link` tells every link, as zenoh-pico does. `south-on-interest` tells a link to a
 /// node this one stands north of (a router's link to a peer or a client, a peer's link to a
@@ -2445,6 +2495,12 @@ pub struct SessionPolicy {
     /// declared to that peer first, or by the whole key; a peer reads an id only when it
     /// was declared to it, and refuses one it never was.
     key_wire_form: KeyWireFormBound,
+    /// `declaration-sync-timeout`. Upstream: zenoh gives up on an Interest its peer has not
+    /// answered once routing/interests/timeout passes, ends it as answered and goes on with
+    /// the link (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`):
+    /// `give-up-interest`.
+    declaration_sync_timeout: DeclarationSyncTimeoutBound,
     /// `key-declaration-demand`. Upstream: zenoh-pico declares a key expression to every
     /// peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
@@ -2795,6 +2851,7 @@ impl SessionPolicy {
             handshake_stray_message: Bound::build_default(),
             handshake_cookie: Bound::build_default(),
             key_wire_form: Bound::build_default(),
+            declaration_sync_timeout: Bound::build_default(),
             key_declaration_demand: Bound::build_default(),
             held_publish_drop: Bound::build_default(),
             write_filter_scope: Bound::build_default(),
@@ -3407,6 +3464,20 @@ impl SessionPolicy {
         value: KeyWireForm,
     ) -> Result<(), OutsideDomain<KeyWireForm>> {
         self.key_wire_form = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declaration-sync-timeout` as this snapshot holds it.
+    pub const fn declaration_sync_timeout(&self) -> DeclarationSyncTimeout {
+        self.declaration_sync_timeout.get()
+    }
+
+    /// Selects `declaration-sync-timeout`, when the build's domain holds `value`.
+    pub fn select_declaration_sync_timeout(
+        &mut self,
+        value: DeclarationSyncTimeout,
+    ) -> Result<(), OutsideDomain<DeclarationSyncTimeout>> {
+        self.declaration_sync_timeout = Bound::select(value)?;
         Ok(())
     }
 
@@ -7141,6 +7212,75 @@ impl PolicyField for KeyWireForm {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.key_wire_form.get()
+    }
+}
+
+/// How `declaration-sync-timeout` is held: in no byte when its domain is one value.
+type DeclarationSyncTimeoutBound = Bound<DeclarationSyncTimeout, { DeclarationSyncTimeout::HELD }>;
+
+impl PolicyValue for DeclarationSyncTimeout {
+    const POLICY: &'static str = "declaration-sync-timeout";
+    const ALL: &'static [Self] = &[Self::GiveUpInterest, Self::LoseLink];
+    const IDS: &'static [&'static str] = &["give-up-interest", "lose-link"];
+    const NAMES: &'static str = "declaration-sync-timeout\0give-up-interest\0lose-link";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_GIVE_UP_INTEREST"),
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_LOSE_LINK"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-declaration-sync-lose-link"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::GiveUpInterest,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DeclarationSyncTimeout {
+    /// The domain the build states of `declaration-sync-timeout`, read as though it carried
+    /// `carries-declaration-sync-lose-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_GIVE_UP_INTEREST"),
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_LOSE_LINK"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    DeclarationSyncTimeout::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclarationSyncTimeout>(DeclarationSyncTimeout::DEFAULT as usize),
+    "the default of declaration-sync-timeout is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-declaration-sync-lose-link")]
+impl PolicyField for DeclarationSyncTimeout {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclarationSyncTimeout);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declaration_sync_timeout(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declaration_sync_timeout.get()
     }
 }
 
@@ -14195,7 +14335,8 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 37] = [
+const CARRIED: [bool; 38] = [
+    cfg!(feature = "carries-declaration-sync-lose-link"),
     cfg!(feature = "carries-keyexpr-declare-on-interest"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
@@ -14289,6 +14430,8 @@ pub enum SnapshotField {
     HandshakeStrayMessage,
     HandshakeCookie,
     KeyWireForm,
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    DeclarationSyncTimeout,
     #[cfg(feature = "carries-keyexpr-declare-on-interest")]
     KeyDeclarationDemand,
     HeldPublishDrop,
@@ -14425,6 +14568,8 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => HandshakeStrayMessage::NAMES,
             Self::HandshakeCookie => HandshakeCookie::NAMES,
             Self::KeyWireForm => KeyWireForm::NAMES,
+            #[cfg(feature = "carries-declaration-sync-lose-link")]
+            Self::DeclarationSyncTimeout => DeclarationSyncTimeout::NAMES,
             #[cfg(feature = "carries-keyexpr-declare-on-interest")]
             Self::KeyDeclarationDemand => KeyDeclarationDemand::NAMES,
             Self::HeldPublishDrop => HeldPublishDrop::NAMES,
@@ -14566,6 +14711,8 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => select_at::<HandshakeStrayMessage>(policy, index),
             Self::HandshakeCookie => select_at::<HandshakeCookie>(policy, index),
             Self::KeyWireForm => select_at::<KeyWireForm>(policy, index),
+            #[cfg(feature = "carries-declaration-sync-lose-link")]
+            Self::DeclarationSyncTimeout => select_at::<DeclarationSyncTimeout>(policy, index),
             #[cfg(feature = "carries-keyexpr-declare-on-interest")]
             Self::KeyDeclarationDemand => select_at::<KeyDeclarationDemand>(policy, index),
             Self::HeldPublishDrop => select_at::<HeldPublishDrop>(policy, index),
@@ -14706,6 +14853,8 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => held_at::<HandshakeStrayMessage>(policy),
             Self::HandshakeCookie => held_at::<HandshakeCookie>(policy),
             Self::KeyWireForm => held_at::<KeyWireForm>(policy),
+            #[cfg(feature = "carries-declaration-sync-lose-link")]
+            Self::DeclarationSyncTimeout => held_at::<DeclarationSyncTimeout>(policy),
             #[cfg(feature = "carries-keyexpr-declare-on-interest")]
             Self::KeyDeclarationDemand => held_at::<KeyDeclarationDemand>(policy),
             Self::HeldPublishDrop => held_at::<HeldPublishDrop>(policy),
@@ -14847,6 +14996,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HandshakeStrayMessage>(),
     PolicyEntry::of::<HandshakeCookie>(),
     PolicyEntry::of::<KeyWireForm>(),
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    PolicyEntry::of::<DeclarationSyncTimeout>(),
     #[cfg(feature = "carries-keyexpr-declare-on-interest")]
     PolicyEntry::of::<KeyDeclarationDemand>(),
     PolicyEntry::of::<HeldPublishDrop>(),
@@ -14947,7 +15098,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 91] = [
+pub const STATABLE_POLICY_NAMES: [&str; 92] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -14984,6 +15135,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 91] = [
     HandshakeStrayMessage::NAMES,
     HandshakeCookie::NAMES,
     KeyWireForm::NAMES,
+    DeclarationSyncTimeout::NAMES,
     KeyDeclarationDemand::NAMES,
     HeldPublishDrop::NAMES,
     WriteFilterScope::NAMES,
@@ -15084,6 +15236,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
+        #[cfg(feature = "carries-declaration-sync-lose-link")]
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
@@ -15228,6 +15382,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "shared"),
+        #[cfg(feature = "carries-declaration-sync-lose-link")]
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
@@ -15368,6 +15524,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
+        #[cfg(feature = "carries-declaration-sync-lose-link")]
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
@@ -15472,7 +15630,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 93] = [
+const OWN_ZENOH_PICO: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15648,6 +15806,11 @@ const OWN_ZENOH_PICO: [OwnValue; 93] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-timeout",
+        "give-up-interest",
+        <DeclarationSyncTimeout as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "key-declaration-demand",
@@ -15977,6 +16140,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
@@ -16037,7 +16201,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 93] = [
+const OWN_ZENOH_C: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16213,6 +16377,11 @@ const OWN_ZENOH_C: [OwnValue; 93] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-timeout",
+        "give-up-interest",
+        <DeclarationSyncTimeout as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "key-declaration-demand",
@@ -16542,6 +16711,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
@@ -16602,7 +16772,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 93] = [
+const OWN_ZENOH: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16778,6 +16948,11 @@ const OWN_ZENOH: [OwnValue; 93] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-timeout",
+        "give-up-interest",
+        <DeclarationSyncTimeout as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "key-declaration-demand",
@@ -17107,6 +17282,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),

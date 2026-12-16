@@ -140,6 +140,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
     ("keyexpr-declare-on-interest", &["core", "pico"]),
+    ("declaration-sync-lose-link", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
@@ -917,6 +918,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "declared",
     ),
     (
+        "declaration-sync-timeout",
+        "WZ_POLICY_DECLARATION_SYNC_TIMEOUT",
+        &["give-up-interest", "lose-link"],
+        "give-up-interest",
+    ),
+    (
         "key-declaration-demand",
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
         &["every-link", "south-on-interest"],
@@ -1270,6 +1277,10 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    (
+        "WZ_POLICY_DECLARATION_SYNC_TIMEOUT",
+        "declaration-sync-lose-link",
+    ),
     (
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
         "keyexpr-declare-on-interest",

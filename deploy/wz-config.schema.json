@@ -471,6 +471,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "declaration-sync-timeout": {
+              "description": "What a node does when the peer of a link has not ended its initial declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up.",
+              "enum": [
+                "give-up-interest",
+                "lose-link"
+              ],
+              "default": "give-up-interest",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "key-declaration-demand": {
               "description": "Which links a key expression the node declares is told to.",
               "enum": [

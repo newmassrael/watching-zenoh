@@ -199,6 +199,8 @@ carries-concurrent-reads = []
 carries-interest-future = []
 # A link told a key expression only as its peer asks for it (`key-declaration-demand`).
 carries-keyexpr-declare-on-interest = []
+# A link lost when its peer's first declaration sync outlasts its time (`declaration-sync-timeout`).
+carries-declaration-sync-lose-link = []
 carries-interest-answer = []
 carries-query-replies-with-final = []
 carries-reassembly-router = []
@@ -621,6 +623,12 @@ keyexpr-declare-on-use = ["key-wire-forms"]
 # Interests in key expressions and is told a key expression only as `on-use` tells one, and only
 # once such an Interest matches it; the key goes whole to it before that.
 keyexpr-declare-on-interest = ["keyexpr-declare-on-use"]
+
+# `declaration-sync-lose-link` compiles in the `lose-link` value of the `declaration-sync-timeout`
+# policy: the lease's judgement of a link also ends it once its peer's initial declarations are not
+# settled DECLARATION_SYNC_FINAL_TIMEOUT_MS after the establishment, lost where this node dialled it
+# and closed with a generic Close where it accepted it.
+declaration-sync-lose-link = ["alloc"]
 
 # `shared-key-ids` compiles in the key ids every node of a deployment shares: a dictionary an open
 # is given, the `shared` form of the `key-wire-form` policy that sends a key by its id without a
