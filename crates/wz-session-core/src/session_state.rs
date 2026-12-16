@@ -382,7 +382,7 @@ mod tests {
         fn default() -> Self {
             // SAFETY: the box's place is valid for writes of the plane, which stays there.
             Self(crate::plane_lock::boxed_at(|at| unsafe {
-                crate::face_plane::FacePlane::init_at(at, crate::face_plane::WatchQuotas::BUILD)
+                crate::face_plane::FacePlane::init_at(at, &crate::limits::SessionLimits::BUILD)
             }))
         }
     }
@@ -725,7 +725,7 @@ mod tests {
         let watched =
             state
                 .watchers
-                .watch_sink(crate::face::FaceRowSink::of_arc(alloc::sync::Arc::new(
+                .watch(crate::face::FaceRowSink::of_arc(alloc::sync::Arc::new(
                     |_: crate::face::FaceEventKind, _: &crate::face::NumberedRow| {},
                 )));
         assert!(watched.is_ok(), "a plane with room takes the watch");

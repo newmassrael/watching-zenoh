@@ -3135,7 +3135,7 @@ pub(super) mod test_faces {
             unsafe {
                 super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
                     core::ptr::NonNull::from(&mut *place).cast(),
-                    wz_session_core::face_plane::WatchQuotas::BUILD,
+                    &SessionLimits::BUILD,
                 )
             };
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))

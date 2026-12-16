@@ -1838,17 +1838,10 @@ impl<
 
     /// The messages the group's link lost in this join's life
     /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
-    /// link's: `None` in a build that keeps no such count (`link-facts`).
-    #[cfg(feature = "connectivity")]
-    pub(super) fn messages_lost_this_life(&self) -> Option<u64> {
-        #[cfg(feature = "link-facts")]
-        {
-            Some(u64::from(self.counts().messages_lost_this_life()))
-        }
-        #[cfg(not(feature = "link-facts"))]
-        {
-            None
-        }
+    /// link's.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn messages_lost_this_life(&self) -> u64 {
+        u64::from(self.counts().messages_lost_this_life())
     }
 
     /// How many messages the group dropped before they reached its socket (`transport-stats`):

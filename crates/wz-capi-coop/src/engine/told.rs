@@ -505,8 +505,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             RowAt::Member(at, _) => {
                 let said = wz_capi_port::LinkFacts {
-                    messages_lost_this_life: group_at(&self.faces, &self.engine.groups, at)?
-                        .messages_lost_this_life(),
+                    messages_lost_this_life: Some(
+                        group_at(&self.faces, &self.engine.groups, at)?.messages_lost_this_life(),
+                    ),
                     ..wz_capi_port::LinkFacts::unstated(&told.row)
                 };
                 #[cfg(feature = "router")]
@@ -529,7 +530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .groups
             .placed()
-            .filter_map(|(_, group)| group.messages_lost_this_life())
+            .map(|(_, group)| group.messages_lost_this_life())
             .fold(0, u64::saturating_add);
         // A build that joins no group: no group's link lost anything.
         #[cfg(not(feature = "group"))]

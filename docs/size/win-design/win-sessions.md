@@ -101,33 +101,28 @@ estimate of their deletions in this area, not theirs.
 **Deletes.** The hub of `wz-capi-pico` (`connectivity.rs`): `Connectivity` with its `Table`,
 `ListenerRow`, `Standing`, `PlaneShares` / `HubShares`, `KeptListener`, `Call`, `LetGo`,
 `admit`, `next_listener`, `take`, `let_go`, `fan` and `on_face_row`, and the session's one
-watch that fed it (`session_ext.rs` `hub_watch`, `tell_hub`). The plane's list of sinks beside it
-(`face_plane::Watchers`, its `last` id walk and the copy of each sink taken out per row). The
-trait's history trio (`SessionApi::begin_face_history`, `announced_face_link_at`,
+watch that fed it (`session_ext.rs` `hub_watch`, `tell_hub`). The trait's history trio (`SessionApi::begin_face_history`, `announced_face_link_at`,
 `end_face_history`) and the record's history behind it on the engines that implement it.
 
-**Replaces with.** One table of watchers, the session's face plane (`face_plane::FacePlane`), whose
-row type is one type the engine's callbacks name (`EngineCallbacks::FaceWatcher`): a pico listener
-is written in its row where it stays, a Rust part's sink (the advanced subscriber's, the Rust
-session's snapshots) is the sink form of the same type. Each row carries its rank (the faces, the
-rows, the links), the number of the first change it is owed (`since`, read where the row is
-written) and the calls of its watcher under way, so an undeclare still waits for a call on another
-thread and a call of its own thread ends the watcher as it returns. The rank orders a change's
-calls: an arrival is told the faces' watchers first and the links' after, a departure the reverse,
-which is zenoh-pico's order of a transport and its links. The most watchers of each rank is the
-plane's own mechanism, its values the session's limits (`MAX_TRANSPORT_EVENTS_LISTENERS`,
-`MAX_LINK_EVENTS_LISTENERS`), each within the build's share of the rows, so a rank its limits
-leave unbounded leaves the other its share; the sinks have a share of their own, the plane's
-entries before (`MAX_WATCHERS`). The listeners lie in rows of the listener type
-(`PlaneWatcher::Rows`, the listeners' two shares, which the hub's table held) and the sinks in
-entries of their own size beside them (`FacePlane::watch_sink`), so every mix of listeners and
-sinks a session admitted before is admitted still, and a session keeps no more for them than the
-plane and the hub took (`a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces`):
-what every listener of a plane shares, the session's engine its links are reached through, the
-plane keeps once (`PlaneWatcher::Shared`), as the hub did. A plane no program listens on
-(`NoListener`, the Rust session's) holds the sinks alone. A watcher declared with a
-history is written and walked by the engine (`Session::watch_faces_with`) in one span that holds
-the hand-out, so no change falls between the history and the watcher's first change.
+**Replaces with.** The session's face plane (`face_plane::FacePlane`) stays the one mechanism that
+takes each change out once and tells it; the sinks of the session's own parts stay its list. Beside
+them it holds one value of a type the engine's callbacks name (`EngineCallbacks::FaceListeners`,
+`()` for an ABI whose programs declare none): the listeners of the program, which it asks whether
+any listens, tells each change and closes (`face_plane::FaceListeners`). The pico ABI's are
+`connectivity::Listeners`, a row for each listener its limits admit, the transport listeners' rows
+before the link listeners'. An arrival is told along the rows and a departure back along them,
+which is zenoh-pico's order of a transport and its links. A row is the listener's gate and nothing
+beside it: its id (free, held by a listener, or retired), the thread calling it, and the closure
+behind its mutex with the number of the first change it is owed (`since`, read as its declare's
+history begins). An undeclare waits on the gate for a call on another thread, and a call of its own
+thread ends the listener as it returns. A session keeps no more than the plane and the hub took
+(`a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces`).
+
+**Read first as one table of watchers, and folded.** The first form made the plane's rows hold
+sinks and listeners alike, with ranks, standings and a count of calls for each. It measured +4,175
+on the api image and +3,784 on the ship image with the hub gone: the plane repeated what each
+listener's own gate already says, and the copy-in and copy-out of a row was made once for each rank.
+A watcher's state is kept in one place, so the plane keeps none of a listener's.
 
 **What stays, read.** The history is read with no lock held, so each announced row is still copied
 out under the session's lock one at a time (`Session::announced_face_link_at`); moving the walk
@@ -140,17 +135,18 @@ place's `Untold`) stays too: a change made while a history is read must be held 
 read estimated at about 200 B either way: no structural win, so it is not a step.
 
 **Why at most zenoh-pico's.** zenoh-pico's watchers are a list the transport calls at the change
-plus a door each to declare, undeclare and drop them. After WS-1 wz has one list too, the plane's,
-and the doors write into it; the hub that kept a second list and fanned each row out again is gone.
+plus a door each to declare, undeclare and drop them. After WS-1 a program's listeners are one list
+too, the rows the plane tells, and the doors write into it; the hub that watched the plane as one of
+its sinks, kept a second table and fanned each row out again is gone.
 
-**RAM.** A plane row holds the watcher in place: the plane's rows grow by the listener's bytes,
-the hub's array of kept listeners and its table go; the unit test `a_plane_row_against_the_hub`
-in `connectivity.rs` states both.
+**RAM.** The listeners lie in the plane's place in the session's region; the hub's array of kept
+listeners, its table and its watch go. The unit test above states both.
 
 **Held by.** `history_tests` of `wz-capi-pico` (six, and the two red-first guards: a change
 another thread makes while a history is read is told after it; a listener declared inside a call
-is told each face once), the plane's tests (rank order, the quota per rank, a row ended as its
-last call returns) and the coop engine's face tests.
+is told each face once), `listeners_tests` beside them (pico's order, each plane's share, a listener
+undeclared inside its own call ended as the call returns), the plane's tests and the coop engine's
+face tests.
 
 ### 4.2 WS-2: one locator reader, in the driver
 
@@ -355,7 +351,7 @@ and their steps are not in it. Each step's `cases` in the register names the cas
 
 | structure | per message | per call or event | syscalls | stack |
 |---|---|---|---|---|
-| WS-1 | none on put or receive | a face's change: each watcher called once from the plane, no second fan-out and no sink copy per row | none | none |
+| WS-1 | none on put or receive | a face's change: each listener called once from the plane, no second fan-out | none | none |
 | WS-2 | none | the open: one read of each endpoint, not three | none | no reader's view per reader |
 | WS-3 | none | a scout's datagram: one indirect call less | none | none |
 | WS-4 | an advanced subscriber's sample: no second walk | none | none | none |

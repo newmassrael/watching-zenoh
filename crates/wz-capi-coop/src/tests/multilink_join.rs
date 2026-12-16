@@ -706,7 +706,7 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
         });
         sim.turns_to_rest();
         let second = newest_link(&sim, &endpoint);
-        listener.begin_face_history();
+        let _ = listener.begin_face_history();
         sim.end_stream_at(first);
         sim.turns_until("the listener to lose the first link", || {
             listener.carried_faces() == 1

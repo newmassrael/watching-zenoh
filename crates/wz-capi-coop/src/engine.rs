@@ -568,13 +568,7 @@ use {
 /// (`connectivity`).
 #[cfg(feature = "connectivity")]
 type FacePlane<Abi> =
-    wz_session_core::face_plane::FacePlane<CoopLocks, <Abi as EngineCallbacks>::FaceWatcher>;
-
-/// What a watcher of the faces of a session over the callbacks `Abi` is made of, handed to the
-/// session's face plane to be written in its row there ([`Session::watch_faces_with`]).
-#[cfg(feature = "connectivity")]
-pub type WatcherMaking<Abi> =
-    <<Abi as EngineCallbacks>::FaceWatcher as wz_session_core::face_plane::PlaneWatcher>::Making;
+    wz_session_core::face_plane::FacePlane<CoopLocks, <Abi as EngineCallbacks>::FaceListeners>;
 
 /// What an operation on a query's answer reads, under the session's lock, of the place it writes
 /// to (`Session::write_at_query_place`).
@@ -15219,7 +15213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let watchers = unsafe {
             StatePlaces::faces(
                 StateLayout::places_at(held.state().as_ptr()),
-                wz_session_core::face_plane::WatchQuotas::of_limits(&config.limits),
+                &config.limits,
             )
         };
         // A row for each link the plan holds buffers for, reserved here: a link the session takes
@@ -24999,13 +24993,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Begin a history of the faces: until [`Self::end_face_history`] nothing is handed out, so the
     /// faces as the changes taken out left them ([`Self::announced_face_link_at`]) are one state.
-    /// Histories nest; the hand-out waits for the last to end.
-    // Begun in the span of the core lock the hand-out takes each change out under, so a watcher
-    // written in the history's span is owed exactly the changes still held.
+    /// Answers how many were taken out: a listener written in the history's span is owed the
+    /// changes numbered at it and past. Histories nest; the hand-out waits for the last to end.
+    // Begun in the span of the core lock the hand-out takes each change out under, so no change
+    // falls between the two.
     #[cfg(feature = "connectivity")]
-    pub fn begin_face_history(&self) {
+    pub fn begin_face_history(&self) -> u64 {
         let _core = self.lock_called();
-        self.faces.begin_history();
+        self.faces.begin_history()
     }
 
     /// The link of the faces at `at` as the changes taken out announced them, in a history
@@ -25014,14 +25009,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are still
     // told and which were announced as standing; one its close let go of holds none.
     #[cfg(feature = "connectivity")]
-    pub(crate) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
+    pub fn announced_face_link_at(&self, at: usize) -> Option<NumberedRow> {
         let mut guard = self.lock_called();
         let core = &mut guard.0;
         if core.engine.released {
             return None;
         }
         let read = core.read_row(told::AskedRow::Announced(at), &self.direct)?;
-        Some((read.told.row, read.told.texts))
+        Some(read.told)
     }
 
     /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.
@@ -25042,56 +25037,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_capi_port::SessionApi::watch_face_rows(self, told::SnapshotsOfRows::sink_in(sink, place))
     }
 
-    /// The session's [`SessionApi::watch_face_rows`]: a watcher of the rows in the session's face
-    /// plane.
+    /// The session's [`SessionApi::watch_face_rows`].
     #[cfg(feature = "connectivity")]
     pub(crate) fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Declined> {
         if wz_capi_port::SessionApi::is_closed(self) {
             return Err(Declined::Closed);
         }
         // A refused sink is let go of here, with the plane's lock let go of.
-        self.faces.watch_sink(sink).map_err(|_| Declined::TableFull)
+        self.faces.watch(sink).map_err(|_| Declined::TableFull)
     }
 
-    /// Write the watcher `making` makes in a row of the session's face plane, and tell it first,
-    /// when `history` is set, the faces as the changes taken out before it left them: its id,
-    /// which [`Self::unwatch_faces`] stops. The watcher is written and its history read in one
-    /// span that holds the hand-out, begun under the session's lock, so it is owed exactly the
-    /// changes its history did not read; the history is told on this thread with no lock held, a
-    /// row at a time as the session's lock lends it ([`Self::announced_face_link_at`]), so its
-    /// reader may call into the session. Refused, with `making` handed back for the caller to let
-    /// go of with no lock held, by [`Declined::Closed`] on a closed session and by
-    /// [`Declined::TableFull`] when the plane's rows, or its rank's quota, are held.
+    /// The listeners of the faces the session's program declares, in its face plane: what a declare
+    /// writes, in the span of a history ([`Self::begin_face_history`]), and an undeclare stops.
     #[cfg(feature = "connectivity")]
-    pub fn watch_faces_with(
-        &self,
-        making: WatcherMaking<Abi>,
-        history: bool,
-    ) -> Result<u64, (Declined, WatcherMaking<Abi>)> {
-        if wz_capi_port::SessionApi::is_closed(self) {
-            return Err((Declined::Closed, making));
-        }
-        if !history {
-            return self
-                .faces
-                .watch(making)
-                .map_err(|refused| (Declined::TableFull, refused.0));
-        }
-        self.begin_face_history();
-        let watched = match self.faces.watch_held(making) {
-            Ok((id, called)) => {
-                let mut at = 0;
-                while let Some((row, texts)) = self.announced_face_link_at(at) {
-                    // No engine holds a row at `usize::MAX`, so the walk ends there.
-                    at = at.saturating_add(1);
-                    called.tell_announced(&row, &texts);
-                }
-                Ok(id)
-            }
-            Err(refused) => Err((Declined::TableFull, refused.0)),
-        };
-        self.end_face_history();
-        watched
+    pub fn face_listeners(&self) -> &Abi::FaceListeners {
+        self.faces.listeners()
     }
 
     /// Stop every watcher of the session's faces, as its close does (`FacePlane::close`): what a
@@ -25111,11 +25071,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Err(Declined::NotBuilt)
     }
 
-    /// The session's [`SessionApi::unwatch_faces`]: what the watcher calls let go of, with no lock
-    /// held, once no call of it is under way on another thread, and the watcher ended as the last
-    /// call that reaches it returns.
+    /// The session's [`SessionApi::unwatch_faces`].
     #[cfg(feature = "connectivity")]
-    pub fn unwatch_faces(&self, id: u64) -> bool {
+    pub(crate) fn unwatch_faces(&self, id: u64) -> bool {
         self.faces.unwatch(id)
     }
 

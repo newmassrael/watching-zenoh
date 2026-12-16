@@ -600,11 +600,11 @@ pub trait EngineCallbacks:
     /// rows and reached through the session alone ([`AbiPlaces`]).
     type Places: AbiPlaces;
 
-    /// The listener of the session's faces the engine's face plane holds in each of its rows: a
-    /// type of the ABI's own for an ABI whose programs declare listeners, or
-    /// [`wz_session_core::face_plane::NoListener`] for one whose watchers are sinks alone, which
-    /// the plane keeps beside the rows ([`wz_session_core::face_plane::PlaneWatcher`]).
-    type FaceWatcher: wz_session_core::face_plane::PlaneWatcher;
+    /// The listeners of the session's faces its program declares, which the engine's face plane
+    /// holds beside the sinks of the session's own parts
+    /// ([`wz_session_core::face_plane::FacePlane::listeners`]): a type of the ABI's own for an ABI
+    /// whose programs declare listeners, `()` for one whose watchers are sinks alone.
+    type FaceListeners: wz_session_core::face_plane::FaceListeners;
 }
 
 /// The port's callback set: the sinks every ABI over the port shares, the form of the tokio engine
@@ -624,7 +624,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
 // region.
 impl EngineCallbacks for PortCallbacks {
     type Places = NoPlaces;
-    type FaceWatcher = wz_session_core::face_plane::NoListener;
+    type FaceListeners = ();
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine

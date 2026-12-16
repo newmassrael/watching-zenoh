@@ -3743,7 +3743,7 @@ mod watched {
         {
             let announced: Vec<u8> = (0..)
                 .map_while(|at| first.announced_face_link_at(at))
-                .map(|(row, _)| row.zid[0])
+                .map(|told| told.row.zid[0])
                 .collect();
             assert_eq!(announced, [3, 2], "the rows as told");
         }
