@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The codec area is won by one form: a writer with no parts tree, one hand for a record's lend, and a reply written as a publication with its request id; three steps (AX-5, AX-6, AX-7) are registered and the codec steps' owners named.
+'''
+changes = '''
+docs/size/steps/codec-one-form.md; deploy/size_register.toml gains AX-5, AX-6, AX-7 and names owners.
+'''
+verification = '''
+Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing.
+'''
+carry = '''
+AX-5 needs an SCE writer form (asked); transport read and unread have no design yet.
+'''
