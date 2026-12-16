@@ -249,6 +249,7 @@ crate::abi::impl_type_facts!(z_owned_matching_listener_t, entity);
 pub unsafe extern "C" fn z_internal_matching_listener_null(
     listener: *mut z_owned_matching_listener_t,
 ) {
+    crate::abi::owned_row!(null z_owned_matching_listener_t, z_internal_matching_listener_null);
     crate::abi::obj_null(listener.cast(), <z_owned_matching_listener_t>::facts());
 }
 
@@ -258,6 +259,7 @@ pub unsafe extern "C" fn z_internal_matching_listener_null(
 pub unsafe extern "C" fn z_internal_matching_listener_check(
     listener: *const z_owned_matching_listener_t,
 ) -> bool {
+    crate::abi::owned_row!(check z_owned_matching_listener_t, z_internal_matching_listener_check);
     crate::abi::obj_check(listener.cast())
 }
 

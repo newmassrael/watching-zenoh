@@ -5073,6 +5073,11 @@ pub enum OpenError {
     /// (`MAX_LOCATOR_LEN`): the open is refused before its handshake, so nothing of the session
     /// reaches the wire.
     LocatorTooLong(wz_session_core::link::LocatorTooLong),
+    /// The session's `datagram-fragment-pacing` policy is on and its limits leave the burst or
+    /// the gap unstated, the refusal naming that limit
+    /// ([`wz_session_core::fragment_pacing::admit`]): the open is refused before its handshake,
+    /// so nothing of the session reaches the wire.
+    FragmentPacing(wz_session_core::fragment_pacing::PacingUnstated),
 }
 
 impl From<crate::session_glue::SessionNotMade> for OpenError {
@@ -5081,6 +5086,7 @@ impl From<crate::session_glue::SessionNotMade> for OpenError {
         match refused {
             SessionNotMade::HeapRefused => Self::HeapRefused,
             SessionNotMade::LocatorTooLong(refused) => Self::LocatorTooLong(refused),
+            SessionNotMade::FragmentPacing(refused) => Self::FragmentPacing(refused),
         }
     }
 }

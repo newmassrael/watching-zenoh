@@ -71,6 +71,11 @@ impl ze_owned_closure_miss_t {
 /// Zero an owned miss closure (pico `ze_internal_closure_miss_null`).
 #[no_mangle]
 pub unsafe extern "C" fn ze_internal_closure_miss_null(closure: *mut ze_owned_closure_miss_t) {
+    crate::abi::owned_row!(
+        null ze_owned_closure_miss_t,
+        ze_internal_closure_miss_null,
+        facts || crate::abi::CLOSURE,
+    );
     crate::abi::obj_null(closure.cast(), crate::abi::CLOSURE);
 }
 
@@ -80,6 +85,11 @@ pub unsafe extern "C" fn ze_internal_closure_miss_null(closure: *mut ze_owned_cl
 pub unsafe extern "C" fn ze_internal_closure_miss_check(
     closure: *const ze_owned_closure_miss_t,
 ) -> bool {
+    crate::abi::owned_row!(
+        check ze_owned_closure_miss_t,
+        ze_internal_closure_miss_check,
+        facts || crate::abi::CLOSURE,
+    );
     crate::abi::closure_check(closure.cast())
 }
 

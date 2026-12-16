@@ -442,6 +442,7 @@ pub unsafe extern "C" fn z_session_drop(this_: *mut z_moved_session_t) {
         drop z_owned_session_t,
         z_moved_session_t,
         z_internal_session_null,
+        z_internal_session_check,
         z_session_drop,
     );
     let _ = guarded(|| {
@@ -616,6 +617,7 @@ pub unsafe extern "C" fn zc_concurrent_close_handle_drop(
         drop zc_owned_concurrent_close_handle_t,
         zc_moved_concurrent_close_handle_t,
         zc_internal_concurrent_close_handle_null,
+        zc_internal_concurrent_close_handle_check,
         zc_concurrent_close_handle_drop,
     );
     // SAFETY: the caller's contract; the gravestone is written and nothing is let go.

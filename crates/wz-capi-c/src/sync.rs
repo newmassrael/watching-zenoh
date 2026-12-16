@@ -384,6 +384,7 @@ pub unsafe extern "C" fn z_mutex_drop(this_: *mut z_moved_mutex_t) {
         drop z_owned_mutex_t,
         z_moved_mutex_t,
         z_internal_mutex_null,
+        z_internal_mutex_check,
         z_mutex_drop,
     );
     let _ = guarded(|| {
@@ -582,6 +583,7 @@ pub unsafe extern "C" fn z_condvar_drop(this_: *mut z_moved_condvar_t) {
         drop z_owned_condvar_t,
         z_moved_condvar_t,
         z_internal_condvar_null,
+        z_internal_condvar_check,
         z_condvar_drop,
     );
     let _ = guarded(|| {
