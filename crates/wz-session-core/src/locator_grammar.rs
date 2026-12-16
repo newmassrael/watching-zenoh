@@ -929,10 +929,10 @@ impl LinkKeys {
     /// The set of `keys`.
     pub const fn of(keys: &[LinkKey]) -> Self {
         let mut set = Self::NONE;
-        let mut at = 0;
-        while at < keys.len() {
-            set = set.with(keys[at]);
-            at += 1;
+        let mut rest = keys;
+        while let [key, tail @ ..] = rest {
+            set = set.with(*key);
+            rest = tail;
         }
         set
     }
@@ -1192,7 +1192,7 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
     let mut read = LinkConfigRead::default();
     let mut rest = config;
     while !rest.is_empty() {
-        let start = config.len() - rest.len();
+        let start = config.len().saturating_sub(rest.len());
         let (key, value) = match rule.unknown {
             UnknownKey::Stop => {
                 let Some((key, tail)) = rest.split_once('=') else {
@@ -1231,7 +1231,10 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
             }
         }
         // The pair is the key, its `=` and its value, laid out in the span from `start`.
-        read.taken = start + key.len() + 1 + value.len();
+        read.taken = start
+            .saturating_add(key.len())
+            .saturating_add(1)
+            .saturating_add(value.len());
     }
     if rule.unknown == UnknownKey::PassOver {
         read.taken = config.len();
@@ -1253,11 +1256,12 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
 pub fn read_extent<'a>(endpoint: &'a str, config: &str, taken: usize) -> &'a str {
     let start = endpoint.len().saturating_sub(config.len());
     let end = if taken != 0 {
-        start + taken
-    } else if start != 0 && endpoint.as_bytes().get(start - 1) == Some(&LOCATOR_CONFIG_SEPARATOR) {
-        start - 1
+        start.saturating_add(taken)
     } else {
         start
+            .checked_sub(1)
+            .filter(|at| endpoint.as_bytes().get(*at) == Some(&LOCATOR_CONFIG_SEPARATOR))
+            .unwrap_or(start)
     };
     endpoint.get(..end).unwrap_or(endpoint)
 }
