@@ -420,9 +420,13 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         seal: impl FnOnce(&mut [u8]) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
-        let reading = self.reading.take();
+        // A ring of one record has no reader taking while its one record is reserved: a reader
+        // takes only a published record, whose bytes are not lent again until it took them all.
+        // So the writer reads its own record without the reader's hold, as the reader it is.
+        let held = RING_RECORDS != 1 && self.reading.take();
+        let reading = RING_RECORDS == 1 || held;
         let Some((at, room, leads)) = self.with_book(|book| book.lead_reserved(index)) else {
-            self.let_reading_go(reading);
+            self.let_reading_go(held);
             return None;
         };
         let reservation = Reservation {
@@ -440,7 +444,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
             })
             .filter(|(from, end)| from < end);
         let Some((from, end)) = sealed else {
-            self.let_reading_go(reading);
+            self.let_reading_go(held);
             self.abort(reservation);
             return None;
         };
@@ -449,7 +453,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
                 let published = book.publish(&reservation, from, end, mark);
                 (published, book.first().is_some())
             });
-            self.let_reading_go(reading);
+            self.let_reading_go(held);
             return Some(Through {
                 published,
                 taken: None,
@@ -461,7 +465,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         let rest: &[u8] = unsafe { self.part(at.saturating_add(from), at.saturating_add(end)) };
         let taken = min(write(rest), rest.len());
         let owes = self.with_book(|book| book.hand_back(&reservation, from, end, mark, taken));
-        self.reading.store(false, Ordering::Release);
+        self.let_reading_go(held);
         Some(Through {
             published: rest.len(),
             taken: Some(taken),
