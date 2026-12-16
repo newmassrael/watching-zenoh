@@ -13180,6 +13180,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6004": {
+      "decision_summary": "A package adds behaviour through one face: a slot crate and the patch of the build that fills it, held to written rules by a gate.",
+      "changes_bullets": [
+        "The package face and its slot, the build patch, the gate that holds both to their rules, and the design document."
+      ],
+      "verification_bullets": [
+        "Size verdict of 7582354029 against 2046ddc676: 0 bytes of flash and RAM on all four images. The gate and its selftest are part of the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
