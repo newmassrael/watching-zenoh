@@ -15268,8 +15268,8 @@ mod ring_lend {
     /// A window Put whose next frame is not opened in one step is not written and takes no
     /// number, so the push after it writes the frames two pushes write: where the link has no
     /// room for the next frame (the full one has left, as a push's leaves before its ask), where
-    /// the Put is past the next frame (its record given back), and where its sender asks for no
-    /// room (the full frame still open). With no window, or no frame of its lane open, nothing is
+    /// the Put is past one frame, and where its sender asks for no room (the full frame still
+    /// open in both). With no window, or no frame of its lane open, nothing is
     /// sent or claimed. Turned red by a step that waits, that takes a number before its frame is
     /// written, that keeps a record it did not write, or that sends a frame its sender asked
     /// nothing for.
@@ -15308,8 +15308,8 @@ mod ring_lend {
                 room: LinkRoom::Free,
                 value: &[3; 40],
                 ask,
-                left: 1,
-                given_back: 1,
+                left: 0,
+                given_back: 0,
             },
             Refusal {
                 why: "no ask",

@@ -1902,19 +1902,6 @@ impl PlaceState {
         self.settle(io, offered);
     }
 
-    /// The batch a message found no room in leaves: one a window filled (`in_window`) may wait in
-    /// its link's ring for the batches behind it (`Self::park_batch`), and every other is sent.
-    #[inline(always)]
-    fn leave_full<I: Io + ?Sized>(&mut self, io: &mut I, in_window: bool, may_wait: bool) {
-        #[cfg(any(wz_link_parks, test))]
-        if in_window {
-            return self.park_batch(io, may_wait);
-        }
-        #[cfg(not(any(wz_link_parks, test)))]
-        let _ = in_window;
-        self.send_batch(io, may_wait);
-    }
-
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
     /// frames numbered from `sns`.
     #[cfg_attr(wz_place_one_body, inline(never))]
@@ -1965,7 +1952,14 @@ impl PlaceState {
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
-            self.leave_full(io, ride.in_window, may_wait);
+            #[cfg(any(wz_link_parks, test))]
+            if ride.in_window {
+                self.park_batch(io, may_wait);
+            } else {
+                self.send_batch(io, may_wait);
+            }
+            #[cfg(not(any(wz_link_parks, test)))]
+            self.send_batch(io, may_wait);
             if !self.room(io, &mut deadline) {
                 return Ok(PushOutcome::Congested);
             }
@@ -2300,22 +2294,17 @@ impl PlaceState {
             return false;
         };
         self.len = at.saturating_add(written);
-        self.wrote_publication(false);
+        self.joined_publication();
         true
     }
 
-    /// A message its sender's window carries was written in the batch's frame, a publication:
-    /// the frame was `opened` with it, or it joined the frame.
+    /// A message its sender's window carries joined the batch's open frame, a publication.
     #[cfg(feature = "transport-batching")]
     #[inline(always)]
-    fn wrote_publication(&mut self, opened: bool) {
+    fn joined_publication(&mut self) {
         #[cfg(feature = "link-loss-detail")]
         {
             self.loss.writes = 1;
-        }
-        if opened {
-            self.opened();
-            return;
         }
         self.messages = self.messages.saturating_add(1);
         #[cfg(feature = "link-loss-detail")]
@@ -2344,7 +2333,7 @@ impl PlaceState {
         {
             Some(Ok(written)) => {
                 self.len = self.len.saturating_add(written);
-                self.wrote_publication(false);
+                self.joined_publication();
                 true
             }
             Some(Err(CodecError::BufferOverflow)) | None => {
@@ -2355,12 +2344,11 @@ impl PlaceState {
     }
 
     /// The Put of `head` and `value` as the first message of the next frame of `lane`, in a
-    /// window whose open frame had no room for it: the batch leaves as a batch the window filled
-    /// leaves (`Self::leave_full`), and the next is claimed with its link's room asked as `ask`
-    /// says, with no wait, and opened with the Put as a push opens it (`Self::push_within`).
-    /// Whether it was: `false` where the batch is still the place's, or the link has no room or
-    /// lends no record for the next, or the Put does not fit one, which is then let go, nothing
-    /// of the Put written and no number taken.
+    /// window whose open frame had no room for it, pushed as any message of the window is
+    /// (`Self::push_within`), its link's room asked as `ask` says, with no wait. Whether it was:
+    /// `false` where a chain is kept, where the Put would not fit one frame, which only a push
+    /// that may wait for each fragment cuts, and where the push did not send it (the link had no
+    /// room or lent no record): nothing of the Put is written then and no number taken.
     #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
     #[inline(never)]
     fn open_put<I: Io + ?Sized, S: TxNumbers + ?Sized>(
@@ -2368,39 +2356,32 @@ impl PlaceState {
         io: &mut I,
         sns: &mut S,
         lane: Lane,
-        put: (&crate::lent_push::PutHead, &[u8]),
+        (head, value): (&crate::lent_push::PutHead, &[u8]),
         ask: RoomWait,
     ) -> bool {
+        use crate::frame_encode::frame_head::FRAME_HEAD_ROOM;
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if self.kept.is_some() {
             return false;
         }
-        // A ring's record is handed over or lost and never left full, so nothing here waits.
-        self.leave_full(io, true, false);
-        if self.len != 0 {
+        if head.len_with(value).saturating_add(FRAME_HEAD_ROOM) > self.batch(io) {
             return false;
         }
-        let mut deadline = PushDeadline::asked_now(ask);
-        let claimed = self.claim(io, lane, BatchKind::Batch, RoomAsk::Within(&mut deadline));
-        if claimed != Reserved::Claimed {
-            return false;
-        }
-        let frame = RestFrame {
-            lane,
-            sn: sns.next(lane.priority, lane.reliable),
+        let message = PlaceMessage {
+            priority: lane.priority,
+            reliable: lane.reliable,
+            express: false,
+            droppable: matches!(ask, RoomWait::Drop { .. }),
+            #[cfg(feature = "link-loss-detail")]
+            control: false,
         };
-        let Some(Ok(written)) = self.batch_from(io, 0).map(|room| frame.write(room, put)) else {
-            self.release(io);
-            return false;
+        let ride = PlaceRide {
+            in_window: true,
+            reserved: false,
         };
-        let _ = sns.mint(lane.priority, lane.reliable);
-        self.len = written;
-        self.head = Some(FrameHead { lane, sn: frame.sn });
-        self.open = true;
-        self.wrote_publication(true);
-        io.began();
-        let _ = self.written(io, false, true, false);
-        true
+        let body = |sink: &mut TxSink<'_>| head.write(sink, value);
+        let pushed = self.push_within(io, sns, message, &body, ride, PushDeadline::asked_now(ask));
+        matches!(pushed, Ok(PushOutcome::Pushed))
     }
 
     /// A message was written into the batch: the batch leaves now unless the window it rides
