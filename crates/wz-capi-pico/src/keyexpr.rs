@@ -3611,8 +3611,8 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// Every kind of loan is copied through one body: a copy of a kept key's loan keeps its text's
-    /// block and takes one count of its declaration at the one row; a copy of a view holds no
+    /// Every kind of loan is copied through one body: a copy of a kept key's loan reads the text
+    /// its declaration's row keeps and takes one count of the declaration at that row; a copy of a view holds no
     /// declaration. A loan lent from an entity's row is copied by the same body
     /// (`crate::pubsub`'s test of a publisher's lent key). Turned red by a copy that declares again
     /// (another row), by a view's copy that holds a declaration, or by a kept key's copy whose text
@@ -3643,21 +3643,12 @@ mod arena_key_tests {
         let (kept, copied) = (owned_key(&key), owned_key(&copy));
         assert_eq!(copied.row_address(), row, "the copy declared nothing new");
         assert_eq!(count.holds(), held + 1, "and took one count at the row");
-        // Where the tables take their memory on use no arena keeps a block to share: each key is a
-        // copy of its own, the same text in another allocation.
-        #[cfg(not(feature = "tables-on-use"))]
+        // A key its declaration covers whole keeps no text of its own, in every form: the key and
+        // its copy read the text where the declaration's row keeps it.
         assert!(
             core::ptr::eq(kept.literal().as_ptr(), copied.literal().as_ptr()),
-            "the copy keeps the text's block"
+            "the copy reads the row's text"
         );
-        #[cfg(feature = "tables-on-use")]
-        {
-            assert_eq!(kept.literal(), copied.literal(), "the copy keeps the text");
-            assert!(
-                !core::ptr::eq(kept.literal().as_ptr(), copied.literal().as_ptr()),
-                "a copy of its own on use"
-            );
-        }
 
         let mut view = z_view_keyexpr_t {
             _start: core::ptr::null(),
@@ -3738,11 +3729,12 @@ mod arena_key_tests {
 
     /// A declared key holds the engine its count lies in once, through its text, and its
     /// declaration is handed that engine, so a copy and a drop reach the count at the row's
-    /// address with no reach of the session; a copy made after the close holds no count, though
-    /// its text keeps the engine standing, and the drops after the close give nothing back and let
-    /// the engine go. Turned red by a declaration that keeps a hold of the engine of its own (two
-    /// holds a key), by a close that leaves the counts (the count still held), or by a drop that
-    /// keeps the engine.
+    /// address with no reach of the session; a copy made after the close holds no count, so it
+    /// reads no row and keeps a text of its own, holding no engine, and the drops after the close
+    /// give nothing back and let the engine go. Turned red by a declaration that keeps a hold of
+    /// the engine of its own (two holds a key), by a close that leaves the counts (the count still
+    /// held), by a copy past the close that names the row's text, or by a drop that keeps the
+    /// engine.
     #[test]
     fn a_declaration_counts_in_its_texts_engine_and_a_copy_after_the_close_holds_no_count() {
         use crate::session::EngineHold;
@@ -3767,11 +3759,12 @@ mod arena_key_tests {
         let copy = key.share().expect("a copy past the close");
         assert_eq!(copy.row_address(), 0, "the copy holds no declaration's row");
         assert_eq!(count.holds(), 0, "and took no count");
-        assert_eq!(
-            EngineHold::holders(&engine),
-            held + 1,
-            "the copy's text keeps the engine standing"
+        assert!(
+            !copy.is_session(),
+            "a copy that holds no count reads no row: its text is a copy of its own"
         );
+        assert_eq!(copy.literal(), key.literal());
+        assert_eq!(EngineHold::holders(&engine), held, "and it holds no engine");
         drop(copy);
         drop(key);
         assert_eq!(count.holds(), 0, "the key's drop gave nothing back");
@@ -3825,10 +3818,9 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// A share of a key is one more holder of its block and of its declaration. Turned red by a
-    /// share that drops the declaration (the count, the row) or keeps the text anywhere but the
-    /// key's block; on use, where each key is a copy of its own, by a share that keeps another
-    /// text or the same allocation.
+    /// A share of a key declared whole is one more holder of its declaration, and reads the text
+    /// where the declaration's row keeps it. Turned red by a share that drops the declaration (the
+    /// count, the row) or keeps a text of its own.
     #[test]
     fn a_share_of_a_key_holds_its_block_and_its_declaration() {
         use wz_session_core::session_tables::KeyexprCount;
@@ -3840,22 +3832,12 @@ mod arena_key_tests {
         let holds = count.holds();
         let copy = key.share().expect("a share");
         assert!(copy.is_session());
-        // On use the share is a copy of its own, the same text in another allocation.
-        #[cfg(not(feature = "tables-on-use"))]
+        // The key is declared whole, so the share, in every form, reads the row's text.
         assert_eq!(
             copy.literal().as_ptr(),
             key.literal().as_ptr(),
-            "the key's block"
+            "the row's text"
         );
-        #[cfg(feature = "tables-on-use")]
-        {
-            assert_eq!(copy.literal(), key.literal(), "the key's text");
-            assert_ne!(
-                copy.literal().as_ptr(),
-                key.literal().as_ptr(),
-                "a copy of its own on use"
-            );
-        }
         assert_eq!(
             copy.row_address(),
             key.row_address(),
@@ -3869,6 +3851,110 @@ mod arena_key_tests {
         drop(copy);
         assert_eq!(count.holds(), holds, "the copy gave its hold back");
         drop(key);
+        close(session);
+    }
+
+    /// A copy of a key its declaration covers whole takes nothing of the heap, in every form: its
+    /// text is the row's, which the copy's hold keeps. Turned red by a copy that keeps a text of
+    /// its own (on use an allocation, refused here as a full heap refuses it).
+    #[test]
+    fn a_copy_of_a_whole_key_takes_nothing_of_the_heap() {
+        let (session, engine) = listening();
+        let key = DeclaredKeyexpr::declare(&engine, "demo/whole/copy", None).expect("declared");
+        let copy = crate::test_heap::refused(|| key.share()).expect("a copy with the heap refused");
+        assert_eq!(copy.literal(), "demo/whole/copy");
+        assert_eq!(
+            copy.row_address(),
+            key.row_address(),
+            "the copy holds the row"
+        );
+        drop((copy, key));
+        close(session);
+    }
+
+    /// A key its declaration covers in part (a wild key, declared up to its non-wild prefix) keeps
+    /// a text of its own, and its copy holds the declaration and reads the whole key. The control
+    /// of the text a key covered whole does not keep.
+    #[test]
+    fn a_key_covered_in_part_keeps_its_text_and_its_copy_holds_the_row() {
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let (session, engine) = listening();
+        let key = DeclaredKeyexpr::declare_up_to(
+            &engine,
+            "demo/part/**",
+            None,
+            "demo/part",
+            LinkRestriction::Any,
+        )
+        .expect("declared");
+        assert_eq!(key.covers, "demo/part".len());
+        // SAFETY: the declaration's row stands while `key` holds it, to the end of the test.
+        let count = unsafe { &*(key.row_address() as *const KeyexprCount) };
+        let holds = count.holds();
+        let copy = key.share().expect("a copy");
+        assert_eq!(copy.literal(), "demo/part/**");
+        assert_eq!(copy.row_address(), key.row_address());
+        assert_eq!(
+            Some(count.holds()),
+            holds.checked_add(1),
+            "the copy holds the row"
+        );
+        drop((copy, key));
+        close(session);
+    }
+
+    /// The invariant a key covered whole reads its text by: a row whose count holds a hold is
+    /// neither removed nor taken again. A copy reads its text while another thread undeclares the
+    /// key it was copied from and declares keys of the same length into the room a removed row
+    /// would give back; the copy's text never changes, no such declaration finds room, and the
+    /// row's count is the copy's alone after. Turned red by a row removed while a copy's hold
+    /// counts it: another key's bytes read through the copy, or a declaration taking the place.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_copys_text_stands_while_another_thread_lets_its_original_go() {
+        use wz_session_core::session_tables::KeyexprCount;
+
+        /// What the other thread is handed: the key it lets go of and the engine it declares on.
+        struct Handed(DeclaredKeyexpr, crate::session::EngineHold);
+        // SAFETY: the key's hold is given back at its row's atomic count or under the session's
+        // lock, and its text under that lock; the engine is shared by its own count.
+        unsafe impl Send for Handed {}
+
+        let (session, engine) = listening();
+        let text = "demo/thr/aa";
+        let held = fill_leaving(&engine, text.len(), 1);
+        let key = DeclaredKeyexpr::declare(&engine, text, None).expect("the last place");
+        let copy = key.share().expect("a copy");
+        // SAFETY: the copy holds the row until it is dropped below, after the last read.
+        let count = unsafe { &*(copy.row_address() as *const KeyexprCount) };
+        let handed = Handed(key, engine.clone());
+        let other = std::thread::spawn(move || {
+            let Handed(key, engine) = handed;
+            drop(key);
+            let mut taken = 0_usize;
+            for round in 0..64 {
+                let next = format!("demo/thr/{round:02}");
+                if let Ok(declared) = DeclaredKeyexpr::declare(&engine, &next, None) {
+                    taken += 1;
+                    drop(declared);
+                }
+            }
+            taken
+        });
+        while !other.is_finished() {
+            assert_eq!(copy.literal(), text, "the copy's text stands");
+        }
+        let taken = other.join().expect("the other thread ends");
+        assert_eq!(copy.literal(), text);
+        assert_eq!(taken, 0, "no place came back while the copy held the row");
+        assert_eq!(count.holds(), 1, "the copy's hold alone counts the row");
+        drop(copy);
+        assert!(
+            room_for(&engine, text.len()),
+            "the last holder gave the place back"
+        );
+        give_back(&engine, held);
         close(session);
     }
 
