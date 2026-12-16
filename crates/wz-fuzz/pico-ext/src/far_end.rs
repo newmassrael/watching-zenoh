@@ -607,6 +607,8 @@ impl FarEnd {
             count: declarations.len(),
             on_failure: ZEXT_CLOSE_CONTINUE,
             pending: ZEXT_CLOSE_PENDING_END,
+            timeout_ms: 0,
+            reserved_timeout: 0,
         };
         let rc = zext_close(
             z_session_loan_mut(&mut *self.session),
