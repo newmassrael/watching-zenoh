@@ -142,9 +142,14 @@ go; the owned walk (`decode_one_record`) reads the same records, so the third di
   without `rx-request` (`VariantArmNotBuilt`, by `Records::fail`).
 
 **Holds:** `pull`'s walk tests; `request_read::tests`, `response_read::tests`, `push_read::tests`;
-the frame corpus of section 7 of `docs/size/steps/codec-parity.md`. **Red first:** a frame whose
-second record is a kind the build does not read ends its walk as today's does, and a Request in a
-build without `rx-request` is refused by name, both written before the walk changes. Estimate 0 to -700 B (`docs/size/steps/codec-parity.md`
+the frame corpus of section 7 of `docs/size/steps/codec-parity.md`. Today's walk is pinned
+already, and the step keeps these green unchanged: a tag no arm names takes the rest of the payload
+as one skipped record (`an_unknown_mid_is_skipped_and_ends_the_walk`,
+`an_unknown_mid_is_skipped_with_the_rest_and_ends_the_walk`), a Request in a build without
+`rx-request` is refused by name (`a_request_is_refused_by_name_where_the_build_reads_none`), and a
+transport id ends the walk before it (`a_transport_mid_ends_the_walk_before_it_and_the_walk_says_where`).
+**Red first:** a Push in a build that reads none (`codec-push` without `rx-push`) is one skipped record
+with the rest, the case no test holds today, written before the walk changes. Estimate 0 to -700 B (`docs/size/steps/codec-parity.md`
 section 11.4), and AX-6 follows it.
 
 ## 6. AX-8: a transport message read by its view alone
