@@ -4988,7 +4988,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // its room would hold the thread that reads the session's other links.
                     if let Some(link) = self.link.tx.hold() {
                         link.close(
-                            if self.end_cause().kind == crate::link::LinkCauseKind::Timeout {
+                            if crate::link::LinkCause::bits_tell(
+                                self.end_cause.load(Ordering::Acquire),
+                                crate::link::LinkCauseKind::Timeout,
+                            ) {
                                 crate::link::CloseWait::Nothing
                             } else {
                                 crate::link::CloseWait::Room
