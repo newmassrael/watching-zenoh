@@ -334,8 +334,8 @@ typedef uint8_t zext_send_reason_t;
  *
  * result: the code the operation answers for a send that came to outcome, as
  * its function answers it for the whole operation: Z_OK for _SENT;
- * ZEXT_ERR_TRANSPORT_NOT_AVAILABLE for _NO_ROUTE, and for a get's _DROPPED;
- * ZEXT_ERR_TRANSPORT_TX_FAILED for a write's _DROPPED; for _REFUSED,
+ * ZEXT_ERR_TRANSPORT_TX_FAILED for a send no link took, _NO_ROUTE and
+ * _DROPPED, of a get as of a write; for _REFUSED,
  * ZEXT_ERR_UNSUPPORTED where the link cannot carry the send out as stated
  * and ZEXT_ERR_GENERIC otherwise (a message too large, the egress gate's, a
  * cause not kept). Written zero by a library before revision

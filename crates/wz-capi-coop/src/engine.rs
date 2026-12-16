@@ -9704,24 +9704,62 @@ pub struct BatchStepped {
     /// How many links and groups took the step.
     pub took: usize,
     /// Whether a client's link wrote what the step handed it within the wait of a message that
-    /// may not be dropped: `true` for a start, which hands nothing, and for a peer.
+    /// may not be dropped: `true` for a start, which hands nothing, and for a peer; `false`
+    /// where a link's window lost what it held to its link and no other window took the step.
     pub written: bool,
 }
 
-/// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
-/// the links that asks each is one loop: with the step's match inlined in it, the compiler writes
-/// the walk out once per step.
+/// What the batch window of the link of `actions` made of `step`: taken, or refused as the link
+/// answers it, a flush or a stop whose link failed what the window held among them
+/// (`SessionLinkActions::batch_flush`). Out of line, so the walk over the links that asks each is
+/// one loop: with the step's match inlined in it, the compiler writes the walk out once per step.
 #[inline(never)]
 fn batch_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     step: BatchStep,
-) -> bool {
+) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
     match step {
         BatchStep::Start => actions.batch_start(),
         BatchStep::Flush => actions.batch_flush(),
         BatchStep::Stop => actions.batch_stop(),
     }
-    .is_ok()
+}
+
+/// What the batch windows of a session's links made of one step ([`batch_link`]): how many took
+/// it, and whether one lost what it held to its link, which the session answers the failure of.
+/// Noted through a shared borrow, as each link's step is made inside a send of its own.
+#[derive(Default)]
+struct BatchSteps {
+    took: core::cell::Cell<usize>,
+    lost: core::cell::Cell<bool>,
+}
+
+impl BatchSteps {
+    /// Note what one link's window made of the step: whether it took it.
+    fn note(&self, stepped: Result<(), wz_session_core::send_wire_error::SendWireError>) -> bool {
+        match stepped {
+            Ok(()) => {
+                self.took.set(self.took.get().saturating_add(1));
+                true
+            }
+            Err(wz_session_core::send_wire_error::SendWireError::TransportUnavailable) => {
+                self.lost.set(true);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The step's answer once `groups` group rows took it too: how many windows took it, or the
+    /// link lost (`FanoutError::LinkLost`) where a window lost what it held and no other took the
+    /// step, as a put whose every link failed it is answered.
+    fn answer(&self, groups: usize) -> Result<usize, FanoutError> {
+        let took = self.took.get().saturating_add(groups);
+        if self.lost.get() && took == 0 {
+            return Err(FanoutError::LinkLost);
+        }
+        Ok(took)
+    }
 }
 
 /// What `step` leaves the program's batch window as: open after a start, closed after a stop,
@@ -11390,9 +11428,12 @@ enum FaceTook {
 }
 
 /// What `send` to one face came to, `link_ended` read before it where `passes_ended`, and again
-/// after a refused one: a link that ends in the send (a first message finds its writer gone, which
-/// closes the gate to the next) or beside it is passed over as one that ended before, so which of
-/// the two came first does not decide the call.
+/// after it: a link that ends in the send (a first message finds its writer gone, which closes the
+/// gate to the next) or beside it is passed over as one that ended before, so which of the two
+/// came first does not decide the call. Where the session does not pass over such a link, one that
+/// ended in a send it took lost what it took, and refused it, as zenoh-pico's client answers a
+/// write its link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
 #[cfg(feature = "query")]
 fn face_took(
     passes_ended: bool,
@@ -11402,7 +11443,7 @@ fn face_took(
     if passes_ended && link_ended() {
         return FaceTook::Ended;
     }
-    if send() {
+    if send() && (passes_ended || !link_ended()) {
         FaceTook::Sent
     } else if passes_ended && link_ended() {
         FaceTook::Ended
@@ -13766,11 +13807,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// Whether an operation passes over a face whose link ended under it, before its send or in
     /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
-    /// than answer the link's refusal: a peer's does, as it sends to each of its peers and fails
-    /// for none, as zenoh-pico's peer writes each peer's socket and reads no answer
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A client's one link is
-    /// its session's, whose failed send is the call's, as zenoh-pico's client answers it.
+    /// than answer the link's refusal: every session but one that answers a write its link failed
+    /// (`wz_session_core::policy::SendWithoutLink::fails_unsent`), a client's under
+    /// `send-without-link = refuse`, whose one link is its session's.
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool;
 
@@ -13816,7 +13855,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
 {
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool {
-        self.engine.config.whatami != WhatAmI::Client
+        !self
+            .engine
+            .policy
+            .send_without_link()
+            .fails_unsent(self.engine.config.whatami)
     }
 
     fn end_closed_facts(
@@ -24064,8 +24107,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::batch_all`].
-    /// Each group the session joined takes the step too, and is counted as a link is: a group's
+    /// The session's [`SessionApi::batch_all`]: how many windows took the step
+    /// ([`Self::batch_step`]). Each group the session joined takes the step too, and is counted as a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
     /// link's is. Where each face keeps its own send place, a face's window takes the step under a
@@ -24082,8 +24125,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
         let took = self.batch_links(step);
-        let written = step == BatchStep::Start || self.batch_written();
-        BatchStepped { took, written }
+        let written = took.is_ok() && (step == BatchStep::Start || self.batch_written());
+        BatchStepped {
+            took: took.unwrap_or(0),
+            written,
+        }
     }
 
     /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
@@ -24134,8 +24180,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The step of [`Self::batch_all`] on the links and the groups: how many took it.
-    fn batch_links(&self, step: BatchStep) -> usize {
+    /// The step of [`Self::batch_all`] on the links and the groups: how many took it, or the link
+    /// lost where a link's window lost what it held and no other took the step
+    /// ([`BatchSteps::answer`]).
+    fn batch_links(&self, step: BatchStep) -> Result<usize, FanoutError> {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
         if let Some(open) = window_open(step) {
@@ -24148,10 +24196,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of its session's.
         #[cfg(wz_face_places)]
         {
-            let mut links = 0usize;
+            let steps = BatchSteps::default();
             if self.direct.any_awake() {
                 let Some(core) = self.live() else {
-                    return 0;
+                    return Ok(0);
                 };
                 let reached = self.faces_reached(&core.0, Reach::every());
                 drop(core);
@@ -24160,11 +24208,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &reached,
                     None,
                     &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                        if tx
-                            .alone_wire()
-                            .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
-                        {
-                            links = links.saturating_add(1);
+                        if let Some(wire) = tx.alone_wire() {
+                            steps.note(batch_link::<C, SinkOf<L>>(&wire.actions, step));
                         }
                         Ok(0)
                     },
@@ -24174,7 +24219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
-            links.saturating_add(groups)
+            steps.answer(groups)
         }
         // The one link's place is taken before the session, as every send on it takes them; the
         // groups' rows after both are let go of, each row's place before the session again.
@@ -24187,28 +24232,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let awake = self.direct.any_awake();
             #[cfg(not(wz_send_lock))]
             let awake = true;
-            let links = awake
-                .then(|| {
-                    self.live_on_link(|core, tx| {
-                        let links = core
-                            .up_wires_at()
-                            .filter(|(_, wire)| {
-                                send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                                    batch_link(actions, step)
-                                }) == Some(true)
-                            })
-                            .count();
-                        let groups = 0;
-                        links.saturating_add(groups)
-                    })
-                })
-                .flatten()
-                .unwrap_or(0);
+            let steps = BatchSteps::default();
+            if awake {
+                let _ = self.live_on_link(|core, tx| {
+                    for (_, wire) in core.up_wires_at() {
+                        let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                            steps.note(batch_link(actions, step))
+                        });
+                    }
+                });
+            }
             #[cfg(feature = "group")]
             let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
-            links.saturating_add(groups)
+            steps.answer(groups)
         }
     }
 
@@ -27499,10 +27537,11 @@ mod face_took_tests {
 
     /// A send to a face whose link ends before it or in it is passed over where the session passes
     /// over ended links, and refused where it does not; a link seen ended before is sent nothing
-    /// there, and a send the link took is taken whatever ended after it. The CONTROLS are a send
-    /// taken and one refused on a link that stays. Turned red by a link that ends in the send read
-    /// as a refusal in a session that passes over it, by one passed over in a session that does
-    /// not, or by a send made to a link seen ended.
+    /// there, and a send the link took and lost as it ended is taken there and refused where the
+    /// session answers it. The CONTROLS are a send taken and one refused on a link that stays.
+    /// Turned red by a link that ends in the send read as a refusal in a session that passes over
+    /// it, by one passed over in a session that does not, by a send its link lost read as taken
+    /// where the session answers it, or by a send made to a link seen ended.
     #[test]
     fn a_link_that_ends_before_or_in_the_send_is_passed_over_where_the_session_does() {
         for passes_ended in [true, false] {
@@ -27536,10 +27575,15 @@ mod face_took_tests {
                 ended.set(true);
                 true
             };
+            let expected = if passes_ended {
+                FaceTook::Sent
+            } else {
+                FaceTook::Refused
+            };
             assert_eq!(
                 face_took(passes_ended, || ended.get(), taken_then_ends),
-                FaceTook::Sent,
-                "a send taken before its link ended ({passes_ended})"
+                expected,
+                "a send its link took and lost as it ended ({passes_ended})"
             );
         }
         let sent = Cell::new(false);

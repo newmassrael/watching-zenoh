@@ -151,8 +151,9 @@ unsafe fn make(
 
 /// What `write` answers on a client of a new world, whose link fails as `failure` says or takes
 /// the write (`None`), and how many samples the listening session's subscriber heard once the
-/// world rests after a write the link took.
-fn answered(failure: Option<Failure>, write: Write) -> (ZResult, usize) {
+/// world rests after a write the link took. The client states `send-without-link = accept` where
+/// `accept`, and opens at its ABI's own value otherwise.
+fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, usize) {
     let world = World::new();
     let heard = AtomicUsize::new(0);
     // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
@@ -181,6 +182,22 @@ fn answered(failure: Option<Failure>, write: Write) -> (ZResult, usize) {
             ),
             Z_OK
         );
+        #[cfg(feature = "config-policy")]
+        if accept {
+            world.configure_next_open(|config| {
+                // SAFETY: the config the open is about to consume, loaned, and C strings.
+                let told = unsafe {
+                    crate::config_policy::zext_config_set_policy(
+                        config,
+                        c"send-without-link".as_ptr(),
+                        c"accept".as_ptr(),
+                    )
+                };
+                assert_eq!(told, Z_OK, "a test build's domain holds accept");
+            });
+        }
+        #[cfg(not(feature = "config-policy"))]
+        assert!(!accept, "a build without config-policy states no policy");
         let client = world.dialling();
         let zs = z_session_loan(client.place());
         let mut publisher: z_owned_publisher_t = core::mem::zeroed();
@@ -218,16 +235,18 @@ fn answered(failure: Option<Failure>, write: Write) -> (ZResult, usize) {
 }
 
 /// Each write a client makes whose link fails its send, by every answer of the program's stack
-/// the table holds, or whose link was told closed before it, answers the failed send. The
-/// CONTROL is each write on a link that takes it, answered `Z_OK` and heard by the listening
-/// session's subscriber (a get by nobody, as nothing answers its key). Turned red by a write whose
-/// unicast link took nothing answered as one sent (`leg_outcome` reading a link that is down as
-/// one the publish skips), a get whose request no link took answered as one that reached nobody,
-/// or a flush that answers `Z_OK` whatever its link's write came to (`batch_door`).
+/// the table holds, or whose link was told closed before it, answers the failed send, as the
+/// pico ABI's client opens at `send-without-link = refuse`. The CONTROL is each write on a link
+/// that takes it, answered `Z_OK` and heard by the listening session's subscriber (a get by
+/// nobody, as nothing answers its key). Turned red by a write whose unicast link took nothing
+/// answered as one sent (`leg_outcome` reading a link that is down as one the publish skips, or
+/// `leg_sent` reading a send its link lost as taken), a get whose request its link lost answered
+/// as one that reached nobody (`face_took`), or a flush that answers `Z_OK` whatever its link's
+/// write came to (`SessionLinkActions::flushed`, `batch_door`).
 #[test]
 fn a_write_whose_link_fails_its_send_answers_the_failed_send() {
     for write in WRITES {
-        let (code, heard) = answered(None, write);
+        let (code, heard) = answered(None, write, false);
         assert_eq!(code, Z_OK, "CONTROL: {write:?} on a link that takes it");
         assert!(
             write == Write::Get || heard > 0,
@@ -238,7 +257,7 @@ fn a_write_whose_link_fails_its_send_answers_the_failed_send() {
         .into_iter()
         .flat_map(|failure| WRITES.into_iter().map(move |write| (failure, write)))
         .filter_map(|(failure, write)| {
-            let (code, _) = answered(Some(failure), write);
+            let (code, _) = answered(Some(failure), write, false);
             (code != Z_ERR_TRANSPORT_TX_FAILED)
                 .then(|| format!("{write:?} after {failure:?}: {code}"))
         })
@@ -246,6 +265,39 @@ fn a_write_whose_link_fails_its_send_answers_the_failed_send() {
     assert!(
         differ.is_empty(),
         "{} of {} writes did not answer the failed send ({Z_ERR_TRANSPORT_TX_FAILED}):\n{}",
+        differ.len(),
+        FAILURES.len() * WRITES.len(),
+        differ.join("\n")
+    );
+}
+
+/// Under `send-without-link = accept`, as zenoh answers a write it handed on, each write of the
+/// table answers `Z_OK` whatever its link made of it. The CONTROL is the same client's write on
+/// a link that takes it. Turned red by a session that answers a failed write by its role alone
+/// (`SendWithoutLink::fails_unsent` not reading the policy), or by a get that refuses a link a
+/// session under accept passes over (`Ending::passes_ended_links`).
+#[cfg(feature = "config-policy")]
+#[test]
+fn under_accept_a_write_whose_link_fails_its_send_answers_sent() {
+    for write in WRITES {
+        let (code, heard) = answered(None, write, true);
+        assert_eq!(code, Z_OK, "CONTROL: {write:?} on a link that takes it");
+        assert!(
+            write == Write::Get || heard > 0,
+            "CONTROL: {write:?} reached the listening session's subscriber"
+        );
+    }
+    let differ: Vec<String> = FAILURES
+        .into_iter()
+        .flat_map(|failure| WRITES.into_iter().map(move |write| (failure, write)))
+        .filter_map(|(failure, write)| {
+            let (code, _) = answered(Some(failure), write, true);
+            (code != Z_OK).then(|| format!("{write:?} after {failure:?}: {code}"))
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} of {} writes under accept did not answer Z_OK:\n{}",
         differ.len(),
         FAILURES.len() * WRITES.len(),
         differ.join("\n")

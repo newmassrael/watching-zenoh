@@ -11844,11 +11844,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// zenoh-pico `zp_batch_flush` parity — send the currently batched
     /// messages now, keeping the batching window active.
+    ///
+    /// A window whose link failed what it held is refused as the link that is not there
+    /// ([`SendWireError::TransportUnavailable`]) where the session answers a failed write
+    /// ([`Self::flushed`]).
     pub fn batch_flush(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
+            let held = self.window_holds();
             self.flush_open_batch();
-            Ok(())
+            self.flushed(held)
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
@@ -11871,9 +11876,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// as a thread hop in every round trip. The drain still runs: it waits for
     /// a conduit a sender holds, which the link's flush skips, so the window is
     /// empty when this returns.
+    ///
+    /// Refused as a flush is where the link failed what the window held ([`Self::flushed`]).
     pub fn batch_stop(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
+            let held = self.window_holds();
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
@@ -11884,10 +11892,44 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     }
                     self.flush_open_batch();
                 });
-            Ok(())
+            self.flushed(held)
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
+    }
+
+    /// Whether a frame is open in any conduit of the window: what a flush has to write.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    fn window_holds(&self) -> bool {
+        (0..crate::transport_tx::TX_CONDUITS).any(|idx| {
+            let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            self.tx
+                .conduits
+                .with_conduit(priority, |batch| batch.place.batch_len() > 0)
+        })
+    }
+
+    /// A build that sends no network message opens no frame.
+    #[cfg(all(feature = "transport-batching", not(wz_data_send)))]
+    fn window_holds(&self) -> bool {
+        false
+    }
+
+    /// What a flush of the window answers once it wrote what the window held (`held`): where the
+    /// link's sends are closed once it returns, the link failed it, and a session that answers a
+    /// failed write ([`Self::fails_unsent`]) is told so, as zenoh-pico's client answers a flush
+    /// its link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A window that held
+    /// nothing wrote nothing, and fails nothing, as pico's flush of an empty batch writes none.
+    #[cfg(feature = "transport-batching")]
+    fn flushed(&self, held: bool) -> Result<(), SendWireError> {
+        #[cfg(wz_data_send)]
+        if held && self.fails_unsent() && !self.sends_open() {
+            return Err(SendWireError::TransportUnavailable);
+        }
+        #[cfg(not(wz_data_send))]
+        let _ = held;
+        Ok(())
     }
 
     /// Hold the replies this face sends from now on in their conduits' open frames, until
@@ -16546,6 +16588,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
+    }
+
+    /// Whether a write this link failed is answered to its caller as the failed send it is, as the
+    /// session's role and its `send-without-link` policy say
+    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    #[cfg(wz_data_send)]
+    pub fn fails_unsent(&self) -> bool {
+        self.params
+            .policy
+            .send_without_link()
+            .fails_unsent(self.params.whatami)
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until

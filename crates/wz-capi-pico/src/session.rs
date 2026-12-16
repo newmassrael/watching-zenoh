@@ -7216,8 +7216,9 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
 /// session's lookup and the transport check. pico answers a null session as a closed one for all
-/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), and a session with no
-/// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`.
+/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
+/// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
+/// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`).
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session.

@@ -90,10 +90,11 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 /// A publication that stated a retry, whose passes ended with no link having taken it, is
 /// `ZEXT_ERR_BUSY`; one that any link took is `Z_OK`, as is a congestion drop of a publication
 /// that stated none.
-/// A publication on a group whose link was lost is pico's failed send as well, the code pico's
-/// put answers where its link failed the send of its batch
+/// A publication whose link was lost (`FanoutError::LinkLost`), a group's or a client's one link
+/// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
+/// where its link failed the send of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
-fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
+pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
         Err(
