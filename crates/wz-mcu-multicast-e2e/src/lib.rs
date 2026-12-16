@@ -160,7 +160,7 @@ const MAX_PEERS: usize = 4;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 const MAX_ITERS: usize = 32;
 /// The tiny group-wide frame budget that forces the oversize Put to fragment.
-/// `judge_join` admits a peer JOIN only when its advertised `batch_size`
+/// A node admits a peer JOIN only when its advertised `batch_size`
 /// matches the receiver's, so BOTH the self params and the member's JOIN
 /// carry this value (a mismatch would silently reject the JOIN and the
 /// member's fragments would hit an `UnknownPeer` drop).
@@ -490,7 +490,7 @@ impl GroupTransport for MemberGroup<'_> {
 }
 
 /// The member's parameters: a zid distinct from the node's, at the node's `batch_size`
-/// (`judge_join` admits only a match).
+/// (`join_batch_shared`: a node admits only a match).
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 fn member_params(policy: &SessionPolicy) -> MulticastParams {
     let mut peer = params(PEER_ZID, policy);

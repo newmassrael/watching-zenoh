@@ -1495,7 +1495,7 @@ mod tests {
         );
         std::assert_eq!(outcome, MulticastOutcome::IterationLimit);
 
-        // The member's batch_size MUST equal the node's (64): judge_join admits a
+        // The member's batch_size MUST equal the node's (64): a node admits a
         // JOIN only when its batch_size matches the receiver's params
         // (multicast_join §3.2), so a member on the default 2_048 would reject the
         // node's beacon and the fragments would hit an UnknownPeer drop. The

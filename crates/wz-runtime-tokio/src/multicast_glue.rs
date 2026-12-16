@@ -1389,6 +1389,9 @@ where
     let mut iter: usize = 0;
     loop {
         if !dispatcher.is_running() {
+            // A member's JOIN that ended the session in a read leaves its link's release owed.
+            let owed = dispatcher.take_owed_duties();
+            let _ = perform_link_duties(dispatcher, link, owed).await;
             return MulticastOutcome::Stopped;
         }
         if let Some(limit) = max_iters {
@@ -4171,13 +4174,13 @@ mod tests {
         assert_eq!(dispatcher.incompatible_joins(), 1, "the Join was refused");
     }
 
-    /// Under zenoh's rule a member whose re-JOIN changes its batch size keeps its slot: the Join
-    /// is refused and counted, and nothing it changed is taken
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer(`). Upstream then
-    /// ends its whole transport, which wz does not (`GroupJoinRule`). The same Join under
-    /// zenoh-pico's rule drops the member (the test above).
+    /// Under zenoh's rule a member whose re-JOIN changes its batch size is heard: zenoh reads a
+    /// batch size at a node's admission alone (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `fn handle_join_from_peer(`, which compares no batch size). The same Join under
+    /// zenoh-pico's rule drops the member (the test above). Turned red by a refused or counted
+    /// Join, or a member let go.
     #[tokio::test]
-    async fn a_rejoin_with_another_batch_size_keeps_the_member_under_zenohs_rule() {
+    async fn a_rejoin_with_another_batch_size_is_heard_under_zenohs_rule() {
         let peer_b = [0x01, 0x02, 0x03, 0x04];
         let good = params(&peer_b);
         let mut changed = params(&peer_b);
@@ -4207,7 +4210,54 @@ mod tests {
         assert_eq!(outcome, MulticastOutcome::IterationLimit);
         assert_eq!(dispatcher.active_peers(), 1, "the member keeps its slot");
         assert!(departures(&seen).is_empty(), "and nobody is told it left");
-        assert_eq!(dispatcher.incompatible_joins(), 1, "the Join was refused");
+        assert_eq!(dispatcher.incompatible_joins(), 0, "the Join was heard");
+    }
+
+    /// Under `known-peer-mismatch` = `end-transport` a member's re-JOIN of another lease ends
+    /// the group's session in the read that met it: the loop answers `Stopped`, the link is
+    /// released, and no member's departure is told, as zenoh deletes the transport whose reader
+    /// failed (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+    /// Turned red by a loop that runs on, or one that ends with its link still open.
+    #[tokio::test]
+    async fn a_members_changed_join_ends_the_group_under_end_transport() {
+        let peer_b = [0x01, 0x02, 0x03, 0x04];
+        let good = params(&peer_b);
+        let mut changed = params(&peer_b);
+        changed.lease_ms = good.lease_ms + 1_000;
+        let mut link = FakeDriver::link_with([(join0(&good), src(2)), (join0(&changed), src(2))]);
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig {
+            known_peer_mismatch: wz_session_core::policy_binding::Bound::select(
+                wz_session_core::policy::KnownPeerMismatch::EndTransport,
+            )
+            .expect("inside the domain"),
+            ..MulticastConfig::new(5_000)
+        });
+        let clock = TokioTime::new();
+        let (seen, sink) = departure_sink();
+        let ours = MulticastParams {
+            join_rule: GroupJoinRule::Zenoh,
+            ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
+        };
+
+        let outcome = drive_multicast_session(
+            &mut dispatcher,
+            MulticastDriveConfig {
+                params: &ours,
+                tick_ms: 5,
+                max_iters: Some(8),
+            },
+            &mut link,
+            &clock,
+            sink,
+            &MulticastTxProducer::new(),
+        )
+        .await;
+        assert_eq!(outcome, MulticastOutcome::Stopped);
+        assert!(!dispatcher.is_running());
+        assert_eq!(dispatcher.active_peers(), 0, "every member released");
+        assert!(departures(&seen).is_empty(), "and none told");
+        assert!(link.driver().is_none(), "the session released its link");
     }
 
     /// A member that announces a batch size not the node's own is never admitted, under either

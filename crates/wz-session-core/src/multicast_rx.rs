@@ -52,7 +52,7 @@ use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinTerms};
 use crate::multicast_dispatch::{MulticastDispatcher, TableGrowth, TableRef};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::join_qos;
-use crate::multicast_join::{judge_join, JoinMismatch};
+use crate::multicast_join::{join_batch_shared, judge_join, JoinMismatch};
 use crate::multicast_params::{GroupJoinRule, MulticastParams};
 use crate::multicast_peer_arrived::MulticastPeerArrived;
 use crate::multicast_peer_lost::MulticastPeerId;
@@ -582,25 +582,28 @@ where
                     let pico = params.join_rule == GroupJoinRule::Pico;
                     // The role the judge admitted it by, which its arrival names.
                     let whatami = judged.as_ref().ok().map(|baseline| baseline.whatami);
+                    let batch_shared = join_batch_shared(&join, params);
                     let terms = match judged {
-                        Ok(baseline) => JoinTerms::Agreed {
+                        Ok(baseline) if batch_shared => JoinTerms::Agreed {
                             baseline,
                             qos_next_sns,
                         },
-                        // What becomes of an ALREADY-ADMITTED address is the rule's
-                        // (`GroupJoinRule`). zenoh-pico drops a member whose resolutions or
-                        // batch size changed and ignores a Join of another version
+                        Ok(_) if pico => JoinTerms::Refused { lets_go: true },
+                        Ok(baseline) => JoinTerms::OfMember {
+                            baseline,
+                            qos_next_sns,
+                        },
+                        // Which terms an ALREADY-ADMITTED address can no longer be read by is
+                        // the rule's (`GroupJoinRule`); what then becomes of it is the group's
+                        // `known-peer-mismatch`. zenoh-pico reads a member's resolutions and
+                        // batch size and ignores a Join of another version
                         // (`src/transport/multicast/rx.c` @
                         // `if (msg->_version != Z_PROTO_VERSION) {` returns before the member
-                        // is looked at). zenoh refuses the Join and keeps the member here;
-                        // upstream then ends its whole transport (see `GroupJoinRule`), which
-                        // wz does not.
+                        // is looked at); zenoh reads every term it admitted the member by
+                        // (`io/zenoh-transport/src/multicast/rx.rs` @
+                        // `|| join.resolution != peer.resolution`).
                         Err(mismatch) => JoinTerms::Refused {
-                            lets_go: pico
-                                && matches!(
-                                    mismatch,
-                                    JoinMismatch::Resolution | JoinMismatch::BatchSize
-                                ),
+                            lets_go: !pico || mismatch == JoinMismatch::Resolution,
                         },
                     };
                     let heard = HeardJoin {
@@ -2695,9 +2698,10 @@ mod batch_walk_tests {
     }
 
     /// A member's JOIN that states another role or lease than it was admitted under is refused
-    /// under zenoh's rule: it is counted, and the member stands as it was admitted. Under
-    /// zenoh-pico's rule what it states is taken. Turned red by a Zenoh rule that takes either of
-    /// the two, or that refuses a JOIN and does not count it.
+    /// under zenoh's rule: it is counted, and the member it can no longer be read by is let go
+    /// under the group's `forget-peer`, told as `CapabilitiesChanged`. Under zenoh-pico's rule
+    /// what it states is taken. Turned red by a Zenoh rule that takes either of the two, keeps
+    /// the member, or refuses a JOIN and does not count it.
     #[test]
     fn a_members_join_that_changes_its_terms_is_refused_under_zenohs_rule_only() {
         fn join_as(whatami: WhatAmI, lease_ms: u64) -> Vec<u8> {
@@ -2728,14 +2732,24 @@ mod batch_walk_tests {
                 local.join_rule = rule;
                 let mut d = running::<4>();
                 assert_eq!(heard_of(&mut d, &local, &admitted, 1).arrived, 1);
-                assert_eq!(heard_of(&mut d, &local, changed, 2), Heard::default());
+                let heard = heard_of(&mut d, &local, changed, 2);
                 let refused = rule == GroupJoinRule::Zenoh;
                 assert_eq!(
                     d.incompatible_joins(),
                     u32::from(refused),
                     "{rule:?}, {what}"
                 );
-                assert_eq!(stands(d) == as_admitted, refused, "{rule:?}, {what}");
+                if refused {
+                    assert_eq!(
+                        heard.lost,
+                        [MulticastPeerLostReason::CapabilitiesChanged],
+                        "{what}"
+                    );
+                    assert_eq!(d.active_peers(), 0, "{what}: the member was let go");
+                } else {
+                    assert_eq!(heard, Heard::default(), "{what}");
+                    assert_ne!(stands(d), as_admitted, "{what}: what it stated is taken");
+                }
             }
         }
     }
@@ -2856,6 +2870,33 @@ mod batch_walk_tests {
             assert_eq!(d.incompatible_joins(), 0, "CONTROL: the same offer");
             heard_of(&mut d, &local, &join_offering(!admitted), 3);
             assert_eq!(d.incompatible_joins(), 1, "admitted with {admitted}");
+        }
+    }
+
+    /// Under zenoh's rule a member's JOIN of another batch size is heard: neither counted nor a
+    /// reason to let the member go, as zenoh reads a batch size at a node's admission alone. Under
+    /// zenoh-pico's rule the member is let go. Turned red by a Zenoh rule that refuses it.
+    #[test]
+    fn a_members_join_of_another_batch_size_is_heard_under_zenohs_rule_only() {
+        let join_of_batch = |batch_size: u16| {
+            let mut p = params(&[0x22; 4]);
+            p.batch_size = batch_size;
+            encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            )
+        };
+        for rule in [GroupJoinRule::Zenoh, GroupJoinRule::Pico] {
+            let mut local = params(&[0x11; 4]);
+            local.join_rule = rule;
+            let ours = local.batch_size;
+            let mut d = running::<4>();
+            assert_eq!(heard_of(&mut d, &local, &join_of_batch(ours), 1).arrived, 1);
+            let heard = heard_of(&mut d, &local, &join_of_batch(ours / 2), 2);
+            let zenoh = rule == GroupJoinRule::Zenoh;
+            assert_eq!(heard.lost.is_empty(), zenoh, "{rule:?}");
+            assert_eq!(d.active_peers(), usize::from(zenoh), "{rule:?}");
+            assert_eq!(d.incompatible_joins(), u32::from(!zenoh), "{rule:?}");
         }
     }
 

@@ -223,15 +223,14 @@ pub struct MulticastParams {
 /// * A known member's Join: zenoh-pico takes its next sequence numbers and its lease from it
 ///   (`src/transport/multicast/rx.c` @ `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`);
 ///   zenoh takes nothing, and reads its id, role, lease and QoS offer against the Join that
-///   admitted the member. Of these another id says that another node holds the address, so here
-///   the member is let go as one whose lease ran out and the node admitted in its place.
-/// * A known member whose Join changes its terms: zenoh-pico drops the member whose resolutions or
-///   batch size changed (`src/transport/multicast/rx.c` @
-///   `_z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);`);
-///   zenoh refuses the Join and keeps the member here. Upstream zenoh then ends its whole
-///   multicast transport, because the refusal is an error of its receive task
-///   (`io/zenoh-transport/src/multicast/rx.rs` @
-///   `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); wz does not.
+///   admitted the member, its batch size apart. Of these another id says that another node holds
+///   the address, whose node is admitted where the member is let go.
+/// * Which changed terms a known member can no longer be read by: zenoh-pico's, its resolutions
+///   and batch size (`src/transport/multicast/rx.c` @
+///   `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`); zenoh's, its version, id, role,
+///   resolution, lease and QoS offer (`io/zenoh-transport/src/multicast/rx.rs` @
+///   `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`). What becomes of
+///   such a member is the group's `known-peer-mismatch`, apart from the rule.
 /// * Keep-alive: zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in
 ///   ([`MulticastParams::keep_alive`]); zenoh's sends only its JOINs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
