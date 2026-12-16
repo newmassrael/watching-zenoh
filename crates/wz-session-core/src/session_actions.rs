@@ -19689,6 +19689,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// When this link is taken as lost because its peer's first declaration sync outlasted
+    /// `DECLARATION_SYNC_FINAL_TIMEOUT_MS`, as the session's snapshot holds it, under the
+    /// `lose-link` value of `declaration-sync-timeout`
+    /// ([`crate::declaration_sync::episode_deadline`]), for a link established at `established`:
+    /// the lease reads the stamps once for all its deadlines.
+    #[cfg(feature = "declaration-sync-lose-link")]
+    pub(crate) fn declaration_episode_deadline_after(
+        &self,
+        established: Option<u64>,
+    ) -> Option<u64> {
+        crate::declaration_sync::episode_deadline(
+            self.params.policy.declaration_sync_timeout(),
+            self.peer_declarations_settled(),
+            established,
+            self.params.limits.declaration_sync_final_timeout_ms() as u64,
+        )
+    }
+
     #[cfg(feature = "declaration-sync-watch")]
     fn watch_deadline(&self, established: Option<u64>, window_ms: u64) -> Option<u64> {
         let progress = self
