@@ -75,3 +75,28 @@ rule to the session's protocol; its peer is any end of the standard protocol tha
 The version is 1.2 because the library carries no DTLS 1.3: a configuration of 1.3 alone over
 datagrams is refused (`vendor/mbedtls/library/ssl_tls.c` @ `"DTLS 1.3 is not yet supported."`).
 A library that carries 1.3 moves the link to it with no change to the scheme or its keys.
+
+### 2.2 The keys and what is refused
+
+A `dtls/` endpoint states its key as a `tls/` endpoint of a key does (`psk`, `psk_identity`, 1.1),
+read from the endpoint alone, and the open is refused as in 1.2 for the same values. A `dtls/`
+link has no certificate to be made of, so an endpoint that states neither key, or a certificate
+key in place of one, is refused too. The engine is handed the locator alone, `dtls/<address>:<port>`.
+
+### 2.3 The dial and the listen
+
+A dial binds a UDP socket on an address of the peer's family and steps the handshake without
+waiting, as each of the session's turns asks it again, until it is done or the session's bound on a
+handshake has passed; its link is then one of the stack's own datagram links.
+
+A listen binds one UDP socket at its address, the port, which holds a session of each peer it
+hears, at most 32 at once. A client hello without the cookie the port made for its address is
+answered with a cookie request and holds nothing; one with it opens a session, and a peer that
+restarts on its address replaces its own session. With every place held the session heard from
+longest ago gives way. The port hands each record up opened, from the address it came from, so the
+stack tells its peers apart as it tells a `udp/` port's apart: a `dtls/` listen is a datagram port,
+counted and lent the port's slots as a `udp/` one is, and a build of `link-dtls` carries the udp
+listener (`udp-listen`).
+
+A socket and a port each hold their datagram buffer, their key and their peers' sessions on the
+heap, so the place every link of a stack is held in stays as long as it is without them.
