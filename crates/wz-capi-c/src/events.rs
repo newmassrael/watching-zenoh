@@ -787,7 +787,7 @@ pub unsafe extern "C" fn z_link_clone(this_: *mut z_owned_link_t, link: *const z
 /// `this_` must be null or a valid moved link whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_drop(this_: *mut z_moved_link_t) {
-    crate::abi::owned_row!(drop z_owned_link_t, z_moved_link_t, z_internal_link_null, z_link_drop);
+    crate::abi::owned_row!(drop z_owned_link_t, z_moved_link_t, z_internal_link_null, z_internal_link_check, z_link_drop);
     guard_val((), || {
         // SAFETY: the caller's contract; a live handle is a leaked `Box<LinkState>`.
         unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut LinkState))) };
@@ -1129,6 +1129,7 @@ pub unsafe extern "C" fn z_link_event_drop(this_: *mut z_moved_link_event_t) {
         drop z_owned_link_event_t,
         z_moved_link_event_t,
         z_internal_link_event_null,
+        z_internal_link_event_check,
         z_link_event_drop,
     );
     guard_val((), || {
@@ -1317,6 +1318,7 @@ pub unsafe extern "C" fn z_transport_drop(this_: *mut z_moved_transport_t) {
         drop z_owned_transport_t,
         z_moved_transport_t,
         z_internal_transport_null,
+        z_internal_transport_check,
         z_transport_drop,
     );
     // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
@@ -1576,6 +1578,7 @@ pub unsafe extern "C" fn z_transport_event_drop(this_: *mut z_moved_transport_ev
         drop z_owned_transport_event_t,
         z_moved_transport_event_t,
         z_internal_transport_event_null,
+        z_internal_transport_event_check,
         z_transport_event_drop,
     );
     // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
@@ -1757,7 +1760,7 @@ macro_rules! closure_verbs {
         /// `closure_` must be null or a valid moved closure.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure_: *mut $Moved) {
-            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $drop);
+            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $check, $drop);
             guard_val((), || {
                 // SAFETY: the caller's contract.
                 unsafe {
@@ -1802,7 +1805,7 @@ macro_rules! closure_verbs {
         pub unsafe extern "C" fn $check(this_: *const $Owned) -> bool {
             guard_val(false, || {
                 // SAFETY: the caller's contract.
-                !this_.is_null() && unsafe { (*this_).call }.is_some()
+                unsafe { $crate::abi::check_owned(this_) }
             })
         }
 
@@ -2421,6 +2424,7 @@ pub unsafe extern "C" fn z_link_events_listener_drop(this_: *mut z_moved_link_ev
         drop z_owned_link_events_listener_t,
         z_moved_link_events_listener_t,
         z_internal_link_events_listener_null,
+        z_internal_link_events_listener_check,
         z_link_events_listener_drop,
     );
     guard_val((), || {
@@ -2442,6 +2446,7 @@ pub unsafe extern "C" fn z_transport_events_listener_drop(
         drop z_owned_transport_events_listener_t,
         z_moved_transport_events_listener_t,
         z_internal_transport_events_listener_null,
+        z_internal_transport_events_listener_check,
         z_transport_events_listener_drop,
     );
     guard_val((), || {

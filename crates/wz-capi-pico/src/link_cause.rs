@@ -326,6 +326,10 @@ crate::abi::impl_type_facts!(
 pub unsafe extern "C" fn zext_internal_link_event_with_cause_null(
     this_: *mut zext_owned_link_event_with_cause_t,
 ) {
+    crate::abi::owned_row!(
+        null zext_owned_link_event_with_cause_t,
+        zext_internal_link_event_with_cause_null,
+    );
     // SAFETY: the caller's.
     if let Some(owned) = unsafe { this_.as_mut() } {
         owned._handle = core::ptr::null_mut();
@@ -341,6 +345,10 @@ pub unsafe extern "C" fn zext_internal_link_event_with_cause_null(
 pub unsafe extern "C" fn zext_internal_link_event_with_cause_check(
     this_: *const zext_owned_link_event_with_cause_t,
 ) -> bool {
+    crate::abi::owned_row!(
+        check zext_owned_link_event_with_cause_t,
+        zext_internal_link_event_with_cause_check,
+    );
     // SAFETY: the caller's.
     unsafe { this_.as_ref() }.is_some_and(|owned| !owned._handle.is_null())
 }

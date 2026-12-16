@@ -146,6 +146,7 @@ pub unsafe extern "C" fn z_slice_drop(this_: *mut z_moved_slice_t) {
         drop z_owned_slice_t,
         z_moved_slice_t,
         z_internal_slice_null,
+        z_internal_slice_check,
         z_slice_drop,
     );
     let _ = guarded(|| {

@@ -385,6 +385,7 @@ pub unsafe extern "C" fn z_string_array_drop(this_: *mut z_moved_string_array_t)
         drop z_owned_string_array_t,
         z_moved_string_array_t,
         z_internal_string_array_null,
+        z_internal_string_array_check,
         z_string_array_drop,
     );
     let _ = guarded(|| {

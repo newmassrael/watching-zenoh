@@ -978,6 +978,7 @@ crate::abi::impl_type_facts!(
 pub unsafe extern "C" fn zext_internal_instance_keyer_null(
     this_: *mut zext_owned_instance_keyer_t,
 ) {
+    crate::abi::owned_row!(null zext_owned_instance_keyer_t, zext_internal_instance_keyer_null);
     if !this_.is_null() {
         (*this_).handle = core::ptr::null_mut();
     }
@@ -991,6 +992,7 @@ pub unsafe extern "C" fn zext_internal_instance_keyer_null(
 pub unsafe extern "C" fn zext_internal_instance_keyer_check(
     this_: *const zext_owned_instance_keyer_t,
 ) -> bool {
+    crate::abi::owned_row!(check zext_owned_instance_keyer_t, zext_internal_instance_keyer_check);
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
