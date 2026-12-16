@@ -232,6 +232,37 @@ const fn same_text(a: &str, b: &str) -> bool {
 
 /// Whether `id` names a profile of the declaration or of an original, held by this build or
 /// not: a name the profiles a build declares may not take.
+///
+/// The build script writes, for each row it reads, an item of this form (`profile_rows::emit`),
+/// so a row named as a profile of the core's, one the declaration states or an original's, stops
+/// the build when it is compiled, naming its file and line, before `Profile::find` could take the
+/// core's profile for it:
+///
+/// ```compile_fail,E0080
+/// use wz_session_core::profile_table::names_a_core_profile;
+/// const _: () = assert!(
+///     !names_a_core_profile("standard"),
+///     "the profile `standard` the build declares (profiles.toml, line 2): its name is a profile of the core's"
+/// );
+/// ```
+///
+/// ```compile_fail,E0080
+/// use wz_session_core::profile_table::names_a_core_profile;
+/// const _: () = assert!(
+///     !names_a_core_profile("zenoh-pico"),
+///     "the profile `zenoh-pico` the build declares (profiles.toml, line 2): its name is a profile of the core's"
+/// );
+/// ```
+///
+/// A row of a name of its own passes the same item:
+///
+/// ```
+/// use wz_session_core::profile_table::names_a_core_profile;
+/// const _: () = assert!(
+///     !names_a_core_profile("quiet-lantern"),
+///     "the profile `quiet-lantern` the build declares (profiles.toml, line 2): its name is a profile of the core's"
+/// );
+/// ```
 pub const fn names_a_core_profile(id: &str) -> bool {
     let mut declared: &[Profile] = &DECLARED_PROFILES;
     while let [one, tail @ ..] = declared {

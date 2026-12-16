@@ -878,7 +878,12 @@ reply-err-key = \"empty\"
             "        id: \"quiet-lantern\",\n        statements: PolicySet::declared(&[\n"
         ));
         assert!(text.contains("            Statement::new(\"reply-err-key\", \"empty\"),\n"));
-        assert!(text.contains("    !names_a_core_profile(\"open-meadow\"),\n"));
+        // An item of its own, which the compiler evaluates: not an element of a table.
+        assert!(text.contains(
+            "\nconst _: () = assert!(\n    !names_a_core_profile(\"open-meadow\"),\n    \
+             \"the profile `open-meadow` the build declares (/tmp/profiles.toml, line 17): \
+             its name is a profile of the core's\"\n);\n"
+        ));
         assert!(text.contains(
             "    let check = check_statement(&POLICIES, \"lookup-after-loss\", \"on\");\n"
         ));
