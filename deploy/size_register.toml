@@ -3038,7 +3038,7 @@ families = ["text"]
 cases = ["pico-api-coop-nostd"]
 owner = "ws-text-scout"
 estimate = [1491, 1491]
-deletes = ["read_socket_addr", "EndpointText::write"]
+deletes = ["address_text::read_socket_addr", "endpoint::EndpointText::write"]
 after = ["WS-2"]
 
 [[step]]
