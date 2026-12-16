@@ -1,7 +1,7 @@
 # A declared key's life: one count, taken and given back at its row
 
 Status: design, 2026-12-16, lane edge-doors. Step KH-1 (section 5) is built on its
-branch. Every byte figure of this note is a reading of the twin explain named in section 1, and
+branch and measured (section 5's last table). Every other byte figure of this note is a reading of the twin explain named in section 1, and
 the step's figures are estimates, marked so.
 
 ## 1. The reading
@@ -96,6 +96,23 @@ Deletes: `KeyHolds::retain_keyexpr`, `Session::retain_keyexpr`,
 Estimate: 250 to 450 B in each case, wz side, from section 3's bodies: the copy's
 `Session::retain_keyexpr` (171), `hold_shared` (155, less the count's retain that stays) and
 `undeclare_keyexpr` (131, less the choice of rules that stays).
+
+Measured on its branch against the main it stands on, flash, RAM unchanged in each:
+
+| image | bytes | against the estimate |
+|---|---:|---|
+| pico-client-coop-nostd | -336 | within |
+| pico-api-coop-nostd | -368 | within |
+| pico-default, no case of the ledger | -320 | within |
+| the release DLL for x64 Windows, no case of the ledger | -536 | 86 B past its top |
+
+The estimate's bodies are right and its net is lower than their sum. In the client image the
+bodies it names give 457 B back, and the session's wrapper of `let_go_of_keyexpr`, which it did
+not name, another 99. The one exit that took the rules grew by 126 B, `kept_with`, which now
+takes the hold at the count itself, by 47, and the slot's undeclaration and three bodies beside it by
+21 between them. The estimate is low for the DLL alone, for two reasons it did not count: there
+`kept_with` shrank by 38 B instead of growing, and each body that goes takes its unwind record
+with it (`.xdata` 48 B of the 72 B of read-only data).
 
 Nothing a program sees changes. A copy of a key whose count is full is refused with
 `Z_ERR_OVERFLOW`, and a copy made after the close holds nothing. The last holder's going
