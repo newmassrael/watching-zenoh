@@ -53,6 +53,13 @@
 //!   because that function is `pub(crate)` and this module is `pub`: rustdoc
 //!   refuses a public item's doc linking to a private one, which is exactly
 //!   what the doc-link budget counts.)
+//! * A ZERO-LENGTH BATCH IS SKIPPED, not emitted. Upstream emits an empty
+//!   batch whose read loop then runs zero times. `crate::poll_framed` skips it
+//!   instead (R2271, open-debt item 577: passing an empty payload up made
+//!   `parse_inbound` answer `Empty` and lose the link), and wz's two bodies
+//!   must agree frame-for-frame or a link changes meaning when it changes read
+//!   path. So this one skips: the divergence is from upstream's SHAPE, not
+//!   from its behaviour — both deliver no messages.
 //! * THE FRAME IS LENT, NOT OWNED. Upstream's batch holds an `Arc<RxBuffer>`
 //!   and keeps the slot alive; [`RxWindow::push`] hands `on_frame` a slice and
 //!   the caller decides. A frame lying whole inside the pushed bytes is passed
@@ -175,13 +182,9 @@ mod tests {
             let expected = frames_via_poll_framed(&bytes, lowlatency).await;
             assert_eq!(
                 expected,
-                vec![
-                    b"abc".to_vec(),
-                    Vec::new(),
-                    b"z".to_vec(),
-                    b"hello".to_vec()
-                ],
-                "the other body hands every batch up, the zero-length one too"
+                vec![b"abc".to_vec(), b"z".to_vec(), b"hello".to_vec()],
+                "the other body skips the zero-length batch; if it stops doing \
+                 that, the window must be re-derived rather than this loosened"
             );
 
             let mut chunkings = 0usize;
@@ -230,9 +233,7 @@ mod tests {
         let mut lent = Vec::new();
         window
             .push(&bytes, 2, &mut |frame: &[u8]| {
-                if !frame.is_empty() {
-                    lent.push(range.contains(&frame.as_ptr()));
-                }
+                lent.push(range.contains(&frame.as_ptr()))
             })
             .expect("no oversize prefix");
         assert_eq!(
@@ -257,9 +258,7 @@ mod tests {
             .expect("no oversize prefix");
         window
             .push(rest, 2, &mut |frame: &[u8]| {
-                if !frame.is_empty() {
-                    inside.push(r1.contains(&frame.as_ptr()) || r2.contains(&frame.as_ptr()));
-                }
+                inside.push(r1.contains(&frame.as_ptr()) || r2.contains(&frame.as_ptr()))
             })
             .expect("no oversize prefix");
         assert_eq!(

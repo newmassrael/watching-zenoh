@@ -301,3 +301,11 @@ these capabilities, so its scout holds each off.
 - **Q3.** advanced-miss-self-retract differs from zenoh-pico only where zenoh-pico's undeclare
   inside a miss callback waits on a lock it holds. Recommended: a policy like the others (off
   keeps zenoh-pico's lock discipline), since the owner's rule names no exception.
+
+## 7. Differences left as they are
+
+Each was built on a lane of the pico preset and folded: its code grew an image, and what it changed
+is a peer's malformed input or an order no receiver reads.
+
+- A batch of no bytes during a handshake: both originals fail the open on it, wz passes it over. The
+  judgement needs the session's state in each stream reader or in the datagram's dispatch.

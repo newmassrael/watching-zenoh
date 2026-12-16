@@ -3143,6 +3143,7 @@ where
                     // to leave behind. The reset still happens on every exit
                     // from this arm, which is the property that code had.
                     let w = *prefix_width;
+                    let bytes = frame.as_ref();
                     // R2288 (open-debt item 610) — THE PAYLOAD IS THE FRAME TAIL,
                     // AT BOTH PREFIX WIDTHS. Until this round the 2-byte arm
                     // re-decoded the completed frame through
@@ -3186,9 +3187,38 @@ where
                     // width or endianness reds a test instead of silently
                     // desynchronising them. That is a live contract; the deleted
                     // arm was not one.
-                    // An empty batch is handed up as every other: the session, not the link,
-                    // knows whether it is established, which decides whether the batch is passed
-                    // over or fails the open (`wz_session_core::drive::dispatch_datagram_in`).
+                    let payload = &bytes[w..];
+                    // R2271 (open-debt item 577) — A ZERO-LENGTH BATCH IS A BATCH
+                    // OF NO MESSAGES, and reading it means doing nothing. Passing
+                    // the empty payload up made the parser meet it as
+                    // `InboundParseError::Empty` and the link go
+                    // `LinkLost(PeerClosed)`: one harmless malformed batch from a
+                    // peer ended the session.
+                    //
+                    // MEASURED against both implementations this one replaces,
+                    // because "whose defect is it" is not the question -- "must a
+                    // receiver survive it" is:
+                    //
+                    //   * zenoh (Rust) reads a batch with `while !batch.is_empty()`
+                    //     (`zenoh-transport`, `unicast/universal/rx.rs`),
+                    //     `while reader.can_read()` on the lowlatency path, and
+                    //     `while !batch.is_empty()` again for multicast. An empty
+                    //     batch runs the body zero times and returns `Ok(())`.
+                    //   * zenoh-pico reads one with `while (_z_zbuf_len(&zbuf) > 0)`
+                    //     (`src/transport/unicast/read.c`,
+                    //     `_z_unicast_process_messages`, which is what the
+                    //     steady-state read task calls). Zero iterations,
+                    //     `_Z_RES_OK`, session kept.
+                    //
+                    // Both survive; only this did not. Skipping back to the next
+                    // frame is the same sentence as their `while`, and it loses
+                    // nothing: no transport message is zero bytes long, so an
+                    // empty payload can only mean "no messages".
+                    //
+                    // ⚠ NOT a busy loop. Every pass through `Idle` reaches an
+                    // awaited `src.read()`, so an endless stream of empty batches
+                    // costs one syscall each and stays cancel-safe -- exactly what
+                    // it costs the two implementations above.
                     //
                     // R2971 — THE FRAME IS ITS BUFFER. Until this round the
                     // payload was copied out (`payload.to_vec()`) so the state
@@ -3199,15 +3229,21 @@ where
                     // Now the buffer leaves the state machine WITH the frame,
                     // as the range after its prefix, and goes home when the
                     // last range of it drops — a recycled slot free in its ring,
-                    // a pool slot to the node's table.
+                    // a pool slot to the node's table. An empty batch still
+                    // reads as no messages and its buffer goes home at once.
+                    let empty = payload.is_empty();
                     let ReadState::Payload { frame, .. } =
                         std::mem::replace(read_state, ReadState::Idle)
                     else {
                         unreachable!("this arm matched `ReadState::Payload`");
                     };
-                    // What the read ahead brought beyond this frame is the lead of the next one.
+                    // What the read ahead brought beyond this frame is the lead of the next
+                    // one, whether this frame is returned or skipped as empty.
                     if let Some(lead) = left_over.take() {
                         *read_state = ReadState::IdleWith { lead };
+                    }
+                    if empty {
+                        continue;
                     }
                     // R3037 -- THE COMPLETION EDGE. The read returned the last
                     // byte of the frame, so what filled the buffer is finished
@@ -4371,30 +4407,64 @@ mod poll_framed_lowlatency_tests {
         );
     }
 
-    /// An empty batch is handed up as a frame of its own, at both prefix widths, and the frame
-    /// behind it still arrives whole: the session judges an empty batch, and the stream keeps its
-    /// place. Turned red by a reader that passes one over, or loses its place behind one. A
-    /// stream cut inside a batch is the CONTROL: that loses the link.
+    /// R2271 (open-debt item 577) — a zero-length batch is SKIPPED, and the
+    /// frame behind it still arrives.
+    ///
+    /// The measured failure: a genuine zenohd on its abandon path writes a
+    /// zero-length batch instead of the `0x3 Drop` marker, wz met it as
+    /// `InboundParseError::Empty`, and the link went `LinkLost(PeerClosed)`.
+    /// One harmless malformed batch from a peer ended the session.
+    ///
+    /// ⛔ THE SECOND FRAME IS THE ASSERTION, not the absence of a `Lost`. A fix
+    /// that skipped the empty batch and then lost its place in the stream would
+    /// satisfy "no Lost" perfectly well by hanging or by returning garbage; only
+    /// reading the NEXT frame correctly says the state machine resynchronised.
+    /// The two frames are handed over in one buffer for the same reason -- a
+    /// second `poll_framed` over a fresh slice would not test that at all.
+    ///
+    /// ⛔ AND THE CONTROL IS IN THE SAME TEST: a batch that is malformed while
+    /// NOT being empty must still be `Lost`. Without it this reads equally well
+    /// as "the codec-error arm was deleted", which would be a much worse
+    /// change than the one item 577 asked for.
     #[tokio::test]
-    async fn an_empty_batch_is_handed_up_and_the_next_frame_still_arrives() {
-        for lowlatency in [false, true] {
-            let width = prefix_width(lowlatency);
-            let mut wire = Vec::new();
-            for payload in [&[][..], &[], &[0x01, 0x02, 0x03]] {
-                let prefix = (payload.len() as u32).to_le_bytes();
-                wire.extend_from_slice(&prefix[..width]);
-                wire.extend_from_slice(payload);
-            }
-            let mut src: &[u8] = &wire;
-            let mut st = ReadState::Idle;
-            let mut got = Vec::new();
-            for _ in 0..3 {
-                match poll_framed(&mut st, &mut src, lowlatency, &mut HeapArena).await {
-                    LinkEvent::Rx(rx) => got.push(rx.bytes.to_vec()),
-                    other => panic!("lowlatency {lowlatency}: not {other:?}"),
-                }
-            }
-            assert_eq!(got, [vec![], vec![], vec![0x01, 0x02, 0x03]]);
+    async fn a_zero_length_batch_is_skipped_and_the_next_frame_still_arrives() {
+        let real = StreamEnvelope {
+            payload_len: 3,
+            payload: wz_codecs::Bytes::try_from(&[0x01u8, 0x02, 0x03] as &[u8])
+                .expect("a three-byte payload fits the u16 stream envelope"),
+        }
+        .encode_to_vec();
+
+        // An empty batch is the two prefix bytes and nothing else.
+        let mut wire = vec![0x00u8, 0x00];
+        wire.extend_from_slice(&real);
+        let mut src: &[u8] = &wire;
+        let mut st = ReadState::Idle;
+        match poll_framed(&mut st, &mut src, false, &mut HeapArena).await {
+            LinkEvent::Rx(rx) => assert_eq!(rx.bytes, vec![0x01, 0x02, 0x03]),
+            other => panic!("the empty batch must be skipped, not {other:?}"),
+        }
+
+        // ...and TWO of them in a row, because a fix that consumed one by
+        // falling through would pass the leg above and fail here.
+        let mut wire = vec![0x00u8, 0x00, 0x00, 0x00];
+        wire.extend_from_slice(&real);
+        let mut src: &[u8] = &wire;
+        let mut st = ReadState::Idle;
+        match poll_framed(&mut st, &mut src, false, &mut HeapArena).await {
+            LinkEvent::Rx(rx) => assert_eq!(rx.bytes, vec![0x01, 0x02, 0x03]),
+            other => panic!("two empty batches must both be skipped, not {other:?}"),
+        }
+
+        // transport-lowlatency carries the same shape behind a 4-byte prefix,
+        // and upstream tolerates it there too (`while reader.can_read()`).
+        let mut wire = vec![0x00u8, 0x00, 0x00, 0x00];
+        wire.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, 0xAA, 0xBB]);
+        let mut src: &[u8] = &wire;
+        let mut st = ReadState::Idle;
+        match poll_framed(&mut st, &mut src, true, &mut HeapArena).await {
+            LinkEvent::Rx(rx) => assert_eq!(rx.bytes, vec![0xAA, 0xBB]),
+            other => panic!("an empty lowlatency batch must be skipped, not {other:?}"),
         }
 
         // THE CONTROL: a batch that ENDS EARLY is still fatal. Declared length
@@ -4653,7 +4723,7 @@ mod poll_framed_lowlatency_tests {
     /// takes beyond a frame are the next frame's, not lost and not repeated.
     #[tokio::test]
     async fn the_frames_of_a_stream_come_out_the_same_wherever_the_reads_cut_it() {
-        // 0 is the empty batch, a frame as any other; 600 is longer than `LEAD_BYTES`.
+        // 0 is the empty batch, which is skipped; 600 is longer than `LEAD_BYTES`.
         let sizes = [1usize, 3, 0, 5, 600, 2, 511, 1, 510, 2];
         let mut wire = Vec::new();
         let mut expected: Vec<Vec<u8>> = Vec::new();
@@ -4661,7 +4731,9 @@ mod poll_framed_lowlatency_tests {
             let payload: Vec<u8> = (0..*size).map(|b| (b + i) as u8).collect();
             wire.extend_from_slice(&(*size as u16).to_le_bytes());
             wire.extend_from_slice(&payload);
-            expected.push(payload);
+            if *size > 0 {
+                expected.push(payload);
+            }
         }
         for max in [usize::MAX, 1, 2, 3, 7, 64, 513] {
             let mut src = Chunked {

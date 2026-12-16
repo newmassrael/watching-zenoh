@@ -2,20 +2,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! An empty batch on a stream -- a length prefix of zero and nothing behind it -- read by each
-//! original and by wz in that original's place: during the handshake, ahead of the InitSyn and
-//! ahead of the OpenSyn, and once the session is established. A peer listens with a subscriber; a
-//! bare initiator written here dials it, writes the empty batch where the run says, and goes on as
-//! if it had written none. The listener is a pico program compiled once against the real
+//! original and by wz in that original's place once the session is established. A peer listens with
+//! a subscriber; a bare initiator written here dials it, puts, writes the empty batch, and puts
+//! again. The listener is a pico program compiled once against the real
 //! zenoh-pico and once against `wz-capi-pico`, and a zenoh-c program compiled once against the
 //! real zenoh-c and once against `wz-capi-c`; each wz arm is held to what its original did. No
 //! outcome is written here; each original's is the expected value.
 //!
-//! Both originals read a handshake batch as one message, which an empty one does not decode to
-//! (`vendor/zenoh-pico/src/transport/common/rx.c` @
-//! `ret = _z_transport_message_decode(&l_t_msg, &zbf);`), and an established session's batch until
-//! none of it is left (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-//! `while (_z_zbuf_len(&zbuf) > 0) {`, `io/zenoh-transport/src/unicast/universal/rx.rs` @
-//! `while !batch.is_empty() {`).
+//! Both originals read an established session's batch until none of it is left
+//! (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `while (_z_zbuf_len(&zbuf) > 0) {`,
+//! `io/zenoh-transport/src/unicast/universal/rx.rs` @ `while !batch.is_empty() {`). An empty batch
+//! of a handshake is no row here: both originals fail the open on it and wz passes it over
+//! (docs/design/behaviour-capabilities-as-policies.md, section 7).
 //!
 //! ## The oracles are build products
 //!
@@ -252,14 +250,6 @@ fn push(len: usize) -> Vec<u8> {
     wire
 }
 
-/// Where a run writes its empty batch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Empty {
-    BeforeInitSyn,
-    BeforeOpenSyn,
-    BetweenPuts,
-}
-
 /// What a run came to: whether its handshake ended in an OpenAck, and the lengths of the payloads
 /// the listener's subscriber was handed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,12 +258,8 @@ struct Outcome {
     heard: BTreeSet<usize>,
 }
 
-/// Open a session on `stream` as a peer, with `empty`'s batch where it says; whether the listener
-/// answered the OpenSyn with an OpenAck.
-fn opens(stream: &mut TcpStream, empty: Empty) -> bool {
-    if empty == Empty::BeforeInitSyn && !send(stream, &[]) {
-        return false;
-    }
+/// Open a session on `stream` as a peer; whether the listener answered the OpenSyn with an OpenAck.
+fn opens(stream: &mut TcpStream) -> bool {
     // An InitSyn of a peer with a 4-byte zid, stating no sizes.
     let init_syn = [
         T_MID_INIT | FLAG_T_Z,
@@ -305,9 +291,6 @@ fn opens(stream: &mut TcpStream, empty: Empty) -> bool {
             .unwrap_or_default(),
         other => panic!("not an InitAck: {other:?}"),
     };
-    if empty == Empty::BeforeOpenSyn && !send(stream, &[]) {
-        return false;
-    }
     // An OpenSyn of a 10 s lease in milliseconds, first sequence number 0, echoing the cookie.
     let mut open_syn = vec![T_MID_OPEN];
     open_syn.extend_from_slice(&zint(10_000));
@@ -321,9 +304,9 @@ fn opens(stream: &mut TcpStream, empty: Empty) -> bool {
         .is_some_and(|ack| (ack[0] & 0x1f, ack[0] & FLAG_T_OPEN_A) == (T_MID_OPEN, FLAG_T_OPEN_A))
 }
 
-/// One run: a fresh `listener` dialled once by the bare initiator, which writes `empty`'s batch;
-/// what it came to, and what the listener printed, which only a failure shows.
-fn run(listener: &Path, empty: Empty, arm: &str) -> (Outcome, String) {
+/// One run: a fresh `listener` dialled once by the bare initiator, which writes an empty batch
+/// between two puts; what it came to, and what the listener printed, which only a failure shows.
+fn run(listener: &Path, arm: &str) -> (Outcome, String) {
     let port = wz_host_test_support::free_port();
     let mut listener_out = tempfile::tempfile().expect("the listener's capture");
     let listener_child = ChildGuard::wrap(
@@ -347,12 +330,10 @@ fn run(listener: &Path, empty: Empty, arm: &str) -> (Outcome, String) {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("a read timeout");
-    let opened = opens(&mut stream, empty);
+    let opened = opens(&mut stream);
     if opened {
         let _ = send(&mut stream, &put(0, CONTROL_LEN));
-        if empty == Empty::BetweenPuts {
-            let _ = send(&mut stream, &[]);
-        }
+        let _ = send(&mut stream, &[]);
         let _ = send(&mut stream, &put(1, PROBE_LEN));
         let last = format!("heard {PROBE_LEN}\n");
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -382,9 +363,8 @@ fn the_puts_this_row_sends_read_as_pushes() {
     );
 }
 
-/// Each wz arm does with an empty batch what its original does with it, ahead of the InitSyn,
-/// ahead of the OpenSyn and between two puts of an established session. Turned red by a session
-/// that passes an empty batch over during the handshake, or ends an established link for one.
+/// Each wz arm does with an empty batch between two puts of an established session what its
+/// original does with it. Turned red by a session that ends its link for one.
 // wz-proves: none -- grades an empty batch on both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and dials each \
@@ -428,28 +408,16 @@ fn an_empty_batch_is_read_as_its_original_reads_it_on_wz_and_on_the_original() {
         (&pico_reference, &pico_wz, "zenoh-pico"),
         (&zc_reference, &zc_wz, "zenoh-c"),
     ] {
-        let between = run(original, Empty::BetweenPuts, arm);
+        let (expected, evidence) = run(original, arm);
         assert!(
-            between.0.heard.contains(&CONTROL_LEN),
-            "CONTROL: {arm}'s subscriber is handed the put ahead of the empty batch:\n{}",
-            between.1
+            expected.heard.contains(&CONTROL_LEN),
+            "CONTROL: {arm}'s subscriber is handed the put ahead of the empty batch:\n{evidence}"
         );
-        for empty in [
-            Empty::BeforeInitSyn,
-            Empty::BeforeOpenSyn,
-            Empty::BetweenPuts,
-        ] {
-            let (expected, evidence) = if empty == Empty::BetweenPuts {
-                between.clone()
-            } else {
-                run(original, empty, arm)
-            };
-            let (got, wz_evidence) = run(wz, empty, &format!("wz {arm}"));
-            assert_eq!(
-                got, expected,
-                "{empty:?}: wz in {arm}'s place came to another end:\n--- {arm} ---\n\
-                 {evidence}\n--- wz ---\n{wz_evidence}"
-            );
-        }
+        let (got, wz_evidence) = run(wz, &format!("wz {arm}"));
+        assert_eq!(
+            got, expected,
+            "wz in {arm}'s place came to another end:\n--- {arm} ---\n{evidence}\n--- wz ---\n\
+             {wz_evidence}"
+        );
     }
 }

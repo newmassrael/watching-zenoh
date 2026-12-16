@@ -1786,11 +1786,11 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
     );
 }
 
-/// An empty datagram read during the handshake is read once, as a message that does not decode,
-/// whether its link lends it or keeps it: what it read as is reported once, and no step is noted
-/// to go on from. Turned red by a kept one passed over before the session is established.
+/// An empty datagram holds no message, so whether its link lends it or keeps it nothing is
+/// dispatched or reported, the session is left as it was and no step is noted to go on from.
+/// Turned red by a walk that reads a first message whatever the datagram holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_datagram_of_a_handshake_is_read_once_lent_or_kept() {
+async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -1820,10 +1820,10 @@ async fn an_empty_datagram_of_a_handshake_is_read_once_lent_or_kept() {
     let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut lends);
     assert_eq!(
         path,
-        DatagramPath::Control,
-        "a lent datagram is read from its first unit, an empty one too"
+        DatagramPath::InPlace,
+        "a lent empty datagram has no unit"
     );
-    assert_eq!(reported, 1, "what the empty unit read as is reported once");
+    assert_eq!(reported, 0, "nothing is dispatched");
 
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
@@ -1831,10 +1831,10 @@ async fn an_empty_datagram_of_a_handshake_is_read_once_lent_or_kept() {
     let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut keeps);
     assert_eq!(
         path,
-        DatagramPath::Control,
-        "a kept one is read as a lent one"
+        DatagramPath::InPlace,
+        "a kept empty datagram has no unit"
     );
-    assert_eq!(keeps.events, 1, "and reported once");
+    assert_eq!(keeps.events, 0, "nothing is dispatched");
     assert!(!reader.resumes(), "and no step is noted");
 }
 

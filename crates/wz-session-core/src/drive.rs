@@ -1414,9 +1414,6 @@ pub fn dispatch_datagram_in<
     #[cfg(not(feature = "alloc"))]
     let kept = false;
     account_datagram(unit, kept, reader, actions);
-    if unit.is_empty() {
-        return empty_batch(actions, engine, on_event);
-    }
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     let inflated = match batch_of(unit, kept, reader, actions, engine, on_event) {
         Ok(inflated) => inflated,
@@ -1994,29 +1991,6 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         ));
     }
     used
-}
-
-/// An empty batch, which carries no message. Once the session is established it is passed over,
-/// as both upstreams read a batch's messages until none is left
-/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `while (_z_zbuf_len(&zbuf) > 0) {`,
-/// `io/zenoh-transport/src/unicast/universal/rx.rs` @ `while !batch.is_empty() {`); during the
-/// handshake it is read as the one message a handshake batch carries, which does not decode, and
-/// the open fails, as both fail theirs (`vendor/zenoh-pico/src/transport/common/rx.c` @
-/// `ret = _z_transport_message_decode(&l_t_msg, &zbf);`, `io/zenoh-transport/src/unicast/link.rs`
-/// @ `.recv_batch(|| zenoh_buffers::vec::uninit(mtu).into_boxed_slice(), None)`).
-#[cfg(feature = "codec-frame")]
-#[cold]
-#[inline(never)]
-fn empty_batch<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    on_event: &mut F,
-) -> DatagramPath {
-    if actions.is_established() {
-        return DatagramPath::InPlace;
-    }
-    control_unit(&[], ControlRead::Message, actions, engine, on_event);
-    DatagramPath::Control
 }
 
 /// The reading half of [`control_unit`], out of line so the message it read (the

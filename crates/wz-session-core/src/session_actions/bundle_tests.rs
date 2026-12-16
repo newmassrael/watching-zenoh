@@ -10029,52 +10029,6 @@ mod unicast_transport {
         );
     }
 
-    /// An empty batch carries no message: on an established session it is passed over and tells
-    /// nothing, as both upstreams read a batch's messages until none is left, and during the
-    /// handshake it is read as a message that does not decode, which ends the link for a framing
-    /// error, as both fail an open on it. Turned red by a dispatch that passes an empty batch over
-    /// before the session is established, or ends an established link for one.
-    #[cfg(feature = "rx-in-place")]
-    #[test]
-    fn an_empty_batch_fails_a_handshake_and_is_passed_over_once_established() {
-        use crate::drive::{DatagramPath, DatagramReader};
-        use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkCause, LinkCauseKind};
-
-        for established in [false, true] {
-            let (actions, _link) = bundle();
-            let mut engine = engine(&actions);
-            if established {
-                actions.enter_established();
-            }
-            let mut errors = 0usize;
-            let path = crate::drive::dispatch_datagram(
-                &[],
-                &*actions,
-                &mut engine,
-                &mut DatagramReader::new(),
-                0,
-                &mut |event: IterationEvent<'_, '_>| {
-                    if let IterationEvent::Poll(DriverLoopOutcome::ParseError(_)) = event {
-                        errors += 1;
-                    }
-                },
-            );
-            if established {
-                assert_eq!((path, errors), (DatagramPath::InPlace, 0));
-                assert_eq!(actions.end_cause(), LinkCause::UNSTATED);
-                assert!(actions.is_established(), "the link is left as it was");
-            } else {
-                assert_eq!((path, errors), (DatagramPath::Control, 1));
-                assert_eq!(
-                    actions.end_cause(),
-                    LinkCause::new(LinkCauseKind::Other, 0),
-                    "the open ends for a framing error"
-                );
-            }
-        }
-    }
-
     /// The units no record walk reads are read by one body: a KeepAlive is one control message,
     /// read off the front of its datagram and read on from where it ended, the link left alone; a
     /// `Frame` whose head does not decode is told as its decode's error, and one whose own

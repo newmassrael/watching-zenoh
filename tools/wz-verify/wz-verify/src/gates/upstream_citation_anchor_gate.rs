@@ -1812,7 +1812,7 @@ const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("routing", 1),
     ("runtime", 1),
     ("storages_mgt", 23),
-    ("unicast", 66),
+    ("unicast", 67),
     ("universal", 5),
     ("zenoh-backend-traits", 8),
     ("zenoh-codec", 40),
@@ -1844,7 +1844,7 @@ impl Budgets {
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 435,
+            rootless_total: 436,
             pico_line: 295,
             pico_bare: 117,
             basename_line: 999,

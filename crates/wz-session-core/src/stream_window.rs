@@ -29,8 +29,7 @@
 //!
 //! * The prefix width is read when a prefix STARTS and carried with it, so a flag flip between
 //!   two pushes never widens a prefix that is half read.
-//! * A zero-length batch is a frame as any other, passed up empty: its session knows whether it is
-//!   established, which decides whether the batch is passed over or fails the open.
+//! * A zero-length batch is skipped, not passed up: an empty payload parses to nothing.
 //! * A four-byte prefix is an untrusted `u32`: one naming more than
 //!   [`MAX_FRAME_PAYLOAD`] is refused before anything is
 //!   carried, and the window is left between frames.
@@ -290,7 +289,8 @@ impl<C: Carry> RxWindow<C> {
     /// last handshake frame and first data frame can arrive in one read, and the width of the
     /// second is known only once the first has been handled. Calling this once per frame, with the
     /// width read just before, is the sized reader's rule (the width is fixed when the frame
-    /// starts) for bytes the reader did not size.
+    /// starts) for bytes the reader did not size. A zero-length batch completes no frame, so the
+    /// bytes after it are cut in the same call.
     pub fn push_frame<F>(
         &mut self,
         mut bytes: &[u8],
@@ -339,10 +339,9 @@ impl<C: Carry> RxWindow<C> {
                         return Err(WindowError::OversizeBatch { named: want });
                     }
                     if want == 0 {
-                        // Whole as its prefix ends: no byte to come completes it.
-                        on_frame(&[]);
+                        // A batch of no messages is read by doing nothing.
                         self.state = State::Between;
-                        return Ok(total.saturating_sub(bytes.len()));
+                        continue;
                     }
                     self.state = State::Payload { want, have: 0 };
                 }
@@ -406,12 +405,7 @@ mod tests {
     }
 
     fn expected() -> Vec<Vec<u8>> {
-        std::vec![
-            b"abc".to_vec(),
-            Vec::new(),
-            b"z".to_vec(),
-            b"hello".to_vec()
-        ]
+        std::vec![b"abc".to_vec(), b"z".to_vec(), b"hello".to_vec()]
     }
 
     /// The frames a window makes of `bytes` delivered in the pieces `cuts` names.
@@ -493,9 +487,7 @@ mod tests {
         let mut lent = Vec::new();
         window
             .push(&bytes, 2, &mut |frame: &[u8]| {
-                if !frame.is_empty() {
-                    lent.push(range.contains(&frame.as_ptr()));
-                }
+                lent.push(range.contains(&frame.as_ptr()))
             })
             .unwrap();
         assert_eq!(lent, std::vec![true, true, true]);
@@ -511,9 +503,7 @@ mod tests {
             .unwrap();
         window
             .push(rest, 2, &mut |frame: &[u8]| {
-                if !frame.is_empty() {
-                    inside.push(r1.contains(&frame.as_ptr()) || r2.contains(&frame.as_ptr()));
-                }
+                inside.push(r1.contains(&frame.as_ptr()) || r2.contains(&frame.as_ptr()))
             })
             .unwrap();
         assert_eq!(inside.first(), Some(&false), "assembled in the carry");
@@ -590,8 +580,8 @@ mod tests {
 
     /// One delivery holding a two-byte-prefix frame and then a four-byte-prefix one is cut right
     /// when the width is given per frame: `push_frame` stops after the first frame and says how far
-    /// it read, so the second is cut at the width given for it. A zero-length batch is a frame of
-    /// its own, and ends the call that meets it where its prefix ends.
+    /// it read, so the second is cut at the width given for it. A zero-length batch completes no
+    /// frame, so the call that meets one cuts on to the frame after it.
     #[test]
     fn push_frame_stops_after_one_frame_so_the_next_can_take_another_width() {
         let mut bytes = std::vec![2u8, 0, b'h', b's'];
@@ -622,15 +612,14 @@ mod tests {
             .unwrap();
         assert_ne!(once, std::vec![b"hs".to_vec(), b"lean".to_vec()]);
 
-        // A zero-length batch, then a frame: the first call hands the empty one and its prefix.
+        // A zero-length batch, then a frame: one call, one frame, every byte consumed.
         let wire = [0u8, 0, 1, 0, b'z'];
         let mut window = RxWindow::<FixedCarry<8>>::new();
         let mut got = Vec::new();
         let used = window
             .push_frame(&wire, 2, &mut |f: &[u8]| got.push(f.to_vec()))
             .unwrap();
-        assert_eq!((used, got), (2, std::vec![Vec::new()]));
-        assert!(window.between_frames());
+        assert_eq!((used, got), (5, std::vec![b"z".to_vec()]));
 
         // Bytes that complete no frame are all consumed and carried.
         let mut window = RxWindow::<FixedCarry<8>>::new();
