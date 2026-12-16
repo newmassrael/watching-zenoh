@@ -12996,6 +12996,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5992": {
+      "decision_summary": "Land drv-wait T1: a link is told its wait in microseconds, so a session deadline or runtime timer off a whole millisecond is kept exactly.",
+      "changes_bullets": [
+        "drv-wait-1216 tip 6f1096e537 on 6200a88601: red test 04a5e076f3 (1.5 ms deadline told 2, 2.5 ms timer told 3) and the fix telling the wait in microseconds."
+      ],
+      "verification_bullets": [
+        "size-verdict against 2046ddc676: nostd, pdef, api and ship flash +0 and ram +0. Red test observed failing before the fix and passing after it on the lane; prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5993": {
+      "decision_summary": "The stable link of the Windows DLL keeps its stand-in directory outside the tree, in the host's temporary directory per process, so a killed link no longer leaves junctions under target that point back at the tree; and a library directory the link is given under no root of the ship rule now stands under a token of its own, so the hosted image's Visual Studio paths no longer refuse the link.",
+      "changes_bullets": [
+        "wz-cdylib-build: stable_link::link_place moves the junction place to the host temporary directory and refuses one under a root; stable_link::search_roots takes each absolute /LIBPATH outside every root as a _libpath token root, once, refusing a token clash. Red-first tests in tests/link_place.rs."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-cdylib-build with six filters ran 6 and passed, after the same tests failed before the fixes; clippy of wz-cdylib-build with all targets and warnings denied passed; fourteen static gates rc 0. The Windows package link itself is judged by the hosted run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The hosted Windows DLL job is to be read on this landing's run, including whether the package check treats the _libpath token in the PDB like the _link token."
+      ]
     }
   },
   "inventory_entries": {
