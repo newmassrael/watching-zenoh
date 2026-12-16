@@ -7302,7 +7302,7 @@ def emit_rust_policies(decl: dict) -> str:
     # import as written.
     if pols:
         out += ["use crate::policy_binding::{",
-                "    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,",
+                "    default_is_allowed, field_held, Binding, Bound, Domain, FieldAt, HeldAt, Mutability,",
                 "    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,",
                 "};"]
     else:
@@ -7749,9 +7749,7 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
                       "impl SnapshotField {",
                       "    pub(crate) const fn names(self) -> &'static str {", "        match self {}",
                       "    }", "",
-                      "    pub(crate) fn select(self, _policy: &mut SessionPolicy, _index: usize) -> bool {",
-                      "        match self {}", "    }", "",
-                      "    pub(crate) fn held(self, _policy: &SessionPolicy) -> usize {",
+                      "    pub(crate) const fn held_at(self) -> HeldAt {",
                       "        match self {}", "    }", "}", ""]
     out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {"]
     for pol in pols:
@@ -7770,15 +7768,11 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
 
     out += arms(lambda name: f"{name}::NAMES")
     out += ["        }", "    }", "",
-            "    /// Selects the value at `index` of the policy's values in `policy`; false where the",
-            "    /// build's domain refuses it or `index` is past the last value.",
-            "    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {",
-            "        match self {"]
-    out += arms(lambda name: f"select_at::<{name}>(policy, index)")
-    out += ["        }", "    }", "",
-            "    /// The place among the policy's values of the one `policy` holds.",
-            "    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {", "        match self {"]
-    out += arms(lambda name: f"held_at::<{name}>(policy)")
+            "    /// Where the snapshot holds the policy's value, a row of numbers made when the build is",
+            "    /// compiled, which the one reader and writer of every policy's field reads.",
+            "    pub(crate) const fn held_at(self) -> HeldAt {", "        match self {"]
+    fields = {camel(pol["id"]): snake(pol["id"]) for pol in pols}
+    out += arms(lambda name: f"field_held!({name}, {fields[name]})")
     return out + ["        }", "    }", "}", ""]
 
 
@@ -13092,13 +13086,14 @@ Close early.
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [\n"
                "    PolicyEntry::of::<WireMode>(),\n    PolicyEntry::of::<EagerFlush>(),\n];\n"
                in rpolicies)
-    expect("each row names its field, which reads its names and its value by the policy's type",
+    expect("each row names its field, which reads its names, and where its value is held as numbers",
            "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
            and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
-           and "            Self::WireMode => select_at::<WireMode>(policy, index),\n" in rpolicies
-           and "            Self::EagerFlush => held_at::<EagerFlush>(policy),\n" in rpolicies
+           and "            Self::WireMode => field_held!(WireMode, wire_mode),\n" in rpolicies
+           and "            Self::EagerFlush => field_held!(EagerFlush, eager_flush),\n" in rpolicies
+           and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
-           and "select_at" not in nothing)
+           and "field_held" not in nothing)
     expect("a policy the build does not carry has no field, no arm and no field reader",
            '    #[cfg(feature = "carries-a")]\n    EagerFlush,\n' in crust
            and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
