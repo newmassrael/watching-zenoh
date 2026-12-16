@@ -2813,6 +2813,7 @@ families = ["publish-tx"]
 cases = ["*"]
 owner = "perf-tx"
 estimate = [6000, 9000]
+deletes = ["put_on_faces", "decide_put", "Fresh", "FreshState", "put_on_links", "send_as", "decide_alone", "publish_on_wire_all", "send_to_publish", "publish_filtered", "LinkLeg", "PutOn", "Decided", "PutGoes", "PutFacts", "Answer", "Asked"]
 after = ["OL-1"]
 
 [[step]]
@@ -2919,7 +2920,7 @@ status = "not-started"
 families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "perf-tx"
-estimate = [7000, 9000]
+estimate = [0, 0]
 
 [[step]]
 id = "OL-6c"

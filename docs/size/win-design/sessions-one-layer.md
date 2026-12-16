@@ -163,12 +163,12 @@ step that crosses several lanes names each lane's part.
 | **OL-3 the op once** | the engine's half of each op (`put_on_faces`, `decide_put`, `get_on`, `retire_gets_by`, `hand_reply`, `run_peer_queryable`, `assemble`, `lend_session`, `Session::close`, `Session::look`, `session_turn`, `declare_row`, `declare_entity`) | S3: one method each | PUT, QUERY, OPEN, READ, DECL | perf-tx (PUT), sz-get / edge-doors (QUERY), session-open (OPEN), readturn (READ), L3-1 (DECL) | 18,000 to 26,000 | - |
 | **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), ws-conn (cells) | 4,000 to 6,000 | - |
 | **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 4,000 to 8,000 | - |
-| **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 22,000 to 27,700 |
+| **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 15,000 to 18,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
-| **sum** | | | | | **47,600 to 73,400** | **24,600 to 30,900** |
+| **sum** | | | | | **47,600 to 73,400** | **17,600 to 21,900** |
 
-The low ends sum to 72,200, and the high ends exceed the gap.
+The low ends sum to 65,200, and the high ends (95,300) fall short of the gap.
 
 **OL-1 read again (2026-12-16).** The first estimate (9,000 to 12,000) counted the bodies of the
 seam's traits as the seam's cost. Read by symbol, they are `<SessionState<..> as LinkPlan>::open_ports`
@@ -189,7 +189,10 @@ folds WS-F, OL-2a to OL-2d fold WS-R, and OL-7 is folded into WS-2. OL-3 is spli
 - OL-3e DECL, L3-1, 500 to 1,500
 
 OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn), 2,000 to 3,000 each.
-OL-6 is split into OL-6a (readturn), OL-6b (perf-tx) and OL-6c (l3-group).
+OL-6 is split into OL-6a (readturn), OL-6b (perf-tx) and OL-6c (l3-group). OL-6b is 0: the
+send state is already one (`transport_tx::BatchTx` is `send_place::SendPlace`), so there is no
+second copy on the session's side to delete, and a move of code as it stands only moves bytes
+between areas.
 
 **Cross-check by job.** Under S0 to S3 each over-bound job is one body over one table. By section 1
 it lands between 0.9 and 1.3 times zenoh-pico's same job. The over-bound jobs' bounds sum to
