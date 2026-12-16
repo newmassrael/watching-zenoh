@@ -331,6 +331,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declaration_pace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declared_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/fragment_pacing.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/gap_after_sync.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
@@ -851,6 +852,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/usrpwd_file.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
+| `crates/wz-package-face/src/lib.rs` | S10 | |
+| `crates/wz-package-slot/src/lib.rs` | S10 | |
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |
 | `crates/wz-packet-socket/src/live_capture.rs` | S9 | |
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |

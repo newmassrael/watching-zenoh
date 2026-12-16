@@ -79,8 +79,6 @@ use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT
 use wz_session_core::policy::SessionPolicy;
 #[cfg(any(feature = "config-document", all(test, feature = "config-policy")))]
 use wz_session_core::policy::POLICIES;
-#[cfg(feature = "config-document")]
-use wz_session_core::policy::PROFILES;
 #[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
 use wz_session_core::policy_document::Overrides;
 #[cfg(test)]
@@ -182,14 +180,13 @@ impl PolicyStatements {
 }
 
 /// What a config's doors stated about its policies, as they stated it: the open judges and
-/// composes it ([`Self::compose`]). The profile and the statements are the build's own ids, found
+/// composes it ([`Self::compose`]). The profile and the statements are the build's own rows, found
 /// by the door in the build's tables, so a config keeps them in no memory of its own.
 #[cfg(feature = "config-policy")]
 #[derive(Clone, Default)]
 pub(crate) struct PolicyStatements {
-    /// The id of the profile `zext_config_set_profile` named; it replaces the profile the document
-    /// names.
-    profile: Option<&'static str>,
+    /// The profile `zext_config_set_profile` named; it replaces the profile the document names.
+    profile: Option<&'static Profile>,
     /// What the `zext` member of the document `zext_config_apply_document` was handed states.
     #[cfg(feature = "config-document")]
     document: DocumentRows,
@@ -209,25 +206,27 @@ impl PolicyStatements {
     /// snapshot of a session's, or `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them:
     /// what an open hands its engine, without the record of where each value came from, which this
     /// ABI reports nowhere. On a refusal what was written is no resolution, and the caller drops it.
-    // Each door and the open compose through this one body; inlined, it is copied into each.
-    #[inline(never)]
     pub(crate) fn compose_into(
         &self,
         policy: &mut SessionPolicy,
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
+        // A build with the document door resolves every config as a document, one that states
+        // nothing included, which resolves as `resolve_profile_into` does: one resolution in the
+        // build.
         #[cfg(feature = "config-document")]
-        if !self.document.states_nothing() {
+        {
             let overrides = Overrides {
                 profile: self.profile,
                 statements: Stated::Set(&self.api),
                 ..Overrides::default()
             };
-            return self.document.resolve_into(overrides, policy, limits);
+            self.document.resolve_into(overrides, policy, limits)
         }
         // Without a document only the profile a door names states limits, and only where the build
         // declares a profile with limits: elsewhere the policies alone are written, and the build
         // links none of the limits' resolution.
+        #[cfg(not(feature = "config-document"))]
         policy_document::resolve_profile_into(self.profile, Stated::Set(&self.api), policy, limits)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
@@ -394,8 +393,7 @@ impl PolicyStatements {
     /// the build does not have is `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution
     /// gives it.
     fn state_profile(&mut self, id: &str) -> Result<(), ZResult> {
-        let profile = Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
-        self.profile = Some(profile.id);
+        self.profile = Some(Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?);
         Ok(())
     }
 
@@ -465,7 +463,7 @@ pub(crate) enum Against {
 #[cfg(feature = "config-document")]
 #[derive(Clone, Default)]
 struct DocumentRows {
-    profile: Option<&'static str>,
+    profile: Option<&'static Profile>,
     statements: PolicySet,
     limits: LimitSet,
     /// What `zext/transport` states, which the open judges; a session's statement, so a runtime's
@@ -1162,11 +1160,8 @@ impl DocumentRows {
             return Err(Refused);
         }
         let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
-        let profile = PROFILES
-            .iter()
-            .find(|profile| id.is(profile.id))
-            .ok_or(Refused)?;
-        self.profile = Some(profile.id);
+        let id = id.as_str().ok_or(Refused)?;
+        self.profile = Some(Profile::find(id).ok_or(Refused)?);
         Ok(())
     }
 
@@ -1752,9 +1747,8 @@ mod tests {
 
     /// A config whose zid is derived from the node's address and that gives the open no address
     /// (no `zext/owned-address`, no listener, no stated zid) is refused by the open's reading,
-    /// before any engine is asked, with the code and the words that name the missing address; the
-    /// `fixed-keys` profile asks for such a zid. A listener, a document's own address and a random
-    /// zid each pass that step. Turned red by a reading that leaves the case to the engine.
+    /// before any engine is asked, with the code and the words that name the missing address. A
+    /// listener, a document's own address and a random zid each pass that step. Turned red by a reading that leaves the case to the engine.
     #[test]
     fn a_derived_zid_with_no_own_address_is_refused_by_name() {
         use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
@@ -1777,12 +1771,6 @@ mod tests {
             ZEXT_ERR_NO_OWNED_ADDRESS
         );
         assert!(NO_OWNED_ADDRESS.contains("zext/owned-address"));
-
-        let mut profiled = Config::new();
-        if profiled.profile("fixed-keys") == Z_OK {
-            assert_eq!(dial(&mut profiled), Z_OK);
-            assert_eq!(read_open_of(&profiled), Err(OpenRefused::NoOwnedAddress));
-        }
 
         let mut random = Config::new();
         assert_eq!(dial(&mut random), Z_OK);
@@ -1812,34 +1800,18 @@ mod tests {
         }
     }
 
-    /// `zext_config_set_profile` names `fixed-keys` and the open resolves every value of it from the
-    /// profile. The open's reading then asks for what the profile cannot state: given a listener
-    /// and no key ids it refuses the `shared` key wire, with no dictionary to name keys by in a
-    /// build with `key-wire-forms` and as a form the build lacks in one without. Turned red by a
-    /// profile value the door does not reach, or by an open that takes the profile with no
-    /// dictionary.
+    /// A config whose door selects the `shared` key wire and that is given no key ids is refused by
+    /// the open's reading, given a listener: with no dictionary to name keys by in a build with
+    /// `key-wire-forms`, and as a form the build lacks in one without. Turned red by an open that
+    /// takes the `shared` key wire with no dictionary.
     #[test]
-    fn the_fixed_keys_profile_door_resolves_it_and_asks_for_the_key_ids() {
+    fn the_shared_key_wire_with_no_key_ids_is_refused_at_the_open() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         use crate::session::OpenRefused;
         let mut config = Config::new();
-        let Some(fixed) = fixed_keys_allowed() else {
-            // The build leaves a value the profile states out of a domain: the door refuses it.
-            assert_eq!(config.profile("fixed-keys"), Z_ERR_CONFIG_INVALID_VALUE);
+        if config.policy("key-wire-form", "shared") != Z_OK {
+            // A build whose domain keeps the shared key wire out has nothing to refuse.
             return;
-        };
-        assert_eq!(config.profile("fixed-keys"), Z_OK);
-        let resolved = config.resolved();
-        for statement in fixed.statements {
-            let entry = POLICIES
-                .iter()
-                .find(|entry| entry.id() == statement.policy)
-                .expect("declared");
-            assert_eq!(entry.value_in(&resolved.policy), statement.value);
-            assert_eq!(
-                resolved.provenance.origin(statement.policy),
-                Some(Origin::Profile("fixed-keys"))
-            );
         }
         assert_eq!(
             config
@@ -1854,29 +1826,43 @@ mod tests {
         assert_eq!(read_open_of(&config), Err(OpenRefused::KeyIds(no_key_ids)));
     }
 
-    /// A document that names `fixed-keys` with the inputs the profile cannot state, the key ids
-    /// and the node's own address, configures a session that only dials: the open's reading admits
-    /// it and the values come from the profile. Every sample of the profile states both. Turned
-    /// red by a document door that does not reach the profile, or by an open that asks for more.
+    /// A document that selects the `shared` key wire and a zid derived from the node's address,
+    /// with the inputs those two need, the key ids and the node's own address, configures a session
+    /// that only dials: the open's reading admits it and both values come from the document.
+    /// Turned red by a document door that does not reach the two inputs, or by an open that asks
+    /// for more.
     #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
     #[test]
-    fn a_document_naming_fixed_keys_with_its_inputs_opens_a_dialling_session() {
+    fn a_document_with_the_inputs_of_its_key_wire_and_zid_opens_a_dialling_session() {
         use crate::config::Z_CONFIG_CONNECT_KEY;
-        const DOCUMENT: &str = r#"{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7",
+        const SELECTED: [(&str, &str); 2] = [
+            ("key-wire-form", "shared"),
+            ("zid-derivation", "address-ports"),
+        ];
+        const DOCUMENT: &str = r#"{ zext: { policies: { "key-wire-form": "shared",
+                     "zid-derivation": "address-ports" }, "owned-address": "192.0.2.7",
                      "key-ids": { dictionary: [ { id: 7, key: "lab/fixed" } ] } } }"#;
+        let allowed = SELECTED.iter().all(|(policy, value)| {
+            POLICIES
+                .iter()
+                .find(|entry| entry.id() == *policy)
+                .is_some_and(|entry| entry.domain().contains(value))
+        });
         let mut config = Config::new();
-        let Some(fixed) = fixed_keys_allowed() else {
-            // The build leaves a value the profile states out of a domain: the document is refused.
+        if !allowed {
+            // The build leaves a value the document states out of a domain: the document is refused.
             assert_eq!(config.document(DOCUMENT), Z_ERR_CONFIG_INVALID_VALUE);
             return;
-        };
+        }
         assert_eq!(config.document(DOCUMENT), Z_OK);
         let resolved = config.resolved();
-        for statement in fixed.statements {
-            assert_eq!(
-                resolved.provenance.origin(statement.policy),
-                Some(Origin::Profile("fixed-keys"))
-            );
+        for (policy, value) in SELECTED {
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.id() == policy)
+                .expect("declared");
+            assert_eq!(entry.value_in(&resolved.policy), value);
+            assert_eq!(resolved.provenance.origin(policy), Some(Origin::Document));
         }
         assert_eq!(
             config
@@ -2014,21 +2000,6 @@ mod tests {
             .then_some(standard)
     }
 
-    /// The `fixed-keys` profile, when the build allows every value it states.
-    fn fixed_keys_allowed() -> Option<&'static Profile> {
-        let fixed = Profile::find("fixed-keys").expect("declared");
-        fixed
-            .statements
-            .iter()
-            .all(|statement| {
-                POLICIES
-                    .iter()
-                    .find(|entry| entry.id() == statement.policy)
-                    .is_some_and(|entry| entry.domain().contains(statement.value))
-            })
-            .then_some(fixed)
-    }
-
     /// What a config that states nothing resolves: the policies a session of this ABI opens under
     /// (`crate::session::opening_policy`, zenoh-pico's own where the build states none), no layer
     /// over them, over the limits every session of this ABI opens under
@@ -2134,7 +2105,7 @@ mod tests {
             "{ zext: { transport: \"application\" } }",
             "{ zext: { transport: \"carrier-pigeon\" } }",
             "{ zext: { profile: \"standard\" } }",
-            "{ zext: { profile: \"fixed-keys\", \"owned-address\": \"192.0.2.7\" } }",
+            "{ zext: { profile: \"standard\", \"owned-address\": \"192.0.2.7\" } }",
             "{ zext: { profile: \"no-such-profile\" } }",
             "{ zext: { profile: 1 } }",
             "{ zext: { policies: { \"zid-derivation\": \"address-ports\" } } }",
@@ -2251,7 +2222,7 @@ mod tests {
                 .collect();
             format!(
                 "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} e2e {}",
-                rows.profile,
+                rows.profile.map(|profile| profile.id),
                 statements,
                 limits,
                 rows.transport,
@@ -2368,7 +2339,7 @@ mod tests {
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x48cd580cd496f422, 0xca18dd10b781259c),
-        (0x7ec3b9518d9c292c, 0xe6528dc3ed8fc0d6),
+        (0x2498d71eda3041f4, 0x6923354e900bca8e),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0xb49d15050780f4ce, 0x0276fe7363e44e80),
@@ -2619,7 +2590,7 @@ mod tests {
         assert_eq!(config.state().policies.api.len(), 1);
     }
 
-    /// A statement and a profile the doors keep are the build's own ids, not copies of the text the
+    /// A statement and a profile the doors keep are the build's own rows, not copies of the text the
     /// caller handed, so a config holds them in no memory of its own. Turned red by a door that
     /// keeps a copy of what it is handed.
     #[test]
@@ -2641,7 +2612,7 @@ mod tests {
             assert_eq!(config.profile("standard"), Z_OK);
             let kept = config.state().policies.profile.expect("a profile kept");
             let declared = Profile::find("standard").expect("declared");
-            assert!(core::ptr::eq(kept, declared.id));
+            assert!(core::ptr::eq(kept, declared));
         }
     }
 
@@ -3338,7 +3309,11 @@ mod tests {
         let known = members
             .into_iter()
             .chain(DocumentTransport::IDS)
-            .chain(PROFILES.iter().map(|profile| profile.id))
+            .chain(
+                wz_session_core::policy::PROFILES
+                    .iter()
+                    .map(|profile| profile.id),
+            )
             .chain(policies)
             .chain(SESSION_LIMITS.iter().map(|entry| entry.id()))
             .chain(RUNTIME_LIMITS.iter().map(|entry| entry.id()));
@@ -4712,7 +4687,7 @@ mod build_default_tests {
         TxExpiryKeepsSession, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
-    use wz_session_core::policy_document::{resolve_under, Overrides};
+    use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
@@ -4727,7 +4702,7 @@ mod build_default_tests {
         let opened = SessionPolicy::of_original(Original::ZenohPico);
         for base in [SessionPolicy::defaults(), opened] {
             let overrides = Overrides {
-                profile: Some("zenoh-pico"),
+                profile: Some(Profile::find("zenoh-pico").expect("held by this ABI's build")),
                 ..Overrides::default()
             };
             let resolved = match resolve_under(base, overrides) {

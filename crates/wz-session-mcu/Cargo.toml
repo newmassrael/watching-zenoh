@@ -148,6 +148,15 @@ multicast-send-hold = ["wz-session-core/storage-profile"]
 # Without it every message leaves as it is pushed unless a window is open, and a step sends no
 # open frame.
 group-tx-coalesce = ["transport-batching"]
+# A group's fragments paced as the session's `datagram-fragment-pacing` policy says
+# (`GroupLinkDriver::pace_fragments`): a fragment whose gap has not passed is refused as a full
+# socket refuses it, kept by the send place or waited out in the transport's hold. It paces the
+# chains the group's sends cut, so it brings the cutting with it.
+fragment-pacing = [
+    "wz-session-core/fragment-pacing",
+    "wz-session-core/transport-fragmentation",
+    "wz-runtime-coop/fragment-pacing",
+]
 # The group's batch window (`GroupTxCore::batch_start`): a message joins its conduit's open frame
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
 # session core's window over the group's conduits. The pump flushes it ahead of each beacon.
