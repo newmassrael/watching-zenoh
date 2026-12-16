@@ -2387,6 +2387,21 @@ after = ["kx-M1"]
 deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
 [[step]]
+id = "KH-1"
+title = "a declared key held by one count, taken and given back at its row"
+design = "docs/size/steps/key-hold-one-life.md"
+section = "5"
+status = "branch"
+branch = "edge-kh1m"
+change = "I8b2b977ebe4611c08fbb25a488547e781d5c0515"
+families = ["doors", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "edge-doors"
+estimate = [250, 450]
+measured = ["pico-client-coop-nostd=-336", "pico-api-coop-nostd=-368"]
+deletes = ["KeyHolds::retain_keyexpr", "Session::retain_keyexpr", "SessionTables::undeclare_keyexpr", "KeyHold::placed_at", "hold_shared", "HoldRefused"]
+
+[[step]]
 id = "rx-route"
 title = "a peer's sample handed by its key's route, not the walk of every row"
 design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
@@ -3125,6 +3140,10 @@ about = "The handshake sieve: a cell zenoh-pico counts no body for"
 [[document]]
 path = "docs/size/steps/heap-native.md"
 about = "Migration lane heap-native: the storage policy is the storage shape"
+
+[[document]]
+path = "docs/size/steps/key-hold-one-life.md"
+about = "A declared key's life: one count, taken and given back at its row"
 
 [[document]]
 path = "docs/size/steps/keyexpr-one-pass.md"
