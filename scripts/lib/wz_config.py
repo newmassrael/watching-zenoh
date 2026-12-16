@@ -7135,7 +7135,10 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
     capability carries, every value but the first `depends on` the capability's symbol
     (`carrier`): a build without the code allows the value that runs none of it alone. Of a policy only the build
     decides (`BUILD_BINDING`), each allowance defaults to whether its value is the chosen one, as
-    `policy_domain` keeps that policy's default alone: nothing after the build selects another."""
+    `policy_domain` keeps that policy's default alone: nothing after the build selects another. Where
+    such a policy is carried and its carrier is off, no value of a choice is chosen (the choice
+    depends on the carrier), so the codeless value's allowance defaults on there too: the domain of a
+    build without the code is that value alone, never empty."""
     out: list[str] = []
     codeless = policy_values(pol)[0]
     build_only = pol.get("binding") == BUILD_BINDING
@@ -7148,6 +7151,8 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
         depends = [f"\tdepends on {carrier}"] if carrier is not None and value != codeless else []
         if build_only:
             default = f"\tdefault y if {chosen}"
+            if carrier is not None and value == codeless:
+                default += f" || !{carrier}"
             told = [f"\t  Whether `{value}` is allowed beside the chosen value. Nothing after the build",
                     "\t  selects this policy, so only the chosen value is allowed unless this is set here."]
         else:
@@ -7302,7 +7307,7 @@ def emit_rust_policies(decl: dict) -> str:
     # import as written.
     if pols:
         out += ["use crate::policy_binding::{",
-                "    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,",
+                "    default_is_allowed, field_held, Binding, Bound, Domain, FieldAt, HeldAt, Mutability,",
                 "    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,",
                 "};"]
     else:
@@ -7749,9 +7754,7 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
                       "impl SnapshotField {",
                       "    pub(crate) const fn names(self) -> &'static str {", "        match self {}",
                       "    }", "",
-                      "    pub(crate) fn select(self, _policy: &mut SessionPolicy, _index: usize) -> bool {",
-                      "        match self {}", "    }", "",
-                      "    pub(crate) fn held(self, _policy: &SessionPolicy) -> usize {",
+                      "    pub(crate) const fn held_at(self) -> HeldAt {",
                       "        match self {}", "    }", "}", ""]
     out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {"]
     for pol in pols:
@@ -7770,15 +7773,11 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
 
     out += arms(lambda name: f"{name}::NAMES")
     out += ["        }", "    }", "",
-            "    /// Selects the value at `index` of the policy's values in `policy`; false where the",
-            "    /// build's domain refuses it or `index` is past the last value.",
-            "    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {",
-            "        match self {"]
-    out += arms(lambda name: f"select_at::<{name}>(policy, index)")
-    out += ["        }", "    }", "",
-            "    /// The place among the policy's values of the one `policy` holds.",
-            "    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {", "        match self {"]
-    out += arms(lambda name: f"held_at::<{name}>(policy)")
+            "    /// Where the snapshot holds the policy's value, a row of numbers made when the build is",
+            "    /// compiled, which the one reader and writer of every policy's field reads.",
+            "    pub(crate) const fn held_at(self) -> HeldAt {", "        match self {"]
+    fields = {camel(pol["id"]): snake(pol["id"]) for pol in pols}
+    out += arms(lambda name: f"field_held!({name}, {fields[name]})")
     return out + ["        }", "    }", "}", ""]
 
 
@@ -13092,13 +13091,14 @@ Close early.
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [\n"
                "    PolicyEntry::of::<WireMode>(),\n    PolicyEntry::of::<EagerFlush>(),\n];\n"
                in rpolicies)
-    expect("each row names its field, which reads its names and its value by the policy's type",
+    expect("each row names its field, which reads its names, and where its value is held as numbers",
            "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
            and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
-           and "            Self::WireMode => select_at::<WireMode>(policy, index),\n" in rpolicies
-           and "            Self::EagerFlush => held_at::<EagerFlush>(policy),\n" in rpolicies
+           and "            Self::WireMode => field_held!(WireMode, wire_mode),\n" in rpolicies
+           and "            Self::EagerFlush => field_held!(EagerFlush, eager_flush),\n" in rpolicies
+           and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
-           and "select_at" not in nothing)
+           and "field_held" not in nothing)
     expect("a policy the build does not carry has no field, no arm and no field reader",
            '    #[cfg(feature = "carries-a")]\n    EagerFlush,\n' in crust
            and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
@@ -13418,6 +13418,14 @@ Close early.
                "!WZ_POLICY_EAGER_FLUSH\n\tdefault y if WZ_POLICY_EAGER_FLUSH\n" in kbuild
            and kbuild.count("only the chosen value is allowed unless this is set here.") == 5
            and "\tdefault y\n" not in kbuild)
+    kcarried = "\n".join(policy_domain_kconfig(bmode, "WZ_CAP_A"))
+    expect("a carried policy only the build decides allows its codeless value alone where its "
+           "carrier is off, where no value of the choice is chosen",
+           "config WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT\n\tbool \"wire-mode allows os-default\" if "
+           "!WZ_POLICY_WIRE_MODE_OS_DEFAULT\n\tdefault y if WZ_POLICY_WIRE_MODE_OS_DEFAULT || "
+           "!WZ_CAP_A\n\thelp\n" in kcarried
+           and "\tdefault y if WZ_POLICY_WIRE_MODE_ON\n\tdepends on WZ_CAP_A\n" in kcarried
+           and kcarried.count("|| !WZ_CAP_A") == 1)
     rbuild = emit_rust_policies(
         {**pdecl, "policies": [bmode if q["id"] == "wire-mode" else q for q in pdecl["policies"]]})
     expect("a policy only the build decides reads the build's rule of its unstated allowances",
