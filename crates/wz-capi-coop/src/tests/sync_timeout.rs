@@ -128,9 +128,11 @@ fn lose_link_closes_an_accepted_link_whose_peer_never_ended_its_sync() {
         sim.turns_with_time(STEP_MS, "the accepted link to end", || {
             listener.faces_up() == 0
         });
+        // The Close is written at the deadline, and the face goes once the session's close
+        // ends, which its peer's end of the stream or the closing timeout brings.
         let ended_after = now_ms(&sim) - up_ms;
         assert!(
-            (SYNC_MS..SYNC_MS + 4 * STEP_MS).contains(&ended_after),
+            (SYNC_MS..2 * SYNC_MS).contains(&ended_after),
             "seed {seed:#x}: ended {ended_after} ms after it came up"
         );
         let streams = sim.recorded_writes();

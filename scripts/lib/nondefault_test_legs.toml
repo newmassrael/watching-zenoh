@@ -7589,9 +7589,11 @@
 
 # The deadline of a peer's first sync under `lose-link` (`declaration-sync-lose-link`).
 # NOT YET MEASURED.
-"wz-session-core:declaration_sync::tests:::0dd7ef86" = "wz-session-core|hook|declaration_sync::tests::|"
-"wz-session-core:declaration_sync::tests:::0dd7ef86 carries-declaration-sync-lose-link" = ""
-"wz-session-core:declaration_sync::tests:::0dd7ef86 declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8" = "wz-session-core|hook|declaration_sync::tests::|"
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 carries-declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 session-unicast" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 storage-profile" = ""
 
 # A build that drops a retraction of a token it does not hold, as zenoh-pico's session does: the
 # session core without `unheld-token-retraction`, which its defaults turn on.
