@@ -1163,7 +1163,7 @@ config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read, and an `#iface=` that is an address, a scouting locator's among
 # them, which zenoh-pico compares with the interfaces' names. Off, a group's endpoint is read as
-# zenoh-pico's link reads it, which stops at the first of the three (`endpoint::UDP_GROUP_KEYS`),
+# zenoh-pico's link reads it, which stops at the first of the three (`group_locator::udp_link`),
 # a group's sockets keep the host's hop limit and carry no traffic class, and an address names no
 # interface.
 multicast-locator-keys = [

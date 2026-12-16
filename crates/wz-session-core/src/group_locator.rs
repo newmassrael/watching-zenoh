@@ -339,6 +339,9 @@ pub struct UdpEndpoint<'a> {
     pub address: SocketAddr,
     /// The value the rule took of each key read, as written.
     pub words: LinkWords<'a>,
+    /// The endpoint up to the last pair the rule read (`crate::locator_grammar::read_extent`):
+    /// what a group keeps of it and is bound by.
+    pub kept: &'a str,
 }
 
 impl<'a> UdpEndpoint<'a> {
@@ -360,6 +363,19 @@ const fn udp_keys(rule: PairRule) -> LinkKeys {
         .with(LinkKey::Iface)
         .with(LinkKey::Tout)
         .with(LinkKey::Join);
+    // The keys every link's statement reads of its endpoint, so a reading that stops at a key its
+    // link does not know reads past them where the build states its links.
+    let link = if cfg!(feature = "link-settings") {
+        link.and(crate::locator_grammar::BATCH_KEYS)
+    } else {
+        link
+    };
+    let link = if cfg!(feature = "link-times") {
+        link.and(crate::locator_grammar::RETRY_KEYS)
+            .and(crate::locator_grammar::LINK_TIME_KEYS)
+    } else {
+        link
+    };
     if cfg!(feature = "multicast-locator-keys") || matches!(rule.unknown, UnknownKey::PassOver) {
         link.with(LinkKey::Ttl)
             .with(LinkKey::Bind)
@@ -381,8 +397,9 @@ fn read_metadata(metadata: &str, rule: PairRule) -> Result<(), GroupLocatorError
     }
 }
 
-/// The `udp/` endpoint `parts` cut, read by `rule`.
+/// The `udp/` endpoint `endpoint`, which `parts` cut, read by `rule`.
 fn read_udp<'a>(
+    endpoint: &'a str,
     parts: &EndpointView<'a>,
     rule: PairRule,
 ) -> Result<UdpEndpoint<'a>, GroupLocatorError> {
@@ -398,6 +415,7 @@ fn read_udp<'a>(
     Ok(UdpEndpoint {
         address,
         words: read.words,
+        kept: crate::locator_grammar::read_extent(endpoint, parts.config, read.taken),
     })
 }
 
@@ -411,7 +429,7 @@ pub fn read_udp_endpoint(
     endpoint: &str,
     rule: PairRule,
 ) -> Result<UdpEndpoint<'_>, GroupLocatorError> {
-    read_udp(&read_endpoint(endpoint), rule)
+    read_udp(endpoint, &read_endpoint(endpoint), rule)
 }
 
 /// Read `endpoint` as the group a session joins, its metadata and its config read by `rule`,
@@ -433,21 +451,23 @@ pub fn parse_group_locator(
     #[cfg(feature = "transport-link-raweth")]
     if parts.scheme == Scheme::Reth {
         read_metadata(parts.metadata, rule)?;
-        return crate::raweth_link::parse_reth_locator(endpoint)
+        return crate::raweth_link::parse_reth_locator(endpoint, rule)
             .map(GroupLocator::RawEth)
             .map_err(|e| match e {
                 crate::raweth_link::RawEthError::TooLong => GroupLocatorError::TooLong,
+                crate::raweth_link::RawEthError::MalformedConfig => GroupLocatorError::Malformed,
                 _ => GroupLocatorError::NotAGroup,
             });
     }
-    if endpoint.len() > MAX_GROUP_ENDPOINT_LEN {
+    let read = read_udp(endpoint, &parts, rule)?;
+    // The group keeps the text its reading read, so that is what the bound holds.
+    if read.kept.len() > MAX_GROUP_ENDPOINT_LEN {
         return Err(GroupLocatorError::TooLong);
     }
-    let read = read_udp(&parts, rule)?;
     if !read.address.ip().is_multicast() {
         return Err(GroupLocatorError::NotAGroup);
     }
-    UdpGroup::read(endpoint, read.address, &read.words).map(GroupLocator::Udp)
+    UdpGroup::read(read.kept, read.address, &read.words).map(GroupLocator::Udp)
 }
 
 /// Whether a datagram a group link read from `from` is one this member sent from `own`, the
@@ -505,25 +525,25 @@ pub enum UdpLink {
 /// session joins a dialled group (`connect_joins`, the policy `connect-multicast-joins`), a
 /// group's address that names its interface is the group instead.
 ///
-/// The config is read with `keys`, those the open's `udp/` link reads (zenoh-pico's are
-/// [`Scheme::pico_config_keys`]), as pico reads them ([`crate::endpoint::LinkConfig`]): an
-/// interface named after a key the link does not know is none. A config pico refuses is read as
-/// unicast, so the open's reading of a unicast endpoint refuses it as pico's parser does.
+/// The metadata and the config are read by `rule`, the preset's, with the keys a group's endpoint
+/// is read with ([`read_udp_endpoint`]): under zenoh-pico's an interface named after a key the
+/// link does not know is none. A text the rule refuses is read as unicast, so the open's reading of
+/// a unicast endpoint refuses it as pico's parser does.
 pub fn udp_link(
     endpoint: &str,
     side: OpenSide,
     connect_joins: bool,
-    keys: &'static [&'static str],
+    rule: PairRule,
 ) -> Option<UdpLink> {
     let parts = read_endpoint(endpoint);
     if parts.scheme != Scheme::Udp {
         return None;
     }
-    let read = parts.link_config(keys);
-    if read.is_malformed() {
+    let read = read_link_config(parts.config, udp_keys(rule), rule);
+    if read.malformed || read_metadata(parts.metadata, rule).is_err() {
         return Some(UdpLink::Unicast);
     }
-    let names_iface = read.value(IFACE_KEY).is_some();
+    let names_iface = read.words.get(LinkKey::Iface).is_some();
     let group_address = || {
         read_socket_addr(parts.address.as_bytes())
             .is_some_and(|address| address.ip().is_multicast())
@@ -1124,23 +1144,28 @@ mod tests {
                 Some(Unicast),
             ),
         ];
-        let pico = Scheme::Udp
-            .pico_config_keys()
-            .expect("pico's udp link reads keys");
         for (endpoint, side, joins, link) in cases {
+            // A build that reads the group's socket keys reads the interface named after one.
+            let link = if cfg!(feature = "multicast-locator-keys")
+                && endpoint == "udp/224.0.0.224:7447#ttl=1;iface=lo"
+            {
+                Some(Group)
+            } else {
+                link
+            };
             assert_eq!(
-                udp_link(endpoint, side, joins, pico),
+                udp_link(endpoint, side, joins, PairRule::PICO),
                 link,
                 "{endpoint} {side:?} {joins}"
             );
         }
-        // A link that reads a key pico's does not reads the interface named after it.
+        // Zenoh's rule passes over a key its link does not read to the interface after it.
         assert_eq!(
             udp_link(
-                "udp/224.0.0.224:7447#ttl=1;iface=lo",
+                "udp/224.0.0.224:7447#n=1;iface=lo",
                 Listen,
                 false,
-                &["iface", "tout", "join", "ttl"]
+                PairRule::ZENOH
             ),
             Some(Group)
         );

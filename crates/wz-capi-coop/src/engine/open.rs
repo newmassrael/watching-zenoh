@@ -122,13 +122,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { &(*self.state_at()).engine.face_chains }
     }
 
-    /// The lookup of the dial walk, where the session looks its node up.
-    #[cfg(feature = "lookup-walk")]
-    pub(in crate::engine) fn lookup(&mut self) -> Option<&mut crate::look_up::Lookup> {
-        // SAFETY: as `Self::endpoints`.
-        unsafe { (*self.state_at()).engine.lookup.as_mut() }
-    }
-
     /// The rows of the endpoints' texts, written where the transport keeps them.
     pub(in crate::engine) fn endpoints(&mut self) -> &mut EndpointTexts<crate::StatePolicy> {
         // SAFETY: the lend wrote the field whole (`lend_session`), and the hold, borrowed mutably,

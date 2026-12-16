@@ -81,7 +81,7 @@ use wz_capi_port::ReadTaskStartRefused;
     feature = "transport-link-quic"
 ))]
 use wz_platform::tls_material::SessionTls;
-use wz_session_core::group_locator::{udp_link, OpenSide, UdpLink};
+use wz_session_core::group_locator::{udp_link, OpenSide, PairRule, UdpLink};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
@@ -114,12 +114,7 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
         return true;
     }
     // The session core's one reader of the link a `udp/` endpoint opens reads it.
-    udp_link(
-        endpoint,
-        OpenSide::Listen,
-        false,
-        crate::endpoint::UDP_GROUP_KEYS,
-    ) == Some(UdpLink::Group)
+    udp_link(endpoint, OpenSide::Listen, false, PairRule::OF_THE_BUILD) == Some(UdpLink::Group)
 }
 
 /// Whether `endpoint` is a `udp/` locator of a multicast group that names no interface: one
@@ -135,12 +130,8 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 // asks it.
 #[cfg_attr(feature = "config-policy", inline(never))]
 pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
-    udp_link(
-        endpoint,
-        OpenSide::Listen,
-        false,
-        crate::endpoint::UDP_GROUP_KEYS,
-    ) == Some(UdpLink::UnpinnedGroup)
+    udp_link(endpoint, OpenSide::Listen, false, PairRule::OF_THE_BUILD)
+        == Some(UdpLink::UnpinnedGroup)
 }
 
 /// Whether an open of this build may join a group that names no interface: the build listens
@@ -179,12 +170,7 @@ fn is_dialled_group(endpoint: &str, joins: bool) -> bool {
     if endpoint.starts_with("reth/") {
         return joins;
     }
-    udp_link(
-        endpoint,
-        OpenSide::Connect,
-        joins,
-        crate::endpoint::UDP_GROUP_KEYS,
-    ) == Some(UdpLink::Group)
+    udp_link(endpoint, OpenSide::Connect, joins, PairRule::OF_THE_BUILD) == Some(UdpLink::Group)
 }
 
 #[cfg(test)]
@@ -3901,9 +3887,9 @@ mod dial_set_tests {
 
 /// The unicast endpoints the open writes, where the door keeps them: `dial`, the endpoints the
 /// config states to connect to, in the order they are dialled ([`stated_dials`]), and `listen`,
-/// the one it states to listen on. Each is read as pico's link of its scheme reads it
-/// (`crate::endpoint::engine_text`, judged at `open_request`) by the engine as it writes it, and
-/// so is each locator a lookup finds where the config states none to connect to.
+/// the one it states to listen on, each as the program wrote it: the engine writes of it what its
+/// one reading reads (`wz_capi_coop::locator_text::endpoint_extent`, judged at `open_request`),
+/// as it writes each locator a lookup finds where the config states none to connect to.
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
@@ -3918,7 +3904,6 @@ fn unicast_endpoints<'a>(
             views: listen.as_slice(),
             strings: &[],
         },
-        reading: crate::endpoint::engine_text,
     }
 }
 
@@ -3942,7 +3927,6 @@ fn stated_dials<'v, 'a>(
 mod unicast_endpoint_tests {
     use super::{stated_dials, unicast_endpoints, DialViews, REGION_DIALS};
     use wz_capi_coop::open_source::EndpointTextList;
-    use wz_session_core::locator_directory::LocatorText;
 
     /// The endpoint the config states to connect to is dialled and the one it states to listen on
     /// is listened on. Turned red by the listen endpoint handed as one to dial.
@@ -3999,18 +3983,6 @@ mod unicast_endpoint_tests {
             "the one past the rows is counted"
         );
         assert_eq!(counted.udp, REGION_DIALS + 1, "each as the link it names");
-    }
-
-    /// The engine reads each text as pico's link reads it: a key pico's TCP link does not know is
-    /// left out. Turned red by the texts handed to the engine as written.
-    #[test]
-    fn the_engine_reads_each_text_as_picos_link_does() {
-        let endpoints = unicast_endpoints(&["tcp/127.0.0.1:7447#iface=lo"], &None);
-        let mut kept = LocatorText::new();
-        assert_eq!(
-            (endpoints.reading)("tcp/127.0.0.1:7447#iface=lo", &mut kept),
-            "tcp/127.0.0.1:7447"
-        );
     }
 }
 
@@ -5695,7 +5667,7 @@ unsafe fn place_session(
     #[cfg(feature = "multicast-transport")]
     let groups: Vec<_> = match group {
         Some(endpoint) => vec![wz_capi_port::group::GroupJoin {
-            endpoint: crate::endpoint::group_text(endpoint),
+            endpoint: String::from(endpoint),
             profile: pico_group(sn_resolution, limits),
             is_shm: false,
             declarations: group_declarations(&policy),

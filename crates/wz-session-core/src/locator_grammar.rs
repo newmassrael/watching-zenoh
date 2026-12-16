@@ -295,6 +295,11 @@ pub struct SerialLocatorText<'a> {
     pub options: SerialOptions,
     /// The `?metadata` span, empty when there is none, for a reader that honours a key of it.
     pub metadata: &'a str,
+    /// Whether the config holds no `=` where the rule looked for a key
+    /// ([`LinkConfigRead::malformed`]), which zenoh-pico refuses; never under zenoh's rule.
+    pub malformed: bool,
+    /// The bytes of the config the rule read ([`LinkConfigRead::taken`]).
+    pub taken: usize,
 }
 
 /// Why a text is not a serial locator.
@@ -321,7 +326,17 @@ pub enum SerialTextError<'a> {
 /// `TX.RX` pin pair, otherwise as a device path — the same `.`-heuristic pico
 /// uses (`vendor/zenoh-pico/src/link/transport/upper/serial_protocol.c`
 /// @ `dot = strchr(address, '.');`).
-pub fn read_serial_locator(locator: &str) -> Result<SerialLocatorText<'_>, SerialTextError<'_>> {
+///
+/// The config is read by the one reader of a link's span ([`read_link_config`]) with `keys`, those
+/// the link reads, by `rule`, the preset's: zenoh's link reads [`ZENOH_SERIAL_KEYS`] and takes a
+/// key's first value; zenoh-pico's reads the rate alone, up to the first key it does not know, and
+/// takes its last value (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+/// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`).
+pub fn read_serial_locator(
+    locator: &str,
+    keys: LinkKeys,
+    rule: PairRule,
+) -> Result<SerialLocatorText<'_>, SerialTextError<'_>> {
     let (scheme, rest) = split_once_byte(locator, b'/').ok_or(SerialTextError::NotSerialScheme)?;
     if scheme != SERIAL_SCHEME {
         return Err(SerialTextError::NotSerialScheme);
@@ -330,8 +345,9 @@ pub fn read_serial_locator(locator: &str) -> Result<SerialLocatorText<'_>, Seria
     if parts.address.is_empty() {
         return Err(SerialTextError::EmptyAddress);
     }
-    let baudrate = baudrate(parts.config)?;
-    let options = options(parts.config);
+    let read = read_link_config(parts.config, keys, rule);
+    let baudrate = baudrate(&read.words)?;
+    let options = options(&read.words);
     let address = match split_once_byte(parts.address, b'.') {
         Some((tx, rx)) => SerialAddress::Pins {
             tx: positive_u32(tx)?,
@@ -344,6 +360,8 @@ pub fn read_serial_locator(locator: &str) -> Result<SerialLocatorText<'_>, Seria
         baudrate,
         options,
         metadata: parts.metadata,
+        malformed: read.malformed,
+        taken: read.taken,
     })
 }
 
@@ -417,26 +435,22 @@ const fn bool_text(flag: bool) -> &'static str {
 /// zenoh-pico REFUSES a malformed one, so the refusing arm stays there: where the two references
 /// disagree about an error arm, wz takes the one that fails fast, and where only
 /// zenoh has an opinion, wz takes zenoh's.
-fn options(config: &str) -> SerialOptions {
-    let mut options = SerialOptions::UPSTREAM;
-    for pair in pairs(config) {
-        let Ok((key, value)) = pair else {
-            continue;
-        };
-        match key {
-            SERIAL_EXCLUSIVE_KEY => {
-                options.exclusive = value.parse().unwrap_or(options.exclusive);
-            }
-            SERIAL_TIMEOUT_KEY => {
-                options.timeout_us = value.parse().unwrap_or(options.timeout_us);
-            }
-            SERIAL_RELEASE_ON_CLOSE_KEY => {
-                options.release_on_close = value.parse().unwrap_or(options.release_on_close);
-            }
-            _ => {}
-        }
+fn options(words: &LinkWords<'_>) -> SerialOptions {
+    let defaults = SerialOptions::UPSTREAM;
+    SerialOptions {
+        exclusive: words
+            .get(LinkKey::Exclusive)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(defaults.exclusive),
+        timeout_us: words
+            .get(LinkKey::Tout)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(defaults.timeout_us),
+        release_on_close: words
+            .get(LinkKey::ReleaseOnClose)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(defaults.release_on_close),
     }
-    options
 }
 
 /// `baudrate=<u32>` out of the `#`-delimited config tail (`key=value` pairs separated by `;`).
@@ -446,8 +460,8 @@ fn options(config: &str) -> SerialOptions {
 /// references can be read for and zenoh-pico takes it: silently running a tty at
 /// 9600 because someone typed `baudrate=115.200` is a misconfiguration this tree
 /// refuses to paper over.
-fn baudrate(config: &str) -> Result<u32, SerialTextError<'_>> {
-    match config_value(config, SERIAL_BAUDRATE_KEY) {
+fn baudrate<'a>(words: &LinkWords<'a>) -> Result<u32, SerialTextError<'a>> {
+    match words.get(LinkKey::Baudrate) {
         Some(value) => positive_u32(value),
         None => Ok(SERIAL_DEFAULT_BAUDRATE),
     }
@@ -778,11 +792,48 @@ pub enum LinkKey {
     WaitBeforeCloseMs,
     /// [`TX_NO_PROGRESS_WINDOW_KEY`].
     TxNoProgressWindowUs,
+    /// `root_ca_certificate`, the first of a `tls/` link's material ([`TLS_MATERIAL`]): read
+    /// with the session's into the session's, by no row here.
+    RootCaCertificate,
+    /// `root_ca_certificate_base64`.
+    RootCaCertificateBase64,
+    /// `listen_private_key`.
+    ListenPrivateKey,
+    /// `listen_private_key_base64`.
+    ListenPrivateKeyBase64,
+    /// `listen_certificate`.
+    ListenCertificate,
+    /// `listen_certificate_base64`.
+    ListenCertificateBase64,
+    /// `enable_mtls`.
+    EnableMtls,
+    /// `connect_private_key`.
+    ConnectPrivateKey,
+    /// `connect_private_key_base64`.
+    ConnectPrivateKeyBase64,
+    /// `connect_certificate`.
+    ConnectCertificate,
+    /// `connect_certificate_base64`.
+    ConnectCertificateBase64,
+    /// `verify_name_on_connect`.
+    VerifyNameOnConnect,
+    /// [`SERIAL_BAUDRATE_KEY`]: a `serial/` line's rate, the key both presets' serial links read.
+    Baudrate,
+    /// [`SERIAL_EXCLUSIVE_KEY`]: zenoh's serial link alone reads it; its timeout is [`Self::Tout`].
+    Exclusive,
+    /// [`SERIAL_RELEASE_ON_CLOSE_KEY`]: zenoh's serial link alone reads it.
+    ReleaseOnClose,
+    /// `ethtype`: a `reth/` link's frame type (`crate::raweth_link::parse_reth_locator`).
+    Ethtype,
+    /// `mapping`: a `reth/` link's table of keys to MACs.
+    Mapping,
+    /// `whitelist`: the MACs a `reth/` link takes frames from.
+    Whitelist,
 }
 
 impl LinkKey {
     /// Every row, in the order a key is looked up.
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 35] = [
         Self::Tout,
         Self::Iface,
         Self::SoSndbuf,
@@ -800,6 +851,24 @@ impl LinkKey {
         Self::ReconnectAttemptTimeoutMs,
         Self::WaitBeforeCloseMs,
         Self::TxNoProgressWindowUs,
+        Self::RootCaCertificate,
+        Self::RootCaCertificateBase64,
+        Self::ListenPrivateKey,
+        Self::ListenPrivateKeyBase64,
+        Self::ListenCertificate,
+        Self::ListenCertificateBase64,
+        Self::EnableMtls,
+        Self::ConnectPrivateKey,
+        Self::ConnectPrivateKeyBase64,
+        Self::ConnectCertificate,
+        Self::ConnectCertificateBase64,
+        Self::VerifyNameOnConnect,
+        Self::Baudrate,
+        Self::Exclusive,
+        Self::ReleaseOnClose,
+        Self::Ethtype,
+        Self::Mapping,
+        Self::Whitelist,
     ];
 
     /// The key as written in a span.
@@ -822,13 +891,31 @@ impl LinkKey {
             Self::ReconnectAttemptTimeoutMs => RECONNECT_ATTEMPT_TIMEOUT_KEY,
             Self::WaitBeforeCloseMs => WAIT_BEFORE_CLOSE_KEY,
             Self::TxNoProgressWindowUs => TX_NO_PROGRESS_WINDOW_KEY,
+            Self::RootCaCertificate => "root_ca_certificate",
+            Self::RootCaCertificateBase64 => "root_ca_certificate_base64",
+            Self::ListenPrivateKey => "listen_private_key",
+            Self::ListenPrivateKeyBase64 => "listen_private_key_base64",
+            Self::ListenCertificate => "listen_certificate",
+            Self::ListenCertificateBase64 => "listen_certificate_base64",
+            Self::EnableMtls => "enable_mtls",
+            Self::ConnectPrivateKey => "connect_private_key",
+            Self::ConnectPrivateKeyBase64 => "connect_private_key_base64",
+            Self::ConnectCertificate => "connect_certificate",
+            Self::ConnectCertificateBase64 => "connect_certificate_base64",
+            Self::VerifyNameOnConnect => "verify_name_on_connect",
+            Self::Baudrate => SERIAL_BAUDRATE_KEY,
+            Self::Exclusive => SERIAL_EXCLUSIVE_KEY,
+            Self::ReleaseOnClose => SERIAL_RELEASE_ON_CLOSE_KEY,
+            Self::Ethtype => "ethtype",
+            Self::Mapping => "mapping",
+            Self::Whitelist => "whitelist",
         }
     }
 }
 
 /// The keys of [`LinkKey`] a link reads, as one set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LinkKeys(u32);
+pub struct LinkKeys(u64);
 
 impl LinkKeys {
     /// No key: a link that reads no `#config` span.
@@ -836,7 +923,18 @@ impl LinkKeys {
 
     /// This set and `key`.
     pub const fn with(self, key: LinkKey) -> Self {
-        Self(self.0 | 1 << key as u32)
+        Self(self.0 | 1 << key as u64)
+    }
+
+    /// The set of `keys`.
+    pub const fn of(keys: &[LinkKey]) -> Self {
+        let mut set = Self::NONE;
+        let mut at = 0;
+        while at < keys.len() {
+            set = set.with(keys[at]);
+            at += 1;
+        }
+        set
     }
 
     /// This set and every key of `other`.
@@ -846,7 +944,7 @@ impl LinkKeys {
 
     /// Whether `key` is of this set.
     pub const fn has(self, key: LinkKey) -> bool {
-        self.0 & (1 << key as u32) != 0
+        self.0 & (1 << key as u64) != 0
     }
 }
 
@@ -890,6 +988,37 @@ pub const LINK_TIME_KEYS: LinkKeys = LinkKeys::NONE
     .with(LinkKey::WaitBeforeCloseMs)
     .with(LinkKey::TxNoProgressWindowUs);
 
+/// The twelve keys of a `tls/` link's material, in the order zenoh-pico's `tls/` link maps them
+/// (`vendor/zenoh-pico/include/zenoh-pico/link/config/tls.h` @ `#define TLS_CONFIG_MAPPING_BUILD`):
+/// keys its link knows, so a reading that stops at the first key it does not know reads past
+/// them, and whose values the session's material is merged with, read by no row here.
+pub const TLS_MATERIAL: [LinkKey; 12] = [
+    LinkKey::RootCaCertificate,
+    LinkKey::RootCaCertificateBase64,
+    LinkKey::ListenPrivateKey,
+    LinkKey::ListenPrivateKeyBase64,
+    LinkKey::ListenCertificate,
+    LinkKey::ListenCertificateBase64,
+    LinkKey::EnableMtls,
+    LinkKey::ConnectPrivateKey,
+    LinkKey::ConnectPrivateKeyBase64,
+    LinkKey::ConnectCertificate,
+    LinkKey::ConnectCertificateBase64,
+    LinkKey::VerifyNameOnConnect,
+];
+
+/// [`TLS_MATERIAL`] as one set.
+pub const TLS_MATERIAL_KEYS: LinkKeys = LinkKeys::of(&TLS_MATERIAL);
+
+/// The keys zenoh's serial link reads (`io/zenoh-links/zenoh-link-serial/src/lib.rs` @
+/// `pub const PORT_EXCLUSIVE_RAW: &str = "exclusive";`): the rate, whether the line is the
+/// link's alone, its timeout and whether it is let go of at the close.
+pub const ZENOH_SERIAL_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::Baudrate)
+    .with(LinkKey::Exclusive)
+    .with(LinkKey::Tout)
+    .with(LinkKey::ReleaseOnClose);
+
 /// The values a link reads of its endpoint's config, each `None` or `false` where the span
 /// states none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -919,7 +1048,25 @@ impl LinkConfigRow {
             | LinkKey::ExitOnFailure
             | LinkKey::ReconnectAttemptTimeoutMs
             | LinkKey::WaitBeforeCloseMs
-            | LinkKey::TxNoProgressWindowUs => {}
+            | LinkKey::TxNoProgressWindowUs
+            | LinkKey::RootCaCertificate
+            | LinkKey::RootCaCertificateBase64
+            | LinkKey::ListenPrivateKey
+            | LinkKey::ListenPrivateKeyBase64
+            | LinkKey::ListenCertificate
+            | LinkKey::ListenCertificateBase64
+            | LinkKey::EnableMtls
+            | LinkKey::ConnectPrivateKey
+            | LinkKey::ConnectPrivateKeyBase64
+            | LinkKey::ConnectCertificate
+            | LinkKey::ConnectCertificateBase64
+            | LinkKey::VerifyNameOnConnect
+            | LinkKey::Baudrate
+            | LinkKey::Exclusive
+            | LinkKey::ReleaseOnClose
+            | LinkKey::Ethtype
+            | LinkKey::Mapping
+            | LinkKey::Whitelist => {}
             LinkKey::SoSndbuf => self.buffers.send = Some(SO_SNDBUF.value(value)?),
             LinkKey::SoRcvbuf => self.buffers.receive = Some(SO_RCVBUF.value(value)?),
             LinkKey::BatchSize => self.batch = u16::try_from(BATCH_SIZE.value(value)?).ok(),
@@ -995,8 +1142,14 @@ impl crate::policy::EndpointPairRule {
 
 /// The raw value the walk took of each key read, as written: a reader that reads a key by rules of
 /// its own (a group's `join` list, its `bind` address) reads it from here.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkWords<'a>([Option<&'a str>; LinkKey::ALL.len()]);
+
+impl Default for LinkWords<'_> {
+    fn default() -> Self {
+        Self([None; LinkKey::ALL.len()])
+    }
+}
 
 impl<'a> LinkWords<'a> {
     /// The value taken of `key`, `None` where the span states none or `key` was not read.
@@ -1021,6 +1174,11 @@ pub struct LinkConfigRead<'a> {
     pub malformed: bool,
     /// The first value taken of a key of the set, in the table's order, that its row refuses.
     pub bad: Option<BadStreamBuffer<'a>>,
+    /// The bytes of the span the walk read, from its start to the end of the last pair it
+    /// took, the `;` after it left out: the whole span under [`UnknownKey::PassOver`], which
+    /// reads every pair, and under [`UnknownKey::Stop`] what comes before the key the walk ended
+    /// at, the text a reader of the same rule reads the same values of again.
+    pub taken: usize,
 }
 
 /// The one reading of a link's `#config` span, for the driver's reading of an endpoint's text,
@@ -1034,6 +1192,7 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
     let mut read = LinkConfigRead::default();
     let mut rest = config;
     while !rest.is_empty() {
+        let start = config.len() - rest.len();
         let (key, value) = match rule.unknown {
             UnknownKey::Stop => {
                 let Some((key, tail)) = rest.split_once('=') else {
@@ -1071,6 +1230,11 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
                 *word = Some(value);
             }
         }
+        // The pair is the key, its `=` and its value, laid out in the span from `start`.
+        read.taken = start + key.len() + 1 + value.len();
+    }
+    if rule.unknown == UnknownKey::PassOver {
+        read.taken = config.len();
     }
     for key in LinkKey::ALL {
         if let Some(value) = read.words.get(key) {
@@ -1080,6 +1244,22 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
         }
     }
     read
+}
+
+/// The text of `endpoint` a reading keeps of it, where `config` is its `#config` span, the end of
+/// the text, and the reading took `taken` bytes of it ([`LinkConfigRead::taken`]): the endpoint up
+/// to the end of the last pair read, or up to its `#` where none was. A reader of the same rule
+/// reads the same values of it again, so the engine keeps this text of an endpoint and no other.
+pub fn read_extent<'a>(endpoint: &'a str, config: &str, taken: usize) -> &'a str {
+    let start = endpoint.len().saturating_sub(config.len());
+    let end = if taken != 0 {
+        start + taken
+    } else if start != 0 && endpoint.as_bytes().get(start - 1) == Some(&LOCATOR_CONFIG_SEPARATOR) {
+        start - 1
+    } else {
+        start
+    };
+    endpoint.get(..end).unwrap_or(endpoint)
 }
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
@@ -1495,6 +1675,43 @@ mod tests {
         )
     }
 
+    /// A serial locator read by zenoh's rule with zenoh's keys, as upstream's serial link reads it.
+    fn zenoh_serial(text: &str) -> Result<SerialLocatorText<'_>, SerialTextError<'_>> {
+        read_serial_locator(text, super::ZENOH_SERIAL_KEYS, super::PairRule::ZENOH)
+    }
+
+    /// What a walk read of a span is the text up to the end of the last pair it took: under
+    /// zenoh-pico's rule the pairs before the first key the link does not know, none where that
+    /// key comes first, an empty pair opening one (`vendor/zenoh-pico/src/protocol/config.c` @
+    /// `if (found == false) {`); under zenoh's, which reads every pair, the whole span. Turned red
+    /// by a reading that counts the `;` after the last pair, or the key it stopped at.
+    #[test]
+    fn a_walk_tells_the_span_it_read() {
+        use super::{read_link_config, LinkKey, LinkKeys, PairRule};
+        let keys = LinkKeys::NONE.with(LinkKey::Tout).with(LinkKey::Join);
+        for (span, taken) in [
+            ("tout=5;iface=lo", "tout=5".len()),
+            ("tout=5;", "tout=5".len()),
+            ("tout=5;join=a|b;iface=lo;tout=6", "tout=5;join=a|b".len()),
+            ("iface=lo;tout=5", 0),
+            (";tout=5", 0),
+            ("", 0),
+        ] {
+            assert_eq!(
+                read_link_config(span, keys, PairRule::PICO).taken,
+                taken,
+                "{span}"
+            );
+        }
+        for span in ["tout=5;iface=lo;join=a", ";tout=5", "x"] {
+            assert_eq!(
+                read_link_config(span, keys, PairRule::ZENOH).taken,
+                span.len(),
+                "{span}"
+            );
+        }
+    }
+
     /// The address and config a locator's parts are written as, after `serial/`.
     fn written(read: &SerialLocatorText<'_>) -> FixedText<128> {
         let mut out = FixedText::new();
@@ -1511,7 +1728,7 @@ mod tests {
             "serial//dev/ttyS1#baudrate=9600;tout=1000",
             "serial//dev/ttyS1#baudrate=9600;exclusive=false;tout=1;release_on_close=false",
         ] {
-            let read = read_serial_locator(text).expect(text);
+            let read = zenoh_serial(text).expect(text);
             let body = text.strip_prefix("serial/").expect(text);
             assert_eq!(written(&read).finish(), Ok(body), "{text}");
         }
@@ -1520,7 +1737,7 @@ mod tests {
     #[test]
     fn the_reader_takes_the_address_baudrate_and_options_apart() {
         assert_eq!(
-            read_serial_locator("serial//dev/ttyUSB0?prio=1#baudrate=115200;tout=7"),
+            zenoh_serial("serial//dev/ttyUSB0?prio=1#baudrate=115200;tout=7"),
             Ok(SerialLocatorText {
                 address: SerialAddress::Device("/dev/ttyUSB0"),
                 baudrate: 115_200,
@@ -1529,10 +1746,12 @@ mod tests {
                     ..SerialOptions::UPSTREAM
                 },
                 metadata: "prio=1",
+                malformed: false,
+                taken: "baudrate=115200;tout=7".len(),
             })
         );
         assert_eq!(
-            read_serial_locator("serial/3.4").map(|read| (read.address, read.baudrate)),
+            zenoh_serial("serial/3.4").map(|read| (read.address, read.baudrate)),
             Ok((
                 SerialAddress::Pins { tx: 3, rx: 4 },
                 SERIAL_DEFAULT_BAUDRATE
@@ -1542,36 +1761,63 @@ mod tests {
 
     #[test]
     fn a_locator_without_a_baudrate_is_written_with_the_default_one() {
-        let read = read_serial_locator("serial//dev/ttyUSB0").expect("no config");
+        let read = zenoh_serial("serial//dev/ttyUSB0").expect("no config");
         assert_eq!(written(&read).finish(), Ok("/dev/ttyUSB0#baudrate=9600"));
     }
 
     #[test]
     fn what_is_not_a_serial_locator_is_refused_with_its_reason() {
         assert_eq!(
-            read_serial_locator("tcp/127.0.0.1:7447"),
+            zenoh_serial("tcp/127.0.0.1:7447"),
             Err(SerialTextError::NotSerialScheme)
         );
         assert_eq!(
-            read_serial_locator("serial"),
+            zenoh_serial("serial"),
             Err(SerialTextError::NotSerialScheme)
         );
         assert_eq!(
-            read_serial_locator("serial/#baudrate=9600"),
+            zenoh_serial("serial/#baudrate=9600"),
             Err(SerialTextError::EmptyAddress)
         );
         assert_eq!(
-            read_serial_locator("serial//dev/ttyUSB0#baudrate=0"),
+            zenoh_serial("serial//dev/ttyUSB0#baudrate=0"),
             Err(SerialTextError::BadNumber("0"))
         );
         assert_eq!(
-            read_serial_locator("serial/1.x#baudrate=9600"),
+            zenoh_serial("serial/1.x#baudrate=9600"),
             Err(SerialTextError::BadNumber("x"))
         );
         // A malformed key upstream alone reads takes its default; the baud rate does not.
         assert_eq!(
-            read_serial_locator("serial//dev/ttyUSB0#tout=soon").map(|read| read.options),
+            zenoh_serial("serial//dev/ttyUSB0#tout=soon").map(|read| read.options),
             Ok(SerialOptions::UPSTREAM)
+        );
+    }
+
+    /// By zenoh-pico's rule a serial locator is read with the rate alone: the reading ends at the
+    /// first other key, so zenoh's options keep their defaults, the last rate written before it
+    /// stands, and what it read is the text up to that key
+    /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+    /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`); a rest with no `=` is malformed. Turned red
+    /// by a reader that takes a key's first value or zenoh's options under pico's rule.
+    #[test]
+    fn by_picos_rule_a_serial_locator_reads_its_last_rate_up_to_another_key() {
+        use super::{LinkKey, LinkKeys, PairRule};
+        let pico = |text| {
+            read_serial_locator(text, LinkKeys::NONE.with(LinkKey::Baudrate), PairRule::PICO)
+        };
+        let read = pico("serial//dev/ttyS0#baudrate=1200;baudrate=9600;exclusive=false;tout=1")
+            .expect("a serial locator");
+        assert_eq!(read.baudrate, 9600);
+        assert_eq!(read.options, SerialOptions::UPSTREAM);
+        assert!(!read.malformed);
+        assert_eq!(read.taken, "baudrate=1200;baudrate=9600".len());
+        assert!(pico("serial//dev/ttyS0#baudrate").is_ok_and(|read| read.malformed));
+        assert_eq!(
+            zenoh_serial("serial//dev/ttyS0#baudrate=1200;baudrate=9600;exclusive=false")
+                .map(|read| (read.baudrate, read.options.exclusive)),
+            Ok((1200, false)),
+            "CONTROL: zenoh's rule takes the first rate and reads its options"
         );
     }
 

@@ -12,7 +12,7 @@
 //! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(` and
 //! @ `z_result_t _z_listen_link(`), and by wz's reader of the link a `udp/` endpoint opens
 //! (`wz_session_core::group_locator::udp_link`) beside the reading that refuses a config pico's
-//! parser refuses (`wz_session_core::endpoint::LinkConfig`). The answers agree row by row, but
+//! parser refuses (`wz_session_core::locator_grammar::read_link_config`). The answers agree row by row, but
 //! where wz goes past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
 //! has no link for and a build with `udp-listen` opens, and a group's address to dial under the
 //! policy `connect-multicast-joins` on. What each link keeps of the text, pico's
@@ -31,8 +31,11 @@
 
 use std::ffi::CString;
 
-use wz_session_core::endpoint::{read_endpoint, Scheme, PICO_TLS_KEYS};
+use wz_session_core::endpoint::{read_endpoint, AddressText, ConfigText, EndpointText, Scheme};
 use wz_session_core::group_locator::{udp_link, OpenSide, UdpLink};
+use wz_session_core::locator_grammar::{
+    read_link_config, LinkKey, LinkKeys, PairRule, TLS_MATERIAL,
+};
 use wz_session_core::text_out::FixedText;
 use zenoh_pico_sys as pico;
 
@@ -118,14 +121,40 @@ fn pico_kept(endpoint: &str) -> Option<String> {
 /// The text wz's reading keeps of `endpoint`, with pico's link's keys and no separator before
 /// the config, as pico writes it; `None` where that reading refuses it.
 fn wz_kept(endpoint: &str) -> Option<String> {
+    let keys = read_endpoint(endpoint)
+        .scheme
+        .pico_config_keys()
+        .unwrap_or_default();
+    let mut out: FixedText<128> = FixedText::new();
+    pico_text(endpoint, keys, &mut out)?;
+    Some(String::from(out.finish().expect("128 bytes hold a row")))
+}
+
+/// `endpoint` written into `out` as zenoh-pico writes what its link read of it: its locator, then
+/// the pairs of `keys` it states in the order of `keys`, with no separator before them; `None`
+/// where pico's reading refuses the config or the metadata.
+fn pico_text<const N: usize>(
+    endpoint: &str,
+    keys: &[LinkKey],
+    out: &mut FixedText<N>,
+) -> Option<()> {
     let view = read_endpoint(endpoint);
-    let read = view.link_config(view.scheme.pico_config_keys().unwrap_or_default());
-    if read.is_malformed() {
+    let read = read_link_config(view.config, LinkKeys::of(keys), PairRule::PICO);
+    if read.malformed || view.metadata_unread() {
         return None;
     }
-    let mut out: FixedText<128> = FixedText::new();
-    read.text("").write(&mut out);
-    Some(String::from(out.finish().expect("128 bytes hold a row")))
+    EndpointText {
+        scheme: "",
+        address: AddressText::Text(view.locator),
+        metadata: "",
+        config: ConfigText::Pairs {
+            separator: "",
+            keys,
+            words: &read.words,
+        },
+    }
+    .write(out);
+    Some(())
 }
 
 /// wz's answer, under `connect-multicast-joins` at `joins`: an endpoint whose text the reading
@@ -136,8 +165,7 @@ fn wz_link(endpoint: &str, side: OpenSide, joins: bool) -> Link {
     if wz_kept(endpoint).is_none() {
         return Link::Refused;
     }
-    let keys = Scheme::Udp.pico_config_keys().unwrap_or_default();
-    match udp_link(endpoint, side, joins, keys) {
+    match udp_link(endpoint, side, joins, PairRule::PICO) {
         Some(UdpLink::Unicast) => Link::UdpUnicast,
         Some(UdpLink::Group) => Link::UdpGroup,
         Some(UdpLink::UnpinnedGroup) => Link::Refused,
@@ -395,15 +423,11 @@ fn pico_tls_kept(endpoint: &str) -> Option<String> {
 }
 
 /// What wz keeps of a `tls/` endpoint: the reading every link's config is read by, with
-/// zenoh-pico's `tls/` keys (`PICO_TLS_KEYS`), which the pico ABI reads a `tls/` endpoint's
+/// zenoh-pico's `tls/` keys (`TLS_MATERIAL`), which the pico ABI reads a `tls/` endpoint's
 /// material by; `None` where it refuses the endpoint.
 fn wz_tls_kept(endpoint: &str) -> Option<String> {
-    let read = read_endpoint(endpoint).link_config_in::<{ PICO_TLS_KEYS.len() }>(&PICO_TLS_KEYS);
-    if read.is_malformed() {
-        return None;
-    }
     let mut out: FixedText<512> = FixedText::new();
-    read.text("").write(&mut out);
+    pico_text(endpoint, &TLS_MATERIAL, &mut out)?;
     Some(String::from(out.finish().expect("512 bytes hold a row")))
 }
 
@@ -415,11 +439,11 @@ fn wz_tls_kept(endpoint: &str) -> Option<String> {
 /// out of the link's order, or a reading that goes past a key the link does not know.
 #[test]
 fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
-    let every_key = PICO_TLS_KEYS
+    let every_key = TLS_MATERIAL
         .iter()
         .rev()
         .enumerate()
-        .map(|(at, key)| format!("{key}=v{at}"))
+        .map(|(at, key)| format!("{}=v{at}", key.name()))
         .collect::<Vec<_>>()
         .join(";");
     let rows = [

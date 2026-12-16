@@ -1582,7 +1582,12 @@ pub enum SerialLocatorError {
 /// The serial counterpart of [`parse_locator`] (the IP `tcp`/`udp` leaf);
 /// [`parse_any_locator`] is the scheme-dispatcher delegating to the two.
 pub fn parse_serial_locator(locator: &str) -> Result<SerialEndpoint, SerialLocatorError> {
-    let read = read_serial_locator(locator).map_err(|why| match why {
+    let read = read_serial_locator(
+        locator,
+        crate::locator_grammar::ZENOH_SERIAL_KEYS,
+        crate::locator_grammar::PairRule::ZENOH,
+    )
+    .map_err(|why| match why {
         SerialTextError::NotSerialScheme => SerialLocatorError::NotSerialScheme,
         SerialTextError::EmptyAddress => SerialLocatorError::EmptyAddress,
         SerialTextError::BadNumber(text) => SerialLocatorError::BadNumber(text.to_string()),
