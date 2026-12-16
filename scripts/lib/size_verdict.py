@@ -197,6 +197,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import row_table  # noqa: E402  (the form of the capabilities' values)
 
 #: The parts flash and RAM are made of, in the order they are printed.
@@ -292,7 +293,8 @@ def section_line(line: str) -> tuple[str, str, int, str] | None:
 
 
 class Receipt:
-    """One image's receipt: the bytes of each part and each defined symbol's."""
+    """One image's receipt: the bytes of each part and each defined symbol's. One of an image built under a
+    sanitizer or coverage is refused (`instrumentation.marks`), so none is kept or compared."""
 
     def __init__(self, text: str, what: str) -> None:
         self.parts: dict[str, int] = {p: 0 for p in PARTS}
@@ -302,6 +304,7 @@ class Receipt:
         self.capabilities: frozenset[str] = frozenset(
             line[4:].strip() for line in text.splitlines() if line.startswith("CAP "))
         sections = symbols = 0
+        named: set[str] = set()
         for line in text.splitlines():
             if line.startswith("TOOLCHAIN "):
                 self.toolchain = toolchain_named(line[10:])
@@ -315,6 +318,7 @@ class Receipt:
                 if got is None:
                     continue
                 name, kind, size, flags = got
+                named.add(name)
                 where = part(name, kind, flags)
                 if where is not None:
                     self.parts[where] += size
@@ -323,6 +327,7 @@ class Receipt:
                 p = line.split()
                 if len(p) != 4 or not p[2].isdigit() or not re.fullmatch(r"[0-9a-f]+", p[3]):
                     raise Unreadable(f"{what}: a DLL's section line is not `PSEC <name> <size> <flags>`: {line!r}")
+                named.add(p[1])
                 where = pe_part(int(p[3], 16))
                 if where is not None:
                     self.parts[where] += int(p[2])
@@ -331,9 +336,14 @@ class Receipt:
                 p = line.split(None, 3)
                 if len(p) != 4 or not p[1].isdigit():
                     raise Unreadable(f"{what}: a symbol line is not `SYM <size> <kind> <name>`: {line!r}")
+                named.add(p[3])
                 if p[2] in SYMBOL_KINDS:
                     self.symbols[f"{p[2]} {DISAMBIGUATOR.sub('', p[3])}"] += int(p[1])
                     symbols += 1
+        held = instrumentation.marks(named, named)
+        if held:
+            raise Unreadable(f"{what}: its image was built instrumented (it holds {', '.join(held[:3])}), and what "
+                             "instrumentation weighs is no library's: build it without")
         if not sections:
             raise Unreadable(f"{what}: no allocated section (a receipt of the symbols alone is an old "
                              "one, which the verdict no longer reads)")
@@ -1171,6 +1181,7 @@ def selftest() -> int:
                and f"compare\t{new_base}\t{new_head}" in said.getvalue(), said.getvalue())
         expect("share exits 2 when the judged receipt cannot be read", unread_rc == 2, unread_rc)
 
+    selftest_instrumented(expect)
     selftest_ship(expect)
     selftest_script(expect)
 
@@ -1265,7 +1276,7 @@ def selftest_script(expect: Callable[..., None]) -> None:
         git("worktree", "add", "-q", "--detach", str(root / "base"))
         lib = repo / "scripts" / "lib"
         lib.mkdir(parents=True)
-        for tool in ("size_verdict.py", "row_table.py", "tool_memory.py"):
+        for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "row_table.py", "tool_memory.py"):
             (lib / tool).write_text((Path(__file__).resolve().parent / tool).read_text())
 
         got = _script_verdict(root, "lent", [f"pc2 {ta} cc-a", f"pc3 {tb} cc-b"], old)
@@ -1281,6 +1292,25 @@ def selftest_script(expect: Callable[..., None]) -> None:
         expect("images of two fingerprints are not compared, though bx says one toolchain of both",
                got[0] == 2 and "no base and head of one fingerprint" in got[1] and "delta" not in got[1]
                and len(got[3]) == 3 and all(c.endswith(" bx") for c in got[2]), got)
+
+
+def selftest_instrumented(expect: Callable[..., None]) -> None:
+    """A receipt of an instrumented library is refused by what the image holds, its form whatever."""
+    plain = _receipt(BASE_SECTIONS, BASE_SYMBOLS)
+    map_line = "RSEC   [40] __llvm_covmap     PROGBITS        0000000000000000 000000 000100 00      0   0  8\n"
+    counters = map_line.replace("__llvm_covmap ", "__llvm_prf_cnts").replace("     0   0  8", " WA  0   0  8")
+    for label, text, mark in (
+            ("coverage's map, which the loader does not place", map_line + plain, "__llvm_covmap"),
+            ("coverage's counters", counters + plain, "__llvm_prf_cnts"),
+            ("a sanitizer's constructor", "SYM 40 t asan.module_ctor\n" + plain, "asan.module_ctor"),
+            ("a fuzzer's counters in a DLL", "PSEC .SCOV 64 c0000040\n" + _dll(1000, "a"), ".SCOV"),
+            ("coverage's map in a DLL", "PSEC .lcovmap 64 40000040\n" + _dll(1000, "a"), ".lcovmap")):
+        try:
+            Receipt(text, "the library")
+            said = ""
+        except Unreadable as err:
+            said = str(err)
+        expect(f"an image is not weighed where it holds {label}", "instrumented" in said and mark in said, said)
 
 
 def _dll(text: int, capabilities: str, data: int = 64, compiler: str = "rustc 1.100.0") -> str:
