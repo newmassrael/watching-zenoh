@@ -1824,6 +1824,15 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
 
+# A listening peer under the `south-on-interest` value of `key-declaration-demand` (the
+# `keyexpr-declare-on-interest` capability) against a client and a router that dialled it: which
+# key expressions each is told, when, and which keys go whole, beside `every-link`; the client's
+# Interest is the stand-in's under `listen` and `interest-answer`. NOT YET MEASURED.
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a" = "wz-capi-coop|hook|tests::declare_on_interest::|"
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a interest-answer" = ""
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a keyexpr-declare-on-interest" = ""
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a listen" = ""
+
 # A session whose link declares a key expression at its first use (`on-use`, the
 # `keyexpr-declare-on-use` capability) against the router's stand-in: what is declared, when, and
 # what is retracted, beside `declared`; a token's key is read with `liveliness`. NOT YET MEASURED.

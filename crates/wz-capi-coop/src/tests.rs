@@ -7703,6 +7703,13 @@ mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]
 mod declare_on_use;
+// A session whose links to a node it stands north of are told a key expression as the node asks.
+#[cfg(all(
+    feature = "keyexpr-declare-on-interest",
+    feature = "listen",
+    feature = "interest-answer"
+))]
+mod declare_on_interest;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
