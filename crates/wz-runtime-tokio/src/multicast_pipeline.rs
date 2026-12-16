@@ -1481,6 +1481,8 @@ mod tests {
             ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
+        .under_rule(wz_session_core::multicast_params::GroupJoinRule::Pico)
+        .expect("zenoh-pico's rule of the JOIN, which every build holds")
     }
 
     fn terminal(priority: Priority, congestion: CongestionControl) -> OwnedSend {

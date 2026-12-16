@@ -45,6 +45,8 @@ fn params(batch_size: u16) -> MulticastParams {
         ),
         limits: wz_session_core::limits::SessionLimits::BUILD,
     }
+    .under_rule(wz_session_core::multicast_params::GroupJoinRule::Pico)
+    .expect("zenoh-pico's rule of the JOIN, which every build holds")
 }
 
 /// A group session that pushes through `producer`.

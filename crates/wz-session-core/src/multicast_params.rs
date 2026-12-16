@@ -331,11 +331,10 @@ impl MulticastParams {
     }
 }
 
-#[cfg(test)]
 impl MulticastParams {
     /// These parameters under `rule`, or `None` where the build's domain of `group-join-rule`
-    /// leaves it out.
-    pub(crate) fn under_rule(mut self, rule: GroupJoinRule) -> Option<Self> {
+    /// leaves it out: a group whose other terms are one preset's and whose rule is another's.
+    pub fn under_rule(mut self, rule: GroupJoinRule) -> Option<Self> {
         self.policy.select_group_join_rule(rule).ok()?;
         Some(self)
     }

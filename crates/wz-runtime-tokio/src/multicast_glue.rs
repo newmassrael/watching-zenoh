@@ -3043,6 +3043,8 @@ mod tests {
             ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
+        .under_rule(GroupJoinRule::Pico)
+        .expect("zenoh-pico's rule of the JOIN, which every build holds")
     }
 
     /// A fresh announcer's JOIN datagram (both advertised next SNs = 0) —

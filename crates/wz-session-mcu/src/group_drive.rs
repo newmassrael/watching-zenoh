@@ -2950,7 +2950,14 @@ mod tests {
             return;
         }
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let config = MulticastConfig::new(5_000);
+        // Under `once-a-lease` the group judges its members a lease after each judgment, the first
+        // at its first step, whether or not it has any; under `after-last-receipt` only a member's
+        // own lapse is due.
+        let once_a_lease =
+            config.lease_expiry.get() == wz_session_core::policy::LeaseExpiry::OnceALease;
+        let idle_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
+        let mut dispatcher = MulticastDispatcher::<4>::new(config);
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
@@ -2969,8 +2976,8 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(
             pump.next_due_us(),
-            10_000_000,
-            "no member: the beacon, ten seconds on"
+            idle_us,
+            "no member: the beacon ten seconds on, or the judgment a lease on"
         );
 
         // With the hold a put the socket has no room for is held, and the tick offers it again;
@@ -2985,7 +2992,7 @@ mod tests {
             assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         }
         assert!(!pump.tx_held());
-        assert_eq!(pump.next_due_us(), 10_000_000, "CONTROL: nothing held");
+        assert_eq!(pump.next_due_us(), idle_us, "CONTROL: nothing held");
 
         // A member's JOIN admits it, and its lease is the pump's due: heard at 0, held 5 s.
         let mut theirs = params.clone();
@@ -3001,7 +3008,9 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
+        // A member's JOIN moves no judgment under `once-a-lease`.
+        let lapse_us = if once_a_lease { 5_000_000 } else { 5_001_000 };
+        assert_eq!(pump.next_due_us(), lapse_us, "the member's first lapse");
     }
 
     /// What the group receives and sends is counted into the counters of the pump's transmit

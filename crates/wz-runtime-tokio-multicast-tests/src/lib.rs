@@ -51,9 +51,15 @@ mod tests {
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::of_original(
-                wz_session_core::policy::Original::Zenoh,
-            ),
+            policy: {
+                let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+                    wz_session_core::policy::Original::Zenoh,
+                );
+                policy
+                    .select_group_join_rule(wz_session_core::multicast_params::GroupJoinRule::Pico)
+                    .expect("zenoh-pico's rule of the JOIN, which every build holds");
+                policy
+            },
             limits: wz_session_core::limits::SessionLimits::BUILD,
         };
         let (producer, tap) = MulticastTxTap::attach(&params);
