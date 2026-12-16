@@ -54,7 +54,11 @@
 #      descriptor no open item carries; one an open item carries is that item's round). What the round is judged by against a
 #      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
 #      its prose's shape) is judged once, where it is filed: the integrator's derive runs
-#      `file-round.sh` on the candidate, and returns the item with the gate's words;
+#      `file-round.sh` on the candidate, and returns the item with the gate's words. The same
+#      commit carries what main's lanes read of the instructions per operation below their rows,
+#      which the integrator files as the new rows (`scripts/lib/opcount_lowered.py --pend`: the
+#      receipts of the hosted runs, asked of GitHub in a bounded time). A landing with no round
+#      and one of the ledger alone carry none; what cannot be read is said and holds nothing back;
 #   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
 #      prints `LAND_ITEM=<id>` and ends: it does not wait.
 #
@@ -366,6 +370,7 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 descriptor=""
 validating=""
 validated_index=""
+readings=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
     # The validator reads the file, and a pass it records has to be of a tree that held it.
@@ -374,6 +379,10 @@ descriptor_undone() {
     if [[ -n "$descriptor" ]] && ! git ls-files --error-unmatch -- "$descriptor" >/dev/null 2>&1; then
         rm -f -- "$descriptor"
     fi
+    local reading
+    for reading in ${readings[@]+"${readings[@]}"}; do
+        git ls-files --error-unmatch -- "$reading" >/dev/null 2>&1 || rm -f -- "$reading"
+    done
 }
 trap descriptor_undone EXIT
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
@@ -388,9 +397,17 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         echo "land: the ledger arguments are not a round (the line above says why)" >&2
         exit 1
     fi
+    if [[ $ledger_only -eq 0 ]]; then
+        step_rc=0
+        step_begin
+        said="$(python3 -I scripts/lib/opcount_lowered.py --pend --base "$main_tip")" || step_rc=$?
+        step_end readings "$step_rc"
+        [[ -z "$said" ]] || mapfile -t readings <<<"$said"
+        [[ $step_rc -eq 0 ]] || echo "land: the lower instruction counts of main's lanes were not all read (above); a later landing carries them" >&2
+    fi
     validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"
     if cp -- "$(git rev-parse --git-path index)" "$validated_index" \
-        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor"; then
+        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor" ${readings[@]+"${readings[@]}"}; then
         GIT_INDEX_FILE="$validated_index" python3 -I scripts/lib/validate_once.py >/dev/null 2>&1 &
         validating=$!
     fi
@@ -426,12 +443,12 @@ if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
 fi
 submitted="$named"
 if [[ -n "$descriptor" ]]; then
-    git add -- "$descriptor"
+    git add -- "$descriptor" ${readings[@]+"${readings[@]}"}
     step_rc=0
     step_begin
     [[ -z "$validating" ]] || wait "$validating" || true
     printf '%s\n' "docs: Carry the ledger round of this landing" \
-        | git commit -q -F - -- "$descriptor" || step_rc=$?
+        | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} || step_rc=$?
     step_end descriptor-commit "$step_rc"
     if [[ $step_rc -ne 0 ]]; then
         echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
