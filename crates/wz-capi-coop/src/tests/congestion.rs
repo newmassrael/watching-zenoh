@@ -793,10 +793,15 @@ fn a_generation_asleep_on_its_turn_holds_back_no_later_send() {
     let mut beside = waiting_on(&rooms, &only(0));
     assert_eq!(
         rooms.line_of(0),
-        (0, 2, true),
-        "a send that finds none meanwhile joins it"
+        (0, 2, false),
+        "a send that comes meanwhile joins it"
     );
     assert!(!beside.stand(&only(0)) && !asleep.stand(&only(0)));
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 2, true),
+        "which is served once that send looked and found no room"
+    );
     assert!(
         rooms.behind(0, None),
         "and a later one is held back from then on"
@@ -812,6 +817,98 @@ fn a_generation_asleep_on_its_turn_holds_back_no_later_send() {
     assert_eq!(counted(&rooms, 0), (1, 0), "the send after alone");
     drop(after);
     assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+}
+
+/// A send passed over for the one ahead, which left before the send stood in the line, has looked at
+/// no link: its stand serves no generation that counts a send asleep, so a later send is held back
+/// by none. The steps are those of two threads in the one order that shows it: the question that
+/// finds the send ahead, that send's end, the stand. CONTROL: once the send stood with none ahead
+/// and stands again, it looked between the two and found no room, and a later send is held back.
+/// Turned red by a generation served as a send joins it behind another (`RoomTable::stand`).
+#[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_send_passed_over_that_stands_once_the_one_ahead_left_has_no_sleeper_served() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    let ahead = waiting_on(&rooms, &only(0));
+    assert!(
+        rooms.behind(0, None),
+        "the send's first pass is passed over for the one ahead"
+    );
+    let asleep = waiting_on(&rooms, &only(0));
+    drop(ahead);
+    let mut passed_over = waiting_on(&rooms, &only(0));
+    assert_eq!(counted(&rooms, 0), (0, 2), "it stands beside the sleeper");
+    assert!(
+        !rooms.behind(0, None),
+        "and neither, having looked at no link, holds back a later send"
+    );
+    assert!(!passed_over.stand(&only(0)), "no send is ahead of it");
+    assert!(
+        rooms.behind(0, None),
+        "CONTROL: a send that looked and found no room holds back a later one"
+    );
+    drop(passed_over);
+    drop(asleep);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+}
+
+/// A send held back on one of its faces at a stand serves its generation at its next stand on no
+/// face where a sleeper counts beside it, though none is ahead of it there: the line keeps one flag
+/// of whether its pass looked, not one for each face. CONTROL: once it stood with none ahead of it
+/// on any face, its next stand serves its generation there, and a later send is held back. Turned
+/// red by a look kept face by face, or a send held back on every face it waits on taken as looking.
+#[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_send_held_back_on_one_face_serves_no_sleeper_beside_it_on_another() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    let mut both = only(0);
+    both.insert(1);
+    let ahead = waiting_on(&rooms, &only(0));
+    let gone = waiting_on(&rooms, &only(1));
+    let asleep = waiting_on(&rooms, &only(1));
+    let mut held = waiting_on(&rooms, &both);
+    drop(gone);
+    assert_eq!(counted(&rooms, 1), (0, 2), "it counts beside the sleeper");
+    assert!(
+        !held.stand(&both),
+        "no send is ahead of it on its other face"
+    );
+    assert!(!held.stand(&both), "nor at its next stand");
+    assert_eq!(
+        rooms.line_of(1),
+        (0, 2, false),
+        "held back on the first face, it serves no generation on the other"
+    );
+    assert!(
+        !rooms.behind(1, None),
+        "so no sleeper there holds back a later send"
+    );
+    drop(ahead);
+    assert!(
+        !held.stand(&both),
+        "CONTROL: no send is ahead of it on any face"
+    );
+    assert!(!held.stand(&both));
+    assert_eq!(
+        rooms.line_of(1),
+        (0, 2, true),
+        "and its next stand serves its generation"
+    );
+    assert!(
+        rooms.behind(1, None),
+        "CONTROL: a later send is held back there"
+    );
+    drop(held);
+    drop(asleep);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+    assert_eq!(counted(&rooms, 1), (0, 0));
 }
 
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
@@ -1286,9 +1383,12 @@ mod stalled_link {
     }
 
     /// `tx_queue` with each message written as it is sent, and a blocking publish that finds no
-    /// room within [`CLOSE_WAIT_US`] closing the session.
+    /// room within [`CLOSE_WAIT_US`] closing the session. A lane holds one batch, as a link of the
+    /// arena does whatever its queue says, so [`FILL_AT_MOST`] publishes fill a link with lanes of
+    /// its own (`link-pipeline`) too.
     fn stalling(tx_queue: TxQueueConf) -> TxQueueConf {
         TxQueueConf {
+            sizes: [1; wz_session_core::qos::Priority::NUM],
             wait_before_close_us: CLOSE_WAIT_US,
             no_progress_us: None,
             expiry_keeps_session: false,
@@ -2328,6 +2428,63 @@ mod stalled_link {
         sender
     }
 
+    /// On a link with lanes of its own a blocking publish waits for room once every batch its
+    /// queue states is full, and not before: with the link's room withheld from its open on, as
+    /// many publishes as batches are answered at once, and the one after them waits. Turned red by
+    /// a lane that keeps another count than its queue states (`TxLanes::shape`), and by a blocking
+    /// publish that is dropped, or answered, with no batch free.
+    #[cfg(wz_link_pipeline)]
+    #[test]
+    fn a_blocking_publish_waits_once_every_batch_of_its_queue_is_full() {
+        use wz_session_core::qos::Priority;
+
+        for batches in [1, 2, 16] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let sender = sim.open_ip(CoopConfig {
+                    zid: config_zid(0xbe),
+                    tx_queue: TxQueueConf {
+                        sizes: [batches; Priority::NUM],
+                        ..keeping(zenohs())
+                    },
+                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                    ..sim.config()
+                });
+                sim.rest(&sender);
+                sim.withhold_room(STAND_IN_AT);
+                let waited = Rc::new(std::cell::Cell::new(false));
+                {
+                    let waited = Rc::clone(&waited);
+                    sim.beside_withheld_room(move || {
+                        waited.set(true);
+                        super::super::sim::room_again(STAND_IN_AT);
+                    });
+                }
+                for made in 1..=batches {
+                    assert!(blocking_on_stall(&sender, b"queued").is_ok());
+                    assert!(
+                        !waited.get(),
+                        "publish {made} of {batches} waits for none (seed {seed:#x})"
+                    );
+                }
+                assert!(blocking_on_stall(&sender, b"queued").is_ok());
+                assert!(
+                    waited.get(),
+                    "the publish past {batches} batches waits for room (seed {seed:#x})"
+                );
+                assert!(rested_with_room(&sim, &sender), "the session is kept");
+                let heard = peer.seen(|seen| {
+                    seen.samples
+                        .iter()
+                        .filter(|(_, heard)| heard.as_slice() == b"queued")
+                        .count()
+                });
+                assert_eq!(heard, batches + 1, "each is heard once (seed {seed:#x})");
+            });
+        }
+    }
+
     /// A subscriber on `keyexpr` declared on the wire, which hears nothing the test reads.
     fn subscribe(
         sender: &EngineHold<IpEngine>,
@@ -3070,14 +3227,6 @@ mod stalled_link {
             let (from, held_back) = (passes(), put());
             next_pass_or_end(&publisher, &held_back, from, bound);
             let passed_over = passes() > from;
-            // Passed over, it has yet to stand in the line, and one that stands once the send
-            // ahead has gone serves its own generation, with the sleeper stood in it below.
-            while !held_back.is_finished()
-                && counted_line(&publisher) != (1, 1)
-                && std::time::Instant::now() < bound
-            {
-                std::thread::yield_now();
-            }
             let asleep = publisher.waits_in_line(0);
             drop(ahead);
             assert_eq!(held_back.join().expect("it ends"), Ok(0));
