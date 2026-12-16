@@ -13135,6 +13135,81 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6001": {
+      "decision_summary": "A configuration carries the profile it was given as the row of the build and not as a name, so the name is looked up once, at the door that takes it.",
+      "changes_bullets": [
+        "wz-session-core policy_document and its resolvers, the pico configuration and document reader, the zenoh facade."
+      ],
+      "verification_bullets": [
+        "Size verdict of f8faf6590e against 8cfc660a1c: nostd 0, pico-default 0, pico-api 0, Windows ship image -2,388 bytes; RAM 0 on all four. Clippy of five forms and the named tests rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6002": {
+      "decision_summary": "A Push whose kind the build does not read is skipped to the tail that follows it, held by a test on the leg that builds that form.",
+      "changes_bullets": [
+        "A test of wz-session-core network_message, its leg rows and the census shard count."
+      ],
+      "verification_bullets": [
+        "The named test ran once and passed at 0ea390e05c; clippy of the form rc 0; 14 static gates rc 0. Test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6003": {
+      "decision_summary": "The proof steps of the app-transport model that ran out of their budget, or took more than a tenth of it, are split into smaller steps. The budget is not raised.",
+      "changes_bullets": [
+        "Seven proof modules of docs/formal/app-transport/proof, and the README sentence that said they had not been run again with the new link states."
+      ],
+      "verification_bullets": [
+        "tlaps_proofs.py --measure passes five modules at aae5f06b1e (264, 345, 981, 562 and 560 obligations) and RefStepProgramClosed (81) and RefStepRelease (135) at a5c68d6834, unchanged since. The other 45 modules were not run again. Proof text only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6004": {
+      "decision_summary": "A package adds behaviour through one face: a slot crate and the patch of the build that fills it, held to written rules by a gate.",
+      "changes_bullets": [
+        "The package face and its slot, the build patch, the gate that holds both to their rules, and the design document."
+      ],
+      "verification_bullets": [
+        "Size verdict of 7582354029 against 2046ddc676: 0 bytes of flash and RAM on all four images. The gate and its selftest are part of the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6005": {
+      "decision_summary": "The burst and the gap a paced declaration sync keeps are values a package sets, not numbers of the core.",
+      "changes_bullets": [
+        "The configuration rows of the coop pacing and their readers."
+      ],
+      "verification_bullets": [
+        "Size verdict of 4e0a870cb9 against 86cddbd2f3: 0 bytes of flash and RAM on all four images."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

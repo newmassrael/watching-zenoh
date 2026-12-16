@@ -57,6 +57,24 @@ pub(crate) struct Row {
     pub(crate) line: usize,
 }
 
+/// The rows of one file the build reads, and the path a refusal names the file by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct File {
+    /// The file's path, as the build names it.
+    pub(crate) source: String,
+    /// Its rows, in its order.
+    pub(crate) rows: Vec<Row>,
+}
+
+/// The files of profiles a directory holds, from the names of the files in it: each whose name
+/// ends in `.toml`, in the byte order of the names, so the order the rows are declared in is the
+/// same on every machine. Anything else in the directory is no file of profiles.
+pub(crate) fn profile_files(mut names: Vec<String>) -> Vec<String> {
+    names.retain(|name| name.ends_with(".toml"));
+    names.sort_unstable();
+    names
+}
+
 /// The value a row states of a limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Limit {
@@ -310,17 +328,41 @@ pub(crate) fn emit_none() -> String {
     .join("\n")
 }
 
-/// The Rust of `rows`, read from `source`: each row a profile, and a constant check of each
-/// statement, whose failure names the row and says why. A limit's integer past `most`, the
-/// largest a `usize` of the target holds, is refused here.
-pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, String> {
+/// The Rust of the rows of `files`, in the order of the files and of each file: each row a
+/// profile, and a constant check of each statement, whose failure names the row, its file and
+/// its line and says why. A profile two files declare, and a limit's integer past `most`, the
+/// largest a `usize` of the target holds, are refused here.
+pub(crate) fn emit(files: &[File], most: u64) -> Result<String, String> {
+    let mut held: Vec<Row> = Vec::new();
+    let mut sources: Vec<&str> = Vec::new();
+    for file in files {
+        for row in &file.rows {
+            if let Some((earlier, first)) = held
+                .iter()
+                .zip(&sources)
+                .find(|(earlier, _)| earlier.id == row.id)
+            {
+                return Err(format!(
+                    "the profile `{}` of {}, line {}, is declared in {first}, line {}, too",
+                    row.id, file.source, row.line, earlier.line
+                ));
+            }
+            held.push(row.clone());
+            sources.push(&file.source);
+        }
+    }
+    let rows: &[Row] = &held;
     let with_policies = rows.iter().any(|row| !row.policies.is_empty());
     let with_when_built = rows.iter().any(|row| !row.when_built.is_empty());
     let with_statements = with_policies || with_when_built;
     let with_limits = rows.iter().any(|row| !row.limits.is_empty());
     let mut out = std::vec![format!(
         "// The profiles this build declares, written by the build script from {}.",
-        source.escape_debug()
+        files
+            .iter()
+            .map(|file| file.source.escape_debug().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     )];
     out.push(String::new());
     if with_limits {
@@ -390,7 +432,7 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
         out.push("    },".to_string());
     }
     out.push("];".to_string());
-    for row in rows {
+    for (row, source) in rows.iter().zip(&sources) {
         let whose = format!(
             "the profile `{}` the build declares ({source}, line {})",
             row.id, row.line
@@ -483,7 +525,7 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
             out.push("    ]),".to_string());
         }
         out.push("];".to_string());
-        for row in rows {
+        for (row, source) in rows.iter().zip(&sources) {
             let whose = format!(
                 "the profile `{}` the build declares ({source}, line {})",
                 row.id, row.line
@@ -522,6 +564,21 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
             }
         }
     }
+    out.push(String::new());
+    out.push(
+        "/// The text of each file the rows were read from, in their order, which the test of the rows"
+            .to_string(),
+    );
+    out.push("/// reads back.".to_string());
+    out.push("#[cfg(test)]".to_string());
+    out.push(format!(
+        "pub(crate) const BUILD_PROFILE_TEXTS: [&str; {}] = [",
+        files.len()
+    ));
+    for file in files {
+        out.push(format!("    include_str!({:?}),", file.source));
+    }
+    out.push("];".to_string());
     out.push(String::new());
     Ok(out.join("\n"))
 }
@@ -616,6 +673,84 @@ reply-err-key = \"empty\"
 
     fn refused(text: &str) -> String {
         read(text).expect_err("refused")
+    }
+
+    /// `rows` as the one file `source` names.
+    fn one(source: &str, rows: &[Row]) -> [File; 1] {
+        [File {
+            source: source.to_string(),
+            rows: rows.to_vec(),
+        }]
+    }
+
+    /// The rows of two files are declared in the order of the files, each checked under the file
+    /// it is in, and each file's text is read back from the path the build named it by. Turned red
+    /// by `emit` writing the rows of only one file, or naming another file in a row's refusal.
+    #[test]
+    fn the_rows_of_two_files_are_declared_in_the_order_of_the_files() {
+        let rows = read(TWO).expect("the rows");
+        let files = [
+            File {
+                source: "/p/b.toml".to_string(),
+                rows: rows.get(1..).expect("two rows").to_vec(),
+            },
+            File {
+                source: "/p/c.toml".to_string(),
+                rows: rows.get(..1).expect("two rows").to_vec(),
+            },
+        ];
+        let text = emit(&files, u64::MAX).expect("written");
+        assert!(text.contains("written by the build script from /p/b.toml, /p/c.toml."));
+        let first = text.find("id: \"open-meadow\"").expect("the row of b");
+        let second = text.find("id: \"quiet-lantern\"").expect("the row of c");
+        assert!(first < second);
+        assert!(text.contains("the profile `open-meadow` the build declares (/p/b.toml, line 17)"));
+        assert!(text.contains("the profile `quiet-lantern` the build declares (/p/c.toml, line 2)"));
+        assert!(text.contains(
+            "pub(crate) const BUILD_PROFILE_TEXTS: [&str; 2] = [\n    \
+             include_str!(\"/p/b.toml\"),\n    include_str!(\"/p/c.toml\"),\n];\n"
+        ));
+    }
+
+    /// A profile two files declare is refused, naming both files and both lines, as one file that
+    /// declares it twice is. Turned red by `emit` checking a row only against the rows of its file.
+    #[test]
+    fn a_profile_two_files_declare_is_refused_naming_both() {
+        let rows = read(TWO).expect("the rows");
+        let files = [
+            File {
+                source: "/p/a.toml".to_string(),
+                rows: rows.clone(),
+            },
+            File {
+                source: "/p/b.toml".to_string(),
+                rows: rows.get(1..).expect("two rows").to_vec(),
+            },
+        ];
+        assert_eq!(
+            emit(&files, u64::MAX).expect_err("declared twice"),
+            "the profile `open-meadow` of /p/b.toml, line 17, is declared in /p/a.toml, line 17, too"
+        );
+    }
+
+    /// A directory's files of profiles are those whose name ends in `.toml`, in the byte order of
+    /// the names, so capitals come first and nothing else in it is read. Turned red by an order
+    /// the listing gives, or by a file of another kind read as one of profiles.
+    #[test]
+    fn a_directory_holds_its_toml_files_in_the_byte_order_of_their_names() {
+        let names = [
+            "b.toml",
+            "README.md",
+            "a.toml",
+            "B.toml",
+            "c.toml.orig",
+            "toml",
+        ];
+        assert_eq!(
+            profile_files(names.iter().map(|name| name.to_string()).collect()),
+            ["B.toml", "a.toml", "b.toml"]
+        );
+        assert!(profile_files(std::vec!["notes.txt".to_string()]).is_empty());
     }
 
     #[test]
@@ -737,13 +872,18 @@ reply-err-key = \"empty\"
     #[test]
     fn each_row_is_written_with_a_constant_check_of_each_statement_naming_the_row() {
         let rows = read(TWO).expect("the rows");
-        let text = emit(&rows, "/tmp/profiles.toml", u64::from(u32::MAX)).expect("written");
+        let text = emit(&one("/tmp/profiles.toml", &rows), u64::from(u32::MAX)).expect("written");
         assert!(text.contains("pub const BUILD_PROFILES: [Profile; 2] = ["));
         assert!(text.contains(
             "        id: \"quiet-lantern\",\n        statements: PolicySet::declared(&[\n"
         ));
         assert!(text.contains("            Statement::new(\"reply-err-key\", \"empty\"),\n"));
-        assert!(text.contains("    !names_a_core_profile(\"open-meadow\"),\n"));
+        // An item of its own, which the compiler evaluates: not an element of a table.
+        assert!(text.contains(
+            "\nconst _: () = assert!(\n    !names_a_core_profile(\"open-meadow\"),\n    \
+             \"the profile `open-meadow` the build declares (/tmp/profiles.toml, line 17): \
+             its name is a profile of the core's\"\n);\n"
+        ));
         assert!(text.contains(
             "    let check = check_statement(&POLICIES, \"lookup-after-loss\", \"on\");\n"
         ));
@@ -765,13 +905,13 @@ reply-err-key = \"empty\"
         assert!(text.contains("        !matches!(check, LimitCheck::NotRead),\n"));
         let past = read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.limits]\nL = 70000\n")
             .expect("the rows");
-        assert!(emit(&past, "f", u64::from(u16::MAX))
+        assert!(emit(&one("f", &past), u64::from(u16::MAX))
             .expect_err("past the target's word")
             .contains("states 70000 for `L`, past the 65535"));
         let policies_only =
             read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.policies]\nx = \"on\"\n")
                 .expect("the rows");
-        let text = emit(&policies_only, "f", u64::MAX).expect("written");
+        let text = emit(&one("f", &policies_only), u64::MAX).expect("written");
         assert!(!text.contains("LimitValue") && !text.contains("BUILD_PROFILE_LIMITS"));
         assert!(emit_none().contains("pub const BUILD_PROFILES: [Profile; 0] = [];"));
     }
@@ -842,7 +982,7 @@ reply-err-key = \"empty\"
              [profile.policies]\nreply-err-key = \"empty\"\n",
         )
         .expect("the rows");
-        let text = emit(&rows, "f", u64::MAX).expect("written");
+        let text = emit(&one("f", &rows), u64::MAX).expect("written");
         assert!(text.contains(
             "            Statement::new(\"lookup-after-loss\", \"on\"),\n\
              \x20           Statement::new(\"concurrent-reads\", \"on\"),\n"
@@ -890,13 +1030,13 @@ reply-err-key = \"empty\"
             "use crate::profile_table::{StatementCheck, WhenBuiltCheck, check_statement, \
              check_when_built, names_a_core_profile, not_built, not_built_count};\n"
         ));
-        let plain = emit(&read(TWO).expect("the rows"), "f", u64::MAX).expect("written");
+        let plain = emit(&one("f", &read(TWO).expect("the rows")), u64::MAX).expect("written");
         assert!(!plain.contains("STATABLE_POLICY_NAMES"));
         assert!(!plain.contains("WhenBuiltCheck") && !plain.contains("BUILD_PROFILE_UNAPPLIED"));
         let alone =
             read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.when-built]\ny = \"off\"\n")
                 .expect("the rows");
-        let alone = emit(&alone, "f", u64::MAX).expect("written");
+        let alone = emit(&one("f", &alone), u64::MAX).expect("written");
         assert!(!alone.contains("check_statement") && !alone.contains("StatementCheck"));
         assert!(alone.contains(
             "        statements: PolicySet::declared(&[\n            Statement::new(\"y\", \"off\"),\n"
