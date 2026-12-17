@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the reader_room tests open their session under a zid of its own, not the stand-in router's, which the session now rightly refuses.
+'''
+changes = '''
+- aggregate_stopped_for_room opens the session as 0xc5; the stand-in keeps ROUTER_ZID.
+'''
+verification = '''
+- reader_room 12 passed in two forms; clippy rc0; static gates rc0.
+- Kind: defect fix, test only, image bytes 0.
+'''
+carry = '''
+- None.
+'''
