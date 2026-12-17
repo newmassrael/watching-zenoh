@@ -21882,10 +21882,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if place.face.up(place.row).is_none() {
                 continue;
             }
+            #[cfg(not(all(feature = "link-sets", feature = "liveliness")))]
+            let _ = at;
             visit(
                 link_sets::LinkUp::Face {
+                    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
                     at,
                     face: place.face,
+                    #[cfg(feature = "filter-links")]
                     row: place.row,
                 },
                 link_sets::face_link(place.row),
@@ -21900,9 +21904,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             visit(
                 link_sets::LinkUp::Group {
+                    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
                     row: group.row(),
                     declarations: group.declarations(),
+                    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
                     ended: group.has_ended(),
+                    #[cfg(feature = "filter-links")]
                     face,
                 },
                 link,
