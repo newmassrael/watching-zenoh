@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One TLS opener for every transport key: tls/ joins main's DTLS cookies and the DTLS slot chain, and the size doors name symbols that exist after the join.
+'''
+changes = '''
+- tlsb merged with main and the DTLS slot chain: one opener keeps main's cookie code and the certificate guard (certificate_answer, conf_answer under X.509).
+- capability_cost_gate doors: PSK_LINK ^mbedtls_ssl_conf_psk$, DTLS_LINK ^wz_tls_cookies_new$; the legacy PSK suite needs no OS.
+- Deleted old bodies: dtls_ready, wz_tls_dtls_open_psk (one opener).
+'''
+verification = '''
+- wz-tls-mbedtls tests 47, datagram 19, psk 9; runtime-coop dtls_link 7; checks rc0; capability_cost_gate selftest 261/261; static gates rc0.
+- Kind: defect fix (landing conflict) with the door patterns.
+'''
+carry = '''
+- door re-measure after landing; Zephyr no-X.509 build judged by its lane.
+'''
