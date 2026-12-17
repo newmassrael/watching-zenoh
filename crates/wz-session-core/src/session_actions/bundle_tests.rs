@@ -9516,7 +9516,6 @@ mod link_stamps {
             let key = crate::named_key::NamedKey::literal(key).expect("a key");
             let send = crate::session_actions::SendAs {
                 reliable: true,
-                express: false,
                 priority: crate::qos::Priority::DEFAULT,
             };
             assert_eq!(
