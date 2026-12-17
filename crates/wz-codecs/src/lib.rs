@@ -76,6 +76,29 @@ extern crate std;
 // crate-level allow still covers it; rustc `warnings = "deny"` keeps it honest.
 pub mod whatami;
 
+/// The chain hook of a reader that observes the traffic and takes no part in it: a capture, an
+/// analyzer, a test that reads a frame to compare it.
+///
+/// A chain whose document states its admission refuses, in a participant's read, the entries a
+/// participant must refuse, and `()` is a participant's hook. An observer reports what the peer
+/// sent, so it reads every entry (`ChainHook::ADMITS`) and leaves the verdict to whoever asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Observer;
+
+impl<'f, E: ?Sized> sce_forge_runtime::codec::ChainHook<'f, E> for Observer {
+    const ADMITS: bool = false;
+
+    #[inline(always)]
+    fn entry(
+        &mut self,
+        _site: sce_forge_runtime::codec::ChainSite,
+        _entry: &E,
+        _bytes: &'f [u8],
+    ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        Ok(())
+    }
+}
+
 /// R311y640 (§1.1w) — the runtime primitives a consumer needs to DRIVE the
 /// codecs this crate exposes, re-exported so driving one does not require a
 /// second dependency edge on the SCE runtime.
@@ -191,6 +214,60 @@ pub mod timestamp {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/timestamp.rs"
+    ));
+}
+
+// The bodies of the extensions a chain that states its admission reads by a codec of their own:
+// the timestamp of a network message, and the source info of a message body with the entity it
+// names.
+pub mod timestamp_ext {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/timestamp_ext.rs"
+    ));
+}
+
+// The wire expression an undeclaration carries in its chain, and the body its admission reads it
+// by. Ungated: the admission the undeclarations share reads it from `shared_bodies`, which every
+// build compiles, so a build without `codec-declare` names it too.
+pub mod wire_expr_ext {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/wire_expr_ext.rs"
+    ));
+}
+
+pub mod wire_expr_ext_body {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/wire_expr_ext_body.rs"
+    ));
+}
+
+pub mod entity_global_id {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/entity_global_id.rs"
+    ));
+}
+
+pub mod source_info {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/source_info.rs"
+    ));
+}
+
+pub mod source_info_ext {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/source_info_ext.rs"
     ));
 }
 
@@ -684,6 +761,8 @@ pub mod interest {
 codec_group!(
     "codec-response",
     [
+        // The responder a Response's chain names, as its admission reads it.
+        (responder_ext, "responder_ext.rs"),
         (reply, "reply.rs"),
         (err, "err.rs"),
         (response, "response.rs"),
@@ -705,6 +784,16 @@ codec_group!(
         (declare, "declare.rs"),
     ]
 );
+
+// The network message of any kind, read a record at a time (`NetworkMessageRecords`): each kind's
+// arm is under the feature its codec is, so the module is in every build.
+pub mod network_message {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/network_message.rs"
+    ));
+}
 
 // R311qm — P4 linkstate-peer topology codecs. `linkstate_link` is the
 // bare-VLE-u64 element wrapper for the `links` repeat (SCE repeats only
@@ -1754,6 +1843,86 @@ mod ext_envelope_oracle {
             wire, ORACLE_WIRE,
             "encode(decode(oracle)) must round-trip byte-equivalent"
         );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "codec-push",
+    feature = "codec-declare",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final"
+))]
+mod network_message_records {
+    //! A Frame's payload read as the records `network_message.scxml` names.
+    use crate::network_message::{NetworkMessageRecord, NetworkMessageRecords};
+    use crate::wire_const::*;
+    use sce_forge_runtime::codec::CodecError;
+
+    /// One message of each kind, each the shortest its document allows.
+    const MESSAGES: [(u8, &[u8]); 7] = [
+        (N_MID_INTEREST, &[0x19, 0x03]),
+        (N_MID_RESPONSE_FINAL, &[0x1A, 0x05]),
+        (N_MID_RESPONSE, &[0x1B, 0x05, 0x01, 0x04, 0x01, 0x00]),
+        (N_MID_REQUEST, &[0x1C, 0x05, 0x01, 0x03]),
+        (N_MID_PUSH, &[0x1D, 0x01, 0x01, 0x01, 0x61]),
+        (N_MID_DECLARE, &[0x1E, 0x1A]),
+        (N_MID_OAM, &[0x1F, 0x02]),
+    ];
+
+    /// The kind a record was handed out as, by the id its constant names.
+    fn kind(record: &NetworkMessageRecord<'_, '_>) -> u8 {
+        match record {
+            NetworkMessageRecord::CodecZenohInterest(_) => N_MID_INTEREST,
+            NetworkMessageRecord::CodecZenohResponseFinal(_) => N_MID_RESPONSE_FINAL,
+            NetworkMessageRecord::CodecZenohResponse(_) => N_MID_RESPONSE,
+            NetworkMessageRecord::CodecZenohRequest(_) => N_MID_REQUEST,
+            NetworkMessageRecord::CodecZenohPush(_) => N_MID_PUSH,
+            NetworkMessageRecord::CodecZenohDeclare(_) => N_MID_DECLARE,
+            NetworkMessageRecord::CodecZenohOam(_) => N_MID_OAM,
+        }
+    }
+
+    /// Each kind is handed out by its own id and passed by its own layout when it is not read, and
+    /// a transport id ends the sequence before it with no refusal. Turned red by an arm of
+    /// `network_message.scxml` with another kind's id, and by its default arm taking the id.
+    #[test]
+    fn each_kind_is_handed_out_by_its_id_and_a_transport_id_ends_the_records_before_it() {
+        let mut payload: std::vec::Vec<u8> = MESSAGES
+            .iter()
+            .flat_map(|(_, wire)| wire.iter().copied())
+            .collect();
+        let end = payload.len();
+        payload.push(T_MID_KEEP_ALIVE);
+
+        let mut records = NetworkMessageRecords::new(&payload);
+        let mut at = 0;
+        for (mid, wire) in MESSAGES {
+            assert_eq!(records.next().as_ref().map(kind), Some(mid));
+            at += wire.len();
+            // The next head passes the record, so only a later read tells where it ended.
+            let mut upto = NetworkMessageRecords::new(&payload[..at]);
+            while upto.next().is_some() {}
+            assert_eq!((upto.consumed(), upto.verdict()), (at, Ok(())));
+        }
+        assert!(records.next().is_none());
+        assert_eq!((records.consumed(), records.verdict()), (end, Ok(())));
+    }
+
+    /// A record cut short refuses the sequence where it begins, read or passed by.
+    #[test]
+    fn a_record_cut_short_refuses_the_records_where_it_begins() {
+        let payload = [0x1A, 0x05, 0x1D, 0x01, 0x01, 0x05, 0x61];
+        let mut records = NetworkMessageRecords::new(&payload);
+        assert_eq!(
+            records.next().as_ref().map(kind),
+            Some(N_MID_RESPONSE_FINAL)
+        );
+        assert_eq!(records.next().as_ref().map(kind), Some(N_MID_PUSH));
+        assert!(records.next().is_none());
+        assert_eq!(records.consumed(), 2);
+        assert_eq!(records.verdict(), Err(CodecError::NeedMoreBytes));
     }
 }
 

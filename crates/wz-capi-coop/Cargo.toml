@@ -430,7 +430,12 @@ lookup-walk = [
 # build where another crate turns session-core's reading on hands it all the same. The Final is
 # sent where the build answers queries (`queryable`); a build without them hands the body to its
 # subscribers and leaves the request id unanswered.
-request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del"]
+#
+# It reads a Query body too (`request-query`), though no part of this build answers one: a build
+# without it reads a Query past by its framing, and the runtime reads every such frame by one
+# interpreter, which costs this build more than the Query reader it saves. Dropped here once the
+# crossing is printed as code of its own.
+request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del", "wz-session-core/request-query"]
 # The answering end of a query: a queryable, its replies (with their source info, encoding and
 # attachment, and the error reply) and a query a C program keeps past its callback. What
 # `wz-capi-core`'s `queryable` names on its runtime, named on session-core. A group's stage writes

@@ -1320,6 +1320,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/epoch.rs` | S1 | |
 | `crates/wz-session-core/src/event_ring.rs` | S3 | |
 | `crates/wz-session-core/src/ext_admit.rs` | S1 | |
+| `crates/wz-session-core/src/ext_admit/chain.rs` | S1 | |
 | `crates/wz-session-core/src/ext_body_rules.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chain.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chain_role.rs` | S1 | |

@@ -2063,9 +2063,9 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
-    // Read for its length alone. One whose extension chain must be refused ends the session, as
-    // any message's does.
-    if passed_over && !message.ext_admission().is_refusal() {
+    // Read for its length alone. One whose extension chain must be refused ended the read above,
+    // and with it the session, as any message's does.
+    if passed_over {
         let outcome = if silent {
             DriverLoopOutcome::HandshakeStrayIgnored
         } else {
@@ -2074,7 +2074,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         return (outcome, None, used);
     }
     let mut decided = None;
-    let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
+    let outcome = match crate::inbound::control_event(facts) {
         Some(event) => decide_admitted(event, facts, message.chain(), &mut decided, actions),
         None => match facts {
             #[cfg(feature = "codec-keep-alive")]
@@ -3785,8 +3785,9 @@ mod mandatory_extension_seam_tests {
     /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
     /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
     /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
-    /// both. Turned red by a seam that judges a Reply's chain by the `M` bit alone, or by the
-    /// build's rule and not the one it is handed.
+    /// both, by zenoh-pico's rules and by the build's. Turned red by a seam that judges a Reply's
+    /// chain by the `M` bit alone, or by the build's rule and not the one it is handed, or by a
+    /// chain hook that asks the Reply's rule only beside C33's rules.
     #[cfg(all(feature = "alloc", feature = "codec-response"))]
     #[test]
     fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
@@ -3805,19 +3806,21 @@ mod mandatory_extension_seam_tests {
             .map(|messages| messages.len())
         };
         let mut judged = 0;
-        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-            if !ReplyExtChain::DOMAIN.contains(rule) {
-                continue;
+        for base in [ChainRules::PICO, ChainRules::BUILD] {
+            for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
+                if !ReplyExtChain::DOMAIN.contains(rule) {
+                    continue;
+                }
+                judged += 1;
+                let rules = base.reading_replies_by(rule);
+                let want = if rule == ReplyExtChain::Refuse {
+                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
+                } else {
+                    Ok(1)
+                };
+                assert_eq!(admitted(rules, &with_ext), want, "{base:?} {rule:?}");
+                assert_eq!(admitted(rules, &without), Ok(1), "{base:?} {rule:?}");
             }
-            judged += 1;
-            let rules = ChainRules::BUILD.reading_replies_by(rule);
-            let want = if rule == ReplyExtChain::Refuse {
-                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
-            } else {
-                Ok(1)
-            };
-            assert_eq!(admitted(rules, &with_ext), want, "{rule:?}");
-            assert_eq!(admitted(rules, &without), Ok(1), "{rule:?}");
         }
         assert!(judged >= 1, "the build's domain holds a value");
     }
