@@ -1111,6 +1111,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             )
         ),
         any(
+            // A walk's lent record (`lent_in_place`), under its function's and its arm's gates.
             all(
                 feature = "codec-frame",
                 any(feature = "session-unicast", wz_group_frames),
@@ -1122,21 +1123,15 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(feature = "codec-response-final", feature = "rx-response")
                 )
             ),
+            // A group member's retraction (`multicast_member_scope`), under that module's gate.
             all(
-                feature = "codec-frame",
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "codec-join",
-                feature = "codec-close"
-            ),
-            all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-frame",
                 feature = "codec-join",
-                feature = "codec-close"
+                feature = "codec-close",
+                feature = "storage-profile"
             ),
             test
         )
