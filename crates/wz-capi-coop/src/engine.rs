@@ -298,6 +298,9 @@ use group::{GroupFace, GroupPut};
 mod deliveries;
 use deliveries::Deliveries;
 
+// What the log says of the messages of a peer the session dropped.
+mod dropped;
+
 mod hold;
 #[cfg(any(feature = "engine-rows", test))]
 pub use hold::EngineHandle;

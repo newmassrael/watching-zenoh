@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 0e4d6d846240881e298701455ff2b14471cfc081bcf14be2b069d3588c028173
+// source-hash: 9a9596fccc1e3670908d852a73d68a6bb8fbfe105369f45fe10619dc6d92d209
 // source: clock_quality.scxml
 
 
@@ -1217,6 +1217,12 @@ compile_error!("feature `declare-keyexpr` requires `alloc`, which this build lea
 compile_error!("feature `declare-keyexpr` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-queryable", not(feature = "codec-declare")))]
 compile_error!("feature `declare-queryable` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-relay", not(feature = "alloc")))]
+compile_error!("feature `declare-relay` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-relay", not(feature = "codec-declare")))]
+compile_error!("feature `declare-relay` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-relay", not(feature = "declare-final")))]
+compile_error!("feature `declare-relay` requires `declare-final`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-subscriber", not(feature = "codec-declare")))]
 compile_error!("feature `declare-subscriber` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-subscriber", not(feature = "declare-final")))]

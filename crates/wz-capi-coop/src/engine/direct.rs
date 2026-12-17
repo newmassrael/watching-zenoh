@@ -1235,6 +1235,41 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         true
     }
 
+    /// Say in the log that the walk passed over `undecoded`, a message of a kind the build does not
+    /// read: under the hold the step is made under where it has one, else a take of its own. A
+    /// closed session says nothing.
+    #[cold]
+    #[inline(never)]
+    fn tell_undecoded(&mut self, undecoded: wz_session_core::dropped::Undecoded) {
+        let what = wz_session_core::dropped::Dropped::Undecoded(undecoded);
+        let face = self.records.face;
+        #[cfg(wz_group_senders)]
+        let sender = self.sender();
+        // A group's walk reaches what the lock keeps after an event, so its hold stands after it.
+        #[cfg(all(feature = "group", feature = "threads"))]
+        self.hold();
+        #[cfg(feature = "threads")]
+        if let Some(held) = self.held.as_mut() {
+            super::dropped::tell(
+                &mut held.0,
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                what,
+            );
+            return;
+        }
+        if let Some(mut held) = self.engine.live() {
+            super::dropped::tell(
+                &mut held.0,
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                what,
+            );
+        }
+    }
+
     /// Whether the step this sink handed out moved what the router is told of the group's members.
     #[cfg(all(feature = "group", feature = "router"))]
     fn group_moved(&self) -> bool {
@@ -1664,6 +1699,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let face = self.records.face;
                 #[cfg(wz_group_senders)]
                 let sender = self.sender();
+                super::dropped::tell_unasked(
+                    &mut held.0,
+                    face,
+                    #[cfg(wz_group_senders)]
+                    sender,
+                    record,
+                );
                 if kind == RecordKind::Response {
                     let ended = self.engine.ended_gets(&mut held.0);
                     self.engine.hand_reply(
@@ -2092,6 +2134,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             !matches!(event, IterationEvent::InPlace(_)),
             "a lent record handed to the sink as an event"
         );
+        // No plane reads one, and the program is called with nothing of it.
+        if let Some(undecoded) = event.undecoded() {
+            self.tell_undecoded(undecoded);
+            return;
+        }
         // No callback but its own row's runs while a run's call is held.
         #[cfg(wz_push_runs)]
         self.run.end();

@@ -307,7 +307,7 @@ impl<'a> GroupDeclare<'a> {
                 id,
                 mapping_id: key.mapping_id,
                 suffix: key.suffix,
-                complete,
+                info: crate::queryable_info::QueryableInfo::local(complete),
             },
             #[cfg(feature = "liveliness-token")]
             Self::Announcement {
@@ -324,19 +324,28 @@ impl<'a> GroupDeclare<'a> {
                 what: GroupDeclaration::Subscriber,
                 id,
                 key,
-            } => Lent::UndeclareSubscriber { id, key: Some(key) },
+            } => Lent::UndeclareSubscriber {
+                id,
+                key: Some(key.ext()),
+            },
             #[cfg(feature = "declare-queryable")]
             Self::Retraction {
                 what: GroupDeclaration::Queryable { .. },
                 id,
                 key,
-            } => Lent::UndeclareQueryable { id, key: Some(key) },
+            } => Lent::UndeclareQueryable {
+                id,
+                key: Some(key.ext()),
+            },
             #[cfg(feature = "liveliness-token")]
             Self::Retraction {
                 what: GroupDeclaration::Token,
                 id,
                 key,
-            } => Lent::UndeclareToken { id, key: Some(key) },
+            } => Lent::UndeclareToken {
+                id,
+                key: Some(key.ext()),
+            },
             #[cfg(not(all(
                 feature = "declare-subscriber",
                 feature = "declare-queryable",

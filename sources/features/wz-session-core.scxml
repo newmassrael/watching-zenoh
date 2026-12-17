@@ -92,6 +92,7 @@
   <sce:feature name="declare-interest" requires="alloc codec-declare"/>
   <sce:feature name="declare-keyexpr" requires="alloc codec-declare"/>
   <sce:feature name="declare-queryable" requires="codec-declare"/>
+  <sce:feature name="declare-relay" requires="alloc codec-declare declare-final"/>
   <sce:feature name="declare-subscriber" requires="codec-declare declare-final rx-control rx-push"/>
   <sce:feature name="declare-token" requires="codec-declare rx-control"/>
   <sce:feature name="declare-undeclare" requires="codec-declare"/>

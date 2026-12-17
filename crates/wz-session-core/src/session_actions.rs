@@ -5997,13 +5997,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
         let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-        if crate::handshake_encode::write_close(
-            &mut crate::tx_buf::TxSink::new(&mut buf),
-            reason,
-            session,
-        )
-        .is_ok()
-        {
+        // A build that lends outbound slots writes through its one closed handle, which a slice
+        // converts into; the heap build's handle is its vector, so there the sink holds the
+        // slice's own borrow. Either way a build writes the Close through one form of the body.
+        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+        let mut sink = crate::tx_buf::TxSink::new(&mut buf);
+        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+        let mut sink = crate::tx_buf::TxSink::over(&mut buf);
+        let written = crate::handshake_encode::write_close(&mut sink, reason, session).is_ok();
+        drop(sink);
+        if written {
             self.route()
                 .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
         }
@@ -15304,7 +15307,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 id: u64::from(id),
                 mapping_id,
                 suffix,
-                complete,
+                info: crate::queryable_info::QueryableInfo::local(complete),
             },
             #[cfg(feature = "declare-token")]
             DeclaredKind::Token => LentDeclaration::Token {
@@ -15494,7 +15497,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return self.dispatch_declare(declare, /*reliable=*/ true);
         }
         let mut body = crate::lent_control::NamedKeyexpr::empty();
-        let key = self.named_key_body(&mut body, names);
+        let key = self
+            .named_key_body(&mut body, names)
+            .map(crate::lent_control::NamedKeyexpr::ext);
         let what = match kind {
             #[cfg(feature = "declare-subscriber")]
             DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
@@ -19661,7 +19666,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                        complete,
+                        info: crate::queryable_info::QueryableInfo::local(complete),
                     })
                     .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }

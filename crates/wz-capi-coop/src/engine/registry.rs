@@ -1699,6 +1699,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         let face = self.faces.held(id);
         self.with_face(face, true, |app, _, set, _, others| {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+            // The next link's drops are told from its first.
+            set.dropped = Default::default();
         });
     }
 }
