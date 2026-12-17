@@ -154,6 +154,7 @@ pub(super) enum Untaken {
 /// allocator has no room for it (`Unmade`).
 pub(super) enum RowFor<R> {
     Free(R),
+    #[cfg(wz_place_waits)]
     Held,
     Unmade,
 }
@@ -527,14 +528,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id: FaceId,
         mut row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
     ) -> Option<(HeldFace, BodyRoom<L>)> {
-        for at in (1..self.faces.places()).filter(|&at| self.faces.kind(at).is_none()) {
-            match row(self, at) {
-                RowFor::Free(room) => return Some((HeldFace::new(at, id), room)),
-                RowFor::Held => {}
-                RowFor::Unmade => return None,
-            }
+        let mut rows = (1..self.faces.places())
+            .filter(|&at| self.faces.kind(at).is_none())
+            .map(|at| (at, row(self, at)));
+        // Where no send on another thread holds a row's last parts, the first free place decides.
+        #[cfg(wz_place_waits)]
+        let found = rows.find(|(_, row)| !matches!(row, RowFor::Held));
+        #[cfg(not(wz_place_waits))]
+        let found = rows.next();
+        match found? {
+            (at, RowFor::Free(room)) => Some((HeldFace::new(at, id), room)),
+            _ => None,
         }
-        None
     }
 
     fn push_face(

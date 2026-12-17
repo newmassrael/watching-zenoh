@@ -14551,7 +14551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it (`faces_added::RowFor`): made (`Self::make_row`), with its place for a link free where
     /// the parts of the row's last link went or a try lets them go (`Self::room_takes_link`); else
     /// not a free place yet, a send on another thread holding those parts.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(feature = "listen")]
     pub(super) fn row_for(
         &self,
         core: &EngineState<L, C, Abi>,

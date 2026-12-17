@@ -4009,7 +4009,7 @@ pub(crate) struct Takes {
     pub(crate) dials_left: core::sync::atomic::AtomicUsize,
     /// The free places a face beside the dial role's passed over, their rows still holding their
     /// last link's parts, which a send on another thread held (`direct`).
-    #[cfg(all(wz_place_waits, any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_place_waits, feature = "listen"))]
     pub(crate) rows_passed_over: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
@@ -8437,7 +8437,7 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
 
 /// A face row's place for its link's body (`direct::DirectFace::body`), as a dial or an accept
 /// writes the link in it.
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(feature = "listen")]
 type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
 
 /// What a face's record keeps of the endpoint of a link made for the face and not placed yet
