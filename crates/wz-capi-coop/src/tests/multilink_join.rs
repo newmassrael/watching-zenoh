@@ -731,6 +731,64 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
     });
 }
 
+/// A face that comes, is joined by a second link that goes again, and then goes itself, all while a
+/// history of the listener's faces holds the hand-out, is told in the order its changes were held:
+/// its arrival, the joined link's arrival and departure, then its departure. The face's changes
+/// and the joined link's lie in two places, so their order is the session's one order of its
+/// faces' changes, not each place's. The CONTROL is that the history held every change untold.
+/// Turned red by a hand-out that tells a place's changes together (the face's arrival and
+/// departure before the joined link's), or one that tells by place.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_face_joined_and_left_inside_a_history_is_told_in_the_order_held() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, holding(2));
+        let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
+        let into = told.clone();
+        let end: &IpEngine = &listener;
+        SessionApi::watch_faces(
+            end,
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                into.lock().unwrap().push(kind);
+            })),
+        )
+        .expect("an open session watches its faces");
+        let _ = listener.begin_face_history();
+        let client = dialler(&sim, &listener, &endpoint, holding(2));
+        sim.turns_until("the client to hold the listener's face", || {
+            client.faces_up() == 1
+        });
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("the listener to lose the joined link", || {
+            listener.joined_links() == 0
+        });
+        drop(client);
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "CONTROL: the history held every change untold"
+        );
+        listener.end_face_history();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                FaceEventKind::Up,
+                FaceEventKind::LinkUp,
+                FaceEventKind::LinkDown,
+                FaceEventKind::Down
+            ],
+            "each change in the order it was held"
+        );
+    });
+}
+
 /// A face that reads its peer's Close of the session on one of its links while a link joined it
 /// goes whole, whichever link reads it, and tells the joined link went before the face, with its
 /// own link: upstream's receiver deletes the whole transport on a Close of the session read on any
