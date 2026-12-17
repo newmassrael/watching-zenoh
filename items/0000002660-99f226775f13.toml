@@ -1,9 +1,14 @@
 seq = 2660
 id = "99f226775f13"
-order = 2664
 
 [submit]
 commit = "5f37c541f706fd595652f0f38d9ebebbabbef715"
 base = "fc7eaa210747247b402675da13b2892b6d65e644"
 machine = "mf977c53d872e"
 at = 1797522725
+
+[return]
+reason = "conflict"
+detail = "crates/wz-session-core/src/session_actions.rs"
+report = "m4ebcafa55b94:0000002660-99f226775f13/attempt-2.log"
+at = 1797537732
