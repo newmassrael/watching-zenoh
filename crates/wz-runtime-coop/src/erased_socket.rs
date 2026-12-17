@@ -331,6 +331,13 @@ impl SocketFault {
         lost_datagram: None,
     };
 
+    /// A record of the link's ring that no write can leave (`TxRing::take_record_part`): the
+    /// link ends as one whose stream failed a write, for the host's unnamed failure.
+    pub const RING_BROKEN: Self = Self {
+        lost: Some(LostCause::OsError(0)),
+        lost_datagram: None,
+    };
+
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
     /// the host's unnamed failure where it named none.
     pub fn cause(self) -> LostCause {

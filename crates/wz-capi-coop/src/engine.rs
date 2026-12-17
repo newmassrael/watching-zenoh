@@ -20064,11 +20064,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::Retraction::Retracted
             }
             Some(None) => wz_capi_port::Retraction::Unknown,
-            // The close took the session's rows: this one is out of its table once the close's walk
-            // reached it, and let go of once its last call ended. Out of its table, the row is
-            // dropped by whoever took it, after the lock: settled, no drop is under way.
+            // The close took the session's rows of the one table of entities: this one is out of
+            // its table once the close's walk reached it, and let go of once its last call ended.
+            // Out of its table, the row is dropped by whoever took it, after the lock: settled, no
+            // drop is under way. A write filter's row is of no such table
+            // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
+            // table, where no call of it runs, so its going waits for nothing.
             None => {
-                if !DETACHED {
+                if !DETACHED && row.table.listener().is_some() {
                     self.join(&mut || {
                         let still_held = {
                             let guard = self.lock_called();
@@ -20623,19 +20626,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     deadline: deadline_us.unwrap_or(u64::MAX),
                     told,
                 };
-                let get =
+                let begun =
                     self.begin_issue(Dispatch::over(core), ask, expose, &mut by, &mut unbegun)?;
-                // The one id every leg's request carries: a query's the get's own request id, which its
-                // peers' answers name; a snapshot's the Interest id its row names, in the range no other
-                // Interest of the session takes.
-                let rid = match request {
-                    Some(_) => wz_session_core::session_tables::request_of(get),
-                    #[cfg(feature = "liveliness-get")]
-                    None => wz_session_core::session_tables::snapshot_interest_of(get),
-                    // A build that asks for no snapshot has a request for every get.
-                    #[cfg(not(feature = "liveliness-get"))]
-                    None => wz_session_core::session_tables::request_of(get),
-                };
+                let get = begun.handle;
+                // The one id every leg's request carries, which its peers' answers name.
+                let rid = begun.asked;
                 send.rid.set(rid);
                 // Every leg is owed in this hold, in one write once the faces it asks are known
                 // (`SessionTables::owe_legs`), so no answer comes before its bit, and on a row this
@@ -21061,7 +21056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_own_snapshot)]
         if let Some(get) = own_tokens {
             issued = issued.saturating_add(1);
-            self.hand_own_tokens(get, keyexpr, ended);
+            self.hand_own_tokens(get, u64::from(send.rid.get()), keyexpr, ended);
         }
         drop(unbegun);
         get_outcome(issued, unsent)
@@ -21070,8 +21065,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Begin the row of the get `ask` names in the first hold of its issue, `by` what it is asked
     /// with, its callback showing the replies' timestamps where `expose` says so: the row holds the
     /// callback, the session's bookkeeping is due at its deadline, and its token's cancel ends it from
-    /// here. Refused, the answer of the call, and the row, its callback in it, left in `unbegun` to
-    /// drop with no lock held.
+    /// here; what was begun, the id its legs carry with it. Refused, the answer of the call, and the
+    /// row, its callback in it, left in `unbegun` to drop with no lock held.
     #[cfg(feature = "query")]
     fn begin_issue(
         &self,
@@ -21080,7 +21075,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         expose: bool,
         by: &mut Option<GetBy<Abi>>,
         unbegun: &mut Option<ReplyRow<Abi>>,
-    ) -> Result<PendingGetHandle, Result<usize, Declined>> {
+    ) -> Result<wz_session_core::session_tables::GetBegun, Result<usize, Declined>> {
         let Some(by) = by.take() else {
             return Err(Err(Declined::Closed));
         };
@@ -21109,7 +21104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         hand.state.engine.ledger.owe_leg_due(due);
-        let row = tables(&hand.state.app).pending_get(begun.request);
+        let row = tables(&hand.state.app).pending_get(begun.request());
         // The engine took the get: its callback, let go of with no end noted
         // from here, is told closed.
         if let Some((_, row)) = row {
@@ -21141,7 +21136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(Err(Declined::Cancelled));
             }
         }
-        Ok(begun.handle)
+        Ok(begun)
     }
 
     /// The end of the get `get` names, read under the hold `core` is once the hold asked what it
@@ -21891,15 +21886,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
     /// next is looked for above the id of the last, so a token declared or retracted meanwhile is
     /// handed or passed over in its turn; a snapshot that ended meanwhile admits none, and a
-    /// session closed meanwhile hands no more, its close ending the get.
+    /// session closed meanwhile hands no more, its close ending the get. Each token answers the
+    /// snapshot's Interest id, `interest_id`, as a peer's does.
     #[cfg(wz_own_snapshot)]
     fn hand_own_tokens(
         &self,
         get: PendingGetHandle,
+        interest_id: u64,
         keyexpr: &str,
         ended: &core::cell::Cell<Option<EndedGets>>,
     ) {
-        let interest_id = u64::from(wz_session_core::session_tables::snapshot_interest_of(get));
         // Written only as far as each key's bytes, as a history's buffer is.
         let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
         let mut after = None;
