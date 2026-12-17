@@ -438,9 +438,9 @@ fn verbatim_parts<'o>(
     if parts.iter().map(|part| part.len()).sum::<usize>() > out.len() {
         return Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity));
     }
-    let mut at = 0;
+    let mut at = 0usize;
     for part in parts {
-        at += write_bytes(&mut out[at..], part);
+        at = at.saturating_add(write_bytes(out.get_mut(at..).unwrap_or_default(), part));
     }
     // SAFETY: the bytes of `out` before `at` were each written above, from its first byte on
     // with no gap; the slice borrows `out` for as long as it is read.
