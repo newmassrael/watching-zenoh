@@ -113,7 +113,39 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 | L2 | the life's due an entry of the row | the look at the life's due in `row_turn` and its first look | a lease that expires is carried by the pass its entry came in, and a pass before it carries nothing |
 | L3 | the open's input read off the life, as a group's is: a life at `Idle` while the open is not over is owed the open | `LookOf`, `face_look` (`LinkTurn`, `begin_look` and `step_look` went before L1; `look_input` stays, the one read of a face's and a group's input) | a look after an open that left the life at `Idle` opens nothing; the open's first dial and its refusal codes, as the existing open tests read them |
 | L4 | the session's own work split into marks and entries, in four parts: (a) a port's wait entry names its row and the pass asks the ports its waits found off those waits; (b) a dial's answer is its face row's own entry; (c) with nothing left to tell, the pass tells no wait; (d) the session's bookkeeping, seat calls, ticker, besides, gossip and router are reached by the `SessionDue` entry and the marks the carry sets, in one out-of-line body | (a) `LinkSupervisor::seen`, the port's ready mark and its walk of the ports; (b) `look_at_answered_dials` and its walk of the faces; (c) the per-pass `tell_found`; (d) `session_turn` and the double wiring `SessionServed` to `SeatCalls` | (a) a port the pass's wait found is asked off it, and a port not found is not; (d) a lost link's tokens retracted and its gets ended in the pass that carried the loss |
-| L5 | WW-R2's rest, folded into this replacement: the look's lock order in `row_site` and the placing a look owes | `Session::owe_placing` (62 B), `FaceSite::empty_or_next` (inlined) | named when the step is designed |
+| L5 | WW-R2's rest, folded into this replacement: each look takes its face's send place before the session's lock, waiting for a send that holds it, in the one order of the session's locks (section 4.1), so a placing or a drop of the link the look makes is made under that hold | `Session::owe_placing` (62 B), the look's try of the place (`FaceSite::try_hold_for_placing`), the placing a look owes its next (`FaceRecord::handshake_owed`, the link's use of `DirectFace::places_first` and the life's due armed again for it) | a handshake begun while a send holds the place is placed by the same look, once the send lets go, with no placing owed; a look that drops a lost link while a send holds the place drops it under its own hold |
+
+### 4.1 The order of the session's locks (L5)
+
+A thread takes the session's locks in one order: the reader's seat, a face's read slot, the face's
+send place, the session's lock. The order is declared once, in the runtime
+(`wz_runtime_coop::sync::HoldRank`), and every wait for one of these locks is marked with its rank
+(`RankHeld::waited`): a debug build on `std` fails, at once, a wait made under a lock of a later rank,
+which is the edge that would close a cycle. A try waits for nothing and closes no cycle. This is the
+lock hierarchy of the textbook (a total order on the locks, each thread taking them in that order), and
+it is the whole of the session's deadlock avoidance.
+
+Before L5 the look broke the order's spirit to keep its letter: it took the session's lock first and
+then only tried the face's send place, since a send holds the place while it waits for that lock. A try
+that found the place held left the placing of a made link to the next look (`Session::owe_placing`,
+the record's `handshake_owed`, `DirectFace::places_first` and the life's due armed again), and a
+drop of the link to the place's holder (`FaceSite::empty_or_next`). L5 takes the place in the order:
+the look waits for it before the session's lock (`Session::place_first`), as the taken link's placing
+already does, so every placing and drop the look makes is made under its own hold and none is owed.
+Since L1 to L4 a look comes only with an event of the face's life (a loss, a due, the open, a close), so
+the wait is one take of the place an event, and a send lets go of the place whatever the read holds: a
+send never waits for a read's slot.
+
+What stays: a close the program asks of a row is made under the session's lock by the program's
+thread, which holds no place, so the drop of the link it makes is still left to the place's holder
+(`FaceSite::empty_or_next`) until that close is a word the read takes at its next pass (WW-R1's close
+word, whose register row deletes it). A group's row keeps its own owed change of its send half
+(`Session::group_first`, `Session::group_input`, its second look) until the group's lane takes it
+under the same rule, the field `DirectFace::places_first` with it.
+
+The order is a model checker's target too: the own-kernel lane's loom tests are to hold a look that
+waits for a place against a send that holds the place and waits for the session's lock, both ways, with
+no interleaving left waiting.
 
 ## 5. The estimate
 
