@@ -7512,6 +7512,7 @@
 "wz-session-core:*:991a4e99 declare-interest" = ""
 "wz-session-core:*:991a4e99 declare-keyexpr" = ""
 "wz-session-core:*:991a4e99 declare-queryable" = ""
+"wz-session-core:*:991a4e99 declare-relay" = ""
 "wz-session-core:*:991a4e99 declare-subscriber" = ""
 "wz-session-core:*:991a4e99 declare-token" = ""
 "wz-session-core:*:991a4e99 declare-undeclare" = ""

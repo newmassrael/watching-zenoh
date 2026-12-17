@@ -1072,8 +1072,9 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
-/// What the peer declared and asked, handed over to another reader of its link.
-#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+/// What the peer declared and asked, handed over to another reader of its link: a relay of the
+/// peer's declarations, written by the one writer of the declarations a node relays.
+#[cfg(feature = "declare-relay")]
 impl<P: Storage> PeerTables<P> {
     /// What the peer declared and asked, as the messages that say each of it again, under `form`,
     /// and the tables keep none of it: its keyexpr aliases first, so a later message of the peer's
@@ -1089,19 +1090,22 @@ impl<P: Storage> PeerTables<P> {
         &mut self,
         form: crate::policy::DeclareQosExt,
     ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
-        use crate::declare_form::{GroupDeclaration, GroupKey};
+        use crate::lent_control::LentDeclaration;
         use crate::network_message::NetworkMessage;
         const KINDS: [DeclKind; 3] = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
         let keys = &self.keys;
         let mut said = alloc::vec::Vec::new();
-        let mut declare =
-            |declare| said.push(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
-        for (key, text) in self.subscribers.alias_entries(keys) {
-            let id = crate::wire_id::declared_expr_id(key);
-            // A text too long for a declaration was never kept: nothing fails here that the
-            // peer's own declaration did not pass.
-            if let Ok(message) = crate::declare_build::build_declare_kexpr(form, id, text) {
-                declare(message);
+        // A text too long for a declaration was never kept: nothing fails here that the peer's
+        // own declaration did not pass.
+        let mut declare = |what: LentDeclaration<'_>| {
+            if let Ok(declare) = what.written_as(form).read_back() {
+                said.push(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
+            }
+        };
+        for (key, suffix) in self.subscribers.alias_entries(keys) {
+            if let Some(mapping_id) = core::num::NonZero::new(crate::wire_id::declared_expr_id(key))
+            {
+                declare(LentDeclaration::Keyexpr { mapping_id, suffix });
             }
         }
         for kind in KINDS {
@@ -1116,32 +1120,31 @@ impl<P: Storage> PeerTables<P> {
                 .into_iter()
                 .chain(self.remote.iter_declared_info(keys, kind))
             {
-                let (what, id) = match kind {
-                    DeclKind::Subscriber => (GroupDeclaration::Subscriber, id),
-                    DeclKind::Queryable => (GroupDeclaration::Queryable { complete }, id),
-                    DeclKind::Token => (
-                        GroupDeclaration::Token,
-                        crate::declare::liveliness_subscriber::wire_token_id(id),
-                    ),
-                };
-                let key = GroupKey {
-                    mapping_id: 0,
-                    suffix: Some(text),
-                };
-                // A build with no plane of the kind keeps no row of it to say.
-                if let Ok(message) =
-                    crate::declare_build::build_group_announcement(form, what, id, key)
-                {
-                    declare(message);
-                }
+                let (mapping_id, suffix) = (0, Some(text));
+                declare(match kind {
+                    DeclKind::Subscriber => LentDeclaration::Subscriber {
+                        id,
+                        mapping_id,
+                        suffix,
+                    },
+                    DeclKind::Queryable => LentDeclaration::Queryable {
+                        id,
+                        mapping_id,
+                        suffix,
+                        info: crate::queryable_info::QueryableInfo::local(complete),
+                    },
+                    DeclKind::Token => LentDeclaration::Token {
+                        id: crate::declare::liveliness_subscriber::wire_token_id(id),
+                        mapping_id,
+                        suffix,
+                    },
+                });
             }
         }
-        #[cfg(feature = "declare-final")]
         if self.remote.initial_declarations_final() {
-            declare(crate::declare_build::build_declare_final_reply(
-                form,
-                crate::extbound::INITIAL_INTEREST_ID,
-            ));
+            declare(LentDeclaration::FinalReply {
+                interest_id: crate::extbound::INITIAL_INTEREST_ID,
+            });
         }
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         for (id, key, aggregate) in self.subscribers.interests_held(keys) {
@@ -1588,8 +1591,7 @@ mod tests {
     /// declarations), and the first keeps none of it. Tables of a peer that declared nothing hand
     /// over nothing.
     #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
+        feature = "declare-relay",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "liveliness-token"
@@ -1669,8 +1671,7 @@ mod tests {
     /// hands over no such entity. The CONTROL is the same declarations handed over by rows of room
     /// enough. Turned red by a hand-over that says the held rows alone (`PeerTables::hand_over`).
     #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
+        feature = "declare-relay",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "liveliness-token"
@@ -1740,8 +1741,7 @@ mod tests {
     /// own, is handed over by its key, as the peer said it: the id the tables gave it is theirs and
     /// is not said. A token declared under an id of the peer's is handed over by that id.
     #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
+        feature = "declare-relay",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "liveliness-token"

@@ -1285,6 +1285,7 @@ pub enum LentDeclaration<'a> {
     /// A keyexpr declared as `mapping_id`.
     #[cfg(any(
         feature = "declare-keyexpr",
+        feature = "declare-relay",
         all(feature = "session-multicast", feature = "alloc")
     ))]
     Keyexpr {
@@ -1636,6 +1637,7 @@ impl LentDeclaration<'_> {
             }
             #[cfg(any(
                 feature = "declare-keyexpr",
+                feature = "declare-relay",
                 all(feature = "session-multicast", feature = "alloc")
             ))]
             Self::Keyexpr { mapping_id, suffix } => {

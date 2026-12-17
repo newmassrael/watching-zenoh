@@ -96,7 +96,12 @@ After DW-A lands, on a branch of its own:
   writers above (`docs/size/steps/group-one-face.md`), so their owned build
   (`MulticastReply::owned`, `DeclarationReply::owned`) is this step's, not G0's;
 - the builders the leaving engine (`wz-runtime-tokio`) still calls move into that crate until its
-  exit lane deletes it, and nothing else of it is touched;
+  exit lane deletes it, and nothing else of it is touched; the copy
+  (`crates/wz-runtime-tokio/src/owned_declare.rs`) is not a second path beside the writer at
+  the verdict: no other crate calls it, none of the four measured images links that engine,
+  and the engine's exit lane deletes it with the crate, not kept as a body of its own;
+- the peer tables' hand-over to the router is a relay of the peer's declarations, built with
+  `declare-relay` as the router's own relays are;
 - the tools (`wz-capture`, `wz-capi-dissect`, `wz-analyze`) keep the owned types and make them by
   reading the lent writer's bytes.
 
