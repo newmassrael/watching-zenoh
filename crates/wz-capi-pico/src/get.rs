@@ -693,16 +693,20 @@ fn lend_parts(
         .unwrap_or(RunRef::EMPTY);
     // SAFETY: each run is the view's or this frame's, which outlive the payloads lent over them,
     // let go before this returns.
-    let lent = [&view.payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
-    let lays = [
-        lent[0].flat().is_none() && pieces == HeldPayloadPieces::Whole,
-        lent[1].flat().is_none(),
-        lent[2].flat().is_none(),
+    let [payload, attachment, schema] =
+        [&view.payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
+    let parts = [
+        (
+            &payload,
+            payload.flat().is_none() && pieces == HeldPayloadPieces::Whole,
+        ),
+        (&attachment, attachment.flat().is_none()),
+        (&schema, schema.flat().is_none()),
     ];
     let unlaid = ByteBuf::new();
-    let laid = [0, 1, 2].map(|k| if lays[k] { &lent[k] } else { &unlaid });
+    let laid = parts.map(|(run, lays)| if lays { run } else { &unlaid });
     let mut starts = [core::ptr::null::<u8>(); 3];
-    let block = if lays.contains(&true) {
+    let block = if parts.iter().any(|&(_, lays)| lays) {
         let Some(block) = Block::laid(&laid, &mut starts) else {
             return false;
         };
@@ -710,25 +714,38 @@ fn lend_parts(
     } else {
         None
     };
-    // Every part not laid is one piece where the view lends it.
-    let read = |k: usize| -> &[u8] {
-        if lays[k] {
-            // SAFETY: `laid` wrote the part at its start of `block`, which is held until `then`
-            // returns, and nothing writes it meanwhile.
-            unsafe { core::slice::from_raw_parts(starts[k], lent[k].len()) }
-        } else {
-            lent[k].flat().unwrap_or_default()
-        }
+    let [(_, lays_payload), (_, lays_attachment), (_, lays_schema)] = parts;
+    let [payload_at, attachment_at, schema_at] = starts;
+    // SAFETY: each part laid was written at its start of `block`, held until `then` returns,
+    // and nothing writes it meanwhile.
+    let (laid_payload, attachment, schema) = unsafe {
+        (
+            lays_payload.then(|| ByteBuf::lent(read_part(&payload, true, payload_at))),
+            read_part(&attachment, lays_attachment, attachment_at),
+            read_part(&schema, lays_schema, schema_at),
+        )
     };
-    // SAFETY: the bytes laid in `block`, held until `then` returns.
-    let laid_payload = lays[0].then(|| unsafe { ByteBuf::lent(read(0)) });
     then(&ReplyParts {
-        payload: laid_payload.as_ref().unwrap_or(&lent[0]),
-        attachment: read(1),
-        schema: read(2),
+        payload: laid_payload.as_ref().unwrap_or(&payload),
+        attachment,
+        schema,
     });
     drop(block);
     true
+}
+
+/// The bytes of the part `run`: where it `lays`, the `run.len()` bytes at `start` it was laid
+/// at; else the one piece where the view lends it.
+///
+/// # Safety
+/// Where `lays`, `start` holds `run.len()` bytes for as long as the answer is read.
+unsafe fn read_part(run: &ByteBuf, lays: bool, start: *const u8) -> &[u8] {
+    if lays {
+        // SAFETY: the caller's.
+        unsafe { core::slice::from_raw_parts(start, run.len()) }
+    } else {
+        run.flat().unwrap_or_default()
+    }
 }
 
 // --- get options -----------------------------------------------------------
