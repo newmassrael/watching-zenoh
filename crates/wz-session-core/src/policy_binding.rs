@@ -923,6 +923,14 @@ impl HeldAt {
     /// The `at` of a policy whose field holds no byte.
     const NOT_HELD: u16 = u16::MAX;
 
+    /// The row of a place past the generated table, which no field's place reaches: a field of no
+    /// byte, read as the first value.
+    pub(crate) const NONE: Self = Self {
+        at: Self::NOT_HELD,
+        default: 0,
+        codes: 0,
+    };
+
     /// The row of `P`, whose field lies at the byte `at` of the snapshot. A policy whose values
     /// are not each one byte, or whose bytes are neither their places nor at most four values of
     /// two bits, fails to compile, as does a field past what a row counts.
@@ -1629,6 +1637,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each field of the snapshot reads the row its own policy makes, at its place in the table:
+    /// a row holds a byte exactly where its policy's domain is wider than one value, at a byte no
+    /// other row names, and reads a field of no byte as the place of its policy's default; a value
+    /// selected through a policy's row is the one its field holds, read through its type. Turned
+    /// red by a table whose rows lie in another order than the fields.
+    #[test]
+    fn each_field_reads_the_row_its_own_policy_makes() {
+        fn reads_through_its_type<P: PolicyField>() {
+            let entry = PolicyEntry::of::<P>();
+            for place in 0..P::ALL.len() {
+                let mut policy = SessionPolicy::defaults();
+                if entry.allows(place) {
+                    let id = entry.values().get(place).unwrap();
+                    assert_eq!(entry.select(&mut policy, id), Ok(()), "{id}");
+                    assert_eq!(P::held_in(&policy).index(), place, "{id}");
+                }
+            }
+        }
+
+        let mut bytes = std::vec::Vec::new();
+        for entry in crate::policy::POLICIES.iter() {
+            let FieldAt::Snapshot(field) = entry.field else {
+                panic!("{} is not a field of the snapshot", entry.id());
+            };
+            let row = field.held_at();
+            let singleton = entry.domain.count_ones() == 1;
+            assert_eq!(row.at == HeldAt::NOT_HELD, singleton, "{}", entry.id());
+            assert_eq!(
+                u32::from(row.default),
+                entry.domain.trailing_zeros(),
+                "{}",
+                entry.id()
+            );
+            if !singleton {
+                assert!(!bytes.contains(&row.at), "{}", entry.id());
+                bytes.push(row.at);
+            }
+        }
+        reads_through_its_type::<crate::policy::SubscriberOverload>();
+        reads_through_its_type::<crate::policy::LeaseExpiry>();
     }
 
     /// The names a row was made from are its value type's, value for value.
