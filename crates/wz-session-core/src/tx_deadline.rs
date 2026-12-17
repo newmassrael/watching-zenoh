@@ -27,7 +27,8 @@ pub enum PushOutcome {
     /// The link failed a batch this push handed it: the message's own, or one it sent to make
     /// room for the message. What that batch held is lost, its sequence numbers spent. Never a
     /// batch its link had no room to begin and the place keeps, or one whose link took it and
-    /// owes part of it: those still leave, and the message is [`Self::Pushed`].
+    /// owes part of it: those still leave, and the message is [`Self::Pushed`]. Never through a
+    /// wire that tells no loss (`send_place::PlaceWire::TELLS_LOSS`).
     Lost,
     /// No room was found within the message's deadline.
     Congested,
@@ -50,17 +51,6 @@ pub enum PushOutcome {
     /// transport answers a blocking message not pushed by closing
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
     ChainExpired,
-}
-
-impl PushOutcome {
-    /// What a sender that tells its caller of no lost batch reads: a group's, whose messages its
-    /// counters take as sent once they were handed to its socket.
-    pub fn untold(self) -> Self {
-        match self {
-            Self::Lost => Self::Pushed,
-            outcome => outcome,
-        }
-    }
 }
 
 /// What a BLOCKING message that found no room in its deadline costs: the one decision the

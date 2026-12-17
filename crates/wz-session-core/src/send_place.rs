@@ -102,6 +102,11 @@ pub trait PlaceWire {
     /// Whether the transport's session ended, after which nothing drains its link.
     fn ended(&self) -> bool;
 
+    /// Whether the place tells its sender that the link failed a batch it handed it
+    /// ([`PushOutcome::Lost`]). A wire whose sender counts what it handed its socket as sent (a
+    /// group's) says no, and the place records no loss for it, which no one would read.
+    const TELLS_LOSS: bool = true;
+
     /// When the link's pacing of its fragments (`datagram-fragment-pacing`) next lets the
     /// fragment it refused leave, on the host's clock in microseconds: what the place's holder
     /// wakes on to offer what it keeps again. `None` for a link that refused nothing for its
@@ -941,6 +946,8 @@ trait PlaceIo {
     fn gave_up(&self, bytes: usize);
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool);
+    /// The wire's `PlaceWire::TELLS_LOSS`.
+    fn tells_loss(&self) -> bool;
 }
 
 /// What the body of a push reaches besides: the lender's bytes and claims, and the wire's room.
@@ -1078,6 +1085,11 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool) {
         self.wire.lost_messages(messages, priority, reliable);
+    }
+
+    #[inline(always)]
+    fn tells_loss(&self) -> bool {
+        W::TELLS_LOSS
     }
 }
 
@@ -1379,7 +1391,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         let (state, mut io) = self.io(wire);
         state.lost = false;
         state.flush(as_body(&mut io));
-        state.take_lost()
+        W::TELLS_LOSS && state.take_lost()
     }
 
     /// Offer the kept datagram to the socket again, without waiting: whether it is still
@@ -1462,6 +1474,15 @@ impl PlaceState {
     #[inline(always)]
     fn take_lost(&mut self) -> bool {
         core::mem::take(&mut self.lost)
+    }
+
+    /// The link failed a batch: recorded for the push or the flush that sent it where `io`'s wire
+    /// tells its sender so ([`PlaceWire::TELLS_LOSS`]), and nowhere else.
+    #[inline(always)]
+    fn lose<I: PlaceIo + ?Sized>(&mut self, io: &I) {
+        if io.tells_loss() {
+            self.lost = true;
+        }
     }
 
     /// Forget what the batch holds.
@@ -1654,7 +1675,9 @@ impl PlaceState {
     /// it lost where readers that send nothing read it. A datagram the socket had no room for is
     /// still claimed, and the claim goes with it.
     fn settle<I: Io + ?Sized>(&mut self, io: &mut I, offered: PlaceOffer) {
-        self.lost |= matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed);
+        if matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed) {
+            self.lose(io);
+        }
         #[cfg(feature = "link-loss-count")]
         {
             let messages = core::mem::take(&mut self.messages);
@@ -1782,7 +1805,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         let (state, mut io) = self.io(wire);
         state.lost = false;
         state.handed_whole(&mut io, lane, sent, len);
-        state.pushed()
+        state.pushed(&io)
     }
 
     /// Append `body`, a network message of `priority` and `reliable`'s lane, to the frame open at
@@ -2094,7 +2117,7 @@ impl PlaceState {
             WholeFrame::Handed { sent, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
                 self.handed_whole(io, lane, sent, len);
-                Break(Ok(self.pushed()))
+                Break(Ok(self.pushed(io)))
             }
         }
     }
@@ -2119,7 +2142,7 @@ impl PlaceState {
         #[cfg(not(feature = "link-loss-count"))]
         let _ = lane;
         if !sent {
-            self.lost = true;
+            self.lose(io);
             io.gave_up(len);
         }
     }
@@ -2154,7 +2177,7 @@ impl PlaceState {
             return true;
         }
         self.lose_batch();
-        self.lost = true;
+        self.lose(io);
         false
     }
 
@@ -2278,7 +2301,7 @@ impl PlaceState {
                 self.opened();
                 io.began();
                 self.send_batch(io, may_wait);
-                Ok(self.pushed())
+                Ok(self.pushed(io))
             }
             // A lean message is never cut: one past bytes that end before the batch does is the
             // lender's to answer, and one past the batch is refused.
@@ -2369,16 +2392,17 @@ impl PlaceState {
         if express || !in_window || !io.keeps_open() {
             self.send_batch(io, may_wait);
         }
-        self.pushed()
+        self.pushed(io)
     }
 
     /// What the push that wrote its message and sent what was to leave answers: whether the link
     /// failed any of it, as zenoh-pico's send answers its link's write
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+    /// A wire that tells no loss answers none, read off its type where the body is its own.
     #[inline(always)]
-    fn pushed(&mut self) -> PushOutcome {
-        if self.take_lost() {
+    fn pushed<I: PlaceIo + ?Sized>(&mut self, io: &I) -> PushOutcome {
+        if io.tells_loss() && self.take_lost() {
             PushOutcome::Lost
         } else {
             PushOutcome::Pushed
@@ -2699,7 +2723,7 @@ impl PlaceState {
             self.send_batch(io, may_wait);
             deadline.next_fragment();
         }
-        Ok(self.pushed())
+        Ok(self.pushed(io))
     }
 
     /// Cut the chain on `lane` whose fragment numbered `sn` found no room or no slot, or no
@@ -3581,6 +3605,82 @@ mod tests {
         };
         assert_eq!(push(&mut place, &socket, express, b"b"), PushOutcome::Lost);
         assert!(!place.flush(&socket), "the push answered it");
+    }
+
+    /// The socket of [`Socket`] reached through a wire that tells its sender no loss, as a
+    /// group's does.
+    struct Untelling<'s>(&'s Socket);
+
+    impl PlaceWire for Untelling<'_> {
+        const TELLS_LOSS: bool = false;
+
+        fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
+            self.0.offer(datagram, priority, reliable)
+        }
+
+        fn wait_room(&self, wait_us: u64) -> Waited {
+            self.0.wait_room(wait_us)
+        }
+
+        fn ended(&self) -> bool {
+            self.0.ended()
+        }
+
+        fn gave_up(&self, bytes: usize) {
+            self.0.gave_up(bytes);
+        }
+    }
+
+    /// A wire that tells no loss is answered none: a push whose datagram the stack failed is
+    /// answered as one that left, and a flush of a failed batch as no loss, while the datagram is
+    /// given up all the same. The CONTROL is the same push through the wire that tells, answered
+    /// lost. Turned red by a place that records or answers a loss its wire tells no one
+    /// (`PlaceState::lose`, `PlaceState::pushed`, `SendPlace::flush`).
+    #[test]
+    fn a_wire_that_tells_no_loss_is_answered_none() {
+        let socket = Socket::with_room(8);
+        socket.fail.set(true);
+        let mut control = place(64, false);
+        assert_eq!(
+            push(&mut control, &socket, message(true, false), b"a"),
+            PushOutcome::Lost,
+            "CONTROL: the wire that tells"
+        );
+
+        let untelling = Untelling(&socket);
+        let mut place = place(64, false);
+        let body = body(b"a");
+        assert_eq!(
+            place
+                .push(
+                    &untelling,
+                    message(true, false),
+                    &body as &dyn WireWrite,
+                    &waits(0)
+                )
+                .expect("no chain is refused"),
+            PushOutcome::Pushed
+        );
+        assert_eq!(socket.given_up.get(), 2, "each failed datagram given up");
+
+        #[cfg(feature = "transport-batching")]
+        {
+            place.batch_start();
+            assert_eq!(
+                place
+                    .push(
+                        &untelling,
+                        message(true, false),
+                        &body as &dyn WireWrite,
+                        &waits(0)
+                    )
+                    .expect("no chain is refused"),
+                PushOutcome::Pushed,
+                "it waits in the window"
+            );
+            assert!(!place.flush(&untelling), "its failed batch answers no loss");
+            assert_eq!(socket.given_up.get(), 3);
+        }
     }
 
     /// A message sent at once waits for nothing, whatever its wait: behind a kept datagram it is

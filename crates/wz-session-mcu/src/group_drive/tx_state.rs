@@ -754,6 +754,10 @@ pub(super) struct TxWire<'a, R: SessionRuntime, W> {
 }
 
 impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
+    // What the group's sender handed its socket is counted as sent (`GroupTxCore::push_riding`),
+    // and a datagram the stack failed is counted lost here (`Self::offer`).
+    const TELLS_LOSS: bool = false;
+
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
         let offered = self.wire.offer(datagram, priority, reliable);
         #[cfg(feature = "transport-stats")]

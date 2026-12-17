@@ -3175,7 +3175,13 @@ impl<R: SessionRuntime> GroupTx<R> {
             let band = TxConduits::<R>::conduit_index(priority);
             route.drain_conduits(&|idx| idx <= band, true);
         }
-        pushed.map(PushOutcome::untold)
+        // The group's walk is the unicast one, whose wire tells a loss, and a group's sender counts
+        // what it handed its socket as sent, as a group's own wire tells none
+        // (`send_place::PlaceWire::TELLS_LOSS`).
+        pushed.map(|outcome| match outcome {
+            PushOutcome::Lost => PushOutcome::Pushed,
+            outcome => outcome,
+        })
     }
 
     /// Whether a sender holds one of the group's conduits now: staging its message, writing its
