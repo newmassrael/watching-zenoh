@@ -6,4 +6,6 @@ families = ["read-turn", "links"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "sz-get"
 estimate = [250, 400]
-deletes = ["TransportState::next_accepted", "accept_failure", "StreamPort::accept", "LinkPort::accept"]
+# TransportState::next_accepted stays: it hands the ports' walk the place a face's row holds
+# (WW-ROW), into which a port's accept writes its link.
+deletes = ["accept_failure", "StreamPort::accept", "LinkPort::accept"]

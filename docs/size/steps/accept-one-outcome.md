@@ -125,13 +125,14 @@ buffers' `?`; the 8 inside `LinkPlace::link` stay, as the opening is built there
 its ends learnt there (`learn_ends` on the place, not on a value then moved), and `Taken` one
 word: `Link`, `Nothing` (none queued, or one that gave up before its options were set),
 `NoRoom` (no descriptor, no memory) or `Gone` (the listener broken for good), the `errno` sorted
-into it where the call is made. A port's accept is the same shape over `OpenedLink`, writing the
-link into a place `accept_links` holds; `accept_at` reads the word once into `Accepted`, which
-carries no link, and `accept_links` walks `accept_at` itself. A caller that holds no place (a
-slot node's acceptor, a test) reads an accept as one value through the provided `accepted`. The order stays: the connection is taken
+into it where the call is made. A port's accept writes its link into the place its holder hands
+(`LinkListener::accept_in`: the place of a face's row, WW-ROW's `MadeHold`) and answers the same
+`Taken`, the place written exactly when it answers `Link`; `accept_at` reads the word once. A
+caller that holds no place (a slot node's acceptor, a test) reads an accept as one value through
+the provided `accepted`, the link held in a cell of the port's. The order stays: the connection is taken
 off the port before the buffers are claimed, so one the tables have no room for is closed, not
-left queued to wake the port at every step. Deletes `TransportState::next_accepted`,
-`accept_failure` (its sort is the match that writes `Taken`), and the `?` re-wraps of
+left queued to wake the port at every step. `TransportState::next_accepted` stays: it hands
+the ports' walk the row's place (WW-ROW). Deletes `accept_failure` (its sort is the match that writes `Taken`), and the `?` re-wraps of
 `StreamPort::accept`, `DatagramPort::accept` and `LinkPort::accept`. Every `StreamListen` and
 `LinkListener` writes the new form in the same commit (the posix, Windows, Zephyr and lwIP
 listeners, the secure channel's, QUIC's, the program's transport, serial, WebSocket, the socket
@@ -147,11 +148,18 @@ row with no padding left (eight bytes a port on a 64-bit target) and save no rea
 per-step reads of `ready` and of the row's wait in `accept_at` but the one where a wait names
 the port. Estimate 150 to 250 B.
 
-**AC-3, the face taken in one body.** `take_face` and `take_link` become one body that takes the
+**AC-3, the face taken in one body.** Folded into WW-ROW R4 (`docs/size/steps/ww-u-row.md`
+6.2): the ports' walk, the take and the faces' room are WW-ROW's bodies (`room_for_taken`, the
+row's place handed to the accept, `take_link` through `begin_handshake`), and one seam holds one
+design. What follows is the design as it stood, for R4 to read. `take_face` and `take_link` become one body that takes the
 face's slot first (the lock order), then the session's hold once: the row made, the face pushed,
 the session placed and the life armed under that one hold; a refusal removes the face under it.
 Deletes `DirectFace::take_link`, `DirectFace::drop_taken` and `faces_added::Untaken` (a refusal
-is `Full` or the handshakes' room, read where it is decided). Estimate 150 to 300 B.
+is `Full` or the handshakes' room, read where it is decided). Written: the slot is the place's
+read row, which exists only once made, so the walk's hold picks the first free place and makes its
+row (`Session::place_to_take`); `take_link` then holds the slot, the send place and the session
+once, and `take_face` takes the face there and tells a refused peer why itself. A place another
+face took between the two holds is passed for the next free one. Estimate 150 to 300 B.
 
 **AC-4, the accepted socket's options as one row.** The options a connection takes (close-on-exec,
 non-blocking, `TCP_NODELAY`, keep-alive) are one table walked by the call that sets the dialled
@@ -163,14 +171,14 @@ kernel whose accept takes no flags keeps them.
 
 ## 6. Targets, by case
 
-| case | now | after AC-1..AC-4 (estimate) | bar |
+| case | now | after AC-1, AC-2, AC-4 (estimate) | bar |
 |---|---:|---:|---:|
-| `pico-api-coop-nostd` | 2,555 | 1,455 to 1,955 | 1,530 |
-| `pico-peer-coop` | 2,275 | 1,175 to 1,675 | 1,530 |
+| `pico-api-coop-nostd` | 2,555 | 1,755 to 2,105 | 1,530 |
+| `pico-peer-coop` | 2,275 | 1,475 to 1,825 | 1,530 |
 | `pico-client-coop-nostd` | 0 | 0 | 0 |
 
 The finished replacement is judged on the first two rows; an image that links no listener stays
-at 0.
+at 0. AC-3's 150 to 300 B are WW-ROW R4's to take back.
 
 ## 7. Held by
 
