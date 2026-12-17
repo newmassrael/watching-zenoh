@@ -595,16 +595,17 @@ impl LinkWait {
             on,
             input: true,
             room,
-            port: if row < PORT_ROWS { row as u8 + 1 } else { 0 },
+            port: if row < PORT_ROWS {
+                (row as u8).saturating_add(1)
+            } else {
+                0
+            },
         }
     }
 
     /// The row of the port the entry waits on (`Self::port`), none for an entry of a link or a wake.
-    pub const fn port_row(&self) -> Option<usize> {
-        match self.port {
-            0 => None,
-            one_past => Some(one_past as usize - 1),
-        }
+    pub fn port_row(&self) -> Option<usize> {
+        self.port.checked_sub(1).map(usize::from)
     }
 }
 
