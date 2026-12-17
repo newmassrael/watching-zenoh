@@ -5696,6 +5696,165 @@
       "carry_forward_bullets": [
         "replay_room defect fix follows as its own tip."
       ]
+    },
+    "Round 6070": {
+      "decision_summary": "Verification judges the tree the landing will have: a merged tree is derived first, the way the landing derives it, and the lanes run on that commit.",
+      "changes_bullets": [
+        "scripts/verify-once.sh: in run mode, after the dirty check, derive_first runs the [land] derive actions (wz-config-write, regen-codegen) through bx, numbers the ABI register for the verify tree, and commits what changed before planning lanes.",
+        "A bx.toml without those derive actions stops the run (exit 2).",
+        "Deleted old body: the second copy of the bx lookup, now find_bx."
+      ],
+      "verification_bullets": [
+        "shellcheck 0; bash -n rc0; static gates rc0.",
+        "Kind: replacement gen-out step 2 of 5 (build plumbing, no image moves)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 makes the ABI files, out/** and fixtures landing-only with keep-main merges."
+      ]
+    },
+    "Round 6071": {
+      "decision_summary": "Each multicast group member leaves at its own lease, and a source index that names another member's row is read as no member, in release builds too.",
+      "changes_bullets": [
+        "multicast_dispatch: every member carries its own expiry (last receipt plus its lease, capped by link-lease); the next wake is the earliest expiry; a joining member pulls the wake to its own.",
+        "find_by_src answers a row only when it holds that address; a mismatch reads as UnknownPeer and the next JOIN rewrites the index; the debug_assert is gone.",
+        "Deleted old bodies: MulticastConfig::lease_expiry, the OnceALease sweep arms and group verdict period, hold_lapse rule branch, MulticastDispatcher::walk_to, PeerRx::take_heard and the UNHEARD mark."
+      ],
+      "verification_bullets": [
+        "session-core multicast form: multicast_dispatch:: group_step:: multicast_rx:: peer_rx:: 131 passed, both defect tests included.",
+        "session-mcu the_pump_is_due 1 passed; clippy session-core default, multicast+keepalive form, session-mcu rc0; static gates rc0.",
+        "Kind: defect fix (stronger guarantee: per-member expiry)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Peer stage replacement: design note and register rows land next."
+      ]
+    },
+    "Round 6072": {
+      "decision_summary": "Record the design that makes DTLS one implementation for host and MCU, driven by engine time with no heap.",
+      "changes_bullets": [
+        "docs/design/dtls-one-engine.md: where DTLS still waits on OS time or the heap (file:line), the engine seam it uses (step_due_ms), the six steps, the place for DTLS 1.3 and the RFC 7925 differences."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves.",
+        "Kind: required release feature, design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 1 drives the port timer from the engine and deletes the blocking handshake."
+      ]
+    },
+    "Round 6073": {
+      "decision_summary": "Record the WW-U and WW-ROW reading from the image: the pulled receive saves little on its own, so WW-U folds into WW-ROW, where a link is one record that is the transport row.",
+      "changes_bullets": [
+        "docs/size/steps/ww-u-row.md: the read path from socket to unit read body by body with DWARF inline splits, against pico, for api, client and peer.",
+        "deploy/size-steps/register WW-U, WW-ROW, WW-RL: owner link-slots, design this note, estimates from the reading; size_register.toml names the document."
+      ],
+      "verification_bullets": [
+        "Document and register only: size_register_gate passes for this commit; no image moves.",
+        "Kind: replacement WW-ROW design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-ROW steps are written after reading the image with WW-L landed."
+      ]
+    },
+    "Round 6074": {
+      "decision_summary": "Fold WW-U into WW-ROW: the pulled receive runs through the layer WW-ROW deletes, so it is built once there.",
+      "changes_bullets": [
+        "WW-U: status folded into WW-ROW; its estimate and deleted bodies move to WW-ROW.",
+        "WW-ROW: estimate 2,150-2,950 B; deletes gain OnUnit, SessionDatagramLink::lend, recv_with; family transport; after WW-L only.",
+        "docs/size/steps/ww-u-row.md sections 4 and 5 follow the fold."
+      ],
+      "verification_bullets": [
+        "Register and document only: size_register_gate passes for this commit; no image moves.",
+        "Kind: replacement WW-ROW design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-ROW is read again on the image with WW-L landed."
+      ]
+    },
+    "Round 6075": {
+      "decision_summary": "Repay the group red: the test opened a silent member in the Zenoh dialect, a config open refuses, so it opens in pico's dialect like close_tells does.",
+      "changes_bullets": [
+        "wz-capi-coop tests::group: both cases open with member_config(..).spoken_in(WireDialect::Pico) and differ only in tx_queue.tells_its_end.",
+        "No product code changes."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --features group,connectivity,app-transport,listen tests::group::a_member_that_tells_its_peers_nothing 1 passed.",
+        "clippy same form --all-targets -D warnings rc0.",
+        "Kind: defect fix (test config)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The owes_told dead-code red follows."
+      ]
+    },
+    "Round 6076": {
+      "decision_summary": "A delivery lane whose slots disagree with its counts ends its session in release builds too, instead of answering Empty and stalling a blocked read.",
+      "changes_bullets": [
+        "delivery_lane: publish, cancel, reserve and front check the slot phase in release; a break marks the lane broken and stopping and front answers Next::Broken; the three debug_asserts are gone.",
+        "capi-coop dispatch: a broken lane counts held as lost, turns live off, wakes drained and ends the session with its links; calls then answer the closed session (pico SessionClosed -73)."
+      ],
+      "verification_bullets": [
+        "delivery_lane::tests::a_slot_that_disagrees_with_the_counts_breaks_the_lane and copied::tests::under_block_a_broken_lane_holds_nothing_for_room passed.",
+        "clippy session-core default and capi-coop link-dispatch+push rc0; static gates rc0.",
+        "Kind: defect fix (stronger guarantee: end instead of continue)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No host-level door yet to break a lane inside a sim session; the dispatch end_with_links line is not covered by a test."
+      ]
+    },
+    "Round 6077": {
+      "decision_summary": "Record the peer-stage replacement G0 against pico line by line: the cell, its jobs, the pico bodies with bytes, the wz bodies each step deletes and the targets per step.",
+      "changes_bullets": [
+        "docs group-one-face.md section 1: the multicast cell read from the 2026-12-17 explain of pico-api-coop-nostd, like-for-like by family; 53 pico bodies and 62 wz bodies with bytes.",
+        "Step targets 33,745 -> 28,335 -> 27,335 -> 25,358 -> at most 17,776 B; section 2.3 follows the landing rule for replacement steps.",
+        "deploy/size-steps/register: new row G0-o; G0-f deletes perform_link_duties and GroupFace::due_us."
+      ],
+      "verification_bullets": [
+        "Document and register only; static gates rc0 including size_register_gate.",
+        "Kind: replacement G0 design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-e lands next as step 1, then G0-f."
+      ]
+    },
+    "Round 6078": {
+      "decision_summary": "Replacement G0 step 1 (G0-e): the group placing step, one of six steps toward the multicast cell target.",
+      "changes_bullets": [
+        "G0-e as described in docs group-one-face.md section 1.2 (3,661 B of wz bodies to delete), merged onto main without hand conflicts.",
+        "The register row records its measured bytes in a later item."
+      ],
+      "verification_bullets": [
+        "Lane checks on 4bb84b141b; merge onto main dc24615de6 auto-resolved; 0m rc0.",
+        "Kind: replacement G0, step 1 of 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-f builds on this step."
+      ]
     }
   },
   "inventory_entries": {
