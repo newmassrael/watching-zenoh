@@ -67,6 +67,43 @@ use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, Session};
 
+#[cfg(feature = "link-takeover")]
+std::thread_local! {
+    /// The answer of the package this thread opens its sessions under
+    /// ([`under_takeover_package`]), or none: the build's own.
+    static TAKEOVER_PACKAGE: core::cell::Cell<
+        Option<Option<wz_session_core::link_admission::TakesOver>>,
+    > = const { core::cell::Cell::new(None) };
+}
+
+/// The answer of the package a session this thread opens is under, where a test opens it under one
+/// of its own ([`under_takeover_package`]).
+#[cfg(feature = "link-takeover")]
+pub(crate) fn takeover_package() -> Option<Option<wz_session_core::link_admission::TakesOver>> {
+    TAKEOVER_PACKAGE.with(core::cell::Cell::get)
+}
+
+/// What `opening` returns, each session it opens on this thread under the package `P` as though its
+/// `link-takeover` were `package`: a test's package stands where the build's slot states no
+/// answer, and so where the build's domain cannot hold `package`. The sessions opened after it are
+/// the build's own again.
+#[cfg(all(
+    feature = "link-takeover",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, R>(
+    opening: impl FnOnce() -> R,
+) -> R {
+    use wz_session_core::link_admission::takeover_by;
+    use wz_session_core::policy::LinkTakeover;
+    TAKEOVER_PACKAGE.with(|answer| answer.set(Some(takeover_by::<P>(LinkTakeover::Package))));
+    let opened = opening();
+    TAKEOVER_PACKAGE.with(|answer| answer.set(None));
+    opened
+}
+
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
 /// form holds a link, and read as the one type the engine composes of them

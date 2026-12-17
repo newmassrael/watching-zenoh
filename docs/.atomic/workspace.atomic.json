@@ -5281,6 +5281,51 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6043": {
+      "decision_summary": "A get counts its Finals unless the build carries get-legs-by-face, and get-legs-by-face no longer turns on query in the coop library.",
+      "changes_bullets": [
+        "wz-session-core query get legs, wz-capi-coop features, tests."
+      ],
+      "verification_bullets": [
+        "Size verdict 4b7aff4568 against 7cf5d10a09: nostd 0, pdef -1,488, api -1,056, ship -1,112, RAM 0; merged with origin/main as 62d823dac4, wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q2 (db35b91240, merged as e51a77b4cf) follows on its verdict."
+      ]
+    },
+    "Round 6044": {
+      "decision_summary": "Every delivery lane charges a sample one callback, on a subscription's lane and on a path dispatch lane alike.",
+      "changes_bullets": [
+        "deploy/wz-config.toml help of WZ_LIMIT_DELIVERY_LANE_CALLBACKS, regenerated deploy/Kconfig.limits, zext/links.h comment."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check rc0, gate_provenance_lint rc0, reason_citation_gate --check rc0; comments and help only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6045": {
+      "decision_summary": "A package decides which held link goes and what a retraction names; the core keeps no takeover policy of its own.",
+      "changes_bullets": [
+        "wz-session-core takeover answer, retraction naming; tests restored under cfg(test)."
+      ],
+      "verification_bullets": [
+        "Size verdict ac3837623e against 4f050a7a30: nostd 0, pdef 0, api 0, ship -160, RAM 0; merged with origin/main f53384c321 as 535fb74627, wz_config/abi_register/nondefault legs/public surface checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "kt1 key table (cee437021e) follows on its verdict."
+      ]
     }
   },
   "inventory_entries": {

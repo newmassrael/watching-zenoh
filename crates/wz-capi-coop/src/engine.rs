@@ -10826,6 +10826,19 @@ fn as_link_admission<C: ClockSource + 'static>(
     admission
 }
 
+/// What answers, as the session's `link-takeover` says, whether a link taken off a port takes the
+/// place of a link held to its node: the build's package under `package`, and nothing under
+/// `keep-held`. A test of this crate opens a session under a package of its own, which the build's
+/// domain cannot name (`tests::under_takeover_package`).
+#[cfg(feature = "link-takeover")]
+fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admission::TakesOver> {
+    #[cfg(test)]
+    if let Some(answer) = crate::tests::takeover_package() {
+        return answer;
+    }
+    wz_session_core::link_admission::takeover(policy.link_takeover())
+}
+
 /// Lay out on `plan`, the rows an open's limits size ([`ArenaPlan::count`]), the cells
 /// `holds.cells` sizes for each link, the faces' rooms, the ABI's places and then the span the
 /// session's runtime is placed in and the places of its planes,
@@ -13822,9 +13835,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         while let Some(at) = self.engine.groups.let_go_next() {
             self.engine.rooms.forget(at);
             self.departed.group_ended(
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 tables_mut(&mut self.app),
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 at,
                 &self.matching,
             );
@@ -14405,7 +14418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = self.faces.get(at).map(|place| place.row.id) {
             self.departed.remove_face(
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 tables_mut(&mut self.app),
                 &self.matching,
                 HeldFace::new(at, id),
@@ -15313,12 +15326,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
             .judging(policy.link_admission())
         };
-        // A link taken off a port supersedes the ones its node held where the session's
-        // `link-takeover` says so.
+        // A link taken off a port supersedes the ones its node held that the session's
+        // `link-takeover` answers it takes the place of.
         #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
-        let admission = admission.taking_over(
-            policy.link_takeover() == wz_session_core::policy::LinkTakeover::RetireHeld,
-        );
+        let admission = admission.taking_over(takeover_answer(&policy));
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
@@ -15529,10 +15540,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // each link's handshake asks the admission only then.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).admit_links(policy.link_admission());
-            // A link taken off a port takes the place of one taken from the same node before it
-            // where the session's `link-takeover` says so.
+            // A link taken off a port takes the place of the links held to its node that the
+            // session's `link-takeover` answers it takes the place of.
             #[cfg(feature = "link-takeover")]
-            (*addr_of_mut!((*transport).links)).take_over_links(policy.link_takeover());
+            (*addr_of_mut!((*transport).links)).take_over_links(takeover_answer(&policy));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
             #[cfg(feature = "link-admission")]
@@ -20811,9 +20822,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     if written {
                         issued = issued.saturating_add(1);
-                    } else {
-                        // Nothing was queued: the leg goes, and with it its count on the get's row.
-                        let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
+                    } else if owed {
+                        // Nothing was queued: the leg goes, and with it its count on the get's row,
+                        // taken back by the members it owed, as a count knows no face's share.
+                        let _ = tables_mut(&mut core.app).unsent_leg(
+                            get,
+                            at,
+                            wz_session_core::get_legs::LegOwes::Members(finals),
+                        );
                     }
                 }
                 row = rows.next();
@@ -20979,7 +20995,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ended: &core::cell::Cell<Option<EndedGets>>,
         refused: bool,
     ) {
-        use wz_session_core::get_legs::LegColumn;
         let over =
             tables_mut(&mut core.app).settle_get_issue(get, back.words()) == Some(LegEnded::Over);
         if over {

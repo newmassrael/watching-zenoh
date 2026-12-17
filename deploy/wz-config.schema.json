@@ -960,7 +960,7 @@
               "description": "What a listening session does with a link taken off its port from a node it holds an established link from that it took off a port too: the node opened a new session, its end of the held one having gone with no word that reached this end.",
               "enum": [
                 "keep-held",
-                "retire-held"
+                "package"
               ],
               "default": "keep-held",
               "x-zext-scope": "session",
@@ -1129,7 +1129,7 @@
               "enum": [
                 "none",
                 "declared",
-                "whole"
+                "package"
               ],
               "default": "declared",
               "x-zext-scope": "session",

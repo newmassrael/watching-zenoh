@@ -807,7 +807,7 @@ mod tests {
                 );
             }};
         }
-        carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, RetireHeld);
+        carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, Package);
         macro_rules! zenoh_rule {
             ($policy:ident, $first:ident, $carried:ident) => {
                 carried_choice!($policy, "carries-zenoh-session-rules", $first, $carried)
