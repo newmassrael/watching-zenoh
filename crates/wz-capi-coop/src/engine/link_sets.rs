@@ -108,13 +108,6 @@ pub(super) fn table_of(rows: &[PeerSlotRow]) -> u64 {
         .fold(0, |table, slot| table | (1u64 << slot.get()))
 }
 
-/// Whether this build refuses the set `links` states: one that keeps no set refuses every set by
-/// name, whatever the session's policy admits, for no face of it is numbered to carry one out. The
-/// session's tables refuse a set by the policy alone (`entity-link-restriction`).
-pub(super) fn refuses_set(links: EntityLinks) -> bool {
-    !cfg!(feature = "link-sets") && links.is_restricted()
-}
-
 /// Whether this build refuses the rule `links` states: one that reads no rule refuses every
 /// rule by name, which another crate of the build may let the statement carry.
 pub(super) fn refuses_rule(links: EntityLinks) -> bool {

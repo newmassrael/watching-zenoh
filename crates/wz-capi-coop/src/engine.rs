@@ -19525,9 +19525,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() {
             return Err(closed);
         }
-        // A rule this build reads not, and a set it keeps not, is refused by name before anything
-        // is taken, as a set the session does not honour is.
-        if link_sets::refuses_rule(links) || link_sets::refuses_set(links) {
+        // A rule this build reads not is refused by name before anything is taken, as a set the
+        // session does not honour is.
+        if link_sets::refuses_rule(links) {
             return Err(refused_at(
                 &naming,
                 Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links),

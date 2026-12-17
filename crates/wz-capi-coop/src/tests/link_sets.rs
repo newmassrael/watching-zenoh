@@ -49,6 +49,7 @@ pub(super) fn slots<const N: usize>(slots: [u8; N]) -> LinkRestriction {
 
 /// The policies of a build's defaults, with `entity-link-restriction` on: what a session that
 /// honours a set is opened under.
+#[cfg(feature = "link-sets")]
 pub(super) fn sets_policy() -> wz_session_core::policy::SessionPolicy {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
@@ -1551,43 +1552,6 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
             vec![b"plain".to_vec()],
             "the limited publish went out on no link"
         );
-    });
-}
-
-/// A build that keeps no set refuses a declaration's set by name, with nothing declared, on a
-/// session whose policy admits one: the session's tables refuse a set by the policy alone, so the
-/// build's refusal is the engine's, before its tables are asked. Turned red by a declaration that
-/// reaches the tables with its set in such a build (`link_sets::refuses_set`).
-#[cfg(not(feature = "link-sets"))]
-#[test]
-fn a_build_without_sets_refuses_a_declared_set_whatever_the_policy() {
-    use wz_capi_port::{DeclareRefusal, DeclareRequest, EntityOrder, OwnPrefix};
-    use wz_session_core::link_restriction::EntityLinks;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::Held);
-        let engine = sim.open_under(sim.config(), sets_policy());
-        let declares_before = router.seen(|s| s.declares);
-        let refused = engine.declare_entity(DeclareRequest {
-            keyexpr: "demo/links/own",
-            own: OwnPrefix::Whole,
-            held: None,
-            announced_on: Some(WireKey::literal()),
-            retracts_naming_key: true,
-            links: EntityLinks::from(one_link()),
-            order: EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        });
-        assert_eq!(
-            refused.err(),
-            Some(DeclareRefusal::Key(Refusal::NotHonoured(
-                StatementNotHonoured::Links
-            )))
-        );
-        assert!(engine.keyexpr_declarations().is_empty(), "no key declared");
-        assert_eq!(router.seen(|s| s.declares), declares_before, "nothing told");
     });
 }
 
