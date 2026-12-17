@@ -453,6 +453,27 @@ pub(super) fn retracted<
     }
 }
 
+/// The face at `at` was told what its link took at `now_ms` and owes the rest: its replay given up,
+/// and the link ended, once it moved not for `bound_ms` (`Replay::stalled`).
+fn stalled<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    at: usize,
+    now_ms: u64,
+    bound_ms: u64,
+) -> TurnEnd {
+    let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
+        return TurnEnd::Kept;
+    };
+    let end = face
+        .up
+        .replay
+        .stalled(now_ms, bound_ms, &mut core.engine.replays_under_way);
+    if end == TurnEnd::EndsLink {
+        core.engine.transport.links.abort_link(&core.faces, at);
+    }
+    end
+}
+
 /// One turn of the replay the face is owed (`Replays::transfer`), through `legs`: the rows that
 /// stand from the place its last turn left.
 pub(super) fn transfer<
@@ -466,11 +487,13 @@ pub(super) fn transfer<
     legs: &Legs<'_, C, L, Abi>,
 ) -> TurnEnd {
     let pacing = core.replay_pacing;
+    let bound_ms = core.engine.give_up_ms();
     let Some(replay) = core.faces.face(at).map(|face| &face.up.replay) else {
         return TurnEnd::Kept;
     };
     let Some(most) = replay.budget(now_ms, pacing).filter(|_| !replay.finished()) else {
-        return TurnEnd::Kept;
+        // A paced turn not due tells nothing: a replay past its give-up ends here.
+        return stalled(core, at, now_ms, bound_ms);
     };
     let from = replay.next;
     let walk = Walk::Replay(replay.push_id());
@@ -504,7 +527,10 @@ pub(super) fn transfer<
                 let _ = send(core, at, legs, &end, walk.push_id());
             }
         }
-        Walked::Spent => replay.goes_on(told, now_ms, pacing),
+        Walked::Spent => {
+            replay.goes_on(told, now_ms, pacing);
+            return stalled(core, at, now_ms, bound_ms);
+        }
         // Its receive ends the link.
         Walked::SendsEnded => replay.discard(&mut core.engine.replays_under_way),
         Walked::Refused => {

@@ -78,6 +78,15 @@ impl ReplayPacing {
         && DeclarationSyncFinalInBurst::DOMAIN
             .contains_index(DeclarationSyncFinalInBurst::On as usize);
 
+    /// Whether a replay of this build can be given up for want of progress: whether
+    /// `DECLARATION_SYNC_TX_NO_PROGRESS_MS` may be other than 0, paced or not. A host reads it to
+    /// leave out the watch of a replay whose link takes nothing where the bound is fixed at 0,
+    /// which never gives up.
+    pub const NO_PROGRESS_REACHABLE: bool = may_be_nonzero(
+        DeclarationSyncTxNoProgressMs::DOMAIN,
+        DeclarationSyncTxNoProgressMs::DEFAULT,
+    );
+
     /// A pace of `burst` declarations a turn and `interval_ms` between turns. Both must be at least
     /// 1: a turn that sends nothing would never finish, and no wait would run the turns together.
     /// A refused turn is answered as the build's two limits state
@@ -474,6 +483,17 @@ mod tests {
             core::mem::size_of::<ReplayPacing>(),
             fields.next_multiple_of(core::mem::align_of::<u64>())
         );
+    }
+
+    /// A replay can be given up for want of progress exactly where a snapshot of the build can hold
+    /// a no-progress bound other than 0: one the build fixes at a value, or one it lets a snapshot
+    /// state. Turned red by a constant that reads the retry limit, or no domain.
+    #[test]
+    fn a_replay_can_be_given_up_exactly_where_a_snapshot_can_bound_it() {
+        let mut limits = SessionLimits::defaults();
+        let bounded = limits.declaration_sync_tx_no_progress_ms() != 0
+            || limits.select_declaration_sync_tx_no_progress_ms(1).is_ok();
+        assert_eq!(ReplayPacing::NO_PROGRESS_REACHABLE, bounded);
     }
 
     /// Only a parameter fixed at 0 can never be other than 0: one fixed elsewhere, or one a later

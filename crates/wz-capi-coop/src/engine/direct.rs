@@ -12121,13 +12121,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 // The face's place as the life's look left it, reached once for all the look
                 // reads of it.
+                let give_up_ms = core.engine.give_up_ms();
                 let links = &mut core.engine.transport.links;
                 // A dial under way that the program answered between two steps, whose face is
                 // looked at by the next step.
                 let mut between = false;
                 if let Some(place) = links.place_mut(&mut core.faces, face.at()) {
                     between = links.answered_between_steps(place.dials);
-                    replays = place.up.brought_up || place.face.up.replay.turn_due(now_us / 1000);
+                    replays = place.up.brought_up
+                        || place.face.up.replay.turn_due(now_us / 1000, give_up_ms);
                     brought_up = core::mem::take(&mut place.up.brought_up);
                     #[cfg(any(feature = "listen", feature = "group"))]
                     {
@@ -12174,13 +12176,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // before it brought up: only a look that moves the life reads the place above.
             #[cfg(not(any(feature = "listen", feature = "group")))]
             if !moves_link {
+                let give_up_ms = core.engine.give_up_ms();
                 if let Some(place) = core
                     .engine
                     .transport
                     .links
                     .place_mut(&mut core.faces, face.at())
                 {
-                    replays = place.up.brought_up || place.face.up.replay.turn_due(now_us / 1000);
+                    replays = place.up.brought_up
+                        || place.face.up.replay.turn_due(now_us / 1000, give_up_ms);
                     brought_up = core::mem::take(&mut place.up.brought_up);
                 }
             }
@@ -14130,7 +14134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.direct.get(at),
             core.faces
                 .face(at)
-                .and_then(|record| record.up.replay.next_turn_ms()),
+                .and_then(|record| record.up.replay.wake_ms(core.engine.give_up_ms())),
         ) {
             self.arm_life(
                 face,

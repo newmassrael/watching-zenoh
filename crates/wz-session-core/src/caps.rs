@@ -998,9 +998,10 @@ pub const DECLARATION_SYNC_INTERVAL_MS: usize = generated::DECLARATION_SYNC_INTE
 /// ends the replay, as it did before this limit. A time and not a table size.
 pub const DECLARATION_SYNC_RETRY_INTERVAL_MS: usize = generated::DECLARATION_SYNC_RETRY_INTERVAL_MS;
 
-/// How long, in milliseconds, a paced replay that retries refused turns goes on with no
-/// declaration sent before it gives up and the link ends
-/// ([`crate::replay_pacing::ReplayPacing::after_refusal`]). `0` gives up only when the link does.
+/// How long, in milliseconds, a replay goes on with no declaration sent before it gives up and the
+/// link ends: a paced replay that retries refused turns
+/// ([`crate::replay_pacing::ReplayPacing::after_refusal`]), and a replay, paced or not, whose
+/// link takes none of what it owes for want of room. `0` gives up only when the link does.
 pub const DECLARATION_SYNC_TX_NO_PROGRESS_MS: usize = generated::DECLARATION_SYNC_TX_NO_PROGRESS_MS;
 
 /// How long, in milliseconds, a session waits for the next of its peer's initial declarations

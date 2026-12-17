@@ -322,6 +322,11 @@ impl PushId {
     }
 }
 
+/// Whether a replay of this build waits on a time: a paced turn's (`ReplayPacing::REACHABLE`), or
+/// the give-up of one whose link took none of what it owes for `DECLARATION_SYNC_TX_NO_PROGRESS_MS`
+/// (`ReplayPacing::NO_PROGRESS_REACHABLE`). A build of neither counts no replay under way.
+const TIMED: bool = ReplayPacing::REACHABLE || ReplayPacing::NO_PROGRESS_REACHABLE;
+
 /// Where the replay of the current link stands; its pace is the session's
 /// (`SessionState::replay_pacing`). What the peer holds is the tables' to say
 /// (`SessionTables::told_to`), so a replay keeps no place in what it tells.
@@ -414,13 +419,13 @@ impl Asks {
 /// How many of the session's faces have a replay under way (`Replay::finished` is false): what
 /// tells a session none of whose faces waits on a replay's turn with no walk of the faces
 /// (`Replays::replay_turn_ms`). Moved by the replays alone, as each begins and ends
-/// (`Replay::start`, `Replay::finish`, `Replay::discard`). No byte in a build that reaches no
-/// pace, whose replays wait on no time.
-pub(super) struct ReplaysUnderWay([u16; ReplayPacing::REACHABLE as usize]);
+/// (`Replay::start`, `Replay::finish`, `Replay::discard`). No byte in a build whose replays wait
+/// on no time ([`TIMED`]).
+pub(super) struct ReplaysUnderWay([u16; TIMED as usize]);
 
 impl ReplaysUnderWay {
     /// No replay under way: a session's at its open.
-    pub(super) const NONE: Self = Self([0; ReplayPacing::REACHABLE as usize]);
+    pub(super) const NONE: Self = Self([0; TIMED as usize]);
 
     fn begun(&mut self) {
         for count in &mut self.0 {
@@ -434,7 +439,7 @@ impl ReplaysUnderWay {
         }
     }
 
-    /// Whether no face's replay is under way: always, in a build that reaches no pace.
+    /// Whether no face's replay is under way: always, in a build whose replays wait on no time.
     pub(super) fn none(&self) -> bool {
         self.0.iter().all(|count| *count == 0)
     }
@@ -743,10 +748,45 @@ impl Replay {
             .filter(|_| ReplayPacing::REACHABLE && self.under_way)
     }
 
-    /// Whether a turn is owed and due at `now_ms` (`Self::next_turn_ms`): never, in a build that
-    /// reaches no pace. Asked by the read that steps each face itself (`direct`).
-    pub(super) fn turn_due(&self, now_ms: u64) -> bool {
-        self.next_turn_ms().is_some_and(|due_ms| now_ms >= due_ms)
+    /// Whether a turn is owed and due at `now_ms` (`Self::wake_ms` of `bound_ms`): never, in a
+    /// build whose replays wait on no time. Asked by the read that steps each face itself
+    /// (`direct`).
+    pub(super) fn turn_due(&self, now_ms: u64, bound_ms: u64) -> bool {
+        self.wake_ms(bound_ms)
+            .is_some_and(|due_ms| now_ms >= due_ms)
+    }
+
+    /// When the replay under way is given up for want of progress: `bound_ms`
+    /// (`DECLARATION_SYNC_TX_NO_PROGRESS_MS`) after it last told its peer a declaration, or began.
+    /// Never for a bound of 0, nor in a build whose bound is fixed at 0.
+    fn gives_up_at(&self, bound_ms: u64) -> Option<u64> {
+        (ReplayPacing::NO_PROGRESS_REACHABLE && bound_ms != 0 && self.under_way)
+            .then(|| self.last_progress_ms.saturating_add(bound_ms))
+    }
+
+    /// When the replay under way is next looked at: its next paced turn (`Self::next_turn_ms`)
+    /// or its give-up under `bound_ms` (`Self::gives_up_at`), whichever comes first.
+    pub(super) fn wake_ms(&self, bound_ms: u64) -> Option<u64> {
+        match (self.next_turn_ms(), self.gives_up_at(bound_ms)) {
+            (Some(turn_ms), Some(give_up_ms)) => Some(turn_ms.min(give_up_ms)),
+            (turn_ms, give_up_ms) => turn_ms.or(give_up_ms),
+        }
+    }
+
+    /// A write at `now_ms` left the replay under way owing what its link took nothing of: given
+    /// up, and its link with it, once `bound_ms` passed since it last moved
+    /// (`Self::gives_up_at`), paced or not, as a pace gives up on the turns its link refused
+    /// (`ReplayPacing::after_refusal`). A link with no room for the declarations would otherwise
+    /// hold its peer to a sync that ends only with the lease.
+    fn stalled(&mut self, now_ms: u64, bound_ms: u64, under_way: &mut ReplaysUnderWay) -> TurnEnd {
+        if self
+            .gives_up_at(bound_ms)
+            .is_some_and(|at_ms| now_ms >= at_ms)
+        {
+            self.discard(under_way);
+            return TurnEnd::EndsLink;
+        }
+        TurnEnd::Kept
     }
 
     /// Set the replay to tell its peer everything the session holds from `now_ms` on, its first
@@ -1051,16 +1091,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(not(wz_told_at_once))]
     fn owing_changes(&mut self) -> super::ToldFaces;
 
-    /// When the next turn of a replay under way is due, in milliseconds of the session's clock
-    /// (`Replay::next_turn_ms`): what the session's dues read beside its other deadlines. Never
+    /// When a replay under way is next looked at, in milliseconds of the session's clock
+    /// (`Replay::wake_ms`): what the session's dues read beside its other deadlines. Never
     /// while no face's replay is under way (`ReplaysUnderWay`), which reads no face, nor in a
-    /// build that reaches no pace.
+    /// build whose replays wait on no time.
     #[inline(always)]
     fn replay_turn_ms(&self) -> Option<u64> {
-        if !ReplayPacing::REACHABLE || self.replays_none() {
+        if !TIMED || self.replays_none() {
             return None;
         }
-        self.paced_turn_ms()
+        self.replay_wake_ms()
     }
 
     /// Whether no face's replay is under way (`EngineHalf::replays_under_way`).
@@ -1072,8 +1112,8 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// while it holds, and whole otherwise: a peer not told the id yet cannot read it.
     fn told_every_link(&self) -> bool;
 
-    /// `Self::replay_turn_ms` while a replay is under way: the earliest turn of every face's.
-    fn paced_turn_ms(&self) -> Option<u64>;
+    /// `Self::replay_turn_ms` while a replay is under way: the earliest wake of every face's.
+    fn replay_wake_ms(&self) -> Option<u64>;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1466,6 +1506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return out;
         }
         let pacing = self.replay_pacing;
+        let bound_ms = self.engine.give_up_ms();
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
@@ -1544,6 +1585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Wrote::Took
             }
         };
+        let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
         #[cfg(feature = "replay-cache")]
         if let Ahead::Row(row) = replay.ahead {
             #[cfg(feature = "link-loss-detail")]
@@ -1559,8 +1601,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sink,
             );
             if ended == WriteEnd::NoRoom {
+                // A link with no room for it moves the replay no more than one that took nothing.
+                let end = replay.stalled(now_ms, bound_ms, &mut self.engine.replays_under_way);
+                if end == TurnEnd::EndsLink {
+                    wz_runtime_coop::faces::FaceWire::abort(&wire);
+                }
                 return OwedTurn {
-                    end: TurnEnd::Kept,
+                    end,
                     whole_refused: false,
                 };
             }
@@ -1568,10 +1615,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // One its link refused is the replay's, whose turn tells it and answers the refusal.
             replay.ahead = Ahead::Nothing;
         }
-        let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
         let Some(budget) = replay.budget(now_ms, pacing) else {
+            // A paced turn not due tells nothing: a replay past its give-up ends here.
+            let end = replay.stalled(now_ms, bound_ms, &mut self.engine.replays_under_way);
+            if end == TurnEnd::EndsLink {
+                wz_runtime_coop::faces::FaceWire::abort(&wire);
+            }
             return OwedTurn {
-                end: TurnEnd::Kept,
+                end,
                 whole_refused: false,
             };
         };
@@ -1620,6 +1671,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => {
                 if turn {
                     face.up.replay.goes_on(told, now_ms, pacing);
+                    out.end = face.up.replay.stalled(
+                        now_ms,
+                        bound_ms,
+                        &mut self.engine.replays_under_way,
+                    );
+                    if out.end == TurnEnd::EndsLink {
+                        wz_runtime_coop::faces::FaceWire::abort(&wire);
+                    }
                 }
             }
         }
@@ -1789,10 +1848,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.
     #[inline(never)]
-    fn paced_turn_ms(&self) -> Option<u64> {
+    fn replay_wake_ms(&self) -> Option<u64> {
+        let bound_ms = self.engine.give_up_ms();
         self.faces
             .faces()
-            .filter_map(|face| face.up.replay.next_turn_ms())
+            .filter_map(|face| face.up.replay.wake_ms(bound_ms))
             .min()
     }
 
@@ -1832,6 +1892,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "keeps-client-interests")]
     pub(super) fn keeps_client_interests(&self) -> bool {
         self.config.whatami != WhatAmI::Client
+    }
+
+    /// `DECLARATION_SYNC_TX_NO_PROGRESS_MS` of the session's limits: how long a replay under way
+    /// goes with no declaration taken by its link before it is given up (`Replay::gives_up_at`).
+    pub(super) fn give_up_ms(&self) -> u64 {
+        self.config.limits.declaration_sync_tx_no_progress_ms() as u64
     }
 }
 
@@ -3418,7 +3484,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let every = core
             .faces
             .faces()
-            .filter_map(|face| face.up.replay.next_turn_ms())
+            .filter_map(|face| face.up.replay.wake_ms(core.engine.give_up_ms()))
             .min();
         (core.replay_turn_ms(), every)
     }
@@ -3436,8 +3502,8 @@ mod tests {
 
     /// A replay counts itself under way once as it begins, however often it is begun again, and
     /// no longer as it finishes or its link goes; one that is not under way takes nothing off the
-    /// count as it ends. A build that reaches no pace counts nothing and reads none. CONTROL: the
-    /// count reads none before any replay begins. Turned red by a start that counts a replay
+    /// count as it ends. A build whose replays wait on no time counts nothing and reads none.
+    /// CONTROL: the count reads none before any replay begins. Turned red by a start that counts a replay
     /// already under way, or an end that takes one off for a replay not under way
     /// (`Replay::start`, `Replay::finish`, `Replay::discard`).
     #[test]
@@ -3448,15 +3514,11 @@ mod tests {
         first.start(0, &mut under_way);
         first.start(5, &mut under_way);
         second.start(5, &mut under_way);
-        assert_eq!(under_way.none(), !ReplayPacing::REACHABLE);
+        assert_eq!(under_way.none(), !TIMED);
         first.finish(&mut under_way);
         first.finish(&mut under_way);
         first.discard(&mut under_way);
-        assert_eq!(
-            under_way.none(),
-            !ReplayPacing::REACHABLE,
-            "one is still under way"
-        );
+        assert_eq!(under_way.none(), !TIMED, "one is still under way");
         second.discard(&mut under_way);
         assert!(under_way.none(), "both ended");
     }
@@ -5008,27 +5070,85 @@ mod tests {
         let pace = ReplayPacing::new(2, 10);
         let mut replay = Replay::idle();
         let mut under_way = ReplaysUnderWay::NONE;
-        assert!(replay.finished() && !replay.turn_due(u64::MAX), "CONTROL");
+        assert!(
+            replay.finished() && !replay.turn_due(u64::MAX, 0),
+            "CONTROL"
+        );
         assert_eq!(replay.budget(0, pace), Some(usize::MAX), "CONTROL");
         replay.start(100, &mut under_way);
         assert!(!replay.finished());
         // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
         if !ReplayPacing::REACHABLE {
             assert_eq!(replay.budget(99, None), Some(usize::MAX), "one turn");
-            assert!(!replay.turn_due(u64::MAX));
+            assert!(!replay.turn_due(u64::MAX, 0));
             return;
         }
         assert_eq!(replay.budget(99, pace), None, "not before its time");
-        assert!(!replay.turn_due(99));
-        assert!(replay.turn_due(100), "the first turn is due at once");
+        assert!(!replay.turn_due(99, 0));
+        assert!(replay.turn_due(100, 0), "the first turn is due at once");
         assert_eq!(replay.budget(100, pace), Some(2), "a burst");
         replay.goes_on(true, 100, pace);
         assert_eq!(replay.next_turn_ms(), Some(110));
-        assert!(!replay.turn_due(109), "the next turn waits the interval");
-        assert!(replay.turn_due(110));
+        assert!(!replay.turn_due(109, 0), "the next turn waits the interval");
+        assert!(replay.turn_due(110, 0));
         replay.finish(&mut under_way);
-        assert!(replay.finished() && !replay.turn_due(u64::MAX));
+        assert!(replay.finished() && !replay.turn_due(u64::MAX, 0));
         assert_eq!(replay.budget(110, pace), Some(usize::MAX));
+    }
+
+    /// A replay its link takes nothing of is given up its bound after it last moved, paced or
+    /// not, and is woken then; a declaration taken starts the stretch again, and a bound of 0, or
+    /// a build that fixes it at 0, never gives up. CONTROL: an idle replay is never given up.
+    /// Turned red by a give-up counted from the start alone or one a declaration taken moves not
+    /// (`Replay::gives_up_at`), or by a wake that reads no give-up (`Replay::wake_ms`).
+    #[test]
+    fn a_replay_its_link_takes_nothing_of_gives_up_its_bound_after_it_moved_last() {
+        let mut under_way = ReplaysUnderWay::NONE;
+        let mut replay = Replay::idle();
+        assert_eq!(
+            replay.stalled(u64::MAX, 50, &mut under_way),
+            TurnEnd::Kept,
+            "CONTROL"
+        );
+        replay.start(100, &mut under_way);
+        replay.goes_on(false, 100, None);
+        assert_eq!(replay.next_turn_ms(), None, "CONTROL: no pace");
+        assert_eq!(
+            replay.stalled(u64::MAX, 0, &mut under_way),
+            TurnEnd::Kept,
+            "a bound of 0"
+        );
+        if !ReplayPacing::NO_PROGRESS_REACHABLE {
+            assert_eq!(replay.wake_ms(50), None, "a bound fixed at 0 wakes nothing");
+            assert_eq!(replay.stalled(u64::MAX, 50, &mut under_way), TurnEnd::Kept);
+            return;
+        }
+        assert_eq!(replay.wake_ms(50), Some(150), "woken at its give-up");
+        assert!(!replay.turn_due(149, 50) && replay.turn_due(150, 50));
+        assert_eq!(replay.stalled(149, 50, &mut under_way), TurnEnd::Kept);
+        replay.goes_on(true, 120, None);
+        assert_eq!(
+            replay.wake_ms(50),
+            Some(170),
+            "a declaration taken starts it again"
+        );
+        assert_eq!(replay.stalled(169, 50, &mut under_way), TurnEnd::Kept);
+        assert_eq!(replay.stalled(170, 50, &mut under_way), TurnEnd::EndsLink);
+        assert!(
+            replay.finished() && replay.wake_ms(50).is_none(),
+            "given up"
+        );
+        if ReplayPacing::REACHABLE {
+            let pace = ReplayPacing::new(2, 10);
+            let mut paced = Replay::idle();
+            paced.start(100, &mut under_way);
+            paced.goes_on(false, 100, pace);
+            assert_eq!(paced.wake_ms(50), Some(110), "the paced turn first");
+            paced.goes_on(false, 145, pace);
+            assert_eq!(paced.wake_ms(50), Some(150), "the give-up first");
+            paced.discard(&mut under_way);
+        }
+        assert!(under_way.none(), "no replay under way");
     }
 
     /// The Final of the initial interest is owed until it is taken, once, a replay begun anew over

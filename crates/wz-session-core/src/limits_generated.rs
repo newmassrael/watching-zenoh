@@ -1811,10 +1811,11 @@ const _: LimitDomain = DeclarationSyncRetryIntervalMs::DOMAIN;
 pub type DeclarationSyncRetryIntervalMsHeld =
     Limited<DeclarationSyncRetryIntervalMs, { DeclarationSyncRetryIntervalMs::HELD }>;
 
-/// `DECLARATION_SYNC_TX_NO_PROGRESS_MS`: How long, in milliseconds, a paced declaration
-/// replay that retries refused turns (DECLARATION_SYNC_RETRY_INTERVAL_MS not 0) goes on
-/// with no declaration sent before it gives up, which ends the link as a refused turn does
-/// without retries.
+/// `DECLARATION_SYNC_TX_NO_PROGRESS_MS`: How long, in milliseconds, a declaration replay
+/// goes on with no declaration sent before it gives up, which ends the link as a refused
+/// turn does without retries: a paced replay that retries refused turns
+/// (DECLARATION_SYNC_RETRY_INTERVAL_MS not 0), and in the cooperative engine, whose sends
+/// do not wait for room, a replay, paced or not, whose link has no room for what it owes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeclarationSyncTxNoProgressMs;
 

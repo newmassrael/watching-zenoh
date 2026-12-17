@@ -8743,12 +8743,14 @@ binding_fixed = "open"
 read = "snapshot"
 wire = "none"
 help = '''
-How long, in milliseconds, a paced declaration replay that retries refused
-turns (DECLARATION_SYNC_RETRY_INTERVAL_MS not 0) goes on with no declaration
+How long, in milliseconds, a declaration replay goes on with no declaration
 sent before it gives up, which ends the link as a refused turn does without
-retries. Each declaration sent starts the stretch again. 0 gives up only when
-the link itself ends. The tokio engine, the cooperative engine and the
-fixed-memory slot client read it alike.
+retries: a paced replay that retries refused turns
+(DECLARATION_SYNC_RETRY_INTERVAL_MS not 0), and in the cooperative engine,
+whose sends do not wait for room, a replay, paced or not, whose link has no
+room for what it owes. Each declaration sent starts the stretch again. 0 gives
+up only when the link itself ends. The tokio engine, the cooperative engine
+and the fixed-memory slot client read it alike for refused turns.
 '''
 
 [limit.pico]
