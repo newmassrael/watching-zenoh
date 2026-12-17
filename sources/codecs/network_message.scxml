@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The network message: one of the seven kinds, told by the id in the low
+     five bits of its first byte. A Frame's payload is these laid one after
+     the other, with no length of their own.
+
+     Mirrors upstream zenoh `NetworkMessage` (`commons/zenoh-codec/src/
+     network/mod.rs`) and zenoh-pico `_z_network_message_decode`
+     (`src/protocol/codec/network.c`).
+
+     The byte is peeked and not consumed: each kind's document declares it as
+     its own header, its flags included. The message has no field of its own,
+     which is what makes the generated code read a sequence of them one record
+     at a time (`NetworkMessageRecords`, SCE ADR 0130).
+
+     An arm is compiled under the build feature its codec is. The id of a kind
+     the build leaves out refuses the sequence (`VariantArmNotBuilt`).
+     Interest and OAM are in every build.
+
+     The seven ids leave the five bits' range open, so the variant needs a
+     default arm (SCE ADR 0100), and only an arm every build has may be it
+     (SCE ADR 0072): OAM. It answers a decode of one message alone. A sequence
+     does not read it: the records end before an id no arm names, which is
+     where a batch's next transport message begins. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="network_message">
+  <sce:import src="interest.scxml"       kind="codec" as="codec_zenoh_interest"/>
+  <sce:import src="response_final.scxml" kind="codec" as="codec_zenoh_response_final"/>
+  <sce:import src="response.scxml"       kind="codec" as="codec_zenoh_response"/>
+  <sce:import src="request.scxml"        kind="codec" as="codec_zenoh_request"/>
+  <sce:import src="push.scxml"           kind="codec" as="codec_zenoh_push"/>
+  <sce:import src="declare.scxml"        kind="codec" as="codec_zenoh_declare"/>
+  <sce:import src="oam.scxml"            kind="codec" as="codec_zenoh_oam"/>
+  <datamodel>
+    <sce:variant tag="peek.mid">
+      <sce:peek-byte id="peek" sce:type="uint8">
+        <sce:flag name="mid" bit="0" width="5"/>
+      </sce:peek-byte>
+      <sce:arm value="0x19" type="codec_zenoh_interest"/>
+      <sce:arm value="0x1A" type="codec_zenoh_response_final" feature="codec-response-final"/>
+      <sce:arm value="0x1B" type="codec_zenoh_response" feature="codec-response"/>
+      <sce:arm value="0x1C" type="codec_zenoh_request" feature="codec-request"/>
+      <sce:arm value="0x1D" type="codec_zenoh_push" feature="codec-push"/>
+      <sce:arm value="0x1E" type="codec_zenoh_declare" feature="codec-declare"/>
+      <sce:arm value="0x1F" type="codec_zenoh_oam" default="true"/>
+      <sce:default type="codec_zenoh_oam"/>
+    </sce:variant>
+  </datamodel>
+</scxml>

@@ -730,9 +730,8 @@ where
     #[cfg(not(feature = "reassembly"))]
     let _ = &mut on_fragment;
 
-    // ── The session machinery (shared SSOT). The actions' clock MUST share
-    //    an epoch with the loop clock (R263): build one CoopTime, clone it
-    //    into the actions, hand the original to the pump.
+    // ── The session machinery (shared SSOT). The pump reads the actions' own
+    //    clock, so the loop and the actions share one epoch (R263).
     // A runtime the heap has no room for runs no session: the acceptor is never established.
     let Some(runtime) = CoopRuntime::try_new(clock_source) else {
         return Run::new(data_mode).report(false, 0, 0);
@@ -749,8 +748,7 @@ where
     let Some(opened) = topology.acceptor_link() else {
         return Run::new(data_mode).report(false, 0, 0);
     };
-    let Ok((key, link)) = owned_actions::<C, T::Link, Shared, _>(opened, params, clock.clone())
-    else {
+    let Ok((key, link)) = owned_actions::<C, T::Link, Shared, _>(opened, params, clock) else {
         return Run::new(data_mode).report(false, 0, 0);
     };
 
@@ -774,7 +772,6 @@ where
         runtime.with_driver(),
         link,
         entropy,
-        clock,
         SessionDriveConfig {
             timeouts: SessionTimeouts::from_build(),
             role: SessionRole::Acceptor,
