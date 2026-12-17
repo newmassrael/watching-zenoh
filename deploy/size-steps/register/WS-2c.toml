@@ -1,0 +1,10 @@
+title = "the session's copies of an endpoint's text: the row the reading kept is the one text"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.2"
+status = "not-started"
+families = ["text"]
+cases = ["*"]
+owner = "ws-text-scout-1216"
+estimate = [2500, 4000]
+deletes = ["LinkTexts::copied", "dialled_text"]
+after = ["WS-2b"]

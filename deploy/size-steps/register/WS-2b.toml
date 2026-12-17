@@ -1,0 +1,16 @@
+title = "the door hands an endpoint as written; the driver reads it by the preset's rule"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.2"
+status = "not-started"
+families = ["text"]
+cases = ["*"]
+owner = "ws-text-scout-1216"
+# The door's rewrite of an endpoint into a copy the driver reads again, now that the driver
+# walks pairs by endpoint-pair-rule. Receipt fe06a832cf: kept_text 958 nostd / 877 pdef /
+# 403 api, engine_text 64, keep_piece 65, EndpointView::link_config 483 api.
+# The engine keeps the text as far as its one reading reads (endpoint_extent), held to the
+# build's MAX_LOCATOR_LEN, which the pico preset profile sets. Measured with link-words' step
+# (1) as one tip. LinkTexts::copied is WS-2c's.
+estimate = [500, 1300]
+deletes = ["EndpointView::link_config", "kept_text", "engine_text", "keep_piece", "PieceSink", "EndpointReading"]
+after = ["WS-2a"]
