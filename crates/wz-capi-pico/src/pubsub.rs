@@ -55,7 +55,7 @@ use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
-#[cfg(feature = "advanced")]
+#[cfg(any(feature = "advanced", feature = "config-e2e"))]
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::keyexpr::{keyexpr_str, wire_key_of};
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
