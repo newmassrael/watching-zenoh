@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement lease-one, design note and register rows: one keep-alive send body, one tick word, lease armed by the establish phase, one fold of the next due.
+'''
+changes = '''
+- docs/size/steps/lease-two-tasks.md: pico read line by line with bytes, the word map to the transport chart, targets for api, client, client-on-use and peer.
+- Register rows lease-one (folded), LO-1..LO-4; left-lease folded into them.
+'''
+verification = '''
+- size_register_gate --check ok; static gates rc0.
+- Kind: structural replacement lease-one, design note.
+'''
+carry = '''
+- LO-1 code; WW-E after LO-2 and LO-3.
+'''
