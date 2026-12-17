@@ -6004,7 +6004,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         for (held, key) in [holds.0, holds.1].into_iter().zip(&mut gone.keys) {
             if let Some(held) = held {
-                *key = self.let_go_of_keyexpr(held);
+                *key = self.let_go_of_keyexpr(held, KeyGoes::AsRuled);
             }
         }
         Some(Undone::Gone(gone))
