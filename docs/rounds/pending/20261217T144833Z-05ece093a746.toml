@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design note and register rows for the structural replacement T-BYTES: one byte chain shared by the C doors and the session.
+'''
+changes = '''
+- docs/size/steps/t-bytes.md reads zenoh-pico bytes, arc_slice, serialization and z_bytes doors by line and byte, maps each wz body, and lists the promise differences.
+- Register: T-BYTES folded into TB-1 (promise) .. TB-4; ADV-B after TB-2.
+'''
+verification = '''
+- size_register_gate --check and static gates rc0.
+- Kind: structural replacement T-BYTES, design note.
+'''
+carry = '''
+- TB-1; a put that writes a chain piece by piece (publish-tx row).
+'''
