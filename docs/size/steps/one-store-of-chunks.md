@@ -46,9 +46,11 @@ a cell's, so a lent table's cells start where they started behind the flags.
   and the give are one body over the forms (`HeadWord`), which `byte_cells::CellFlag::Head` names.
 - **Where a link lies.** Beside the chunks, in every form: a take that read the head may read the
   link of a chunk another thread has just taken and is writing, and in the chunk that read races
-  the holder's plain writes. A link is as wide as the count needs (`link_bytes`): a byte up to 255
-  chunks, two up to 65,535, four above. The link of a held chunk is all ones, so a give of a chunk
-  not held changes nothing, and a table of up to 255 cells keeps a byte a cell, as the flag was.
+  the holder's plain writes. A link is as wide as the kind of class says (`LinkWord`), chosen at
+  build: a byte names up to 255 chunks, two up to 65,535, four above, and a take or a give reads
+  that one width with no branch. The byte cells' tables are counted by the session's limits, not
+  by the build, so they take two bytes a cell (`byte_cells::CellLink`, at most 65,535 cells). The
+  link of a held chunk is all ones, so a give of a chunk not held changes nothing.
 
 The take reads the head, reads the link of the chunk it names, and swaps the head to the next
 chunk with its tag moved on. A failed swap reads again. The give writes the head it read into the
