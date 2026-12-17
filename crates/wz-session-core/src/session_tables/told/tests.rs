@@ -651,7 +651,7 @@ fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
     );
     tell_all(&mut tables, 3);
     tables
-        .undeclare_write_filter_quietly(filter.handle)
+        .undeclare_filter_alone(filter.handle)
         .expect("a declared filter");
     assert_eq!(
         tables
@@ -746,7 +746,7 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
     tell_all(&mut tables, 1);
     assert_gone_index(&tables, "told");
     tables
-        .undeclare_write_filter_quietly(filter.handle)
+        .undeclare_filter_alone(filter.handle)
         .expect("a declared filter");
     let sub_gone = retract(&mut tables, &sub);
     let key_gone = tables
@@ -947,7 +947,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
         Said::EntityGone(DeclaredKind::Subscriber, sub.id),
     );
     let gone = tables
-        .undeclare_write_filter_quietly(filter.handle)
+        .undeclare_filter_alone(filter.handle)
         .expect("a filter");
     assert_eq!(gone.interest_final, Some(interest));
     pay(&mut tables, Said::InterestEnds(interest));

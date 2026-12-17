@@ -137,9 +137,10 @@ fn installed(text: &str) -> FormatMap<'static> {
     map
 }
 
-fn judge(memory: &mut E2eMemory, d: &Dissection, map: &FormatMap<'_>, text: &str) -> E2eTable {
+/// The judgements of `capture`, under the numbering its windows are read by.
+fn judge(memory: &mut E2eMemory, capture: &Capture, map: &FormatMap<'_>, text: &str) -> E2eTable {
     memory
-        .advance(d, map, text, None)
+        .advance(&capture.d, map, text, &Numbered(capture.flows), None)
         .expect("nothing stops the walk")
 }
 
@@ -157,26 +158,26 @@ fn a_call_looks_at_what_arrived_and_not_at_what_is_kept() {
         let mut whole = Capture::new(flows, None);
         whole.grow(rows);
         let mut memory = E2eMemory::new();
-        let kept = judge(&mut memory, &whole.d, &map, &text).len();
+        let kept = judge(&mut memory, &whole, &map, &text).len();
         assert_eq!(kept, rows * BATCH);
-        let idle = compared::during(|| drop(judge(&mut memory, &whole.d, &map, &text)));
+        let idle = compared::during(|| drop(judge(&mut memory, &whole, &map, &text)));
         assert_eq!(idle, 0, "{rows} rows: nothing arrived and nothing went");
 
         let mut trimmed = Capture::new(flows, Some(rows));
         let mut memory = E2eMemory::new();
-        drop(judge(&mut memory, &trimmed.d, &map, &text));
+        drop(judge(&mut memory, &trimmed, &map, &text));
         trimmed.grow(2 * rows);
-        let kept = judge(&mut memory, &trimmed.d, &map, &text).len();
+        let kept = judge(&mut memory, &trimmed, &map, &text).len();
         assert_eq!(kept, rows * BATCH, "the rows held, and no other");
         let a_list = 64;
-        let idle = compared::during(|| drop(judge(&mut memory, &trimmed.d, &map, &text)));
+        let idle = compared::during(|| drop(judge(&mut memory, &trimmed, &map, &text)));
         assert!(idle <= a_list * flows as u64, "{rows} rows: {idle}");
         trimmed.grow(64);
-        let step = compared::during(|| drop(judge(&mut memory, &trimmed.d, &map, &text)));
+        let step = compared::during(|| drop(judge(&mut memory, &trimmed, &map, &text)));
         let bound = a_list * (64 * BATCH + flows) as u64;
         assert!(step <= bound, "{rows} rows: {step} past {bound}");
         assert_eq!(
-            judge(&mut memory, &trimmed.d, &map, &text).len(),
+            judge(&mut memory, &trimmed, &map, &text).len(),
             rows * BATCH
         );
     }
@@ -252,8 +253,8 @@ fn a_trimmed_capture_reads_as_from_a_judge_that_let_go_of_nothing() {
         let last = trimmed.packets.len() as u64;
         while cursor < last {
             let window = (cursor, last.min(cursor + 10));
-            let ours = judge(&mut ours_by, &trimmed.d, &map, &text);
-            let theirs = judge(&mut theirs_by, &whole.d, &map, &text);
+            let ours = judge(&mut ours_by, &trimmed, &map, &text);
+            let theirs = judge(&mut theirs_by, &whole, &map, &text);
             let mut held = 0;
             for (list, (_, _, rows)) in trimmed.d.message_lists_with_origin().enumerate() {
                 let first_held = rows.produced() - rows.len() as u64;

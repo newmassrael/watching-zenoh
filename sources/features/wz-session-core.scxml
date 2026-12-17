@@ -29,6 +29,7 @@
   <sce:feature name="carries-advanced-time-grammar"/>
   <sce:feature name="carries-close-tells-peers"/>
   <sce:feature name="carries-concurrent-reads"/>
+  <sce:feature name="carries-congestion-control-check"/>
   <sce:feature name="carries-dial-address-reader"/>
   <sce:feature name="carries-dial-in-flight"/>
   <sce:feature name="carries-ext-body-rules"/>
@@ -132,6 +133,7 @@
   <sce:feature name="limits-zenoh"/>
   <sce:feature name="link-admission" requires="alloc"/>
   <sce:feature name="link-dial-walk"/>
+  <sce:feature name="link-dtls"/>
   <sce:feature name="link-end-names"/>
   <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>

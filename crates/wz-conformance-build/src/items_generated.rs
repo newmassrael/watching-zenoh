@@ -99,6 +99,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
+    ("link-tls-psk", &["core", "pico"]),
+    ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
     ("tls-material-at-link", &["core", "pico", "c"]),
@@ -205,6 +207,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-regions", &["core", "pico"]),
     ("close-tells-peers", &["core", "pico"]),
     ("initial-final-every-peer-link", &["core", "pico"]),
+    ("congestion-control-check", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
@@ -1227,6 +1230,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "congestion-control-check",
+        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "initial-push-interest-id",
         "WZ_POLICY_INITIAL_PUSH_INTEREST_ID",
         &["none", "zero"],
@@ -1309,6 +1318,10 @@ pub const CARRIED: &[(&str, &str)] = &[
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",
+    ),
+    (
+        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
+        "congestion-control-check",
     ),
 ];
 

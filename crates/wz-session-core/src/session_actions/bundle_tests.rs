@@ -6810,6 +6810,31 @@ mod facts_lock {
         assert_eq!(hat, actions.meets_as_peer_hat(&peer), "the same rule");
     }
 
+    /// A peer's session carries its interests to the link of a router and of a peer, and none to
+    /// a client's: read off its own role and the one the handshake told of the link's peer.
+    /// CONTROL: a link whose peer's role has not arrived carries them. Turned red by
+    /// `carries_interest` reading the session's own role as the peer's, or reading no role as a
+    /// client's.
+    #[test]
+    fn a_peers_session_asks_a_clients_link_nothing() {
+        use crate::WhatAmI;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.params.whatami, WhatAmI::Peer, "a peer's session");
+        assert!(actions.carries_interest(), "CONTROL: no role arrived");
+        for (peer, carried) in [
+            (WhatAmI::Router, true),
+            (WhatAmI::Peer, true),
+            (WhatAmI::Client, false),
+        ] {
+            actions.fact_peer_whatami(|slot| *slot = Some(peer.to_wire()));
+            assert_eq!(
+                actions.carries_interest(),
+                carried,
+                "a peer meeting {peer:?}"
+            );
+        }
+    }
+
     #[cfg(feature = "session-reconnect")]
     #[test]
     fn a_reopen_empties_the_handshake_row_and_keeps_the_cookie_nonce() {
@@ -12559,10 +12584,11 @@ mod lease_expiry {
     use alloc::vec::Vec;
     use core::sync::atomic::Ordering;
 
-    use super::{bundle, CountingLink, NoEntropy, PlainRuntime, StillClock};
+    use super::{params, sink_of, CountingLink, NoEntropy, PlainRuntime, StillClock, WhatAmI};
     use crate::drive::{step_session, SessionEngine};
     use crate::driver_loop::IterationEvent;
     use crate::lease::LeaseCheckOutcome;
+    use crate::policy::LossClose;
     use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
     use crate::session_timeouts::SessionTimeouts;
     use crate::transport_timers::TransportTimers;
@@ -12570,9 +12596,27 @@ mod lease_expiry {
     type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
     type Machine = SessionEngine<PlainRuntime, StillClock>;
 
-    /// A dialled session taken through its handshake to Established over a counting link.
+    /// A client's session under `loss-close` `client-sessions`, the one that owes its peer a
+    /// Close when its lease runs out, as zenoh-pico's client does, established.
+    #[cfg(feature = "lease-expiry-close")]
     fn established() -> (Arc<Actions>, Arc<CountingLink>, Machine) {
-        let (actions, link) = bundle();
+        established_as(WhatAmI::Client, LossClose::ClientSessions)
+            .expect("CONTROL: a build that carries the lease's Close holds client-sessions")
+    }
+
+    /// A dialled session of `role` under the `loss-close` value `loss_close`, taken through its
+    /// handshake to Established over a counting link; `None` where the build's domain of
+    /// `loss-close` leaves the value out.
+    fn established_as(
+        role: WhatAmI,
+        loss_close: LossClose,
+    ) -> Option<(Arc<Actions>, Arc<CountingLink>, Machine)> {
+        let mut params = params();
+        params.whatami = role;
+        params.policy.select_loss_close(loss_close).ok()?;
+        let link = Arc::new(CountingLink::default());
+        let actions =
+            Actions::new_generic(sink_of(&link), params, StillClock).expect("the heap has room");
         let mut engine =
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
@@ -12592,7 +12636,7 @@ mod lease_expiry {
             actions.link.lease_armed(),
             "CONTROL: Established armed the lease"
         );
-        (actions, link, engine)
+        Some((actions, link, engine))
     }
 
     /// Run the session's timers at the lease's expiry, and answer the frames the link was handed
@@ -12675,7 +12719,7 @@ mod lease_expiry {
         }
     }
 
-    /// With `lease-expiry-close` the expiry is told to the peer: the session is in Closing, the
+    /// With `lease-expiry-close` a client's expiry is told to the peer: the session is in Closing, the
     /// link was handed one Close carrying the lease's reason, and the link is let go only when the
     /// closing session ends. Turned red by the gated `link.failing` transition of
     /// `sources/session/session_fsm_unicast.scxml` taken out (nothing on the wire, the session
@@ -12722,27 +12766,56 @@ mod lease_expiry {
         );
     }
 
-    /// Without `lease-expiry-close` the expiry ends the session as a lost link does: no frame is
-    /// handed to the link, no reason is staged, and the link is let go at once. Turned red by an
-    /// ungated `link.failing` transition into Closing in
-    /// `sources/session/session_fsm_unicast.scxml` (a Close on the wire, the session held in
-    /// Closing).
-    #[cfg(not(feature = "lease-expiry-close"))]
+    /// An expiry that owes the peer no Close ends the session as a lost link does: no frame is
+    /// handed to the link, no reason is staged, and the link is let go at once. That is a peer's
+    /// session under any `loss-close`, as zenoh-pico's peer lets an expired peer go, a client's
+    /// under `never`, and every session of a build without `lease-expiry-close`; a value the
+    /// build's domain leaves out is passed over. Turned red by `failing_event` raising
+    /// `link.failing` for a session that owes no Close, or by an ungated `link.failing`
+    /// transition into Closing in `sources/session/session_fsm_unicast.scxml`.
     #[test]
     fn an_expired_lease_ends_the_session_with_nothing_on_the_wire() {
-        let (actions, link, mut engine) = established();
-        let frames = expire(&actions, &link, &mut engine);
+        let mut ran = 0;
+        for (role, loss_close) in [
+            (WhatAmI::Peer, LossClose::ClientSessions),
+            (WhatAmI::Peer, LossClose::Never),
+            (WhatAmI::Client, LossClose::Never),
+            (WhatAmI::Client, LossClose::ClientSessions),
+        ] {
+            let owes_close = crate::close_reason::LEASE_EXPIRY_CLOSES
+                && role == WhatAmI::Client
+                && loss_close == LossClose::ClientSessions;
+            if owes_close {
+                continue;
+            }
+            let Some((actions, link, mut engine)) = established_as(role, loss_close) else {
+                continue;
+            };
+            ran += 1;
+            let frames = expire(&actions, &link, &mut engine);
+            assert!(
+                engine.is_in_final_state(),
+                "the expiry ends the session as a lost link does: {role:?} under {loss_close:?}"
+            );
+            assert!(
+                frames.is_empty(),
+                "nothing on the wire: {role:?} under {loss_close:?}: {frames:?}"
+            );
+            assert_eq!(
+                actions.close_reason(),
+                None,
+                "no reason was staged: {role:?} under {loss_close:?}"
+            );
+            left_established(&actions);
+            assert_eq!(
+                link.closed.load(Ordering::SeqCst),
+                1,
+                "the link is let go at once: {role:?} under {loss_close:?}"
+            );
+        }
         assert!(
-            engine.is_in_final_state(),
-            "the expiry ends the session as a lost link does"
-        );
-        assert!(frames.is_empty(), "nothing on the wire: {frames:?}");
-        assert_eq!(actions.close_reason(), None, "no reason was staged");
-        left_established(&actions);
-        assert_eq!(
-            link.closed.load(Ordering::SeqCst),
-            1,
-            "the link is let go at once"
+            ran > 0,
+            "CONTROL: the build's domain of loss-close holds a value"
         );
     }
 }

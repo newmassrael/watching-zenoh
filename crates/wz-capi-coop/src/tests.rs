@@ -6898,6 +6898,34 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
     }
 }
 
+/// The cookie key a build with Mbed TLS draws builds its MACs on that library's SHA-256, and they
+/// are the MACs a key of the same bytes built on `sha2`'s makes: the cookie a session mints and
+/// checks is HMAC-SHA256 whichever compression the build links. Turned red by a channel hash that
+/// is not SHA-256 over its two parts joined.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn a_cookie_key_on_the_channels_sha256_macs_as_one_on_sha2s() {
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+    use wz_session_core::signing_key::{cookie_payload_tag, cookie_payload_tag_verify};
+
+    struct Fills(u8);
+    impl EntropySource for Fills {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            buf.fill(self.0);
+            Ok(())
+        }
+    }
+
+    let channel = SigningKey::from_entropy_hashed_by(&mut Fills(0x0b), crate::tls::sha256_two)
+        .expect("a filled draw");
+    let soft = SigningKey::from_entropy(&mut Fills(0x0b)).expect("a filled draw");
+    for payload in [&b""[..], &b"probe"[..], &[0xa5; 200][..]] {
+        let tag = cookie_payload_tag(&channel, payload);
+        assert_eq!(tag, cookie_payload_tag(&soft, payload));
+        assert!(cookie_payload_tag_verify(&channel, payload, &tag));
+    }
+}
+
 /// Bytes the open makes a zid of (drawn or derived) are refused when they are no zid: all zero
 /// bytes, none, and seventeen are refused, and one and sixteen, trailing zeros trimmed, are the
 /// zid the session announces.
@@ -7963,6 +7991,12 @@ mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
+// A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
+#[cfg(feature = "link-dtls")]
+mod dtls_keys;
+// Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
+#[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
+mod host_dtls;
 // Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     any(feature = "tls-rustls", feature = "tls-mbedtls"),
@@ -8023,6 +8057,9 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
+// A session asks no node it stands north of: its Interests and snapshots go to the others alone.
+#[cfg(feature = "listen")]
+mod south_interest;
 // A listener's read that meets its client's face's place held by a send of another host thread.
 #[cfg(all(
     feature = "interest-answer",

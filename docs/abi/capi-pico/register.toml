@@ -1898,6 +1898,34 @@ number as before. A build without the capability refuses `name` and `groups` as 
 does not have.
 '''
 
+[[revision]]
+revision = 110
+major = 1
+records = ["link-dtls", "link-tls-psk"]
+summary = '''
+A capability a build may carry: link-dtls, a dtls/ endpoint to dial and listen on, the session's
+batches as the datagrams of a DTLS 1.2 session over UDP sealed with the pre-shared key its locator
+states as psk and psk_identity. Off, as in every preset, a dtls/ endpoint is a scheme the build has
+no link for.
+
+A capability a build may carry: link-tls-psk, a tls/ endpoint whose link is made of a pre-shared
+key (RFC 4279) its locator states as psk and psk_identity, in place of certificates. Off, as in
+every preset, the two keys are keys the link does not know.
+'''
+
+[[revision]]
+revision = 111
+major = 1
+records = ["congestion-control-check"]
+summary = '''
+A capability of the pico ABI, off in its default build and in every preset:
+`congestion-control-check`, under which a session whose policy of the same name is on refuses a put,
+a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options
+state a congestion control zenoh-pico's enum does not name. It turns on the session policy of its
+name, whose zenoh-pico, zenoh and zenoh-c originals take the value. Nothing a program built against
+the revision before calls changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3491,3 +3519,18 @@ since = 107
 id = 171
 name = "named-link-sets"
 since = 109
+
+[[capability]]
+id = 172
+name = "link-dtls"
+since = 110
+
+[[capability]]
+id = 173
+name = "link-tls-psk"
+since = 110
+
+[[capability]]
+id = 174
+name = "congestion-control-check"
+since = 111

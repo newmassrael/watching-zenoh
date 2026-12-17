@@ -100,6 +100,10 @@ fn link_built(scheme: Scheme) -> bool {
         // carries that link (`wz_core_quic_datagram`), which no switch of this library carries.
         #[cfg(wz_core_quic_datagram)]
         Scheme::QuicDatagram => false,
+        // wz's own DTLS link (`link-dtls`), a tag where a crate of the build carries that link
+        // (`wz_core_dtls`) and this library may not.
+        #[cfg(wz_core_dtls)]
+        Scheme::Dtls => cfg!(feature = "link-dtls"),
     }
 }
 
@@ -166,6 +170,20 @@ fn kept_text<'a>(
             } else {
                 Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
             };
+        }
+        return if read.locator.len() <= kept.capacity() {
+            Ok(read.locator)
+        } else {
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        };
+    }
+    // A `dtls/` link's config is its pre-shared key, read with the `tls/` links' material
+    // (`crate::tls_config`), so the engine is handed the locator alone.
+    #[cfg(feature = "link-dtls")]
+    if view.scheme == Scheme::Dtls {
+        let read = crate::tls_config::LocatorTls::read(endpoint);
+        if read.is_malformed() {
+            return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
         }
         return if read.locator.len() <= kept.capacity() {
             Ok(read.locator)
@@ -385,6 +403,30 @@ mod tests {
         );
     }
 
+    /// A `dtls/` endpoint is handed to the engine as its locator, its config being the pre-shared
+    /// key the open reads apart, and refused as a `tls/` one is when a pair before the first
+    /// unknown key has no `=`. Turned red by a `dtls/` endpoint handed over as written, which the
+    /// engine refuses for its config.
+    #[cfg(feature = "link-dtls")]
+    #[test]
+    fn a_dtls_endpoint_is_handed_over_as_its_locator() {
+        for (written, expected) in [
+            (
+                "dtls/127.0.0.1:9000#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n",
+                "dtls/127.0.0.1:9000",
+            ),
+            ("dtls/[::1]:9000?rel=0#psk_identity=n", "dtls/[::1]:9000"),
+            ("dtls/127.0.0.1:9000", "dtls/127.0.0.1:9000"),
+        ] {
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+            assert_eq!(checked_endpoint(written), Ok(()), "{written}");
+        }
+        assert_eq!(
+            dialled("dtls/127.0.0.1:9000#psk_identity=n;garbage"),
+            Err(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+    }
+
     /// With `link-settings` a `tcp/` endpoint keeps the two buffers of its socket after its
     /// timeout, in that order, for the engine to size the socket by, a key past them still ending
     /// the reading; without it they end the reading as any key pico's TCP link does not know.
@@ -553,6 +595,7 @@ mod tests {
             ),
             ("ws/127.0.0.1:7447", cfg!(feature = "transport-link-ws")),
             ("quic/127.0.0.1:7447", cfg!(feature = "transport-link-quic")),
+            ("dtls/127.0.0.1:7447", cfg!(feature = "link-dtls")),
             (
                 "unixpipe//tmp/wz-pipe#file_mask=384",
                 cfg!(all(feature = "transport-link-unixpipe", unix)),
