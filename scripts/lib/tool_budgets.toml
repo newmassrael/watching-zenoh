@@ -1594,6 +1594,14 @@ mem_mb = 128
 where = "local"
 
 # --explain reads a whole library's DWARF; held at 4096 until its census.
+[tool."size_image.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_image.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."size_ledger_gate.py"]
 mem_mb = 4096
 where = "local"

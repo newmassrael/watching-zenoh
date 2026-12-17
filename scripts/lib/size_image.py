@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- one image of the size verdict (`scripts/size-verdict.sh`), built
+as bx's product action `size-<image>` (bx.toml) and written as its receipt.
+
+## Why a product
+
+A verdict reads four images at a base and at a head. Each is a function of the tree it is built
+from, the compiler that tree's toolchain file names, and the system tools of the machine (bx docs/rfc/
+0078, 4.10), so bx keys it by them and makes it once in the fleet (bx docs/rfc/0105): a base that
+every landing of one day is measured against is built once, and a commit that moves nothing an
+image is built from is the same product as its parent. A size is no measurement of time, so the
+action asks for no quiet machine.
+
+## What the action is given
+
+Its copy is the driver, the commit the verdict is run from: this file, `ship_image.py`, and
+deploy/size-pair.commit, which names the commits a call that gives none builds. bx lays beside it,
+read-only, the sources the call names (`--source <name>=<commit>`):
+
+- `measured` at products/size-src: the tree whose image is built, projected on the paths an image
+  is built from (bx docs/rfc/0107, 15), so its key is what those paths hold and not the commit;
+- `toolchain` at products/size-toolchain: the `rust-toolchain.toml` whose compiler builds it. A
+  verdict builds a base with the head's (see "A base built by another compiler");
+- `peer` at products/size-peer, of `size-ship` alone: the tree whose capabilities the DLL is built
+  with as far as it shares them (see "The DLL of the common capabilities").
+
+## The build
+
+The tree is copied to products/size-work/<image>/tree, a place git ignores in the copy, so the
+build's paths are the same in every run of the action and a compiler cache the run is given
+(`RUSTC_WRAPPER`, which `build_normalization.measured_env` keeps) is asked by the same words. A
+build whose bytes are measured dates itself by its HEAD commit (`build_normalization.
+source_date_epoch`), and a projected source has no commit: the copy is made a repository of one
+commit at `EPOCH`, so what the image holds is a function of the key and of nothing a commit adds.
+Then the tree's own program builds the image as Layer C1cs builds it (`capability_cost_gate.py`) or
+links the release DLL as Layer C1pd links it (`ship_image.py`, by this driver's text), and the
+lines of its receipt are written to products/size-<image>/receipt: `RSEC`/`PSEC`, `SYM`, `CAP` and
+`FP` (scripts/lib/size_verdict.py, "The receipt"). The verdict adds the two lines that say where
+it was built.
+
+## A base built by another compiler
+
+When the `toolchain` source names another channel than the tree's own file, the copy takes it, and
+the workspace manifest's denied and forbidden lints are brought down to warnings (`warned`): a newer
+compiler warns of code an older one took, and wz denies every warning. A lint level is no argument of
+code generation. The receipt says so, `FP lints warned`, and stands for a base alone
+(size_verdict.py, "A base a new compiler would refuse"). The file is rewritten after the commit, so
+the tree reads as one with an edit, as a checkout rewritten for the build did.
+
+## The DLL of the common capabilities
+
+A `size-ship` call whose `peer` is another tree builds the DLL with the capabilities of its profile
+the peer's profile has too, each tree's resolved by its own packager (`ship_image.py
+capabilities`); with the same tree, or with a peer that has every one of them, the DLL is the whole
+profile's.
+
+## Modes
+
+- `build <image> <out>`: in the action's copy, build `<image>` (`nostd`, `pdef`, `api`, `ship`)
+  and write its receipt under `<out>`; exit 1 when it is not built.
+- `--selftest`: the manifest's lints, the channel read, the common capabilities, the repository of
+  one commit and the receipt's lines, on synthetic input.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+#: Each image of the verdict that is a case of capability_cost_gate.py, by the verdict's name of it.
+IMAGES = {"nostd": "pico-client-coop-nostd", "pdef": "pico-default", "api": "pico-api-coop-nostd"}
+#: The release's DLL, and the registered profile it is linked of.
+SHIP, SHIP_PROFILE = "ship", "host-peer-ext-admin"
+#: Where bx lays the sources (bx.toml [actions.size-*]) and where the build runs, from the copy's root.
+SOURCE, TOOLCHAIN_SOURCE, PEER = Path("products/size-src"), Path("products/size-toolchain"), Path("products/size-peer")
+WORK = Path("products/size-work")
+#: The commit time of the copy's one commit (1980-01-01, the earliest an archive's file can say).
+EPOCH = "315532800"
+#: The file of a product that is the image's receipt.
+RECEIPT = "receipt"
+#: The lines of a build's output that are its receipt.
+KEPT = re.compile(r"^(SYM [0-9]+|RSEC|PSEC|CAP|FP) ")
+#: The fingerprint's line of a base built with its denied lints brought down to warnings.
+LINTS_LINE = "FP lints warned"
+#: The header of a manifest's table, and one that states lint levels.
+_TABLE = re.compile(r"^\s*\[")
+_LINT_TABLE = re.compile(r"^\s*\[(?:workspace\.)?lints[.\]]")
+_CHANNEL = re.compile(r'^channel *= *"([^"]+)"', re.MULTILINE)
+
+#: The program that builds one case of capability_cost_gate.py in the tree that is its working
+#: directory and prints its sections, its defined symbols and the fingerprint of the machine's tools:
+#: the compiler (rustc -vV), the linkers and the C driver, the C library, the digest of each start file
+#: and static library the C driver links into a shared library, the linker cargo was pointed at, and
+#: the digest of the library's .comment, which names what wrote it. It is the measured tree's, so it
+#: reads nothing of the tree's but the build.
+IMAGE_PROGRAM = """import subprocess, sys
+sys.path.insert(0, 'scripts/lib')
+import capability_cost_gate as g
+env, prefixes = g.build_env()
+case = next(c for c in g.CASES if c.id == __CASE__)
+g.build(case, env, prefixes)
+plan = g.case_build(case, env, prefixes=prefixes)
+lib = g.SHIPPED_TARGET / case.id / plan.lib.name
+for line in subprocess.run(['readelf', '-SW', str(lib)], capture_output=True, text=True,
+                           check=True).stdout.splitlines():
+    print('RSEC', line)
+out = subprocess.run(['nm', '-S', '-C', '--size-sort', '-t', 'd', '--defined-only', str(lib)],
+                     capture_output=True, text=True, check=True).stdout
+for line in out.splitlines():
+    p = line.split(None, 3)
+    if len(p) == 4 and p[2] in 'tTrRdDbB':
+        print('SYM', int(p[1]), p[2], p[3])
+import hashlib, os
+def said(cmd, cwd=None):
+    try:
+        got = subprocess.run(cmd, capture_output=True, text=True, env=plan.env, cwd=cwd, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return ['absent']
+    return [line.strip() for line in got.stdout.splitlines() if line.strip()] or ['absent']
+def digest(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+for line in said(['rustc', '-vV'], cwd='crates'):
+    print('FP rustc', line)
+for tool in ('ld.bfd', 'ld', 'cc'):
+    print('FP', tool, said([tool, '--version'])[0])
+print('FP glibc', said(['getconf', 'GNU_LIBC_VERSION'])[0])
+for name in ('crti.o', 'crtn.o', 'crtbeginS.o', 'crtendS.o', 'libgcc.a', 'libgcc_s.so', 'libc_nonshared.a'):
+    path = said(['cc', '-print-file-name=' + name])[0]
+    print('FP crt', name, digest(path) if os.path.isabs(path) and os.path.isfile(path) else 'absent')
+linkers = sorted(k + '=' + os.path.basename(v) for k, v in plan.env.items()
+                 if k.startswith('CARGO_TARGET_') and k.endswith('_LINKER'))
+print('FP linker', ' '.join(linkers) or 'default')
+comment = subprocess.run(['readelf', '-p', '.comment', str(lib)], capture_output=True, text=True).stdout
+print('FP comment', hashlib.sha256(comment.encode()).hexdigest()[:16])
+"""
+
+#: How this driver's ship_image.py runs in the measured tree: as a module of that tree, which may be
+#: older than the file; its `__main__` holds a tool of this tree to this tree's budget.
+SHIP_RUNNER = """import sys, types
+tool = types.ModuleType("ship_image")
+exec(compile(sys.argv.pop(1), "ship_image.py", "exec"), tool.__dict__)
+sys.exit(tool.main(sys.argv[1:]))"""
+
+
+class Unbuilt(Exception):
+    """An image that was not built, with why."""
+
+
+def warned(manifest: str) -> str:
+    """`manifest` with every lint its lint tables deny or forbid brought down to a warning."""
+    out, lints = [], False
+    for line in manifest.splitlines(keepends=True):
+        if _TABLE.match(line):
+            lints = _LINT_TABLE.match(line) is not None
+        elif lints and not line.lstrip().startswith("#"):
+            line = re.sub(r'"(?:deny|forbid)"', '"warn"', line)
+        out.append(line)
+    return "".join(out)
+
+
+def channel(toolchain_file: str) -> str | None:
+    """The channel a `rust-toolchain.toml` names, None when it names none."""
+    m = _CHANNEL.search(toolchain_file)
+    return m.group(1) if m else None
+
+
+def workspace_manifest(tree: Path) -> Path:
+    """The workspace manifest of `tree`: the root's, or crates/'s in a tree from before the
+    workspace was rooted there."""
+    root = tree / "Cargo.toml"
+    return root if root.is_file() else tree / "crates" / "Cargo.toml"
+
+
+def common_capabilities(own: list[str], peer: list[str]) -> list[str] | None:
+    """The capabilities of `own` the peer has too, in `own`'s order; None when that is all of
+    them, so the DLL is the whole profile's."""
+    shared = [c for c in own if c in set(peer)]
+    return None if shared == own else shared
+
+
+def receipt_lines(output: str) -> list[str]:
+    """The lines of a build's output that are its receipt."""
+    return [line for line in output.splitlines() if KEPT.match(line)]
+
+
+def _writable(tree: Path) -> None:
+    """Every file and directory of `tree` writable by its owner (bx lays a source read-only)."""
+    for path in [tree, *tree.rglob("*")]:
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode | stat.S_IWUSR)
+
+
+def lay(source: Path, tree: Path) -> None:
+    """A writable copy of the tree at `source` at `tree`, in place of anything there."""
+    if not (source / "crates").is_dir():
+        raise Unbuilt(f"{source} holds no tree of this repository")
+    if tree.exists():
+        _writable(tree)
+        shutil.rmtree(tree)
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, tree, symlinks=True)
+    _writable(tree)
+
+
+def git_env() -> dict[str, str]:
+    """The environment of the copy's own git: no configuration of the machine or the caller, and
+    the author and committer of the one commit at `EPOCH`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    who = {"NAME": "size-image", "EMAIL": "size-image@invalid", "DATE": f"@{EPOCH} +0000"}
+    env.update({f"GIT_{role}_{k}": v for role in ("AUTHOR", "COMMITTER") for k, v in who.items()})
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
+
+
+def commit_tree(tree: Path) -> None:
+    """Make `tree` a repository of one commit of every file it holds that its .gitignore keeps."""
+    env = git_env()
+    for words in (["init", "-q"], ["add", "-A"], ["-c", "core.hooksPath=" + os.devnull, "commit", "-q", "-m", "size"]):
+        got = subprocess.run(["git", *words], cwd=tree, env=env, capture_output=True, text=True, check=False)
+        if got.returncode != 0:
+            raise Unbuilt(f"git {words[0]} in {tree}: {got.stderr.strip()[:300]}")
+
+
+def take_toolchain(tree: Path, toolchain: Path) -> list[str]:
+    """Give `tree` the toolchain file at `toolchain` when it names another channel than the
+    tree's own, with its manifest's lints as warnings; the fingerprint's lines that say so."""
+    given = (toolchain / "rust-toolchain.toml").read_text(encoding="utf-8")
+    own_file = tree / "rust-toolchain.toml"
+    own = own_file.read_text(encoding="utf-8") if own_file.is_file() else ""
+    if channel(given) is None or channel(own) is None:
+        raise Unbuilt("rust-toolchain.toml names no channel in the tree or in the toolchain source")
+    if channel(given) == channel(own):
+        return []
+    own_file.write_text(given, encoding="utf-8")
+    manifest = workspace_manifest(tree)
+    manifest.write_text(warned(manifest.read_text(encoding="utf-8")), encoding="utf-8")
+    return [LINTS_LINE]
+
+
+def run_in(tree: Path, argv: list[str]) -> str:
+    """The standard output of `argv` run in `tree` after the tree's kconfiglib is provisioned;
+    its standard error goes to this one's."""
+    prov = subprocess.run(["bash", "scripts/provision-kconfiglib.sh"], cwd=tree, stdout=subprocess.DEVNULL,
+                          check=False)
+    if prov.returncode != 0:
+        raise Unbuilt(f"scripts/provision-kconfiglib.sh exited {prov.returncode} in {tree}")
+    got = subprocess.run(argv, cwd=tree, stdout=subprocess.PIPE, text=True, check=False)
+    if got.returncode != 0:
+        raise Unbuilt(f"{' '.join(argv[:2])} ... exited {got.returncode} in {tree}")
+    return got.stdout
+
+
+def ship_argv(driver: Path, *words: str) -> list[str]:
+    """The command that runs this driver's ship_image.py with `words` in the tree it is started in."""
+    return ["python3", "-c", SHIP_RUNNER, (driver / "scripts/lib/ship_image.py").read_text(encoding="utf-8"), *words]
+
+
+def capabilities_of(driver: Path, tree: Path) -> list[str]:
+    """The capabilities `tree`'s packager resolves the release's profile to."""
+    out = run_in(tree, ship_argv(driver, "capabilities", "--profile", SHIP_PROFILE))
+    return [line[4:].strip() for line in out.splitlines() if line.startswith("CAP ")]
+
+
+def same_source(a: str, b: str) -> bool:
+    """Whether bx laid the sources `a` and `b` from one projection, or one commit."""
+    for kind in ("TREE", "COMMIT"):
+        x, y = (os.environ.get(f"BX_SOURCE_{n.upper()}_{kind}") for n in (a, b))
+        if x and y:
+            return x == y
+    return False
+
+
+def build(image: str, out: Path, root: Path) -> list[str]:
+    """The receipt of `image` built in the action's copy at `root`."""
+    work = root / WORK / image
+    tree = work / "tree"
+    lay(root / SOURCE, tree)
+    commit_tree(tree)
+    extra = take_toolchain(tree, root / TOOLCHAIN_SOURCE)
+    if image == SHIP:
+        words = ["build", "--profile", SHIP_PROFILE]
+        if (root / PEER).is_dir() and not same_source("measured", "peer"):
+            peer = work / "peer"
+            lay(root / PEER, peer)
+            only = common_capabilities(capabilities_of(root, tree), capabilities_of(root, peer))
+            if only is not None:
+                if not only:
+                    raise Unbuilt("the measured tree and the peer share no capability")
+                words += ["--only", ",".join(only)]
+        output = run_in(tree, ship_argv(root, *words))
+    elif image in IMAGES:
+        output = run_in(tree, ["python3", "-c", IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES[image]))])
+    else:
+        raise Unbuilt(f"no image {image!r}: name {', '.join([*IMAGES, SHIP])}")
+    lines = receipt_lines(output) + extra
+    if not any(line.startswith("FP ") for line in lines) or not any(line.startswith("SYM ") for line in lines):
+        raise Unbuilt(f"the build of {image} printed no symbol or no fingerprint")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / RECEIPT).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return lines
+
+
+# -- selftest ---------------------------------------------------------------------------------
+
+MANIFEST = """[workspace]
+members = ["a"]  # "deny" is a word of a member's here
+[workspace.lints.rust]
+# "deny" in a comment stays
+warnings = "deny"
+unsafe_code = { level = "forbid", priority = 1 }
+unused = "allow"
+[workspace.lints.clippy]
+all = "deny"
+[profile.release]
+panic = "deny"
+"""
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def expect(what: str, ok: bool, got: object = "") -> None:
+        if not ok:
+            failures.append(f"{what}: {got!r}")
+
+    changed = [(a, b) for a, b in zip(MANIFEST.splitlines(), warned(MANIFEST).splitlines()) if a != b]
+    expect("each lint denied or forbidden is warned of, in the lint tables alone",
+           len(warned(MANIFEST).splitlines()) == len(MANIFEST.splitlines())
+           and [b for _, b in changed] == ['warnings = "warn"', 'unsafe_code = { level = "warn", priority = 1 }',
+                                           'all = "warn"'], changed)
+    expect("a package's own lint table is read as the workspace's",
+           warned('[lints.rust]\nwarnings = "deny"\n') == '[lints.rust]\nwarnings = "warn"\n')
+    expect("a manifest that denies nothing stays as it is", warned('[package]\nname = "deny"\n')
+           == '[package]\nname = "deny"\n')
+    expect("the channel is read, and a file that names none has none",
+           channel('[toolchain]\nchannel = "1.100.0"\n') == "1.100.0" and channel("[toolchain]\n") is None)
+    expect("the DLL of a peer that has every capability is the whole profile's",
+           common_capabilities(["a", "b"], ["b", "a", "c"]) is None)
+    expect("... and of one that lacks some, the shared ones in the profile's order",
+           common_capabilities(["c", "a", "b"], ["b", "c"]) == ["c", "b"])
+    expect("only what a build prints as its receipt is kept",
+           receipt_lines("noise\nRSEC  [ 1] .text\nSYM 4 T f\nSYM x\nPSEC .text 1 2\nCAP a\nFP rustc 1\nFPX\n")
+           == ["RSEC  [ 1] .text", "SYM 4 T f", "PSEC .text 1 2", "CAP a", "FP rustc 1"])
+    expect("the program names its case where the verdict asks", "__CASE__" in IMAGE_PROGRAM
+           and "'pico-default'" in IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES["pdef"])))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / "src"
+        (source / "crates").mkdir(parents=True)
+        (source / ".gitignore").write_text("/target\n")
+        (source / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.97.0"\n')
+        (source / "Cargo.toml").write_text(MANIFEST)
+        (source / "crates" / "a.rs").write_text("fn main() {}\n")
+        (source / "target").mkdir()
+        (source / "target" / "left").write_text("x\n")
+        for path in [*source.rglob("*")]:
+            path.chmod(0o555 if path.is_dir() else 0o444)
+        tree = root / "work" / "tree"
+        lay(source, tree)
+        (tree / "crates" / "b.rs").write_text("\n")
+        lay(source, tree)
+        expect("a source laid read-only is copied writable, over the copy before it",
+               (tree / "crates" / "a.rs").is_file() and not (tree / "crates" / "b.rs").exists()
+               and os.access(tree / "crates", os.W_OK))
+        commit_tree(tree)
+        when = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=tree, env=git_env(), capture_output=True,
+                              text=True, check=True).stdout.strip()
+        listed = subprocess.run(["git", "ls-files"], cwd=tree, env=git_env(), capture_output=True, text=True,
+                                check=True).stdout.split()
+        expect("the copy is a repository of one commit at the epoch, of what its .gitignore keeps",
+               when == EPOCH and "crates/a.rs" in listed and "target/left" not in listed, (when, listed))
+        tool = root / "tool"
+        tool.mkdir()
+        (tool / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.97.0"\n')
+        expect("the tree's own channel takes nothing", take_toolchain(tree, tool) == []
+               and (tree / "Cargo.toml").read_text() == MANIFEST)
+        (tool / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.0"\n')
+        expect("another channel is taken, with the manifest's lints warned, and said",
+               take_toolchain(tree, tool) == [LINTS_LINE]
+               and channel((tree / "rust-toolchain.toml").read_text()) == "1.100.0"
+               and (tree / "Cargo.toml").read_text() == warned(MANIFEST))
+        (tool / "rust-toolchain.toml").write_text("[toolchain]\n")
+        try:
+            take_toolchain(tree, tool)
+            failures.append("a toolchain file of no channel is taken")
+        except Unbuilt:
+            pass
+        try:
+            lay(root / "tool", root / "elsewhere")
+            failures.append("a directory that holds no tree is laid")
+        except Unbuilt:
+            pass
+
+    saved = {k: os.environ.get(k) for k in ("BX_SOURCE_MEASURED_TREE", "BX_SOURCE_PEER_TREE",
+                                            "BX_SOURCE_MEASURED_COMMIT", "BX_SOURCE_PEER_COMMIT")}
+    try:
+        for k in saved:
+            os.environ.pop(k, None)
+        expect("sources bx says nothing of are not the same", not same_source("measured", "peer"))
+        os.environ.update(BX_SOURCE_MEASURED_TREE="d1", BX_SOURCE_PEER_TREE="d1")
+        expect("one projection is the same source", same_source("measured", "peer"))
+        os.environ["BX_SOURCE_PEER_TREE"] = "d2"
+        expect("two projections are not", not same_source("measured", "peer"))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    for failure in failures:
+        print(f"size_image selftest: FAIL {failure}")
+    print(f"size_image selftest: {'FAIL' if failures else 'ok'} ({len(failures)} failure(s))")
+    return 1 if failures else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--selftest"]:
+        return selftest()
+    if len(argv) != 3 or argv[0] != "build":
+        print("usage: size_image.py build <image> <out> | --selftest", file=sys.stderr)
+        return 2
+    try:
+        build(argv[1], Path(argv[2]), Path.cwd())
+    except (Unbuilt, OSError) as err:
+        print(f"size-image: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    sys.exit(main(sys.argv[1:]))

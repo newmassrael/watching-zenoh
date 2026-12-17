@@ -898,6 +898,68 @@ reproducible = false
 network = "pinned"
 tools = ["kconfiglib"]
 
+# THE IMAGES OF THE SIZE VERDICT (scripts/size-verdict.sh): each a product of bx RFC 0105, made once in the
+# fleet for what it is built from and kept, taken by `bx --product size-<image> --at <driver> --source measured=<commit>
+# --source toolchain=<commit> [--source peer=<commit>] --into <dir>`. The driver is the commit the verdict runs from;
+# its program (scripts/lib/size_image.py) builds the tree laid at products/size-src as Layer C1cs builds the case, or
+# links the release DLL as Layer C1pd does, with the rust-toolchain.toml laid at products/size-toolchain, and writes
+# the receipt of scripts/lib/size_verdict.py. The measured tree is projected on what an image is built from (bx RFC
+# 0107, 15): the workspace and its path dependencies, the generated sources, the captures a crate includes, the
+# configuration and the scripts that build it, bx.toml for the tool it resolves kconfiglib by; so a commit that moves
+# none of them is the same product as its parent. `size-ship`'s peer is the tree whose capabilities the DLL is built
+# with as far as it shares them; the verdict names the measured tree there for the whole DLL. A source the call does
+# not give is the commit deploy/size-pair.commit holds. A size is no measurement of time: no quiet machine is asked
+# for. A cargo build that links the host's C library is not byte-reproducible, so one traced run is kept; its crates
+# are pinned by Cargo.lock's checksums. The floor is above every peak recorded of one image's build, 0.60 to 1.71 GB
+# over thirteen builds on three machines (2026-12-09), and of the DLL's link, 2.2 to 2.8 GB over Layer C1pd's runs.
+[actions.size-nostd]
+run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
+products = ["products/size-nostd"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 2048, want_mb = 3072 }
+
+[actions.size-pdef]
+run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
+products = ["products/size-pdef"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 2048, want_mb = 3072 }
+
+[actions.size-api]
+run = "python3 scripts/lib/size_image.py build api products/size-api"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
+products = ["products/size-api"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 2048, want_mb = 3072 }
+
+[actions.size-ship]
+run = "python3 scripts/lib/size_image.py build ship products/size-ship"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }, { name = "peer", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-peer", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor"] }]
+inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
+products = ["products/size-ship"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 3072, want_mb = 4096 }
+
 [checks.perf-pair]
 plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
 uses = ["perf-base-arms", "perf-head-arms"]
