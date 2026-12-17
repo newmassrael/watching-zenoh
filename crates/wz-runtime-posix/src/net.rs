@@ -23,7 +23,7 @@
 
 use core::ffi::c_int;
 use core::mem::size_of;
-use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 // The heap profile's readiness seam is compiled where the runtime declares it, whatever this crate's
 // own features are (`wz_runtime_coop::with_heap_link_seams!`), as is every implementation of it here.
@@ -33,6 +33,7 @@ wz_runtime_coop::with_heap_link_seams! {
     };
 }
 use wz_runtime_coop::datagram_loss::DatagramLoss;
+use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
@@ -81,6 +82,9 @@ pub enum PosixNetError {
     /// A bind on port 0 succeeded and the kernel reported port 0 all the same, so there is no
     /// port for the link's locator to name.
     NoPortChosen,
+    /// The interface a dial's endpoint names its socket to leave by is absent, down, or holds no
+    /// address of the socket's family, so no socket was opened.
+    NoInterface,
     /// `sendto` took this many bytes (negative: refused, with the `errno` in the second field) of
     /// a datagram.
     Send(isize, c_int),
@@ -126,7 +130,7 @@ impl PosixNetError {
             | Self::Write(errno)
             | Self::Buffer(errno)
             | Self::KeepAlive(errno) => Some(errno),
-            Self::InterfaceFamily | Self::NoPortChosen => None,
+            Self::InterfaceFamily | Self::NoPortChosen | Self::NoInterface => None,
         }
     }
 }
@@ -146,6 +150,7 @@ impl crate::group::CallFailure for PosixNetError {
             Self::Listen(_) => "Listen",
             Self::SockName(_) => "SockName",
             Self::NoPortChosen => "NoPortChosen",
+            Self::NoInterface => "NoInterface",
             Self::Send(..) => "Send",
             Self::Poll(_) => "Poll",
             Self::Recv(_) => "Recv",
@@ -896,6 +901,33 @@ impl PosixUdpSocket {
         Self::open(at, false)
     }
 
+    /// A socket of `at`'s family bound at `at`'s port to the first address of that family of the
+    /// interface named `iface`, which sends its multicast out of that interface too, as
+    /// zenoh-pico's POSIX open binds a unicast UDP socket whose endpoint names an interface and
+    /// selects it (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `static z_result_t _z_udp_posix_configure_interface(`); an IPv6 address is bound in the
+    /// interface's zone, which only a link-local one reads. An interface absent, down, or with no
+    /// address of the family is [`PosixNetError::NoInterface`], where pico's open fails.
+    pub fn bind_on_interface(at: SocketAddr, iface: &str) -> Result<Self, PosixNetError> {
+        let interface = crate::interfaces::interface_named(iface, at.is_ipv6())
+            .ok()
+            .flatten()
+            .ok_or(PosixNetError::NoInterface)?;
+        let (local, egress) = match interface.address {
+            IpAddr::V4(address) => (
+                SocketAddr::V4(SocketAddrV4::new(address, at.port())),
+                GroupInterface::V4(address),
+            ),
+            IpAddr::V6(address) => (
+                SocketAddr::V6(SocketAddrV6::new(address, at.port(), 0, interface.index)),
+                GroupInterface::Index(interface.index),
+            ),
+        };
+        let socket = Self::bind(local)?;
+        socket.set_multicast_interface(egress)?;
+        Ok(socket)
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
     /// what lets a group's receiver bind the port another member on this host already holds.
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
@@ -1111,6 +1143,14 @@ impl DatagramSocket for PosixUdpSocket {
         Self::bind(at)
     }
 
+    fn bind_on_interface(
+        _net: &(),
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, PosixNetError>> {
+        Some(Self::bind_on_interface(at, iface))
+    }
+
     fn local(&self) -> SocketAddr {
         self.local
     }
@@ -1223,10 +1263,6 @@ impl Drop for PosixUdpSocket {
 
 #[cfg(test)]
 mod tests {
-    use core::net::IpAddr;
-
-    use wz_runtime_coop::group_transport::GroupInterface;
-
     use super::multicast::unicast_link_local;
     #[cfg(all(feature = "host-multicast", target_os = "linux"))]
     use super::multicast::OwnSourceFilter;
@@ -1248,6 +1284,28 @@ mod tests {
             "the host's list was read"
         );
         assert_eq!(named, ["lo"]);
+    }
+
+    /// A socket bound out of the loopback interface is bound to its IPv4 address, at the port the
+    /// host chose for a dial, and one out of an interface the host has not, or of no name, is
+    /// refused before a socket is opened, where zenoh-pico's open fails. Turned red by a bind that
+    /// leaves the socket on the address it was handed, or binds one for an interface absent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_bound_out_of_an_interface_holds_its_address() {
+        let at = SocketAddr::from(([0, 0, 0, 0], 0));
+        let socket = PosixUdpSocket::bind_on_interface(at, "lo").expect("the loopback's socket");
+        assert_eq!(socket.local().ip(), IpAddr::from([127, 0, 0, 1]));
+        assert_ne!(socket.local().port(), 0);
+        for absent in ["wz-no-such-if0", ""] {
+            assert!(
+                matches!(
+                    PosixUdpSocket::bind_on_interface(at, absent),
+                    Err(PosixNetError::NoInterface)
+                ),
+                "{absent:?}"
+            );
+        }
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no

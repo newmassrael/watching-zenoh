@@ -682,6 +682,7 @@ mod tests {
             PosixNetError::Listen(1),
             PosixNetError::SockName(1),
             PosixNetError::NoPortChosen,
+            PosixNetError::NoInterface,
             PosixNetError::Send(-1, 2),
             PosixNetError::Poll(1),
             PosixNetError::Recv(1),

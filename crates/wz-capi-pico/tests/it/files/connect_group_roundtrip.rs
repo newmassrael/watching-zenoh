@@ -8,8 +8,11 @@
 //! dialled as a unicast UDP endpoint: pico's connect opens a link of `_z_open_link`, which has no
 //! multicast link (`vendor/zenoh-pico/src/link/link.c` @
 //! `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`),
-//! so its handshake waits for an answer no member of a group sends, and the open fails as an open
-//! whose unicast endpoint nobody answers fails.
+//! whose socket is bound out of the interface the locator names, so its handshake waits for an
+//! answer no member of a group sends, and the open fails as pico's read past its time fails
+//! (`vendor/zenoh-pico/src/transport/common/rx.c` @
+//! `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`), as an open whose unicast endpoint nobody
+//! answers fails.
 //!
 //! Under the policy on, which only a build with the capability of the same name allows, the session
 //! joins the group as its one transport, and its puts reach the other members and theirs reach it.
@@ -30,6 +33,7 @@
 
 use std::ffi::{CStr, CString};
 
+use wz_capi_pico::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
@@ -73,10 +77,12 @@ unsafe fn client_open_code(endpoint: &CStr) -> ZResult {
 }
 
 /// A client that connects to a group under `connect-joins-group` off, zenoh-pico's own value,
-/// dials it as a unicast UDP endpoint of its interface and joins nothing: its open fails with the
-/// code of an open whose unicast UDP endpoint on that interface takes the handshake and never
-/// answers. The CONTROL is that endpoint, a socket of this test that reads and sends nothing.
-/// Turned red by a connect locator joined as a group under the policy off, whose open succeeds.
+/// dials it as a unicast UDP endpoint out of its interface and joins nothing: its open fails as
+/// pico's does, its handshake unanswered by the open's deadline, with the code of an open whose
+/// unicast UDP endpoint out of that interface takes the handshake and never answers. The CONTROL
+/// is that endpoint, a socket of this test that reads and sends nothing. Turned red by a connect
+/// locator joined as a group under the policy off, whose open succeeds, and by a dial that refuses
+/// the interface its endpoint names, whose open fails before any handshake.
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
@@ -97,9 +103,15 @@ fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
     .unwrap();
     let group = loopback_group();
     unsafe {
-        let control = client_open_code(unanswered.as_c_str());
-        assert_ne!(control, Z_OK, "CONTROL: nobody answers the socket");
-        assert_eq!(client_open_code(group.as_c_str()), control);
+        assert_eq!(
+            client_open_code(unanswered.as_c_str()),
+            Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+            "CONTROL: nobody answers the socket"
+        );
+        assert_eq!(
+            client_open_code(group.as_c_str()),
+            Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
+        );
     }
     drop(silent);
 }

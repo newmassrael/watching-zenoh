@@ -93,7 +93,7 @@ use crate::udp_link::DatagramSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::UDP_RX_CAPACITY;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
-use crate::udp_link::{bind_refused, dial_bind};
+use crate::udp_link::{bind_refused, dial_socket};
 #[cfg(feature = "session-slot")]
 use crate::udp_link::{datagram_ends_fit, SERVICE_WAIT_MS};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -832,8 +832,7 @@ where
         let over = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket =
-                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket = dial_socket::<U>(&self.net, self.local, ip.at, peer.endpoint())?;
                 over_own::<U, N, P>(socket, Some(ip.at))
             }
             LinkProto::Tcp => Opening::stream(self.stream_now(&self.dial, ip.at, peer)?),
@@ -1721,7 +1720,7 @@ where
     /// from `rx` and their frame buffers from `tx`, whose `tcp/` links run over the streams `dial`
     /// opens, and which carries no `tls/` link until [`IpStack::with_tls`] gives it one. A
     /// `udp/` dial to a peer of the other family binds the unspecified address of the peer's
-    /// ([`dial_bind`]).
+    /// ([`dial_bind`](crate::udp_link::dial_bind)).
     pub const fn new(
         local: IpAddr,
         rx: &'static dyn ByteSource,
@@ -1878,8 +1877,7 @@ where
             LinkProto::Udp => {
                 let (rx, tx) = self.claim_datagram::<U>()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket =
-                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket = dial_socket::<U>(&self.net, self.local, ip.at, peer.endpoint())?;
                 if !datagram_ends_fit(&socket, Some(ip.at)) {
                     return Err(LinkOpenError::Unsupported);
                 }

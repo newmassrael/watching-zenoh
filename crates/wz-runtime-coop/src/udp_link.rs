@@ -164,6 +164,23 @@ pub trait DatagramSocket: Sized {
     /// one, as a dialling link needs, and [`Self::local`] then names the port it chose, never the 0.
     fn bind(net: &Self::Net, at: SocketAddr) -> Result<Self, Self::Error>;
 
+    /// [`Self::bind`] out of the NIC named `iface`: a socket of `at`'s family bound to that NIC's
+    /// address of the family, at `at`'s port, which sends its multicast out of that NIC too, as
+    /// zenoh-pico's POSIX open binds a unicast UDP socket whose endpoint names an interface
+    /// (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `static z_result_t _z_udp_posix_configure_interface(`). What a dial binds where its
+    /// endpoint names one ([`dial_socket`]). `None` for a stack that binds no socket to a NIC,
+    /// the provided answer: a dial that names one there is refused as a link the stack does not
+    /// carry, where binding it anywhere would drop what the endpoint asked for.
+    fn bind_on_interface(
+        net: &Self::Net,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, Self::Error>> {
+        let _ = (net, at, iface);
+        None
+    }
+
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
 
@@ -610,6 +627,37 @@ pub const fn dial_bind(local: IpAddr, peer: SocketAddr) -> SocketAddr {
         (_, other) => unspecified_like(other),
     };
     SocketAddr::new(ip, 0)
+}
+
+/// The NIC a dial's `endpoint` binds its socket to, the `iface` of its config, which the reader
+/// of a dial's text reads on a `udp/` text alone (`crate::locator_text::dial_reader`): `None`
+/// for an endpoint that names none, and for the empty text of a dial no endpoint names.
+pub fn dial_interface(endpoint: &str) -> Option<&str> {
+    use wz_session_core::locator_grammar::{config_value, endpoint_config};
+    config_value(
+        endpoint_config(endpoint),
+        wz_session_core::group_locator::IFACE_KEY,
+    )
+}
+
+/// The socket of a dial to `peer` from a node whose own address is `local`, of `endpoint`, the
+/// text dialled: bound where [`dial_bind`] says, or, where the endpoint names a NIC
+/// ([`dial_interface`]), out of that NIC ([`DatagramSocket::bind_on_interface`]), on a stack
+/// that binds no socket to one refused as a link it does not carry. A failed bind is the stack's
+/// refusal ([`bind_refused`]). Every `udp/` dial of a stack binds its socket here.
+pub fn dial_socket<S: DatagramSocket>(
+    net: &S::Net,
+    local: IpAddr,
+    peer: SocketAddr,
+    endpoint: &str,
+) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let at = dial_bind(local, peer);
+    let bound = match dial_interface(endpoint) {
+        None => S::bind(net, at),
+        Some(iface) => S::bind_on_interface(net, at, iface)
+            .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
+    };
+    bound.map_err(bind_refused::<S>)
 }
 
 /// Whether a link of `proto` from `local` to `peer` names both its ends in the pair of locators a
@@ -1767,6 +1815,15 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         S::bind(net, at)
             .map(Self::Own)
             .map_err(PortPeerError::Socket)
+    }
+
+    fn bind_on_interface(
+        net: &S::Net,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, Self::Error>> {
+        S::bind_on_interface(net, at, iface)
+            .map(|bound| bound.map(Self::Own).map_err(PortPeerError::Socket))
     }
 
     fn refuses_address(error: &Self::Error) -> bool {
@@ -3062,6 +3119,41 @@ mod tests {
         );
     }
 
+    /// A dial binds its socket out of the NIC its endpoint names, on a stack that binds one there,
+    /// and where it names none as `dial_bind` says; a stack that binds no socket to a NIC refuses
+    /// the dial as a link it does not carry, and a NIC the stack cannot bind out of is the stack's
+    /// refusal of the bind, tried again as a socket it had none of. Turned red by a dial that binds
+    /// anywhere for an endpoint that names a NIC, or reads a NIC of one that names none.
+    #[test]
+    fn a_dial_binds_out_of_the_nic_its_endpoint_names_or_is_refused() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        assert_eq!(
+            dial_interface("udp/10.0.0.1:7447#tout=5;iface=lo"),
+            Some("lo")
+        );
+        assert_eq!(dial_interface("udp/10.0.0.1:7447#tout=5"), None);
+        assert_eq!(dial_interface(""), None);
+        let plain = dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447").expect("CONTROL");
+        assert_eq!(plain.local(), LOCAL, "CONTROL");
+        let out_of_lo =
+            dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447#iface=lo").expect("lo");
+        assert_eq!(out_of_lo.local(), SocketAddr::from(([127, 0, 0, 1], 0)));
+        assert_eq!(
+            dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447#iface=eth9").err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(
+            dial_socket::<Lending>(&(), node, peer, "udp/10.0.0.1:7447#iface=lo").err(),
+            Some(LinkOpenError::Unsupported)
+        );
+        assert!(
+            dial_socket::<Lending>(&(), node, peer, "udp/10.0.0.1:7447").is_ok(),
+            "CONTROL"
+        );
+    }
+
     /// A datagram the test queues for the driver to receive: its bytes and its source.
     type Datagram = (Vec<u8>, SocketAddr);
     /// A datagram the driver sent: where it went and its bytes.
@@ -3145,6 +3237,21 @@ mod tests {
 
         fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
             Ok(Loop::default())
+        }
+
+        // Out of the loopback NIC a socket is bound to its address; the test's host has no other.
+        fn bind_on_interface(
+            _net: &(),
+            at: SocketAddr,
+            iface: &str,
+        ) -> Option<Result<Self, Refused>> {
+            Some(match iface {
+                "lo" => Ok(Loop::from(LoopState {
+                    local: Some(SocketAddr::from(([127, 0, 0, 1], at.port()))),
+                    ..LoopState::default()
+                })),
+                _ => Err(Refused::Failed),
+            })
         }
 
         fn local(&self) -> SocketAddr {

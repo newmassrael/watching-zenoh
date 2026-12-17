@@ -282,6 +282,14 @@ where
         D::bind(net, at).map(Self::Own)
     }
 
+    fn bind_on_interface(
+        net: &S::Net,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, S::Error>> {
+        D::bind_on_interface(net, at, iface).map(|bound| bound.map(Self::Own))
+    }
+
     // A lane's end is the address the node answers its peer from, on the port's port.
     fn local(&self) -> SocketAddr {
         match self {
