@@ -7337,6 +7337,55 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 6164": {
+      "decision_summary": "Replacement DTLS one engine step 5b-2: wz_tls.c compiles its certificate half only when the library has X.509.",
+      "changes_bullets": [
+        "WZ_TLS_CERTIFICATES follows MBEDTLS_X509_CRT_PARSE_C; the qemu DTLS overlay keeps TLS 1.2, DTLS, a PSK suite, AES and GCM only.",
+        "Deleted old body: the overlay's X.509, PK write, P-256 and ECDSA settings."
+      ],
+      "verification_bullets": [
+        "gcc syntax check of three configurations clean; tls-mbedtls psk and one-key dial 6 passed; static gates rc0.",
+        "Kind: structural replacement DTLS one engine, step 5b-2; host images unchanged (X.509 on)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "west build, qemu dial and size of the DTLS Zephyr image."
+      ]
+    },
+    "Round 6165": {
+      "decision_summary": "Repay form_coverage's IMAGE red: the gate follows size-verdict.sh's ACTION table to the case each image builds.",
+      "changes_bullets": [
+        "ACTION table, then the bx action's size_image.py build line, then size_image.IMAGES, then capability_cost_gate.CASES; ship is size_image.SHIP, not a case."
+      ],
+      "verification_bullets": [
+        "form_coverage_gate selftest ok and check rc0; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6166": {
+      "decision_summary": "Replacement query-area step Q5d is withdrawn: the owned projection is linked in no measured image, so one projection body deletes nothing.",
+      "changes_bullets": [
+        "qa-Q5d.toml withdrawn citing receipt 34820610b5: lent_projection 403, 403, 419 B in api, pdef, ship and no project_owned_query in any image (pico sessions are rx-lent-only); the design note says so."
+      ],
+      "verification_bullets": [
+        "size_register --check rc0; documents only.",
+        "Kind: structural replacement query-area, withdrawal record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The query-area judgement once measurement works again."
+      ]
     }
   },
   "inventory_entries": {
