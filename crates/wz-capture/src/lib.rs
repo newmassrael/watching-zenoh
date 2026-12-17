@@ -128,6 +128,8 @@ mod e2e_plane;
 #[cfg(feature = "dissect")]
 pub use e2e_plane::{E2eJudgements, E2eMemory, E2eTable};
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod e2e_memory_tests;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod e2e_selection_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod e2e_selector_tests;

@@ -1543,6 +1543,14 @@ mod tests {
         } else {
             crate::result::ZEXT_ERR_UNSUPPORTED
         };
+        // A lane's members without its bytes are judged where the build runs the receive task the
+        // lane is asked beside, and that task itself refused where it does not, as a task the
+        // build lacks is refused before what is asked of it is read.
+        let lane_unasked = if cfg!(feature = "link-tasks") {
+            Z_EINVAL
+        } else {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        };
         let refused = [
             (
                 zext_path_tasks_t {
@@ -1557,7 +1565,7 @@ mod tests {
                     dispatch_bytes: 0,
                     ..lane
                 },
-                Z_EINVAL,
+                lane_unasked,
             ),
             (
                 zext_path_tasks_t {
@@ -2013,9 +2021,10 @@ mod tests {
         handed(&mut cfg);
         assert!(rides_program(&cfg, DIAL.to_str().unwrap()));
 
-        // A scheme no kind of the program's carries: refused while the link rides the transport,
-        // and not as one the transport must carry once the link is stated onto the sockets.
-        let unknown = "tls/192.0.2.1:7447";
+        // A scheme no kind of the program's carries and no build of this library links: refused
+        // while the link rides the transport, not as one the transport must carry once the link is
+        // stated onto the sockets, and passed over by the open whatever the build's links.
+        let unknown = "vsock/2:7447";
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, unknown), Z_OK);
         handed(&mut cfg);

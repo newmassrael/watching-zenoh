@@ -4845,6 +4845,36 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6014": {
+      "decision_summary": "The E2E judge of a live capture handle lets go of the rows no list holds by their keys. Its judgements are already sorted by list, row and record, so the rows a list has lost are one run at that list's front: the run's ends are found by bisection and only what lies between is taken out. No second index is kept beside the judgements, so there is none to disagree with them. The slack that had put the pass off (four judgements a held row and 1024 more) is gone with the pass it was there to spare: a capture whose rows carry more than four records passed it at every window.",
+      "changes_bullets": [
+        "wz-session-core: SortedChunks::remove_range, which takes out a range of keys and gives an emptied chunk back. wz-capture: E2eJudging::forget_not_held asks it once for each list whose front was trimmed, at every call, and touches nothing where no list was. A judgement's key is the type RecordKey, whose parts only its own module reads, so a test counts every comparison made of one. What a consumer sees: the same documents; the memory document's e2e figure can be lower once a ceiling has trimmed a capture, because nothing of a lost row is kept."
+      ],
+      "verification_bullets": [
+        "Key comparisons of one call at which nothing had arrived, six records a row, before and after: 5,000 rows in 125 flows 11,280,000 and 0; 10,000 in 250 45,060,000 and 0; 20,000 in 500 180,120,000 and 0. With half the rows trimmed: 5,640,000 and 4,236; 22,530,000 and 8,986; 90,060,000 and 18,986. The last untrimmed call took 3,088 ms before and 4 ms after in a debug build. Field and selection documents of 12,000 rows read in windows of 1,024, about 286 MB, hash the same from the old search and the new in one build, and so do those of a capture trimmed to 3,000 rows. Four new tests; by name 351 tests of wz-capture, 7 of wz-session-core and 33 of wz-capi-dissect pass; clippy of both changed crates is clean. Not measured: a release build, and a recorded capture."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The judge still matches a sample's key expression against the declared rules one after another: the first judgement of 30,000 samples took 190 ms under 1 rule, 588 ms under 100 and 4,019 ms under 941, in a debug build. The next change of this lane is that search."
+      ]
+    },
+    "Round 6015": {
+      "decision_summary": "Main's reds are paid as defect fixes: the websocket openers keep one DEFAULT constant instead of a derived Default the dialer no longer has, the form coverage and package arm tables name the arms main added, and the upstream program census drops a local reason whose test now runs.",
+      "changes_bullets": [
+        "wz-runtime-posix websocket openers, the form coverage, package and upstream program gates and their tables, and the session-core policy default and lease stamp tests."
+      ],
+      "verification_bullets": [
+        "Defect fix: clippy of wz-runtime-posix with ws, form_coverage_gate check and selftest, pico_windows_package selftest, pico_upstream_programs selftest 417 of 417, wz_config selftest 1002 of 1002, the three no-policy tests ran 3 and passed; the sixteen static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The session-mcu fragment pacing tests, the codec-request dead field and the quic get through a router are paid by the next item of the same lane."
+      ]
     }
   },
   "inventory_entries": {
