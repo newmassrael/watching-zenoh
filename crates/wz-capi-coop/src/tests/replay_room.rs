@@ -12,7 +12,8 @@
 
 use core::num::NonZeroU64;
 
-use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, SessionDrive, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_init_params::TxQueueConf;
