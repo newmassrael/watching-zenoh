@@ -4,5 +4,5 @@ section = "5"
 status = "not-started"
 families = ["declare", "peers"]
 cases = ["*"]
-owner = "unowned"
+owner = "sz-get-1215"
 after = ["DW-B"]
