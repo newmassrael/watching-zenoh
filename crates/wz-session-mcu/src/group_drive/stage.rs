@@ -66,7 +66,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let (outcome, open) = self
             .with_place(|place, wire| {
-                let placed = PlaceMessage::of(&message.outbound);
+                let placed = PlaceMessage::of(&message.outbound, &self.params.tx_queue);
                 let ride = PlaceRide {
                     in_window: place.windowed()
                         || (coalesce && cfg!(feature = "group-tx-coalesce")),
@@ -1037,7 +1037,7 @@ mod tests {
             let wire = wire(8);
             let placed = joined(&wire, &SessionLimits::defaults());
             let stage = &placed.core;
-            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.reply_err_key())
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.err_form())
                 .send_reply_parts(parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())

@@ -1457,7 +1457,7 @@ impl QueryReply {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack,
             } => {
-                // An empty text is an Err that names no key (`ReplyParts::with_err_key`).
+                // An empty text is an Err that names no key (`ReplyParts::with_err_form`).
                 let mut builder = if keyexpr_literal.is_empty() {
                     crate::response_build::ResponseErrBuilder::keyless(rid, &payload)
                 } else {
