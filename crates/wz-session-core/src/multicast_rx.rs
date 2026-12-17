@@ -123,21 +123,22 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
 /// past it. A group acts on neither handshake message, as zenoh-pico's multicast receive reads
 /// each and does nothing with it (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `case _Z_MID_T_INIT:`). Read where it lies by the session's reader of a control message
-/// (`inbound::read_control`), the read its links take each of these messages with, which answers
-/// the extent and the refusals of the owned decode: a build that has that reader compiles no
-/// second read of a transport message for its groups. `0`, an extent that reader cannot know, is
+/// (`inbound::read_control`), the read its links take each of these messages with: a build that
+/// has that reader compiles no second read of a transport message for its groups. A message whose
+/// chain the session refuses has no extent, so the walk ends there, as upstream's read of a batch
+/// ends at a message it cannot decode. `0`, an extent that reader cannot know, is
 /// the owned decode's `0` too.
 #[cfg(feature = "session-unicast")]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
-    // Only the extent is asked; the verdict on the message's chain is not read.
     crate::inbound::read_control(crate::ext_admit::ChainRules::BUILD, msg)
         .ok()
         .map(|(_, used)| used)
 }
 
 /// `control_message_len` of a build without the session's reader of a control message: a Close,
-/// a KeepAlive and an OAM by their views (`inbound::control_extent`), so that no owned decode
-/// copies an OAM's body to learn its length, and any other message by the owned decode.
+/// a KeepAlive and an OAM by their views read as a participant reads them
+/// (`inbound::control_extent`), so that no owned decode copies an OAM's body to learn its length,
+/// and any other message by the owned decode.
 #[cfg(not(feature = "session-unicast"))]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
     match crate::inbound::control_extent(msg) {
@@ -725,18 +726,14 @@ where
 {
     let rules = dispatcher.get(on_event.hold()).chain_rules();
     match crate::inbound::parse_frame_in_place(rules, datagram.bytes) {
-        Some(Ok((head, payload_at)))
-            if head.ext_admission() == crate::ext_admit::ExtAdmission::Admissible =>
-        {
-            member_frame_in_place::<F, R, Grow, MAX_PEERS, LENT, W>(
-                dispatcher,
-                datagram,
-                (head, payload_at),
-                walk,
-                on_event,
-                stats,
-            )
-        }
+        Some(Ok((head, payload_at))) => member_frame_in_place::<F, R, Grow, MAX_PEERS, LENT, W>(
+            dispatcher,
+            datagram,
+            (head, payload_at),
+            walk,
+            on_event,
+            stats,
+        ),
         _ => FrameRead::ended(MulticastRxNext::Done, datagram.bytes),
     }
 }
@@ -1202,25 +1199,23 @@ fn reassembling_tail<
         }
         MulticastRxNext::Fragment => {
             // A walk that lends stages the fragment from where its datagram lies and lends the
-            // records of a completed chain; one whose own chain a participant must refuse is
-            // dropped whole, as zenoh's decode of a fragment refuses it.
+            // records of a completed chain; one whose own chain a participant must refuse reads as
+            // refused and is dropped whole, as zenoh's decode of a fragment refuses it.
             if LENT {
                 let rules = dispatcher.get(on_event.hold()).chain_rules();
                 if let Some(Ok(fragment)) = crate::inbound::parse_fragment_in_place(rules, msg) {
-                    if fragment.0.ext_admission() == crate::ext_admit::ExtAdmission::Admissible {
-                        stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
-                            dispatcher,
-                            reasm,
-                            GroupDatagram {
-                                bytes: msg,
-                                src,
-                                now_ms,
-                            },
-                            fragment,
-                            on_event,
-                            stats,
-                        );
-                    }
+                    stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
+                        dispatcher,
+                        reasm,
+                        GroupDatagram {
+                            bytes: msg,
+                            src,
+                            now_ms,
+                        },
+                        fragment,
+                        on_event,
+                        stats,
+                    );
                 }
             }
         }
@@ -3999,14 +3994,13 @@ mod held_table_tests {
 /// The walk of a group datagram steps over a Close, a KeepAlive, a transport OAM, an Init and an
 /// Open by the reader `control_message_len` names (the session's reader of a control message, or
 /// in a build without it the view of each of the first three), as far as the owned decode reads
-/// it, and stops where that decode refuses.
+/// it, and stops where that decode refuses or where the session refuses the message's chain.
 #[cfg(test)]
 mod control_extent_tests {
     use super::multicast_message_len;
     #[cfg(not(feature = "session-unicast"))]
     use crate::inbound::control_extent;
     use crate::inbound::parse_inbound_consuming;
-    #[cfg(any(feature = "codec-keep-alive", feature = "alloc"))]
     use crate::wire_const::FLAG_T_Z;
     #[cfg(feature = "codec-keep-alive")]
     use crate::wire_const::T_MID_KEEP_ALIVE;
@@ -4041,8 +4035,29 @@ mod control_extent_tests {
         #[cfg(feature = "codec-keep-alive")]
         {
             steps_as_decoded(&[T_MID_KEEP_ALIVE, NEXT]);
-            steps_as_decoded(&[T_MID_KEEP_ALIVE | FLAG_T_Z, 0x1F, NEXT]);
+            steps_as_decoded(&[T_MID_KEEP_ALIVE | FLAG_T_Z, 0x0F, NEXT]);
         }
+    }
+
+    /// `unit`, which an observer reads to `len`, is refused by the session for its chain: the
+    /// walk ends there.
+    fn ends_where_the_session_refuses(unit: &[u8], len: usize) {
+        let owned = parse_inbound_consuming(unit).ok().map(|(_, used)| used);
+        assert_eq!(owned, Some(len), "{unit:02x?}: an observer reads it whole");
+        #[cfg(not(feature = "session-unicast"))]
+        assert!(matches!(control_extent(unit), Some(Err(_))), "{unit:02x?}");
+        assert_eq!(multicast_message_len(unit), None, "{unit:02x?}");
+    }
+
+    /// A Close and a KeepAlive whose chain carries an unknown mandatory entry, which every set of
+    /// rules a session reads by refuses, end the walk of their unit, as upstream's read of a batch
+    /// ends at a message it cannot decode, though an observer reads them whole. Turned red by a
+    /// step that reads past a chain as an observer does.
+    #[test]
+    fn a_close_and_a_keep_alive_the_session_refuses_end_the_walk() {
+        ends_where_the_session_refuses(&[T_MID_CLOSE | FLAG_T_Z, 0x00, 0x1F, NEXT], 3);
+        #[cfg(feature = "codec-keep-alive")]
+        ends_where_the_session_refuses(&[T_MID_KEEP_ALIVE | FLAG_T_Z, 0x1F, NEXT], 2);
     }
 
     /// A Close whose chain carries a byte-string extension is stepped over where it lies, as far as
