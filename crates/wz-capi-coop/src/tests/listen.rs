@@ -1752,6 +1752,38 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
     });
 }
 
+/// A listener that dials nothing has its open over before any look, its dial role's life never
+/// opened: a look at that life after the open reads no open, and the life stays where the open
+/// left it. CONTROL: the life stood at `Idle` before the look, and the read looked at the face.
+/// Turned red by a look that reads a life at `Idle` as the open whatever the open came to
+/// (`Session::look_input`), which walks the dial role's endpoints and moves its life on. Run under
+/// each seed of `SEEDS`.
+#[test]
+fn a_look_after_the_open_opens_no_life_the_open_left_idle() {
+    use wz_session_core::link_life::LinkPhase;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = world_reader(&sim, |_| {});
+        assert_eq!(
+            listener.dial_role_phase(),
+            Some(LinkPhase::Idle),
+            "CONTROL: the open left the dial role's life at Idle (seed {seed:#x})"
+        );
+        listener.look_at_the_dial_role_next();
+        let turns = listener.takes.face_turns.load(Ordering::SeqCst);
+        let _ = SessionDrive::read(&*listener, false);
+        assert!(
+            listener.takes.face_turns.load(Ordering::SeqCst) > turns,
+            "CONTROL: the read looked at the dial role's face (seed {seed:#x})"
+        );
+        assert_eq!(
+            listener.dial_role_phase(),
+            Some(LinkPhase::Idle),
+            "a look after the open told the life no open (seed {seed:#x})"
+        );
+    });
+}
+
 /// A listener's read walks its face table up to the last row that holds a face and no further:
 /// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
 /// to come. A second client moves the bound to its row, and the bound comes back as each client's

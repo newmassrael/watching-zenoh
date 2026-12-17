@@ -3434,7 +3434,7 @@ pub struct Session<
     /// before it marks the session closed (`closed`), which ends what the session reads.
     closing: AtomicBool,
     /// Whether the dial role's face came to what the open waits for: its link brought up past its
-    /// replay's first turn, or its life at rest with no link (`direct::LinkTurn::opens`). Written
+    /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
     /// What the session's links, which the ABI did not open with the open, wait for (`held`): the
