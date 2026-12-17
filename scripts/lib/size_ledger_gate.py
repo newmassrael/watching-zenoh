@@ -333,7 +333,11 @@ name with every generic argument list removed is one function); on the zenoh-pic
 files by bytes. Each owner (a wz module, a zenoh-pico file) also names the bodies that hold its
 bytes, by its bytes in each: the largest few in the JSON with the sum of the rest, the largest
 three in the tables, so code inlined into another owner's function is found by that function's
-name. The unclassified and the unattributed bytes are explained as two areas of their own. The
+name. A wz body also names, in the JSON, the calls inlined into it that hold at least
+`EXPLAIN_CALL_FLOOR` of its bytes in the area (`calls`): the call inlined into the body's own
+function, named by the owner of the file its function is written in and its name without generic
+arguments, with every byte of the code inlined under it, so the size register reads a mechanism
+inlined into another's body as its own (size_register_gate.py, `wz_calls`). The unclassified and the unattributed bytes are explained as two areas of their own. The
 tables print the head of each list; the whole lists go to `size-ledger/explain-<case>.json`
 under the cost gate's target directory, with every source file of each side, its owner and how the
 owner was read, and the report it replaces is kept beside it as `explain-<case>.previous.json`, so
@@ -495,6 +499,9 @@ EXPLAIN_NAME_WIDTH = 140
 # summed so the row still adds up to the owner's bytes), and how many of them the tables print.
 EXPLAIN_OWNER_SYMBOLS = 20
 EXPLAIN_OWNER_SYMBOLS_SHOWN = 3
+# --explain: the least bytes an inlined call holds in a wz body for the body's row to name it
+# (`calls`); a smaller one stays with the body, which keeps the report a size to read.
+EXPLAIN_CALL_FLOOR = 64
 EXPLAIN_SCHEMA = 6
 # The register fact_owner_gate holds: the layer of each crate above L3. --explain reads the wz
 # bytes of each layer from it as a reading beside the areas, which grades nothing.
@@ -1459,6 +1466,9 @@ class Span:
     # which the jobs read a site's bytes by (module doc, "The jobs"); () for a function's own code
     # and for bytes no frame holds.
     callers: tuple[str, ...] = ()
+    # The call inlined into the body itself that holds these bytes (`outer_call`): the file its
+    # function is written in and its name; None for the body's own code and bytes no frame holds.
+    call: tuple[str, str] | None = None
 
 
 LiveRow = tuple[int, int, LineRow]
@@ -1875,24 +1885,41 @@ def frame_file(chain: Chain) -> str | None:
     return caller if caller is not None else origin
 
 
+def outer_call(chain: Chain) -> tuple[str, str] | None:
+    """The call inlined into the body's own function that holds the bytes of `chain` (innermost
+    first), the frame of depth 1, however deep the code under it: the file its function is
+    written in (`home`, else its declaration's) and its name; None for the function's own code
+    and for a frame whose function or file no entry names."""
+    for frame in reversed(chain):
+        if frame.depth == 1:
+            home = frame.home if frame.home is not None else frame.origin
+            if home is None or frame.function is None:
+                return None
+            return home, frame.function
+    return None
+
+
 def _framed(start: int, stop: int, span: Span | None, chain: Chain | None) -> Span | None:
     """Bytes [start, stop) of `span` (None where no row covers them), held by `chain`: a file
     of the language runtime inlined into code written outside it goes to that code's file
     (`caller_file`), and bytes of no source go to their frame's (`frame_file`). Each span with a
-    chain says the files its bytes are inlined into (`inlined_callers`)."""
+    chain says the files its bytes are inlined into (`inlined_callers`) and the call inlined into
+    the body that holds them (`outer_call`)."""
     callers = inlined_callers(chain) if chain is not None else ()
+    call = outer_call(chain) if chain is not None else None
     if span is not None and span.source is not None:
         if chain is None or not language_runtime_file(span.source):
-            return Span(start, stop, span.source, line=span.line, callers=callers)
+            return Span(start, stop, span.source, line=span.line, callers=callers, call=call)
         caller = caller_file(frame_homes(chain))
         if caller is None:
-            return Span(start, stop, span.source, line=span.line, callers=callers)
+            return Span(start, stop, span.source, line=span.line, callers=callers, call=call)
         # A reading that asked for no lines carries none, so its spans join as they did.
         return Span(start, stop, caller, span.source,
-                    line=None if span.line is None else caller_line(chain), callers=callers)
+                    line=None if span.line is None else caller_line(chain), callers=callers,
+                    call=call)
     home = frame_file(chain) if chain is not None else None
     if home is not None:
-        return Span(start, stop, home, framed=True, callers=callers)
+        return Span(start, stop, home, framed=True, callers=callers, call=call)
     return None if span is None else Span(start, stop, None)
 
 
@@ -1925,9 +1952,10 @@ def to_frames(spans: list[Span], frames: Iterable[Frame]) -> list[Span]:
         last = out[-1] if out else None
         if (last is not None and last.end == piece.start and last.source == piece.source
                 and last.inlined == piece.inlined and last.framed == piece.framed
-                and last.line == piece.line and last.callers == piece.callers):
+                and last.line == piece.line and last.callers == piece.callers
+                and last.call == piece.call):
             out[-1] = Span(last.start, piece.end, last.source, last.inlined, last.framed,
-                           last.line, last.callers)
+                           last.line, last.callers, last.call)
         else:
             out.append(piece)
     return out
@@ -2496,6 +2524,8 @@ def span_files(spans: Iterable[Span]) -> set[str]:
         if span.source is not None:
             out.add(span.source)
         out.update(span.callers)
+        if span.call is not None:
+            out.add(span.call[0])
     return out
 
 
@@ -2713,6 +2743,9 @@ class Piece:
     # For a site's bytes inlined into code outside the sites, the owner of that code, which the
     # jobs read in place of `owner` (`site_caller`); None for every other piece.
     caller: str | None = None
+    # The call inlined into the body that holds these bytes, as its owner and its name without
+    # generic arguments (`call_label`); None for the body's own code.
+    call: str | None = None
 
 
 def name_area(rules: Rules, body: Body, areas: list[str]) -> tuple[str | None, set[str]]:
@@ -2771,6 +2804,17 @@ def site_caller(callers: Iterable[str], owner: str | None,
     return None
 
 
+def call_label(call: tuple[str, str] | None,
+               owners: Mapping[str, tuple[str | None, str | None]]) -> str | None:
+    """An inlined call (`Span.call`) as the explain report names it: the owner of the file its
+    function is written in and the function's name without generic arguments
+    (`wz_x::m::accept`); None where no owner of that file is read."""
+    if call is None:
+        return None
+    owner = owners.get(call[0], (None, None))[0]
+    return None if owner is None else f"{owner}::{generic_key(call[1])}"
+
+
 def attribute(bodies: Iterable[Body], spans: list[Span],
               owners: Mapping[str, tuple[str | None, str | None]], rules: Rules,
               areas: list[str],
@@ -2790,8 +2834,8 @@ def attribute(bodies: Iterable[Body], spans: list[Span],
         own = source_at(spans, starts, body.address)
         named, by_name = name_area(rules, body, areas)
         low, high = body.address, body.address + body.size
-        sizes: dict[tuple[str | None, str | None, str | None, str | None, bool, str | None],
-                    int] = {}
+        sizes: dict[tuple[str | None, str | None, str | None, str | None, bool, str | None,
+                          str | None], int] = {}
         covered = unsourced = 0
         at = max(bisect.bisect_right(starts, low) - 1, 0)
         while at < len(spans) and spans[at].start < high:
@@ -2807,19 +2851,23 @@ def attribute(bodies: Iterable[Body], spans: list[Span],
             moved = span.inlined
             owner = owners.get(span.source, (None, None))[0]
             caller = site_caller(span.callers, owner, owners, sites)
+            call = call_label(span.call, owners)
             if named is not None and span.source == own:
                 used |= by_name
-                key: tuple[str, str | None, str | None, str | None, bool, str | None] = (
-                    span.source, owner, named, moved, span.framed, caller)
+                key: tuple[str, str | None, str | None, str | None, bool, str | None,
+                           str | None] = (span.source, owner, named, moved, span.framed, caller,
+                                          call)
             else:
                 prefix = owner_rule(rules, owner) if owner is not None else None
                 if prefix is not None:
                     used.add(f"owners {prefix}")
                 key = (span.source, owner, rules.owners[prefix] if prefix is not None else None,
-                       moved, span.framed, caller)
+                       moved, span.framed, caller, call)
             sizes[key] = sizes.get(key, 0) + count
-        pieces += [Piece(body, count, source, owner_, area, moved_, framed, caller=caller_)
-                   for (source, owner_, area, moved_, framed, caller_), count in sizes.items()]
+        pieces += [Piece(body, count, source, owner_, area, moved_, framed, caller=caller_,
+                         call=call_)
+                   for (source, owner_, area, moved_, framed, caller_, call_), count
+                   in sizes.items()]
         unsourced += body.size - covered
         if unsourced:
             piece, placed = symbol_piece(rules, body, unsourced)
@@ -4450,11 +4498,15 @@ def explain_area(side: str, pieces: Iterable[Piece], demangled: Mapping[str, str
     source line and no frame counted in it by its body's symbols (`symbol_piece`), in
     `symbol_placed_bodies` bodies, and `runtime` the inlined bytes by the language runtime module
     they are of (`runtime_label`). Each owner's row also names the bodies that hold its bytes
-    (`owner_symbols`)."""
+    (`owner_symbols`). On the wz side a body also names the calls inlined into it that hold at
+    least `EXPLAIN_CALL_FLOOR` of its bytes here (`calls`, by `call_label`, largest first), each
+    with every byte of the code under it, so a mechanism inlined into another's body is read as
+    its own."""
     owners: dict[str, dict[int, int]] = {}
     files: dict[str, dict[int, int]] = {}
     generics: dict[str, dict[int, int]] = {}
     held: dict[int, tuple[Body, dict[str, int]]] = {}
+    calls: dict[int, dict[str, int]] = {}
     total = 0
     inlined: dict[int, int] = {}
     runtime: dict[str, dict[int, int]] = {}
@@ -4479,10 +4531,18 @@ def explain_area(side: str, pieces: Iterable[Piece], demangled: Mapping[str, str
             sizes[body.address] = sizes.get(body.address, 0) + piece.size
         by_owner = held.setdefault(body.address, (body, {}))[1]
         by_owner[label] = by_owner.get(label, 0) + piece.size
+        if side == "wz" and piece.call is not None:
+            by_call = calls.setdefault(body.address, {})
+            by_call[piece.call] = by_call.get(piece.call, 0) + piece.size
     symbols = [{"bytes": sum(by_owner.values()), "aliases": len(body.names) - 1,
                 "owner": " + ".join(sorted(by_owner, key=lambda k: (-by_owner[k], k))),
                 "name": demangled.get(body.lead.name, body.lead.name)}
                for body, by_owner in held.values()]
+    for row, body in zip(symbols, (body for body, _ in held.values())):
+        named = sorted(((call, size) for call, size in calls.get(body.address, {}).items()
+                        if size >= EXPLAIN_CALL_FLOOR), key=lambda kv: (-kv[1], kv[0]))
+        if named:
+            row["calls"] = [{"call": call, "bytes": size} for call, size in named]
     symbols.sort(key=lambda row: (-row["bytes"], row["name"]))
     names = {address: demangled.get(body.lead.name, body.lead.name)
              for address, (body, _) in held.items()}
@@ -7818,6 +7878,23 @@ def cmd_selftest() -> int:
            == [(100, 1, "wz_x::m + wz_x::n", "wz_x::n::big"),
                (40, 0, "wz_x::m", "wz_x::m::glue::<wz_x::A>"),
                (24, 0, "wz_x::m", "wz_x::m::glue::<wz_x::B>")])
+    # A call inlined into a body names its bytes there, every byte of the code under it with it,
+    # by the owner of its function's file; one under the floor stays with the body.
+    cframes = [Frame(0x200, 0x300, 0, None, "/s/m.rs", "turn", 1, None, "/s/m.rs"),
+               Frame(0x200, 0x260, 1, "/s/m.rs", None, "accept<u8>", 2, 4, "/s/n.rs"),
+               Frame(0x220, 0x240, 2, "/s/n.rs", None, "take", 3, 9, "/s/m.rs"),
+               Frame(0x280, 0x2A0, 1, "/s/m.rs", None, "tiny", 4, 7, "/s/n.rs")]
+    cspans = to_frames([Span(0x200, 0x220, "/s/n.rs"), Span(0x220, 0x240, "/s/m.rs"),
+                        Span(0x240, 0x300, "/s/m.rs")], cframes)
+    cbodies, _ = place_bodies([Symbol(0x200, 0x100, "_Rt", ("wz_x::m::turn",))], xrules, ["x"])
+    cpieces, _ = attribute(cbodies, cspans, xsources, xrules, ["x"])
+    crow = explain_area("wz", [p for p in cpieces if piece_area(p) == "x"],
+                        {"_Rt": "wz_x::m::turn"}, None)["symbols"][0]
+    # Red if the call is read from the innermost frame: take's 32 would be a call of its own.
+    expect("a call inlined into a body names its bytes and those of the calls inlined into it, "
+           "by the owner of its file; a call under the floor names none",
+           crow["bytes"] == 0x100
+           and crow["calls"] == [{"call": "wz_x::n::accept", "bytes": 0x60}])
     expect("the copies of one generic function are one row, and a single copy is none",
            xwz["generics"] == [{"function": "wz_x::m::glue", "bytes": 64, "bodies": 2,
                                 "largest": 40}])
