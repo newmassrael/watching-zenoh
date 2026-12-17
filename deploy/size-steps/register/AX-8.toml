@@ -4,6 +4,9 @@ section = "6"
 status = "not-started"
 families = ["codec", "transport"]
 cases = ["pico-api-coop-nostd"]
-owner = "ax-form-1216"
-estimate = [1000, 2000]
+owner = "tls-ext-1215"
+# The frames name read_control's own code, 884 B, as what holds the hand dispatch and the facts made
+# of each view; the matches by kind in the judgement are not split by them and are not counted.
+estimate = [0, 884]
+deletes = ["read_keep_alive", "ControlFacts", "InitFacts", "OpenFacts", "InboundFrame::control_facts", "SessionLinkActions::observe_inbound"]
 after = ["codec-C8", "codec-C6"]
