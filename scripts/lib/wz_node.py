@@ -55,7 +55,13 @@ not build the node.
                                role = "multicast", locator = "udp/<group>:<port>", members = N and
                                an optional ttl (a group the node is a member of, which carries
                                publishers and subscriptions: the literal Put is all its outbound
-                               vocabulary has without an allocator);
+                               vocabulary has without an allocator) and keep_alive = N (the
+                               keepalives the group sends in a lease);
+                               a dial, a listen and a multicast endpoint may state sn_resolution =
+                               "bits-8", "bits-16", "bits-32" or "bits-64" (the width of the
+                               sequence numbers its link offers; "session", the default, is the
+                               node's `sn-resolution` policy); the node's C session carries
+                               sn_resolution and keep_alive, which the target's image refuses;
                                role = "peer", zid = "<lowercase hex>" and locator = "tls/<a.b.c.d>:<port>"
                                (a node it holds by its zid from its first tick, decision D7 of
                                docs/session-lifecycle-intent.md: the third transport, where the
@@ -190,7 +196,9 @@ DECLARATION_SCHEMA = 1
 #      the sentences of a refusal), and a querier's form of a lifecycle verb (`verb`, `of`, `about`,
 #      `whatami`, `generation`, `mode`, one of `key` and `verb`) with the key the generator makes
 #      (`verdicts.key`), and the `control` section (the words of `[node] control`, each built or
-#      refused, with the lines a channel takes and what it writes on each stream).
+#      refused, with the lines a channel takes and what it writes on each stream), and an endpoint
+#      role's `image_refused_keys` (the keys the target's image refuses, with why, that the node's
+#      C session carries).
 VOCABULARY_SCHEMA = 3
 
 # The shape of each word of the vocabulary: the keys it takes and the value of each. An integer's
@@ -481,13 +489,22 @@ def condition_refusal(conditions: tuple[dict, ...], name: str) -> str:
     return next(c["refusal"] for c in conditions if c["id"] == name)
 
 
+# The widths of the sequence numbers a link may offer, as the `sn-resolution` policy names them.
+SN_RESOLUTIONS = ("bits-8", "bits-16", "bits-32", "bits-64")
+# The width one link offers: `session`, the default, is the session's `sn-resolution`.
+LINK_SN_RESOLUTION = _word(("session",) + SN_RESOLUTIONS, "session")
+
 ENDPOINT_SHAPES = {
-    "dial":{"keys": {"locator": _key("locator")}},
-    "listen": {"keys": {"locator": _key("locator"), "accepts": _int(1, "max_accepts")}},
+    "dial":{"keys": {"locator": _key("locator"), "sn_resolution": LINK_SN_RESOLUTION}},
+    "listen": {"keys": {"locator": _key("locator"), "accepts": _int(1, "max_accepts"),
+                        "sn_resolution": LINK_SN_RESOLUTION}},
     "multicast": {"keys": {"locator": _key("locator"), "members": _int(1, "max_members"),
                            # Upstream's `ttl` endpoint key of a UDP group: set only when stated, as
                            # zenoh sets it, so a group that states none sends with the kernel's.
-                           "ttl": _int(1, 255, required=False)}},
+                           "ttl": _int(1, 255, required=False),
+                           "sn_resolution": LINK_SN_RESOLUTION,
+                           # The keepalives the group sends in one lease: left out, the session's.
+                           "keep_alive": _int(1, 4294967295, required=False)}},
     "peer": {"keys": {"locator": _key("locator"), "zid": _key("zid")}},
     # Not an endpoint a node reaches or is reached at: the zid of a node it takes orders from, so it
     # has no locator.
@@ -772,6 +789,13 @@ TARGETS = {
         # `MAX_PEER_NODES`, which a declaration's peers set when it states none). The sessions of the node are
         # the dialled one and `accepts` more, which is the size of its session table.
         "endpoint_limits": {"dial": 1, "listen": 1, "multicast": 1, "peer": 4, "commander": 8},
+        # The keys of an endpoint the node's own image does not build, with why; the C session of
+        # the node carries each (`c_session`), so only the image refuses them.
+        "image_refused_endpoint_keys": {
+            "sn_resolution": "the image's sessions offer the width of its `sn-resolution` policy on "
+                             "every link",
+            "keep_alive": "the image's group keeps zenoh's timing, one for every group",
+        },
         "schemes": ("tcp", "udp", "tls"),
         # What the node asks of the device whatever it declares (docs/target-build-contract.md T9):
         # the posix runtime under it is one thread that keeps a monotonic clock, and the node draws
@@ -990,8 +1014,10 @@ def policy_problems(decl: dict, stated: dict) -> list[str]:
     return problems
 
 
-def validate(name: str, data: dict, decl: dict) -> list[str]:
-    """Every reason `data` (the file `name`, read) is not a node its target can build."""
+def validate(name: str, data: dict, decl: dict, image: bool = True) -> list[str]:
+    """Every reason `data` (the file `name`, read) is not a node its target can build: as the
+    target's own image when `image`, else as the C session of the node (`c_session`), which
+    carries the keys the image refuses (`image_refused_endpoint_keys`)."""
     out = []
     for extra in sorted(set(data) - TOP_KEYS):
         out.append(f"`{extra}` is not a table a node declaration has")
@@ -1057,6 +1083,11 @@ def validate(name: str, data: dict, decl: dict) -> list[str]:
                 out.append(f"{who}: only a {' or a '.join(f'`{r}`' for r in owners(ENDPOINT_SHAPES, extra))} "
                            f"endpoint has `{extra}`")
             out += value_problems(who, ep, keys, target)
+            if image:
+                for key, why_not in target["image_refused_endpoint_keys"].items():
+                    if key in ep and ep[key] != keys[key].get("default"):
+                        out.append(f"{who}: `{key}` is not built by the {node['target']} image: "
+                                   f"{why_not}; the node's C session carries it")
         zid = ep.get("zid")
         if role == "peer":
             if not isinstance(zid, str) or ZID_RE.fullmatch(zid) is None:
@@ -1684,9 +1715,9 @@ def emit(name: str, data: dict, declaration_sha256: str) -> str:
     )
 
 
-def load(name: str, decl: dict, directory: pathlib.Path = NODES) -> dict:
+def load(name: str, decl: dict, directory: pathlib.Path = NODES, image: bool = True) -> dict:
     data = wz_config.read_decl_toml((directory / f"{name}.toml").read_text(encoding="utf-8"))
-    problems = validate(name, data, decl)
+    problems = validate(name, data, decl, image)
     if problems:
         raise ValueError(f"{name}: " + "; ".join(problems))
     return data
@@ -1756,7 +1787,7 @@ def resolve(name: str, decl: dict, directory: pathlib.Path = NODES) -> dict:
     return {**view_of(name, data, sha, generated, decl), "source": source}
 
 
-def read_file(path: pathlib.Path, decl: dict) -> tuple[str, dict, bytes]:
+def read_file(path: pathlib.Path, decl: dict, image: bool = True) -> tuple[str, dict, bytes]:
     """A declaration that is not in the registry: its bytes, read once, and what they say, validated
     exactly as a registered one is. Its name is the file's (`<id>.toml`, which `[node] id` must
     match), so a node is named by what it declares and not by where it was put."""
@@ -1766,7 +1797,7 @@ def read_file(path: pathlib.Path, decl: dict) -> tuple[str, dict, bytes]:
         data = wz_config.read_decl_toml(blob.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as err:
         raise ValueError(f"{name}: not a TOML declaration: {err}") from err
-    problems = validate(name, data, decl)
+    problems = validate(name, data, decl, image)
     if problems:
         raise ValueError(f"{name}: " + "; ".join(problems))
     return name, data, blob
@@ -1852,6 +1883,10 @@ def vocabulary(target_id: str, decl: dict) -> dict:
                  "keys": resolved(shape["keys"])}
         if role == "listen":
             entry["refused_schemes"] = dict(target["listen_refused"])
+        image_refused = {key: why_not for key, why_not in target["image_refused_endpoint_keys"].items()
+                         if key in shape["keys"]}
+        if image_refused:
+            entry["image_refused_keys"] = image_refused
         if "conditions" in shape:
             entry["conditions"] = [dict(c) for c in shape["conditions"]]
         endpoints[role] = entry
@@ -1992,6 +2027,11 @@ C_REFUSED_IDENTITY = ("identity: a C session is handed its key and certificate b
 C_REFUSED_ALLOW = "allow: a C session's closed key set carries no allowance of a peer"
 C_REFUSED_TTL = "endpoint multicast: the group locator of a C session's config states no ttl"
 
+# zext_link_settings_t of zext/links.h: its bytes, where the width a link offers and the keepalives
+# a group sends in a lease lie, and the code of each width (ZEXT_SN_RESOLUTION_*).
+LINK_SETTINGS_BYTES, LINK_SN_RESOLUTION_AT, LINK_GROUP_KEEP_ALIVE_AT = 128, 8, 124
+LINK_SN_RESOLUTION_CODES = {"bits-8": 1, "bits-16": 2, "bits-32": 3, "bits-64": 4}
+
 # zext_config_plan_t of zext/memory.h: the violations it holds the words of, the bytes of a limit's
 # id, and the alignment the pools' memory is handed on (zext_object_pool_place).
 PLAN_VIOLATIONS = 10
@@ -2073,12 +2113,20 @@ def c_session(data: dict, decl: dict) -> dict:
     # what the key opens (zext_config_group), with the members the declaration states of it.
     listen = (listens or groups or [None])[0]
     beside = groups if listens else []
+    # What an endpoint states of its own link apart from the session's, handed for that endpoint
+    # to zext_config_set_link_settings: the width it offers, and a group's keepalives in a lease.
+    links = [{"endpoint": ep["locator"],
+              "sn_resolution": None if ep.get("sn_resolution", "session") == "session" else ep["sn_resolution"],
+              "keep_alive": ep.get("keep_alive")}
+             for ep in dials + listens + groups
+             if ep.get("sn_resolution", "session") != "session" or "keep_alive" in ep]
     policies = data.get("policy", {})
     return {
         "mode": "peer" if listen is not None else "client",
         "connect": [ep["locator"] for ep in dials],
         "listen": listen["locator"] if listen is not None else None,
         "groups": [{"endpoint": ep["locator"], "members": ep["members"]} for ep in beside],
+        "links": links,
         "limits": {k: v for k, v in stated.items() if c_document_limit(by_id[k])},
         "policies": {pol["id"]: policies[pol["id"]] for pol in decl["policies"] if pol["id"] in policies},
         "counts": counts,
@@ -2087,6 +2135,29 @@ def c_session(data: dict, decl: dict) -> dict:
                   sum(1 for ep in listens if ep["locator"].startswith("udp/")), len(groups)),
         "key_set": wz_key_set.build(rows) if states_closed_key_set(data) else None,
     }
+
+
+def link_settings(link: dict) -> ctypes.Array:
+    """The zext_link_settings_t of a link of the node's C session, as the bytes the library reads: its
+    size, the width the link offers and a group's keepalives where the endpoint states them, and
+    every other member zero, which is the session's."""
+    raw = (ctypes.c_uint8 * LINK_SETTINGS_BYTES)()
+    ctypes.c_size_t.from_buffer(raw, 0).value = LINK_SETTINGS_BYTES
+    if link["sn_resolution"] is not None:
+        raw[LINK_SN_RESOLUTION_AT] = LINK_SN_RESOLUTION_CODES[link["sn_resolution"]]
+    if link["keep_alive"] is not None:
+        ctypes.c_uint32.from_buffer(raw, LINK_GROUP_KEEP_ALIVE_AT).value = link["keep_alive"]
+    return raw
+
+
+def c_link_settings(link: dict) -> str:
+    """The C initializer of a link's zext_link_settings_t: what `link_settings` writes, by name."""
+    members = [".struct_size = sizeof(zext_link_settings_t)"]
+    if link["sn_resolution"] is not None:
+        members.append(".sn_resolution = ZEXT_SN_RESOLUTION_" + link["sn_resolution"].upper().replace("-", "_"))
+    if link["keep_alive"] is not None:
+        members.append(f".group_keep_alive = {link['keep_alive']}u")
+    return "{" + ", ".join(members) + "}"
 
 
 def c_document(session: dict) -> str | None:
@@ -2193,9 +2264,11 @@ def library_plan(path: pathlib.Path, session: dict) -> dict:
         default, loan, insert = lib.z_config_default, lib.z_config_loan_mut, lib.zp_config_insert
         door, move, drop = lib.zext_config_get_plan, lib.z_config_move, lib.z_config_drop
         document = lib.zext_config_apply_document if c_document(session) is not None else None
+        settings = lib.zext_config_set_link_settings if session["links"] else None
     except AttributeError as err:
         raise ValueError(f"{path.name}: {err}: the plan is in a library with the config-plan "
-                         f"capability, a document in one with config-document") from err
+                         f"capability, a document in one with config-document and a link's "
+                         f"settings in one with link-settings") from err
     for fn, args, result in ((default, [ctypes.c_void_p], ctypes.c_int8),
                              (loan, [ctypes.c_void_p], ctypes.c_void_p),
                              (insert, [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p], ctypes.c_int8),
@@ -2205,6 +2278,9 @@ def library_plan(path: pathlib.Path, session: dict) -> dict:
         fn.argtypes, fn.restype = args, result
     if document is not None:
         document.argtypes, document.restype = [ctypes.c_void_p, ctypes.c_char_p], ctypes.c_int8
+    if settings is not None:
+        settings.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+        settings.restype = ctypes.c_int8
 
     def held(what: str, code: int) -> None:
         if code != 0:
@@ -2223,6 +2299,11 @@ def library_plan(path: pathlib.Path, session: dict) -> dict:
                  insert(config, C_LISTEN_KEY, session["listen"].encode()))
         if document is not None:
             held("zext_config_apply_document", document(config, c_document(session).encode()))
+        for link in session["links"]:
+            # Held by a name until the call returns: the library reads the bytes during it.
+            stated = link_settings(link)
+            held(f"zext_config_set_link_settings({link['endpoint']})",
+                 settings(config, link["endpoint"].encode(), ctypes.addressof(stated)))
         out = _Plan(struct_size=ctypes.sizeof(_Plan))
         held("zext_config_get_plan", door(config, ctypes.byref(out)))
     finally:
@@ -2466,6 +2547,15 @@ def emit_c(name: str, session: dict, plan: dict, declaration_sha256: str, source
     document = c_document(session)
     if document is not None:
         lines.append(f"#define {up}_DOCUMENT {c_string(document)}")
+    if session["links"]:
+        lines += [
+            "",
+            "/* What a link is opened with apart from the session's: the n-th of LINK_SETTINGS handed",
+            " * with the n-th of LINK_ENDPOINTS to zext_config_set_link_settings, after the document. */",
+            f"#define {up}_LINK_COUNT {len(session['links'])}",
+            f"#define {up}_LINK_ENDPOINTS {{{', '.join(c_string(link['endpoint']) for link in session['links'])}}}",
+            f"#define {up}_LINK_SETTINGS {{{', '.join(c_link_settings(link) for link in session['links'])}}}",
+        ]
     lines += ["", "/* What the node declares, each held to the limit of the build it is a row of. */"]
     for word, count, limit in session["counts"]:
         lines.append(f"#define {up}_{word} {count}")
@@ -2508,12 +2598,12 @@ def emit_c(name: str, session: dict, plan: dict, declaration_sha256: str, source
 
 
 def declared(argument: str, decl: dict) -> tuple[str, dict, str]:
-    """A node by its registered id, or a declaration given as a file (`<id>.toml`), validated: its
-    name, what it says and the SHA-256 of its bytes."""
+    """A node by its registered id, or a declaration given as a file (`<id>.toml`), validated as
+    the C session of the node: its name, what it says and the SHA-256 of its bytes."""
     if argument.endswith(".toml"):
-        name, data, blob = read_file(pathlib.Path(argument), decl)
+        name, data, blob = read_file(pathlib.Path(argument), decl, image=False)
         return name, data, hashlib.sha256(blob).hexdigest()
-    return argument, load(argument, decl), digest(argument)
+    return argument, load(argument, decl, image=False), digest(argument)
 
 
 # ---------------------------------------------------------------------------
@@ -3652,6 +3742,44 @@ document_bytes = 8
     expect("a node that only joins a group joins it by the listen key, and its document states no row",
            grouped["listen"] == "udp/224.0.0.224:7490" and grouped["groups"] == []
            and "groups" not in json.loads(c_document(grouped))["zext"])
+    paced = wz_config.read_decl_toml(SAMPLE)
+    paced["endpoint"][0]["sn_resolution"] = "bits-16"
+    paced["endpoint"].append({"role": "multicast", "locator": "udp/224.0.0.224:7490", "members": 4,
+                              "keep_alive": 6})
+    # A group carries no queryable, which the sample declares: the node keeps the rest.
+    paced["entity"] = [e for e in paced["entity"] if e["kind"] != "queryable"]
+    expect("the width of a link and a group's keepalives are refused by the image with why, and are "
+           "the C session's",
+           any("`sn_resolution` is not built by the slot image" in p for p in validate("n", paced, decl))
+           and any("`keep_alive` is not built by the slot image" in p for p in validate("n", paced, decl))
+           and validate("n", paced, decl, image=False) == [])
+    linked = c_session(paced, decl)
+    expect("each endpoint that states its link's own is a link the C session states, and the others are not",
+           linked["links"] == [{"endpoint": "tcp/10.0.0.1:7447", "sn_resolution": "bits-16", "keep_alive": None},
+                               {"endpoint": "udp/224.0.0.224:7490", "sn_resolution": None, "keep_alive": 6}]
+           and session["links"] == [])
+    paced["endpoint"][0]["sn_resolution"] = "session"
+    expect("a link that states the session's width is no link of its own",
+           [link["endpoint"] for link in c_session(paced, decl)["links"]] == ["udp/224.0.0.224:7490"])
+    paced["endpoint"][0]["sn_resolution"] = "bits-16"
+    stated = link_settings(linked["links"][0])
+    counted = link_settings(linked["links"][1])
+    expect("a link's settings are zext_link_settings_t's bytes: its size, the width's code, a group's "
+           "keepalives, and zero for the session's",
+           bytes(stated)[LINK_SN_RESOLUTION_AT] == 2
+           and int.from_bytes(bytes(stated)[:ctypes.sizeof(ctypes.c_size_t)], sys.byteorder) == 128
+           and bytes(counted)[LINK_SN_RESOLUTION_AT] == 0
+           and int.from_bytes(bytes(counted)[LINK_GROUP_KEEP_ALIVE_AT:], sys.byteorder) == 6
+           and not any(bytes(counted)[ctypes.sizeof(ctypes.c_size_t):LINK_GROUP_KEEP_ALIVE_AT]))
+    unknown_width = wz_config.read_decl_toml(SAMPLE)
+    unknown_width["endpoint"][0]["sn_resolution"] = "bits-12"
+    dial_keep_alive = wz_config.read_decl_toml(SAMPLE)
+    dial_keep_alive["endpoint"][0]["keep_alive"] = 3
+    expect("a width no policy value names and a dial's keepalives are refused for the C session too",
+           any("not one of session, bits-8, bits-16, bits-32, bits-64" in p
+               for p in validate("n", unknown_width, decl, image=False))
+           and any("only a `multicast` endpoint has `keep_alive`" in p
+                   for p in validate("n", dial_keep_alive, decl, image=False)))
 
     # The header: the config, the assertions and the storage of the plan it is given.
     given = {"violations": [], "violation_count": 0,
@@ -3683,12 +3811,28 @@ document_bytes = 8
            "#error \"the node states a closed key set" in closed_c
            and "static const zext_key_set_entity_t wz_node_n_key_entities[1] = {" in closed_c
            and "{ZEXT_ENTITY_QUERYABLE, 0, 0}," in closed_c and '"lab/doc/a";' in closed_c)
+    linked_c = emit_c("n", linked, given, sha, ("library", "libwz.so", "1" * 64))
+    expect("a header states each link's settings beside its endpoint, in one order, and none for a node "
+           "that states none",
+           "#define WZ_NODE_N_LINK_COUNT 2" in linked_c
+           and '#define WZ_NODE_N_LINK_ENDPOINTS {"tcp/10.0.0.1:7447", "udp/224.0.0.224:7490"}' in linked_c
+           and "#define WZ_NODE_N_LINK_SETTINGS {{.struct_size = sizeof(zext_link_settings_t), "
+               ".sn_resolution = ZEXT_SN_RESOLUTION_BITS_16}, {.struct_size = sizeof(zext_link_settings_t), "
+               ".group_keep_alive = 6u}}" in linked_c
+           and "LINK_" not in emit_c("n", session, given, sha, ("library", "libwz.so", "1" * 64)))
 
     # The declaration and the program that prove the header (docs/design/node-c-header.md section 3).
     proof = ROOT / "crates/wz-capi-pico/tests/c"
     proof_id, proof_data, proof_sha = declared(str(proof / "pico-node.toml"), decl)
     proof_header = emit_c(proof_id, c_session(proof_data, decl), given, proof_sha, ("library", "libwz.so", "1" * 64))
-    defined = set(re.findall(r"^#define (WZ_NODE_PICO_NODE_\w+)|\b(wz_node_pico_node_\w+)\[", proof_header, re.M))
+    # The proof's node with a link of its own: what its header adds is what the program's block of
+    # the link settings names, though the proof's library is not asked to open it.
+    linked_proof = json.loads(json.dumps(proof_data))
+    next(ep for ep in linked_proof["endpoint"] if ep["role"] == "dial")["sn_resolution"] = "bits-16"
+    linked_header = emit_c(proof_id, c_session(linked_proof, decl), given, proof_sha,
+                           ("library", "libwz.so", "1" * 64))
+    defined = set(re.findall(r"^#define (WZ_NODE_PICO_NODE_\w+)|\b(wz_node_pico_node_\w+)\[",
+                             proof_header + linked_header, re.M))
     defined = {name for pair in defined for name in pair if name}
     proof_c = (proof / "pico_node_header.c").read_text(encoding="utf-8")
     optional = set(re.findall(r"^#ifdef (\w+)", proof_c, re.M)) | {"WZ_NODE_PICO_NODE_DEFINE"}
