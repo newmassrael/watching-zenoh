@@ -1,0 +1,10 @@
+summary = '''
+A capability joins the pico C ABI, off in a build that names nothing, as zenoh-pico's own build
+has it not: `declaration-sync-lose-link`, the `lose-link` value of the
+`declaration-sync-timeout` policy, under which a link whose peer has not ended its initial
+declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up is taken as lost: a link the
+session dialled is dialled again, and one it accepted is closed with a generic Close. The behaviour
+stays off until a session's policy turns it on. No signature, type or layout changes.
+'''
+change = "addition"
+adds = ["declaration-sync-lose-link"]

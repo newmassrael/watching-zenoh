@@ -651,6 +651,262 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
     });
 }
 
+/// A client's flush of its batch window returns once its link wrote the batch whole, wherever the
+/// stream cut the write, as zenoh-pico's client writes its batch to its blocking socket before the
+/// flush returns (`vendor/zenoh-pico/src/transport/common/tx.c`
+/// @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`): the flush spends the session's clock
+/// until the peer reads again, and the peer hears every put of the window whole. CONTROL: one
+/// write was cut. Turned red by a flush that hands its batch to the link and returns with the
+/// rest of it owed (`Session::batch_all`).
+#[test]
+fn a_clients_flush_returns_once_its_link_wrote_the_batch_whole() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let client = sim.open_ip(CoopConfig {
+                whatami: WhatAmI::Client,
+                ..publisher_config(&sim)
+            });
+            sim.rest(&client);
+            assert_eq!(client.batch_all(BatchStep::Start), 1);
+            let expected: Vec<_> = (0..3)
+                .map(|n| {
+                    let payload = payload(8, n, PAYLOAD);
+                    client
+                        .publish_on_wire_all(
+                            KEY,
+                            &WireKey::literal(),
+                            &payload,
+                            &put(CongestionControl::Block),
+                        )
+                        .expect("a put into the window is taken");
+                    payload
+                })
+                .collect();
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            let clock = sim.clock();
+            let started = clock.now_us();
+            sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+            client.batch_all(BatchStep::Flush);
+            let took_us = clock.now_us() - started;
+            assert_one_write_cut(&sim, cut);
+            assert!(
+                !client.owes_write() && sim.rooms_on_the_clock() == 0,
+                "(cut {cut}) the flush returned after {took_us} us with the rest of its batch \
+                 owed, before the peer read again"
+            );
+            sim.rest(&client);
+            assert_heard(
+                &heard(&router),
+                &expected,
+                &format!("(cut {cut}) the router hears every put of the window, each whole"),
+            );
+            assert!(!router.ended(), "(cut {cut}) the router's session ended");
+        }
+    });
+}
+
+/// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
+/// answers that its link did not write the batch, once that wait is spent, and the rest is
+/// written whole once the peer reads again: the router hears every put of the window and keeps
+/// the session. CONTROL: one write was cut. Turned red by a flush that answers written before its
+/// link wrote all (`Session::batch_written`), or waits past the bound.
+#[test]
+fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(9, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let stepped = client.batch_step(BatchStep::Flush);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert!(
+            !stepped.written && client.owes_write(),
+            "the flush answered {stepped:?} though its link owes the rest of the batch"
+        );
+        assert!(
+            (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+            "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A client's flush on a stack whose wait for room ends at once, as one that makes no waits
+/// (`NoWaits`), passes the time on the session's sleeps and asks that wait not once: it returns
+/// once the peer reads again, written and with nothing owed, and the router hears every put of the
+/// window whole. CONTROL: one write was cut. Turned red by a flush that asks such a stack's wait
+/// for room (`Session::batch_written`), which spins with the clock standing.
+#[test]
+fn a_clients_flush_on_a_stack_that_makes_no_room_waits_sleeps_until_its_peer_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(11, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+        sim.end_room_waits_at_once(true);
+        let stepped = client.batch_step(BatchStep::Flush);
+        let asked = sim.room_asked_at_once();
+        sim.end_room_waits_at_once(false);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert_eq!(
+            asked, 0,
+            "the flush asked a wait for room that ends at once"
+        );
+        assert!(
+            stepped.written && !client.owes_write() && took_us >= READS_AGAIN_US,
+            "the flush answered {stepped:?} after {took_us} us, the peer reading again at \
+             {READS_AGAIN_US} us"
+        );
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A client's flush on a stack whose wait for room ends at once, whose peer reads nothing, gives
+/// up at the wait of a message that may not be dropped, spent on the session's sleeps, and
+/// answers that its link did not write the batch. CONTROL: one write was cut. Turned red by a
+/// flush that asks such a stack's wait for room (`Session::batch_written`), which never reaches
+/// its bound.
+#[test]
+fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        client
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &payload(12, 0, PAYLOAD),
+                &put(CongestionControl::Block),
+            )
+            .expect("a put into the window is taken");
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        sim.end_room_waits_at_once(true);
+        let stepped = client.batch_step(BatchStep::Flush);
+        let asked = sim.room_asked_at_once();
+        sim.end_room_waits_at_once(false);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert_eq!(
+            asked, 0,
+            "the flush asked a wait for room that ends at once"
+        );
+        assert!(
+            !stepped.written && client.owes_write(),
+            "the flush answered {stepped:?} though its link owes the rest of the batch"
+        );
+        assert!(
+            (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+            "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&client);
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A peer's flush returns at once with the rest of a cut batch owed, as zenoh-pico's peer writes
+/// to sockets that do not block: it spends none of the session's clock and answers written. The
+/// rest is written whole later (`a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch`).
+/// CONTROL: one write was cut. Turned red by a flush that waits for a peer's link.
+#[test]
+fn a_peers_flush_returns_at_once_with_the_rest_of_a_cut_batch_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let publisher = publisher(&sim);
+        sim.rest(&publisher);
+        assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+        publisher
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &payload(10, 0, PAYLOAD),
+                &put(CongestionControl::Block),
+            )
+            .expect("a put into the window is taken");
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let stepped = publisher.batch_step(BatchStep::Flush);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert!(
+            stepped.written && took_us == 0 && publisher.owes_write(),
+            "the peer's flush answered {stepped:?} after {took_us} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&publisher);
+    });
+}
+
 /// A KeepAlive the stream takes in part, inside its length or behind it, is finished before the
 /// put behind it: the peer hears that put whole and its session stands. CONTROL: the write cut is
 /// the KeepAlive's, a length of two bytes and the message's one. Turned red by a control write

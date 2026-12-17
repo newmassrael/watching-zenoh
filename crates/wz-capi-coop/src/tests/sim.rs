@@ -157,6 +157,10 @@ const TURN_PASSES: usize = 1_024;
 /// something the script never sends: a test that would otherwise spin for ever fails.
 const QUIET_WAITS: u32 = 100_000;
 
+/// The waits for room that end at once asked in a row, after which the session is spinning on
+/// them with the clock standing (`Sim::end_room_waits_at_once`).
+const SPINS: usize = 1_000;
+
 /// A seed's second stream, so the stand-in's draws are not the session's.
 const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
 
@@ -469,6 +473,11 @@ struct NetState {
     cuts: BTreeMap<SocketAddr, usize>,
     /// Each write a cut ended, in order: the bytes it was offered and the bytes it took.
     cut_writes: Vec<(usize, usize)>,
+    /// Whether a wait for room ends at once, as the waits of a stack that makes none do
+    /// (`Sim::end_room_waits_at_once`), and the session's sleeps spend the clock.
+    room_waits_at_once: bool,
+    /// How many waits for room were asked while they ended at once.
+    room_asked_at_once: usize,
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
@@ -1467,6 +1476,15 @@ impl Default for SimWaits {
 /// (`Sim::spend_idle_waits`). `false`, nothing done, where no world of this thread spends its
 /// idle waits.
 pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
+    // Where the waits for room end at once the session's sleep is what passes the time, as a
+    // host's sleep passes its own.
+    if WORLD.with(|world| world.live.get()) {
+        let net = WORLD.with(World::net);
+        if net.state().room_waits_at_once {
+            net.spend_us(us);
+            return true;
+        }
+    }
     let spends = WORLD.with(|world| world.live.get() && world.spends_idle.get());
     if spends {
         SimWaits::default().wait(&[], us);
@@ -1633,9 +1651,28 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        !self.net.state().room_waits_at_once
+    }
+
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
     // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        {
+            let mut state = self.net.state();
+            if state.room_waits_at_once {
+                state.room_asked_at_once += 1;
+                // Asked again and again with the clock standing, the caller spins: a test that
+                // asks this ends there rather than running for good.
+                assert!(
+                    state.room_asked_at_once < SPINS,
+                    "a wait for room that ends at once was asked {} times with the clock standing",
+                    state.room_asked_at_once
+                );
+                return true;
+            }
+        }
         let room = self.net.state().has_room(on);
         if !room {
             if timeout_us > 0 {
@@ -3861,6 +3898,26 @@ impl Sim {
     ))]
     pub(super) fn rooms_on_the_clock(&self) -> usize {
         self.net.state().rooms_at.len()
+    }
+
+    /// From now on (`at_once`) a wait of the world's for a stream's room ends at once and finds
+    /// it, as the waits of a stack that makes none do (`NoWaits`), and a sleep of the session
+    /// spends its bound of the clock, as a host's sleep passes its own; else as before. Counts
+    /// the waits for room asked meanwhile afresh ([`Self::room_asked_at_once`]).
+    #[cfg(feature = "push")]
+    pub(super) fn end_room_waits_at_once(&self, at_once: bool) {
+        let mut state = self.net.state();
+        state.room_waits_at_once = at_once;
+        if at_once {
+            state.room_asked_at_once = 0;
+        }
+    }
+
+    /// How many waits for room were asked while they ended at once
+    /// ([`Self::end_room_waits_at_once`]).
+    #[cfg(feature = "push")]
+    pub(super) fn room_asked_at_once(&self) -> usize {
+        self.net.state().room_asked_at_once
     }
 
     /// From now on a datagram end has no room to send to `peer`, as a host's link whose transmit
