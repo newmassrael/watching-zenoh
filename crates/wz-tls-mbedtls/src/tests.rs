@@ -724,11 +724,11 @@ mod psk {
         handshake_outcome(&mut c, &client_end, &mut s, &server_end)
     }
 
-    /// Two ends of one key and identity finish a TLS 1.2 handshake on the one suite, name no key
-    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.3 or
+    /// Two ends of one key and identity finish a TLS 1.3 handshake on the one suite, name no key
+    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.2 or
     /// offered another suite (`conf_psk`), or one that asks for a certificate.
     #[test]
-    fn two_ends_of_one_key_finish_on_the_psk_suite_and_carry_data() {
+    fn two_ends_of_one_key_finish_on_tls13_and_carry_data() {
         let _library = library();
         let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
         let (to_server, to_client) = (Ring::default(), Ring::default());
@@ -746,7 +746,7 @@ mod psk {
         for end in [&client, &server] {
             assert_eq!(
                 end.suite().and_then(|s| s.to_str().ok()),
-                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
+                Some("TLS1-3-AES-128-GCM-SHA256")
             );
             assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
         }
@@ -776,6 +776,195 @@ mod psk {
         assert!(meet(&own, &other_key).is_err(), "another key");
         let other_name = Psk::new(&KEY, b"wz-other").unwrap();
         assert!(meet(&other_name, &own).is_err(), "another identity");
+    }
+
+    /// The generator of P-256, uncompressed (SEC 1, 2.3.3): a valid point for a hand-made key
+    /// share.
+    const P256_G: [u8; 65] = [
+        0x04, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4,
+        0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8,
+        0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a,
+        0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40,
+        0x68, 0x37, 0xbf, 0x51, 0xf5,
+    ];
+
+    /// The record of a TLS 1.3 ClientHello that offers the external key named `identity` (RFC 8446
+    /// section 4.2.11), its binder left as zeros: with `dhe` it offers psk_dhe_ke and a P-256
+    /// key share, without it psk_ke alone and no share.
+    fn psk_hello(identity: &[u8], dhe: bool) -> Vec<u8> {
+        fn extension(out: &mut Vec<u8>, kind: u16, data: &[u8]) {
+            out.extend_from_slice(&kind.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        let mut extensions = Vec::new();
+        extension(&mut extensions, 43, &[2, 3, 4]);
+        extension(&mut extensions, 45, &[1, u8::from(dhe)]);
+        if dhe {
+            extension(&mut extensions, 10, &[0, 2, 0, 0x17]);
+            let mut share = std::vec![0, 69, 0, 0x17, 0, 65];
+            share.extend_from_slice(&P256_G);
+            extension(&mut extensions, 51, &share);
+        }
+        // The pre-shared key goes last: one identity, its ticket age 0, and one binder of 32
+        // bytes, the length of SHA-256.
+        let named = u16::try_from(identity.len()).unwrap();
+        let mut offered = Vec::new();
+        offered.extend_from_slice(&(named + 6).to_be_bytes());
+        offered.extend_from_slice(&named.to_be_bytes());
+        offered.extend_from_slice(identity);
+        offered.extend_from_slice(&[0; 4]);
+        offered.extend_from_slice(&[0, 33, 32]);
+        offered.extend_from_slice(&[0; 32]);
+        extension(&mut extensions, 41, &offered);
+
+        // legacy_version, random, no session id, TLS_AES_128_GCM_SHA256, null compression.
+        let mut body = std::vec![3, 3];
+        body.extend_from_slice(&[0x5a; 32]);
+        body.extend_from_slice(&[0, 0, 2, 0x13, 0x01, 1, 0]);
+        body.extend_from_slice(&u16::try_from(extensions.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(&extensions);
+        let len = u32::try_from(body.len()).unwrap().to_be_bytes();
+        let mut record = std::vec![22, 3, 1];
+        record.extend_from_slice(&u16::try_from(body.len() + 4).unwrap().to_be_bytes());
+        record.extend_from_slice(&[1, len[1], len[2], len[3]]);
+        record.extend_from_slice(&body);
+        record
+    }
+
+    /// The description of the alert a server of [`KEY`] answers `hello` with, `None` when it
+    /// answers with anything but an alert or does not refuse it.
+    fn alert_for(hello: &[u8]) -> Option<u8> {
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        to_server.bytes.borrow_mut().extend(hello);
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut server =
+            Session::<End<'_>>::open_psk(Role::Server, &psk).expect("a server session");
+        let refused = (0..4).any(|_| server.handshake(&server_end).is_err());
+        let sent: Vec<u8> = to_client.bytes.borrow().iter().copied().collect();
+        // An alert record: its type (21), version and length, then level and description.
+        (refused && sent.first() == Some(&21))
+            .then(|| sent.get(6).copied())
+            .flatten()
+    }
+
+    /// The data of extension `kind` in the ClientHello record `hello`, `None` when it has none.
+    fn hello_extension(hello: &[u8], kind: u16) -> Option<&[u8]> {
+        let byte = |at: usize| hello.get(at).copied().map(usize::from);
+        let pair = |at: usize| Some((byte(at)? << 8) | byte(at + 1)?);
+        // The record's header, the handshake's, legacy_version and random.
+        let mut at = 5 + 4 + 2 + 32;
+        at += 1 + byte(at)?;
+        at += 2 + pair(at)?;
+        at += 1 + byte(at)?;
+        let end = at + 2 + pair(at)?;
+        at += 2;
+        while at + 4 <= end {
+            let len = pair(at + 2)?;
+            if pair(at)? == usize::from(kind) {
+                return hello.get(at + 4..at + 4 + len);
+            }
+            at += 4 + len;
+        }
+        None
+    }
+
+    /// A client offers its key on TLS 1.3 alone, with an ephemeral exchange beside it and no other
+    /// mode: psk_dhe_ke, which gives the session forward secrecy (RFC 8446 section 4.2.9), and a
+    /// key share for it. Turned red by a client on TLS 1.2, whose hello has none of these
+    /// extensions, or one that offers psk_ke too.
+    #[test]
+    fn a_client_offers_its_key_on_tls13_with_an_ephemeral_exchange_alone() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let mut client =
+            Session::<End<'_>>::open_psk(Role::Client, &psk).expect("a client session");
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        let hello: Vec<u8> = to_server.bytes.borrow().iter().copied().collect();
+        assert_eq!(hello.first(), Some(&22), "a handshake record");
+        assert_eq!(
+            hello_extension(&hello, 43),
+            Some(&[2, 3, 4][..]),
+            "supported_versions: TLS 1.3 alone"
+        );
+        assert_eq!(
+            hello_extension(&hello, 45),
+            Some(&[1, 1][..]),
+            "psk_key_exchange_modes: psk_dhe_ke alone"
+        );
+        assert!(hello_extension(&hello, 51).is_some(), "a key share");
+        assert!(hello_extension(&hello, 41).is_some(), "the key it offers");
+    }
+
+    /// A server takes the key only with an ephemeral exchange beside it. A hello that offers the
+    /// key alone (psk_ke) finds no mode the server may use and is refused for the extensions it
+    /// lacks before its binder is read; the same hello offering psk_dhe_ke with a key share is
+    /// read up to its binder, whose zeros it refuses (CONTROL: the identity matched and the mode
+    /// was taken). Turned red by a server on TLS 1.2 (another alert for both) or one that takes
+    /// psk_ke (decrypt_error for both).
+    #[test]
+    fn a_hello_of_the_key_alone_is_refused_before_its_binder_is_read() {
+        const MISSING_EXTENSION: u8 = 109;
+        const DECRYPT_ERROR: u8 = 51;
+        let _library = library();
+        assert_eq!(
+            alert_for(&psk_hello(b"wz-node", true)),
+            Some(DECRYPT_ERROR),
+            "CONTROL: psk_dhe_ke, read to its binder"
+        );
+        assert_eq!(
+            alert_for(&psk_hello(b"wz-node", false)),
+            Some(MISSING_EXTENSION),
+            "psk_ke alone"
+        );
+    }
+
+    /// A build of keys without datagrams carries no TLS 1.2: the library it links defines none of
+    /// TLS 1.2's handshake, and defines TLS 1.3's (CONTROL: the index is read). Turned red by a
+    /// configuration that builds TLS 1.2 for the stream's keys (`MBEDTLS_SSL_PROTO_TLS1_2` under
+    /// `WZ_TLS_PSK` alone, `config/wz_tls_mbedtls_config.h`).
+    #[cfg(not(feature = "dtls"))]
+    #[test]
+    fn a_build_of_keys_without_datagrams_carries_no_tls12() {
+        let dir = std::path::Path::new(
+            option_env!("WZ_TLS_LIBRARY_DIR").expect("build.rs names where the library is"),
+        );
+        let library = ["libmbedtls.a", "mbedtls.lib"]
+            .iter()
+            .map(|file| dir.join(file))
+            .find(|path| path.is_file())
+            .expect("the TLS library is installed");
+        let archive = std::fs::read(&library).expect("the installed library is readable");
+        for tls13 in [
+            "mbedtls_ssl_tls13_handshake_client_step",
+            "mbedtls_ssl_tls13_handshake_server_step",
+        ] {
+            assert!(
+                wz_cdylib_build::archive_defines(&archive, tls13),
+                "CONTROL: {tls13}"
+            );
+        }
+        for tls12 in [
+            "mbedtls_ssl_handshake_client_step",
+            "mbedtls_ssl_handshake_server_step",
+            "mbedtls_ssl_tls12_write_client_hello_exts",
+            "mbedtls_ssl_derive_keys",
+            "mbedtls_ssl_tls12_get_preferred_hash_for_sig_alg",
+        ] {
+            assert!(
+                !wz_cdylib_build::archive_defines(&archive, tls12),
+                "{tls12}"
+            );
+        }
     }
 
     /// A key or an identity of no bytes, or past its buffer, makes no value; one at its buffer's

@@ -90,6 +90,8 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 wz-command-seal = { path = "../wz-command-seal" }
 # The vectors of RFC 9001 appendix A, which the `quic` tests hold the library to.
 wz-quic = { path = "../wz-quic", features = ["conformance"] }
+# The index of an archive, read by the tests that state what the installed library defines.
+wz-cdylib-build = { path = "../wz-cdylib-build" }
 
 # What a record of 1 KB costs, sealed and opened (benches/record_cost.rs): the instrument a change
 # of the library's configuration is held to, the same program built before and after. `harness =
