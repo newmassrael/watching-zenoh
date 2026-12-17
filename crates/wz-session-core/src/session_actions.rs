@@ -20744,12 +20744,10 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let declaration = crate::declare::local_token::build_token_reply(3, "lv/a", 7)
-            .expect("a short key is a declaration");
-        let mut want_bytes = [0u8; 64];
-        let mut want = SliceTxBuf::new(&mut want_bytes);
-        wz_codecs::declare::DeclareWire::encode_form(&declaration, &mut TxSink::new(&mut want))
-            .expect("the declaration is written");
+        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
+            .try_as_borrowed()
+            .expect("a fixture has a borrowed view")
+            .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;

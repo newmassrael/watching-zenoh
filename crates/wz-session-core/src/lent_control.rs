@@ -645,8 +645,7 @@ pub enum LentDeclaration<'a> {
         keyexpr: &'a str,
     },
     /// The answer to an interest in liveliness tokens for one held token, written as the token
-    /// responder's borrowed reply (`declare::local_token::build_token_reply`): its envelope
-    /// carries no `ext_qos`.
+    /// responder answers: its envelope carries no `ext_qos` in either form.
     #[cfg(feature = "liveliness-token")]
     TokenReply {
         /// The held token's id.
@@ -1418,6 +1417,19 @@ mod tests {
         ))
     }
 
+    /// A peer's answer to the interest `interest_id` declaring the token `token_id` on `keyexpr`,
+    /// inline: what a token responder's reply is held to, with no `ext_qos` in either form.
+    #[cfg(feature = "liveliness-token")]
+    fn peer_token_reply(token_id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
+        fx::answering(
+            fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
+            interest_id,
+        )
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec()
+    }
+
     /// The bytes the one writer lays out for a declaration, which its count counts, and the arm
     /// they decode to.
     #[cfg(all(
@@ -1642,8 +1654,7 @@ mod tests {
         )
     ))]
     #[test]
-    fn a_token_reply_of_one_kind_is_the_borrowed_reply_of_the_responder() {
-        use crate::declare::local_token::build_token_reply;
+    fn a_token_reply_of_one_kind_is_a_peers_reply() {
         const TOKEN: u8 = 6;
         let mut compared = 0usize;
         for token_id in IDS {
@@ -1655,12 +1666,7 @@ mod tests {
                             keyexpr,
                             interest_id
                         }),
-                        (
-                            build_token_reply(token_id, keyexpr, interest_id)
-                                .unwrap()
-                                .encode_to_vec(),
-                            TOKEN
-                        ),
+                        (peer_token_reply(token_id, keyexpr, interest_id), TOKEN),
                         "token reply {token_id} {keyexpr:?} {interest_id}"
                     );
                     compared += 1;
@@ -1674,7 +1680,6 @@ mod tests {
             keyexpr: &past,
             interest_id: 2,
         };
-        assert_eq!(refused(&reply), build_token_reply(1, &past, 2).err());
         assert_eq!(refused(&reply), Some(CodecError::LengthOutOfRange));
     }
 
@@ -2662,9 +2667,7 @@ mod tests {
             };
             assert_eq!(
                 written_by(&reply.written_as(DeclareQosExt::Stamped)).expect("written"),
-                crate::declare::local_token::build_token_reply(3, "demo/t", 42)
-                    .unwrap()
-                    .encode_to_vec()
+                peer_token_reply(3, "demo/t", 42)
             );
             assert_eq!(
                 reply.written_as(DeclareQosExt::Stamped).qos(),

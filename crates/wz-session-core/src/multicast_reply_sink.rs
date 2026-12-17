@@ -1379,7 +1379,7 @@ mod tests {
     }
 
     /// A held token's answer to a member's interest reaches a backing that queues its sends as a
-    /// send that reads back as the reply `build_token_reply` builds, and a keyexpr past the
+    /// send that reads back as a peer's token reply, and a keyexpr past the
     /// protocol's bound reaches it as nothing. Turned red by a `MulticastReply::written` that
     /// queues another reply for a token, or one that queues a refused reply.
     #[cfg(feature = "liveliness-token")]
@@ -1395,11 +1395,16 @@ mod tests {
         let _ = sink.send_declare_token_reply(9, "demo/token", 42);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let _ = sink.send_declare_token_reply(10, &past, 42);
-        let expected = crate::declare::local_token::build_token_reply(9, "demo/token", 42)
-            .and_then(|reply| {
-                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-            })
-            .expect("an owned reply");
+        let bytes = fx::answering(fx::declare(fx::decl_token(9, 0, Some("demo/token"))), 42)
+            .try_as_borrowed()
+            .expect("a fixture has a borrowed view")
+            .encode_to_vec();
+        let expected =
+            wz_codecs::lent::Declare::decode(&mut sce_forge_runtime::codec::SceCursor::new(&bytes))
+                .and_then(|reply| {
+                    reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
+                })
+                .expect("an owned reply");
         let items = recorded.0.into_inner();
         assert_eq!(items.len(), 1, "the refused reply queues nothing");
         assert_eq!(

@@ -170,8 +170,7 @@ pub enum GroupDeclare<'a> {
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     Reply(DeclarationReply<'a>),
     /// The answer to a member's interest in liveliness tokens for one held token, as the token
-    /// responder's borrowed reply is written (`declare::local_token::build_token_reply`): its
-    /// envelope carries no `ext_qos`, so it is framed on the default band.
+    /// responder writes it: its envelope carries no `ext_qos`, so it is framed on the default band.
     #[cfg(feature = "liveliness-token")]
     TokenReply {
         /// The held token's id.
@@ -1650,14 +1649,14 @@ mod group_declarations_written_from_parts {
         }
     }
 
-    /// The answer to a member's interest in tokens, written from the borrowed reply, is the bytes
-    /// of the owned reply a backing that queues owned items builds, counted as long as it is and
-    /// framed as that one is; a keyexpr past the protocol's bound is refused with `f` not called.
-    /// Turned red by a writer that answers with another header, id or key than the owned reply, a
-    /// size that is not its length, or a framing that reads another QoS than the owned reply's.
+    /// The answer to a member's interest in tokens is the bytes of a peer's token reply, counted
+    /// as long as it is and framed at the QoS that reply reads as; a keyexpr past the protocol's
+    /// bound is refused with `f` not called. Turned red by a writer that answers with another
+    /// header, id or key than the peer's reply, a size that is not its length, or a framing that
+    /// reads another QoS than the peer's reply.
     #[cfg(feature = "liveliness-token")]
     #[test]
-    fn a_token_reply_written_from_the_borrowed_reply_is_the_owned_replys_bytes() {
+    fn a_token_reply_is_written_as_a_peers_reply() {
         let long = "k".repeat(300);
         let cases: [(u64, &str, u64); 3] = [
             (0, "demo/token", 0),
@@ -1665,12 +1664,20 @@ mod group_declarations_written_from_parts {
             (300, long.as_str(), 70_000),
         ];
         for (token_id, keyexpr, interest_id) in cases {
-            let owned =
-                crate::declare::local_token::build_token_reply(token_id, keyexpr, interest_id)
-                    .and_then(|reply| {
-                        reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-                    })
-                    .expect("an owned reply");
+            let bytes = fx::answering(
+                fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
+                interest_id,
+            )
+            .try_as_borrowed()
+            .expect("a fixture has a borrowed view")
+            .encode_to_vec();
+            let owned = wz_codecs::lent::Declare::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+            )
+            .and_then(|reply| {
+                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
+            })
+            .expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             for form in [
                 crate::policy::DeclareQosExt::Stamped,

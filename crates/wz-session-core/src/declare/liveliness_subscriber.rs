@@ -2671,7 +2671,7 @@ impl<P: Storage> RemoteTokens<P> {
                     // R311xx — the responder terminates a CURRENT replay
                     // with `Declare(DeclFinal)` carrying our `interest_id`
                     // (the declarer-side `LocalTokenRegistry` stages it via
-                    // `build_final_reply`; pico
+                    // `LentDeclaration::FinalReply`; pico
                     // `_z_interest_process_declare_final`, interest.c:508),
                     // NOT an `Interest(Final)`. Flip history-complete for
                     // the matching history-subscriber slot — the
@@ -4550,8 +4550,8 @@ mod tests {
 
     /// R311xx (diagnose-first) — the RESPONDER terminates a CURRENT
     /// replay with `Declare(DeclareFinal){interest_id}`, NOT
-    /// `Interest(Final)`: see [`crate::declare::local_token`]'s
-    /// `build_final_reply` and pico `_z_interest_process_declare_final`
+    /// `Interest(Final)`: see the final reply the responder writes
+    /// (`LentDeclaration::FinalReply`) and pico `_z_interest_process_declare_final`
     /// (`vendor/zenoh-pico/src/session/interest.c:508`); the sibling
     /// `_z_interest_process_interest_final` (interest.c:524) is a TODO
     /// no-op. A history-subscriber must flip `history_complete` on that
@@ -4566,7 +4566,7 @@ mod tests {
             .unwrap();
 
         // The responder's terminator: Declare(DeclFinal) carrying our
-        // interest_id (build_final_reply -> interest_id = Some(1)).
+        // interest_id (the final reply's interest_id = Some(1)).
         let decl_final = declare_envelope_decl_final_with_interest(1);
         let messages = vec![NetworkMessage::Declare(Box::new(decl_final))];
         reg.dispatch_messages(&messages, &HashMap::new());
@@ -4737,7 +4737,7 @@ mod tests {
             extensions: Default::default(),
         };
         // The writer of the replay: each answer the responder writes, as the wire `Declare` the
-        // link's sink sends for it (`build_token_reply` / `build_final_reply` shape: the
+        // link's sink sends for it (`LentDeclaration::TokenReply` / `FinalReply` shape: the
         // interest id echoed, the keyexpr inline).
         struct Wire(core::cell::RefCell<Vec<NetworkMessage>>);
         impl DeclareReplySink for Wire {
