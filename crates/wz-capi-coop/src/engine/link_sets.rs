@@ -193,6 +193,31 @@ pub(super) fn face_link(row: &FaceRow) -> FaceLink {
     row.peer.face_link()
 }
 
+/// A link a reader that answers link by link is handed, beside the link a set names it by
+/// ([`face_link`]): what the one walk of the numbering hands each such reader
+/// (`Session::each_link_in`).
+#[cfg(any(
+    feature = "filter-links",
+    all(feature = "link-sets", feature = "liveliness")
+))]
+pub(super) enum LinkUp<'a, F> {
+    /// A face that is up: its place in the table of faces, its record and its row.
+    Face {
+        at: usize,
+        face: &'a F,
+        row: &'a super::registry::RowHold,
+    },
+    /// A group the session joined: its row in the list of groups, what its declarations
+    /// announce, whether it ended, and its face's row while a face holds its place.
+    #[cfg(feature = "group")]
+    Group {
+        row: usize,
+        declarations: wz_capi_port::group::GroupDeclarations,
+        ended: bool,
+        face: Option<&'a FaceRow>,
+    },
+}
+
 /// Say the link of the face whose row is `row`: what its peer's messages are heard through and
 /// what it is told by. Nothing in a build that keeps no slot.
 pub(super) fn set_face_link(row: &mut FaceRow, link: FaceLink) {

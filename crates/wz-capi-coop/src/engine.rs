@@ -21780,35 +21780,77 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
-        for (_, place) in core.faces.placed() {
+        Self::each_link_in(core, &mut |up, link| match up {
+            link_sets::LinkUp::Face { face, row, .. } => {
+                let goes_on = goes && reach.face(row);
+                #[cfg(wz_reach_asks_peer)]
+                let goes_on =
+                    goes_on && (!reach.asks_peer() || core.reaches_node(&reach, face, row));
+                #[cfg(not(wz_reach_asks_peer))]
+                let _ = face;
+                links.note(link.slot(), counted && declared.declared_on(row), goes_on);
+            }
+            #[cfg(feature = "group")]
+            link_sets::LinkUp::Group {
+                declarations, face, ..
+            } => {
+                let asked = declarations.asks_for_filters();
+                links.note(
+                    link.slot(),
+                    asked && counted && face.is_some_and(|row| declared.declared_on(row)),
+                    goes && reach.group(declarations, face),
+                );
+            }
+        });
+        Some(links)
+    }
+
+    /// Each face that is up and each group the session joined, handed to `visit` with the link a
+    /// set names it by: the one walk of the numbering the readers that answer link by link make,
+    /// each keeping only its own test of what it is handed. Out of line, so no reader carries a
+    /// walk of its own.
+    #[cfg(any(
+        feature = "filter-links",
+        all(feature = "link-sets", feature = "liveliness")
+    ))]
+    #[inline(never)]
+    fn each_link_in(
+        core: &EngineState<L, C, Abi>,
+        visit: &mut dyn FnMut(
+            link_sets::LinkUp<'_, Face<C, L, Abi>>,
+            wz_session_core::link_restriction::FaceLink,
+        ),
+    ) {
+        for (at, place) in core.faces.placed() {
             if place.face.up(place.row).is_none() {
                 continue;
             }
-            let goes_on = goes && reach.face(place.row);
-            #[cfg(wz_reach_asks_peer)]
-            let goes_on =
-                goes_on && (!reach.asks_peer() || core.reaches_node(&reach, place.face, place.row));
-            links.note(
-                link_sets::face_link(place.row).slot(),
-                counted && declared.declared_on(place.row),
-                goes_on,
+            visit(
+                link_sets::LinkUp::Face {
+                    at,
+                    face: place.face,
+                    row: place.row,
+                },
+                link_sets::face_link(place.row),
             );
         }
         #[cfg(feature = "group")]
         for group in core.engine.groups.joins() {
-            let row = core.faces.get(group.at()).map(|place| &*place.row);
-            let link = row.map_or(
+            let face = core.faces.get(group.at()).map(|place| &*place.row);
+            let link = face.map_or(
                 wz_session_core::link_restriction::FaceLink::UNNAMED,
                 link_sets::face_link,
             );
-            let asked = group.declarations().asks_for_filters();
-            links.note(
-                link.slot(),
-                asked && counted && row.is_some_and(|row| declared.declared_on(row)),
-                goes && reach.group(group.declarations(), row),
+            visit(
+                link_sets::LinkUp::Group {
+                    row: group.row(),
+                    declarations: group.declarations(),
+                    ended: group.has_ended(),
+                    face,
+                },
+                link,
             );
         }
-        Some(links)
     }
 
     /// Where the token `declared` names stands with each link it may use (its row's set): a face
@@ -21834,45 +21876,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "router"))]
         let speaks = true;
         let mut state = wz_capi_port::TokenState::default();
-        for (place, at) in core.faces.placed() {
-            #[cfg(wz_told_at_once)]
-            let _ = place;
-            let link = link_sets::face_link(at.row);
-            if at.face.up(at.row).is_none() || !links.admits(link) {
-                continue;
+        Self::each_link_in(core, &mut |up, link| match up {
+            link_sets::LinkUp::Face { at, face, .. } => {
+                #[cfg(wz_told_at_once)]
+                let _ = at;
+                if !links.admits(link) {
+                    return;
+                }
+                #[cfg(not(wz_told_at_once))]
+                let told = told.has(at);
+                // The one face's peer was told every row its link's replay is past.
+                #[cfg(wz_told_at_once)]
+                let told = face.up.replay.reaches(told_at);
+                if !speaks || told {
+                    state.note_told(link.slot());
+                } else {
+                    state.owed = true;
+                    state.held_back |= face.up.replay.held_back();
+                }
             }
-            #[cfg(not(wz_told_at_once))]
-            let told = told.has(place);
-            // The one face's peer was told every row its link's replay is past.
-            #[cfg(wz_told_at_once)]
-            let told = at.face.up.replay.reaches(told_at);
-            if !speaks || told {
-                state.note_told(link.slot());
-            } else {
-                state.owed = true;
-                state.held_back |= at.face.up.replay.held_back();
+            #[cfg(feature = "group")]
+            link_sets::LinkUp::Group {
+                row,
+                declarations,
+                ended,
+                ..
+            } => {
+                let announced = declarations
+                    .announced_id(
+                        wz_session_core::declare_form::GroupDeclaration::Token,
+                        id,
+                        Locality::Any,
+                    )
+                    .is_some();
+                if !ended && announced && link_sets::reaches_group(links, row) {
+                    state.note_told(link.slot());
+                }
             }
-        }
-        #[cfg(feature = "group")]
-        for group in core.engine.groups.joins() {
-            let announced = group
-                .declarations()
-                .announced_id(
-                    wz_session_core::declare_form::GroupDeclaration::Token,
-                    id,
-                    Locality::Any,
-                )
-                .is_some();
-            if group.has_ended() || !announced || !link_sets::reaches_group(links, group.row()) {
-                continue;
-            }
-            let row = core.faces.get(group.at()).map(|place| &*place.row);
-            let link = row.map_or(
-                wz_session_core::link_restriction::FaceLink::UNNAMED,
-                link_sets::face_link,
-            );
-            state.note_told(link.slot());
-        }
+        });
         #[cfg(not(feature = "group"))]
         let _ = id;
         Some(state)
