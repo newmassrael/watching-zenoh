@@ -2,17 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The faces of an engine that tells its watchers snapshots outside its own lock
-//! ([`FaceRecord`]), as its watchers were last told them: the state a history of the faces is read
-//! from, and the one teller of the changes after it.
+//! ([`FaceRecord`]), as its watchers were last told them, and the one teller of their changes.
 //!
 //! Such an engine (the tokio engine's session and its router node) tells a face's snapshot from
-//! the task that brought the face up or let it go, with no lock of its own held, so what a history
-//! read of the engine shows and what a watcher is told after it are not ordered by the engine. The
-//! record orders them: it watches the engine once, numbers each change as it is fed one, tells
-//! them one at a time in that order, and keeps the faces as the changes told so far left them
-//! ([`FaceRecord::announced_face_link_at`]). A history begun ([`FaceRecord::begin_history`])
-//! holds the telling until it ends, so the state it reads is the one the changes numbered below its
-//! point announced, and its watcher is owed exactly the changes numbered at that point and past.
+//! the task that brought the face up or let it go, with no lock of its own held, so the changes two
+//! tasks tell are not ordered by the engine. The record orders them: it watches the engine once,
+//! numbers each change as it is fed one, tells them one at a time in that order, and keeps the
+//! faces as the changes told so far left them.
 //!
 //! A change that does not change the faces as last told is not told: an arrival of a face that
 //! stands as told, or a departure of one that does not. So the engine's watch, made with its faces
@@ -24,7 +20,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_session_core::face::{
-    FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts, NumberedRow,
+    FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, NumberedRow,
 };
 
 use wz_platform::os::Mutex;
@@ -52,14 +48,10 @@ type Taken = (u64, FaceEventKind, FaceSnapshot, Vec<(u64, Watcher)>);
 
 /// The record's state, under its lock.
 struct Record {
-    /// Whether the engine's watch feeds the record: made with the first watcher or history.
+    /// Whether the engine's watch feeds the record: made with the first watcher.
     fed: bool,
     /// The number the next change fed is given.
     next: u64,
-    /// How many changes were taken out to be told: those numbered below it.
-    taken: u64,
-    /// How many histories are being read: while any is, nothing is taken out.
-    histories: u32,
     /// Whether a caller tells the watchers now: the one that takes the changes out.
     telling: bool,
     /// The changes fed and not taken out, in the order of their numbers.
@@ -123,8 +115,6 @@ impl FaceRecord {
             state: Mutex::new(Record {
                 fed: false,
                 next: 0,
-                taken: 0,
-                histories: 0,
                 telling: false,
                 queue: VecDeque::new(),
                 announced: Vec::new(),
@@ -180,13 +170,12 @@ impl FaceRecord {
     /// Tell the changes fed, one caller at a time and in the order of their numbers, each to the
     /// watchers with the record's lock let go of, so a watcher may reach back into the session. A
     /// caller that finds another telling leaves what it fed to it, and the teller looks again once
-    /// it lets go, so no change is left untold with no teller; while a history is read nothing is
-    /// told, and the history's end tells what waited.
+    /// it lets go, so no change is left untold with no teller.
     fn hand_out(&self) {
         loop {
             {
                 let mut record = self.state.lock();
-                if record.telling || record.histories > 0 || record.queue.is_empty() {
+                if record.telling || record.queue.is_empty() {
                     return;
                 }
                 record.telling = true;
@@ -208,61 +197,16 @@ impl FaceRecord {
         }
     }
 
-    /// The next change to tell, taken out, with the watchers that stand: `None` when none is fed
-    /// or a history is read. A change that does not change the faces as told is taken out and not
-    /// told.
+    /// The next change to tell, taken out, with the watchers that stand: `None` when none is fed.
+    /// A change that does not change the faces as told is taken out and not told.
     fn take_next(&self) -> Option<Taken> {
         let mut record = self.state.lock();
         loop {
-            if record.histories > 0 {
-                return None;
-            }
             let (at, kind, face) = record.queue.pop_front()?;
-            record.taken = at.wrapping_add(1);
             if record.announce(kind, &face) {
                 return Some((at, kind, face, record.watchers.clone()));
             }
         }
-    }
-
-    /// Begin a history of the faces, fed by `engine` from here if nothing fed the record yet, and
-    /// hand `register` the number its watcher starts at: the changes numbered below it were taken
-    /// out, and the faces as they left them are read with [`Self::announced_face_link_at`] until
-    /// [`Self::end_history`], nothing being told meanwhile. `register` runs under the record's
-    /// lock, so no change is taken out between the number and the watcher it registers.
-    pub fn begin_history(self: &Arc<Self>, engine: &dyn FaceFeed, register: &mut dyn FnMut(u64)) {
-        let mut record = self.state.lock();
-        record.feed_from(self, engine);
-        record.histories = record.histories.saturating_add(1);
-        register(record.taken);
-    }
-
-    /// The row at cursor `at` of the faces as the changes taken out left them: each face's links
-    /// in order, a face with no link one row, the faces in the order they came; `None` past the
-    /// last.
-    pub fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        let record = self.state.lock();
-        let mut at = at;
-        for face in &record.announced {
-            let rows = face.links.len().max(1);
-            match at.checked_sub(rows) {
-                Some(rest) => at = rest,
-                None if face.links.is_empty() => {
-                    return Some((FaceLinkRow::of_face_alone(face), LinkTexts::none()))
-                }
-                None => return FaceLinkRow::of_snapshot(face, at),
-            }
-        }
-        None
-    }
-
-    /// End a history begun with [`Self::begin_history`], and tell what waited for it.
-    pub fn end_history(&self) {
-        {
-            let mut record = self.state.lock();
-            record.histories = record.histories.saturating_sub(1);
-        }
-        self.hand_out();
     }
 }
 
@@ -385,61 +329,5 @@ mod tests {
         assert_eq!(*told.lock().unwrap(), rows);
         assert!(record.unwatch(first));
         assert!(!record.unwatch(first), "a watcher is stopped once");
-    }
-
-    /// A history holds the telling: it starts after the changes taken out, reads the faces as they
-    /// left them while the engine goes on changing, and its end tells what waited, by the numbers
-    /// past its start. Turned red by a record that tells while a history is read (the arrival
-    /// told before the history ended), or one whose history reads the faces the engine holds now
-    /// (the face that came meanwhile read in it, and told after it too).
-    #[test]
-    fn a_history_reads_the_faces_as_told_and_the_rest_is_told_after_it() {
-        let engine = Engine::with(alloc::vec![face(1, 0)]);
-        let record = Arc::new(FaceRecord::new());
-        let told = Told::default();
-        record.watch_face_rows(&engine, rows_into(&told));
-        engine.tell(FaceEventKind::Up, &face(2, 1));
-        let mut since = None;
-        record.begin_history(&engine, &mut |at| since = Some(at));
-        assert_eq!(since, Some(1), "after the one change taken out");
-        engine.tell(FaceEventKind::Up, &face(3, 1));
-        assert_eq!(
-            told.lock().unwrap().len(),
-            1,
-            "nothing told while it is read"
-        );
-        let read: Vec<_> = (0..)
-            .map_while(|at| record.announced_face_link_at(at))
-            .map(|(row, _)| (row.zid[0], row.links))
-            .collect();
-        assert_eq!(
-            read,
-            [(1, 0), (2, 1)],
-            "the faces as told, a face alone one row"
-        );
-        record.end_history();
-        assert_eq!(
-            told.lock().unwrap().last(),
-            Some(&(FaceEventKind::Up, 3, 0, 1)),
-            "the arrival that waited, by its number"
-        );
-    }
-
-    /// A history begun before any watch makes the engine's watch and reads the faces that stood.
-    /// Turned red by a record that reads no face until a watcher came.
-    #[test]
-    fn a_history_begun_first_reads_the_faces_that_stand() {
-        let engine = Engine::with(alloc::vec![face(4, 1)]);
-        let record = Arc::new(FaceRecord::new());
-        let mut since = None;
-        record.begin_history(&engine, &mut |at| since = Some(at));
-        assert_eq!(since, Some(0));
-        assert_eq!(
-            record.announced_face_link_at(0).map(|(row, _)| row.zid[0]),
-            Some(4)
-        );
-        assert!(record.announced_face_link_at(1).is_none());
-        record.end_history();
-        assert_eq!(*engine.fed.lock().unwrap(), 1);
     }
 }

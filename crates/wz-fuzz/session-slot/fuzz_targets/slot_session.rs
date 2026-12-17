@@ -132,7 +132,7 @@ impl BoxedLinkDriver for Nowhere {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 
     fn tx_lend(&self, _want: usize, _priority: Priority) -> Option<TxLent> {
         if self.lent.replace(true) {

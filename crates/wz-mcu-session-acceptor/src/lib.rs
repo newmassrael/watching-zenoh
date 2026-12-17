@@ -941,7 +941,7 @@ mod tests {
             wz_session_core::link::LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A topology whose stack has no room for the acceptor's link, which counts what its peer

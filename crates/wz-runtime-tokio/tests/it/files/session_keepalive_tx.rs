@@ -330,7 +330,7 @@ mod keepalive_emitter {
             *self.ms_since_write.lock().unwrap()
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     fn queued_setup(
@@ -436,7 +436,7 @@ mod keepalive_emitter {
             None
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// The companion is kept alive by its own clock, as upstream's companion link

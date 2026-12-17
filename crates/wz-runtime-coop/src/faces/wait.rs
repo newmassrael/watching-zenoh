@@ -276,7 +276,13 @@ impl<
         let mut look_again = false;
         let mut own_loop = false;
         // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(all(
+            any(
+                feature = "quic",
+                all(feature = "dtls", feature = "udp-listen", feature = "listen")
+            ),
+            not(feature = "session-slot")
+        ))]
         let mut stack_left_us: Option<u64> = None;
         let WaitedFaces { table, lent } = faces;
         for (at, place) in table.placed() {
@@ -369,7 +375,13 @@ impl<
                 }
                 // A port whose stack has a timer of its own is asked when it falls due, whatever its
                 // input.
-                #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                #[cfg(all(
+                    any(
+                        feature = "quic",
+                        all(feature = "dtls", feature = "udp-listen", feature = "listen")
+                    ),
+                    not(feature = "session-slot")
+                ))]
                 if let Some(left_ms) = listener.step_due_ms() {
                     let left_us = left_ms.saturating_mul(1_000);
                     stack_left_us = Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
@@ -424,7 +436,13 @@ impl<
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(all(
+            any(
+                feature = "quic",
+                all(feature = "dtls", feature = "udp-listen", feature = "listen")
+            ),
+            not(feature = "session-slot")
+        ))]
         let most_us = stack_left_us.map_or(most_us, |left| left.min(most_us));
         let us = if most_us > 0 {
             // A link that waits in its own loop, or a port that gives no wait or that the room
@@ -456,52 +474,37 @@ impl<
     }
 
     /// Tell what `wait` found ([`IdleWait::found`]), the buffer left with it: mark each port it
-    /// found ready, and tell each link its owner waits on whether it found input in its stack
-    /// (`FaceSession::input_seen`, with `listen` or `group`): what the reader tells under the
-    /// session's lock after each wait it gathered, before it puts the buffer back
-    /// ([`WaitRoom::put_back`]); telling it again tells the same. Out of line: the open's steps and
-    /// each read tell their wait.
+    /// found ready, which is asked for a connection at the next look. What the reader tells under
+    /// the session's lock after each wait it gathered, before it puts the buffer back
+    /// ([`WaitRoom::put_back`]); telling it again tells the same. A link is told nothing: its step
+    /// reads its stack whatever a wait found there. Out of line: the open's steps and each read
+    /// tell their wait.
     #[inline(never)]
-    pub fn seen<P: FacePlaces<F, N>>(&mut self, faces: &P, wait: &IdleWait) {
-        // A read that made no wait on its links (none to wait on, a sleep) found nothing of them
-        // and tells them nothing: what a link was last told stands.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if !matches!(wait, IdleWait::Input { .. }) {
-            return;
-        }
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let found = wait.found();
-        // A link the wait did not look at (one that held input, or waited for a buffer) is told it
-        // found nothing all the same: what it holds is read whatever it is told, and the next wait
-        // or move reads its stack.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        for wire in faces
-            .placed()
-            .filter_map(|(_, place)| place.face.link().wire())
-        {
-            if let Some(port) = wire.input_wait() {
-                wire.input_seen(found.iter().any(|ready| ready.on == port));
-            }
-        }
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let _ = faces;
+    pub fn seen(&mut self, wait: &IdleWait) {
         #[cfg(feature = "listen")]
-        for listening in self
-            .ports
-            .edit()
-            .rows()
-            .iter_mut()
-            .filter_map(PortRow::held_mut)
         {
-            if listening
-                .on
-                .is_some_and(|port| found.iter().any(|ready| ready.on == port))
+            // A read that made no wait (none to wait on, a sleep) found no port ready.
+            if !matches!(wait, IdleWait::Input { .. }) {
+                return;
+            }
+            let found = wait.found();
+            for listening in self
+                .ports
+                .edit()
+                .rows()
+                .iter_mut()
+                .filter_map(PortRow::held_mut)
             {
-                listening.ready = true;
-                self.moves = self.moves.wrapping_add(1);
+                if listening
+                    .on
+                    .is_some_and(|port| found.iter().any(|ready| ready.on == port))
+                {
+                    listening.ready = true;
+                    self.moves = self.moves.wrapping_add(1);
+                }
             }
         }
-        #[cfg(not(any(feature = "listen", feature = "group")))]
+        #[cfg(not(feature = "listen"))]
         let _ = wait;
     }
 
@@ -533,21 +536,5 @@ impl<
                 .and_then(|dial| dial.pending.answer_wait())?;
             found.iter().any(|ready| ready.on == on).then_some(at)
         })
-    }
-
-    /// The session's links moved: each link its owner waits on reads its stack at its next step,
-    /// whatever a wait found there before. A run of steps that makes no wait (a group's burst,
-    /// what a link took in one receive) passes over a stack that gave nothing until the move
-    /// that ends it, so no link waits longer than a move for its input to be read.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    pub fn links_moved<P: FacePlaces<F, N>>(&self, faces: &P) {
-        for wire in faces
-            .placed()
-            .filter_map(|(_, place)| place.face.link().wire())
-        {
-            if wire.input_wait().is_some() {
-                wire.input_seen(true);
-            }
-        }
     }
 }

@@ -1,0 +1,9 @@
+title = "one relation: the engine's row view out"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare", "query", "matching", "publish-tx"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [5000, 7000]
+after = ["OL-2a"]

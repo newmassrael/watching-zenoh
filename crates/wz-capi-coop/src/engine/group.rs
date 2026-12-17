@@ -62,7 +62,6 @@ use wz_session_core::multicast_tx::{
 };
 #[cfg(any(
     feature = "transport-shm",
-    feature = "access-acl-multicast",
     feature = "router",
     all(
         test,
@@ -1855,17 +1854,10 @@ impl<
 
     /// The messages the group's link lost in this join's life
     /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
-    /// link's: `None` in a build that keeps no such count (`link-facts`).
-    #[cfg(feature = "connectivity")]
-    pub(super) fn messages_lost_this_life(&self) -> Option<u64> {
-        #[cfg(feature = "link-facts")]
-        {
-            Some(u64::from(self.counts().messages_lost_this_life()))
-        }
-        #[cfg(not(feature = "link-facts"))]
-        {
-            None
-        }
+    /// link's.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn messages_lost_this_life(&self) -> u64 {
+        u64::from(self.counts().messages_lost_this_life())
     }
 
     /// How many messages the group dropped before they reached its socket (`transport-stats`):
@@ -2104,9 +2096,9 @@ impl<
         let parts = GetParts { rid, key, query };
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm.filter(|_| push.is_shm()) {
-            return Self::ask_shm(push, parts, buffer);
+            return Self::ask_shm(push, parts, self.core().query_form(), buffer);
         }
-        let writer = RequestWriter::new(parts);
+        let writer = RequestWriter::new(parts, self.core().query_form());
         multicast_tx_request(&writer, query.qos, |message| push.push(message)).is_some()
     }
 
@@ -2120,9 +2112,10 @@ impl<
     fn ask_shm<P: GroupPush + ?Sized>(
         push: &P,
         parts: GetParts<'_>,
+        form: wz_session_core::policy::QueryForm,
         buffer: &wz_session_core::extshm::ShmSendHandle,
     ) -> bool {
-        let Ok((request, reservation)) = super::shm_request(parts, buffer) else {
+        let Ok((request, reservation)) = super::shm_request(parts, form, buffer) else {
             return false;
         };
         let send = OwnedSend::new(
@@ -2418,75 +2411,48 @@ impl<
         unsafe { self.slot.members().read() }
     }
 
+    /// How many rows the group's member table has, held or free; none before a session built it.
+    pub(super) fn member_rows(&self) -> usize {
+        self.table().map_or(0, MemberTable::rows)
+    }
+
+    /// The member that stands at row `row` of the group's member table.
+    pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
+        let member = self.table()?.member_at(row)?;
+        let zid = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?;
+        Some(wz_session_core::face_table::PeerFacts {
+            zid,
+            addr: member.locator,
+            whatami: member.whatami,
+        })
+    }
+
     /// The group's members that stand, each with its row of the group's member table, in the order
     /// of the rows: what every reader of the members walks, the one record of them.
     pub(super) fn members(
         &self,
     ) -> impl Iterator<Item = (usize, wz_session_core::face_table::PeerFacts)> + '_ {
-        let table = self.table();
-        let rows = table.map_or(0, MemberTable::rows);
-        (0..rows).filter_map(move |row| {
-            let member = table?.member_at(row)?;
-            let zid = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?;
-            Some((
-                row,
-                wz_session_core::face_table::PeerFacts {
-                    zid,
-                    addr: member.locator,
-                    whatami: member.whatami,
-                },
-            ))
-        })
+        (0..self.member_rows()).filter_map(|row| Some((row, self.member(row)?)))
     }
 
-    /// The told column of row `row` of the group's member table.
+    /// The told column of row `row` of the group's member table: what a history of the faces and
+    /// the hand-out of their changes read a member by (`told::Telling::read_row`).
     #[cfg(feature = "connectivity")]
-    fn changes(&self, row: usize) -> Option<&wz_session_core::face_plane::MemberChanges> {
+    pub(super) fn changes(
+        &self,
+        row: usize,
+    ) -> Option<&wz_session_core::face_plane::MemberChanges> {
         self.table()?.told_at(row)
     }
 
-    /// The group's members as the changes taken out of their rows announced them, in the order of
-    /// the rows (`wz_session_core::face_plane::MemberChanges::announced`): what a history of the faces walks.
+    /// Every member of the group whose face is at place `at` went with its session, which lets its
+    /// rows go and reports no departure of them: each departure is held untold by `reports`, its
+    /// row kept until it is told. A member that went before is not told again.
     #[cfg(feature = "connectivity")]
-    pub(super) fn announced_members(
-        &self,
-    ) -> impl Iterator<Item = wz_session_core::face_table::PeerFacts> + '_ {
-        let rows = self.table().map_or(0, MemberTable::rows);
-        (0..rows).filter_map(|row| self.changes(row)?.announced())
-    }
-
-    /// The row of the group's member table whose first change untold is the earliest stamped, with
-    /// that stamp: what the hand-out of the faces' changes merges with the faces' own by stamp.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn first_untold_member(&self) -> Option<(u64, usize)> {
-        let rows = self.table().map_or(0, MemberTable::rows);
-        (0..rows)
-            .filter_map(|row| Some((self.changes(row)?.first()?, row)))
-            .min_by_key(|(stamp, _)| *stamp)
-    }
-
-    /// Take the first change untold of row `row` of the group's member table, with the facts of
-    /// its member (`wz_session_core::face_plane::MemberChanges::take_first`).
-    #[cfg(feature = "connectivity")]
-    pub(super) fn take_member_untold(
-        &self,
-        row: usize,
-    ) -> Option<(
-        wz_session_core::face_plane::UntoldChange<()>,
-        wz_session_core::face_table::PeerFacts,
-    )> {
-        self.changes(row)?.take_first()
-    }
-
-    /// Every member of the group went with its session, which lets its rows go and reports no
-    /// departure of them: each departure is held untold, stamped by `reports`, its row kept until
-    /// it is told. A member that went before is not told again.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn members_went(&self, reports: &impl FaceReports) {
-        let rows = self.table().map_or(0, MemberTable::rows);
-        for row in 0..rows {
+    pub(super) fn members_went(&self, reports: &impl FaceReports, at: usize) {
+        for row in 0..self.member_rows() {
             if let Some(changes) = self.changes(row) {
-                changes.went(reports);
+                changes.went(reports, super::told::RowAt::Member(at, row).seat());
             }
         }
     }
@@ -2645,7 +2611,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Whether the session governs the group and some egress rule judges what it sends, so a
-    /// reply is held whole for the rules to read before it is written (`StageReplies`).
+    /// reply is judged by the rules before it is written (`StageReplies`).
     #[cfg(feature = "access-acl-multicast")]
     fn judges_egress(&self) -> bool {
         self.cells()
@@ -3062,21 +3028,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mem
     // the reply comes by.
     #[inline(never)]
     fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
-        // A governed group's egress rules read a reply held whole, as a link's gate of replies
-        // does (`SessionLinkActions::reply_egress_verdict`): one they refuse is written nowhere,
-        // and an offer of it again is refused the same.
+        // A governed group's egress rules judge a reply by the facts of the message it is sent
+        // as, read off its parts as a link's gate of replies reads them: one they refuse is
+        // written nowhere, and an offer of it again is refused the same.
         #[cfg(feature = "access-acl-multicast")]
         if self.0.judges_egress() {
-            let Some(send) = reply.owned() else {
-                return ReplyOffer::Unwritten;
-            };
-            if !self.0.admits_reply(&send) {
-                return ReplyOffer::Denied;
+            match reply.judged(|facts| self.0.egress(facts) != EgressVerdict::Refuse) {
+                None => return ReplyOffer::Unwritten,
+                Some(false) => return ReplyOffer::Denied,
+                Some(true) => {}
             }
-            return with_send(&send, self.0.declare_form(), |message| {
-                self.0.stage().offer_reply(&message)
-            })
-            .unwrap_or(ReplyOffer::Unwritten);
         }
         reply
             .encoded(|message| self.0.stage().offer_reply(message))
@@ -3562,23 +3523,16 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        // SAFETY: the step is made with the session's lock held (`Session::step_group`), and
-        // nothing is handed out before its reads.
-        let held = unsafe { Hold::assume() };
-        let begun = step.begin(run.params, clock.ms_at(now_us), &mut parts, stats, held);
-        match begun {
-            Ok(begun) => {
-                let mut reads = step.reads(begun, most, &mut parts, stats);
-                reads.run(reader, now_us, deadline_us);
-                reads.settle(reader.hand());
-                false
-            }
-            Err(outcome) => {
-                chains.let_go_every();
-                run.cells.write_end(outcome);
-                true
-            }
-        }
+        let begun = step.reading(run.params, clock.ms_at(now_us), &*parts.link);
+        let mut reads = step.reads(begun, most, &mut parts, stats);
+        reads.run(reader, now_us, deadline_us);
+        reads.settle(reader.hand());
+        let Some(outcome) = reads.ended() else {
+            return false;
+        };
+        chains.let_go_every();
+        run.cells.write_end(outcome);
+        true
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
@@ -3655,13 +3609,19 @@ impl<
     }
 
     /// Hold the change `event` makes of the group's members untold for the session's watchers of
-    /// its faces, stamped by `reports`, in the member's row of the group's member table: an
+    /// its faces, through `reports`, in the member's row of the member table of the group whose
+    /// face is at place `at`: an
     /// arrival in the row the member was admitted to, found by the address it sends from, and a
     /// departure in the row the table let go of and its told column keeps, named by the tag its
     /// records were handed under (`MulticastPeerLost::sender`, as the group keeps each member's
     /// apart). Under the session's lock.
     #[cfg(feature = "connectivity")]
-    pub(super) fn tell_member(&self, event: &IterationEvent<'_, '_>, reports: &impl FaceReports) {
+    pub(super) fn tell_member(
+        &self,
+        event: &IterationEvent<'_, '_>,
+        reports: &impl FaceReports,
+        at: usize,
+    ) {
         // SAFETY: under the session's lock, which the read that steps the group's session holds
         // whenever it changes the table's rows; the hand-out of an event holds the table shared,
         // and this writes nothing but the cells of its rows' told columns.
@@ -3680,19 +3640,19 @@ impl<
                     addr: arrived.locator,
                     whatami: arrived.whatami,
                 };
-                if let Some(changes) = table
+                if let Some((row, changes)) = table
                     .row_of(arrived.locator)
-                    .and_then(|row| table.told_at(row))
+                    .and_then(|row| Some((row, table.told_at(row)?)))
                 {
-                    changes.came(facts, reports);
+                    changes.came(facts, reports, super::told::RowAt::Member(at, row).seat());
                 }
             }
             IterationEvent::MulticastPeerLost(lost) => {
                 let row = usize::try_from(lost.sender)
                     .ok()
                     .and_then(|tag| tag.checked_sub(1));
-                if let Some(changes) = row.and_then(|row| table.told_at(row)) {
-                    changes.went(reports);
+                if let Some((row, changes)) = row.and_then(|row| Some((row, table.told_at(row)?))) {
+                    changes.went(reports, super::told::RowAt::Member(at, row).seat());
                 }
             }
             _ => {}
