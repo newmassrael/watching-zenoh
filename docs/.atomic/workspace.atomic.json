@@ -6489,6 +6489,124 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6114": {
+      "decision_summary": "Replacement WW-P step 1: a lent place goes back through one body.",
+      "changes_bullets": [
+        "capi-pico object_slot: give_back_lent(place, lender_at, open) is the one body; an unfilled Slot drop passes None, the owner's retire_lent and the last hold or keep pass the count; the Lender is read inside it.",
+        "Deleted old bodies: give_back_lent_place, give_back_place, Lender::give_back, lent_count, the three-argument give_back_lent."
+      ],
+      "verification_bullets": [
+        "capi-pico lent-path tests 7 passed before and after the merge; check default rc0; clippy object_slot clean; static gates and merge_keeps_parents rc0.",
+        "Kind: structural replacement WW-P, step 1 of 3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-P2 and WW-P3."
+      ]
+    },
+    "Round 6115": {
+      "decision_summary": "Record what replacement DW step 1 (DW-A) measured.",
+      "changes_bullets": [
+        "register/DW-A.toml: change and measured (client +80, api +88); pending/DW-A.toml names the commit; the note's status line gives pdef -1,064 and ship +96."
+      ],
+      "verification_bullets": [
+        "Static gates and size_register --check rc0.",
+        "Kind: structural replacement DW, measurement record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6116": {
+      "decision_summary": "Replacement DW step 2, sub-step B4: tools and fixtures use the bytes one writer writes, and a router can read a written declaration back.",
+      "changes_bullets": [
+        "session-core WrittenDeclaration::to_vec and read_back (alloc, codec-frame) to DeclareOwned.",
+        "capture, capi-dissect and analyze build declarations as LentDeclaration written_as(Stamped).to_vec().",
+        "Register row router-egress-one-form not-started and its note paragraph."
+      ],
+      "verification_bullets": [
+        "session-core 1, capture 121 and 25, capi-dissect 38, analyze 2 passed; clippy four crates rc0; static gates, 0m and size_register rc0.",
+        "Kind: structural replacement DW, step 2 of 3, sub-step 4 of 5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B2, B3, B5, then DW-N."
+      ]
+    },
+    "Round 6117": {
+      "decision_summary": "Repay a main red: the facts_lock tests name the bundle builders through super, and one Bundle type names what every bundle builder returns.",
+      "changes_bullets": [
+        "session-core bundle_tests: the four calls in mod facts_lock go through super::bundle_with_open_initial_sn and super::bundle_with_link_lease.",
+        "type Bundle names the return of bundle() and the three policy bundles (clippy type_complexity)."
+      ],
+      "verification_bullets": [
+        "session-core facts_lock, the declaration watch and handshake_cookie tests 15 passed with accept and init, 12 without; clippy that form and the default rc0.",
+        "Kind: defect fix (test build red on main)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6118": {
+      "decision_summary": "Wire legality lane joins main: each wire difference from the zenoh presets is a defect fixed or a named policy whose default is pico.",
+      "changes_bullets": [
+        "23 commits cherry-picked onto the merge-base with their Change-Ids; peer-lease and its follow-up left out as the same behaviour as main's link-lease; the open_origin test left out (main's open-initial-sn default zero).",
+        "Conflicts resolved: loss-close test on established_as, ring_lend hand_on through route.emit, coop begin rid from begun.asked, .request() in main's new test."
+      ],
+      "verification_bullets": [
+        "session-core 59, 24 and 247 passed in their forms; coop wire_legality, interest_ids, snapshot and liveliness 38 of 40 and tokio keepalive 14 of 15, the reds reproduced on the base; clippy session-core, coop, capi-c, capi-core rc0; static gates rc0.",
+        "Kind: defect fixes and named policies."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The open_origin test re-armed under open-initial-sn = zid-hash."
+      ]
+    },
+    "Round 6119": {
+      "decision_summary": "Replacement WW-P ends at step 1: steps 2 and 3 are withdrawn as read in the linked images.",
+      "changes_bullets": [
+        "one-give-of-objects.md section 7: the boxed end bodies are not linked in any image and the lent branch folds per door in client and peer, so steps 2 and 3 delete nothing; what remains in the three owners is their callers' use.",
+        "WW-P folded into WW-P1; WW-P2 and WW-P3 withdrawn with reasons."
+      ],
+      "verification_bullets": [
+        "size_register --check, static gates and merge_keeps_parents rc0; documents only.",
+        "Kind: structural replacement WW-P, closing record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The heap cell's next structure is read in the session store."
+      ]
+    },
+    "Round 6120": {
+      "decision_summary": "Repay a main red: the tokio keepalive test asserts the send gate a Close shuts, as the session core now does at hand_close.",
+      "changes_bullets": [
+        "runtime-tokio keepalive_stops_when_the_session_leaves_established asserts the gate is shut behind the Close (since 1aac4eb70a) instead of open; worker stop, no wake and Inactive stay asserted."
+      ],
+      "verification_bullets": [
+        "runtime-tokio session_keepalive_tx 15 of 15; clippy wz-runtime-tokio rc0.",
+        "Kind: defect fix (test premise), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

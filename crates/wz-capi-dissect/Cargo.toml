@@ -123,6 +123,14 @@ features = [
 # session whose record arrives as a COMPLETED fragment chain, and that capture
 # is defined once in `wz-capture::fixtures` rather than re-laid here. A
 # dev-dependency, so the shipped library does not carry the feature.
+# The census fixture's subscriber, written by the session's one writer
+# (`lent_control::LentDeclaration`), whose kinds are a build's planes. A dev-dependency: the
+# shipped library writes no declaration.
+[dev-dependencies.wz-session-core]
+path = "../wz-session-core"
+default-features = false
+features = ["declare-subscriber"]
+
 [dev-dependencies.wz-capture]
 path = "../wz-capture"
 features = ["dissect", "compression", "fixtures"]
