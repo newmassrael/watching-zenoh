@@ -529,3 +529,7 @@ about = "the wire layers by job against the reference, each job over its bound w
 [[document]]
 path = "docs/size/win-design/win-sessions.md"
 about = "The sessions area won by structure: every job at or under zenoh-pico's same job"
+
+[[document]]
+path = "docs/size/win-design/sessions-one-layer.md"
+about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"

@@ -1,0 +1,9 @@
+title = "fields, not cells: the runtime cells and the state places"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [2000, 3000]
+after = ["OL-2d"]

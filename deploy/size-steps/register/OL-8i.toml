@@ -1,0 +1,10 @@
+title = "SCOUT to its bound: the scout's step"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["scouting"]
+cases = ["pico-api-coop-nostd"]
+owner = "preset-scout"
+estimate = [77, 675]
+deletes = ["Scouting::step", "Scouting::begin"]
+after = ["WS-3"]

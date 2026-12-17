@@ -1,0 +1,8 @@
+title = "the faces' changes told from a ring of seats, the stamps and their walk gone"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.1"
+status = "not-started"
+families = ["connectivity"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-conn-1216"
+deletes = ["Order::next", "Order::stamp", "Untold::first", "MemberChanges::first", "Pick::offer"]
