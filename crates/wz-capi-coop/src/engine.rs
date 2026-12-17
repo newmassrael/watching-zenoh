@@ -23994,28 +23994,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().is_some_and(|core| core.0.has_router_peer())
     }
 
-    /// The session's [`SessionApi::key_of_loan`].
-    ///
-    /// # Safety
-    /// `words` are what [`SessionApi::entity_key_loan`] or [`SessionApi::filter_key_loan`]
-    /// answered of an entity of this engine that still stands; the key answered is that row's, read
-    /// while it stands.
-    pub unsafe fn key_of_loan(
-        &self,
-        words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> KeyView {
-        // The row is the one the words lie in, found by their address in the one table of entities.
-        let Some(guard) = self.live() else {
-            return KeyView::ABSENT;
-        };
-        let tables = tables(&guard.0.app);
-        // An entity's words lie in the table of entities, a publisher's or a querier's in its
-        // filter's row: each table answers only for words of a row of its own.
-        tables
-            .key_of_loan(words)
-            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
-    }
-
     /// The session's [`SessionApi::longest_key`].
     pub fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.longest_key
@@ -26040,14 +26018,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn names_keys_by_link(&self) -> bool {
         Session::names_keys_by_link(self)
-    }
-
-    #[inline(always)]
-    unsafe fn key_of_loan(
-        &self,
-        words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> KeyView {
-        unsafe { Session::key_of_loan(self, words) }
     }
 
     #[inline(always)]

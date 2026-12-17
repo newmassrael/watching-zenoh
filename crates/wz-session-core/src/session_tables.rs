@@ -1459,13 +1459,11 @@ impl KeyexprCount {
     }
 }
 
-/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of the
-/// loan of the entity's key the ABI hands out a pointer to, and the two of the address of the
-/// session's engine, which no column of the row holds (the row is of the tables, not of an engine,
-/// and an engine reached as a trait object is named by two words). The row the words lie in is
-/// their address's in the one table of entities ([`SessionTables::entity_of_key_loan`]), so they
-/// do not name it; what else the loan names is read from the row's own columns where they lie: the
-/// key's text, and the declaration it is lent with ([`EntityKey`]'s).
+/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the six of a
+/// key as that ABI keeps one, the four of the loan of the entity's key it hands out a pointer to
+/// and the two that name the rest of the declaration the key is lent with, so a loan is read where
+/// it lies, as any key of that ABI is, with no lookup of the row. The key's text and the
+/// declaration stay the row's own ([`EntityKey`]'s): the words name them and hold neither.
 pub const KEY_LOAN_WORDS: usize = 6;
 
 /// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
@@ -2191,12 +2189,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The key it filters on.
     pub fn key(&self) -> &str {
         self.key.as_str()
-    }
-
-    /// The key it filters on as its row lends it, with the declaration the row holds that the key
-    /// is named by ([`RowKey`]): what a program asking for the entity's key is lent.
-    pub fn lent_key(&self) -> RowKey {
-        self.row_key()
     }
 
     /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
@@ -6281,19 +6273,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.entity_rows()
             .next()
             .map(|(handle, found)| entity_named::<F, P>(handle, found))
-    }
-
-    /// The key of the row whose own words ([`KeyLoan`]) lie at `words`, an entity's or a write
-    /// filter's, read where the row keeps it: one lookup of each table, the row found by the
-    /// words' address read for its key as it is found. `None` for words of no standing row.
-    pub fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> Option<RowKey> {
-        match self.entity_over(words) {
-            Some((_, found)) => Some(found.key.lent()),
-            None => self.filter_over(words).map(|(_, found)| found.lent_key()),
-        }
     }
 
     /// The row of the one table of entities whose own words lie at `words`, with its handle.
