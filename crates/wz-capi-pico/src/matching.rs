@@ -689,12 +689,12 @@ mod tests {
         }
     }
 
-    /// A listener's block holds an entity's handle: its session's engine, one count of it, and its
-    /// row; its undeclaration lets the closure go once and the count back, leaving the block null.
+    /// A listener's block holds an entity's handle: its session's engine, held weakly, and its row;
+    /// its undeclaration lets the closure go once, leaving the block null.
     /// A background listener holds no block, and goes with its publisher, as does a listener whose
     /// block is kept: that block's undeclaration after answers `Z_OK`, pico's answer for a
     /// listener, where the engine found nothing. The CONTROL is the session's count of its engine
-    /// before the declarations. Turned red by a handle that keeps no count or one too many, an
+    /// before the declarations. Turned red by a handle that counts the engine, an
     /// undeclaration that leaves the closure held, a publisher whose undeclaration leaves a
     /// listener standing, or a listener's row that answers what the engine found
     /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
@@ -748,8 +748,8 @@ mod tests {
             );
             assert_eq!(
                 EngineHold::holders(&engine),
-                with_publisher + 1,
-                "the block holds one count of the engine"
+                with_publisher,
+                "the block holds no count of the engine"
             );
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
@@ -798,8 +798,8 @@ mod tests {
             );
             assert_eq!(
                 EngineHold::holders(&engine),
-                before + 1,
-                "the kept listener's block still holds its count"
+                before,
+                "the kept listener's block holds no count"
             );
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut kept)),

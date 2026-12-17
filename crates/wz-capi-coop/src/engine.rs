@@ -302,6 +302,7 @@ mod hold;
 #[cfg(any(feature = "engine-rows", test))]
 pub use hold::EngineHandle;
 pub use hold::EngineHold;
+pub use hold::EngineWeak;
 // The process's table of engines, in a build with a reader of it (`engine-rows`) and in the tests,
 // which read it: without it the open claims no row and the engine keeps no reach of one.
 #[cfg(any(feature = "engine-rows", test))]

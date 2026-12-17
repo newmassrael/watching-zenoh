@@ -215,26 +215,6 @@ enum SetHolder<'a> {
     Filter(FilterOn<'a>),
 }
 
-#[cfg(feature = "link-set-reads")]
-impl SetHolder<'_> {
-    fn engine(&self) -> &EngineHold {
-        match self {
-            Self::Row(handle) => handle.engine(),
-            Self::Filter(filter) => filter.engine,
-        }
-    }
-
-    fn link_set(&self) -> Option<LinkRestriction> {
-        match self {
-            Self::Row(handle) => wz_capi_port::SessionApi::entity_link_set(
-                EngineHold::as_ref(handle.engine()),
-                handle.row(),
-            ),
-            Self::Filter(filter) => filter.link_set(),
-        }
-    }
-}
-
 /// The body of every `zext_*_link_set` door: `out` judged first, then the entity, then the
 /// engine's answer.
 ///
@@ -247,10 +227,20 @@ unsafe fn entity_links(holder: Option<SetHolder<'_>>, out: *mut zext_entity_link
         Ok(out) => out,
         Err(code) => return code,
     };
-    let Some(holder) = holder else {
-        return Z_ERR_NULL;
+    let read = match holder {
+        None => return Z_ERR_NULL,
+        Some(SetHolder::Row(handle)) => {
+            // A session gone is one closed before it.
+            let Some(engine) = handle.engine() else {
+                return Z_ERR_SESSION_CLOSED;
+            };
+            read_of(&engine, || {
+                wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(&engine), handle.row())
+            })
+        }
+        Some(SetHolder::Filter(filter)) => read_of(filter.engine, || filter.link_set()),
     };
-    match read_of(holder.engine(), || holder.link_set()) {
+    match read {
         Ok(links) => put_links(&out, links),
         Err(code) => code,
     }

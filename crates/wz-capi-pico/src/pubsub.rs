@@ -6311,11 +6311,13 @@ mod tests {
         drop(sink);
     }
 
-    /// A publisher, a querier, a matching listener, a liveliness token and a queryable each hold one
-    /// count of their session's engine in their handles, and their write filters and rows none:
-    /// each declaration adds its one count, and each undeclaration gives it back. Turned red by a
-    /// write filter that holds the engine again (`WriteFilter`), a handle that takes more than its
-    /// one count (`PublisherHandle`, `QuerierHandle`), or an undeclaration that leaves its count.
+    /// A publisher and a querier each hold one count of their session's engine in their handles,
+    /// and their write filters none: each declaration adds its one count, and each undeclaration
+    /// gives it back. A matching listener, a liveliness token and a queryable, whose blocks hold
+    /// their entity's handle, hold the engine weakly and add no count. Turned red by a write filter
+    /// that holds the engine again (`WriteFilter`), a handle that takes more than its one count
+    /// (`PublisherHandle`, `QuerierHandle`), an undeclaration that leaves its count, or an entity's
+    /// handle that counts the engine (`EntityHandle`).
     #[cfg(all(
         feature = "peer",
         feature = "query",
@@ -6386,12 +6388,12 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(counted(), 2, "the listener's handle holds one more");
+            assert_eq!(counted(), 1, "the listener's handle holds none");
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the listener's handle gave its count back");
+            assert_eq!(counted(), 1, "the publisher's count is left");
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK
@@ -6412,12 +6414,12 @@ mod tests {
                 z_liveliness_declare_token(loaned_session, &mut token, &caller, core::ptr::null()),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the token's handle alone holds the engine");
+            assert_eq!(counted(), 0, "the token's handle holds none");
             assert_eq!(
                 z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
                 Z_OK
             );
-            assert_eq!(counted(), 0, "the token's handle gave its count back");
+            assert_eq!(counted(), 0, "and its undeclaration takes none");
 
             let mut answer: z_owned_closure_query_t = core::mem::zeroed();
             assert_eq!(
@@ -6435,16 +6437,12 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(
-                counted(),
-                1,
-                "the queryable's handle alone holds the engine"
-            );
+            assert_eq!(counted(), 0, "the queryable's handle holds none");
             assert_eq!(
                 z_undeclare_queryable(z_queryable_move(&mut queryable)),
                 Z_OK
             );
-            assert_eq!(counted(), 0, "the queryable's handle gave its count back");
+            assert_eq!(counted(), 0, "and its undeclaration takes none");
         }
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.

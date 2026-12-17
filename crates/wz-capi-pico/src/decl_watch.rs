@@ -931,13 +931,13 @@ mod tests {
         }
     }
 
-    /// A watch's block holds an entity's handle: its session's engine, one count of it, and its
-    /// row there, a watch's; its undeclaration lets the closure go once and the count back,
-    /// leaving the block null, and a second finds nothing to do. A declare past the watches the
-    /// session's limit admits is refused, its block null and the program's drop run, and takes no
-    /// count. The CONTROL is the session's count of its engine before the declarations. Turned red
-    /// by a handle that keeps no count or one too many, a row that names no watch, an
-    /// undeclaration that leaves the closure held, or a refusal that keeps the closure.
+    /// A watch's block holds an entity's handle: its session's engine, held weakly, and its row
+    /// there, a watch's; its undeclaration lets the closure go once, leaving the block null, and a
+    /// second finds nothing to do. A declare past the watches the session's limit admits is
+    /// refused, its block null and the program's drop run. The count of the engine is the
+    /// session's alone throughout. Turned red by a handle that counts the engine, a row that names
+    /// no watch, an undeclaration that leaves the closure held, or a refusal that keeps the
+    /// closure.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -977,8 +977,8 @@ mod tests {
         assert!(!watch._handle.is_null(), "the block leads with its engine");
         assert_eq!(
             EngineHold::holders(&engine),
-            before + 1,
-            "the block holds one count of the engine"
+            before,
+            "the block holds no count of the engine"
         );
         // SAFETY: the block holds the entity's handle the declare wrote.
         let row = unsafe { &*core::ptr::from_ref(&watch).cast::<EntityHandle>() }.row();
@@ -1003,7 +1003,7 @@ mod tests {
             1,
             "the refused watch's drop ran"
         );
-        assert_eq!(EngineHold::holders(&engine), before + 1 + held.len());
+        assert_eq!(EngineHold::holders(&engine), before);
         for mut more in held {
             // SAFETY: `more` holds a watch declared above.
             unsafe { zext_declaration_listener_drop(zext_declaration_listener_move(&mut more)) };

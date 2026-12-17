@@ -217,14 +217,14 @@ fn judge_canon(text: &str, bounded: bool) -> Result<CanonKey<'_>, ZResult> {
 /// Write the loan of the key `key` of an entity of `engine`'s session into its row's own words,
 /// `words`, in the one form of a key this crate keeps ([`DeclaredKeyexpr`]): the key's text where
 /// the row keeps it, the declaration the row holds that the key begins with, and the bits of a
-/// holder of the engine, which name it by its address and hold no count of it (the entity's handle
-/// holds that). A key made of the loan reads all of it where it lies, as it reads a key the
+/// holder of the engine, which name it by its address and hold no count of it: the loan is lent
+/// while the row stands, which its session does. A key made of the loan reads all of it where it lies, as it reads a key the
 /// program owns, so no door asks the engine for the row the words lie in. The words are never let
 /// go of as a key: the hold of the declaration and the text are the row's, which go with it.
 ///
 /// # Safety
 /// `words` are the row's own words, standing while the entity does, written by no one else; the
-/// engine stands while the loan is lent, as the entity's handle holds a count of it; `key` is what
+/// engine stands while the loan is lent, which is no longer than the row it lies in; `key` is what
 /// the declaration lent, whose text lies in the row, a `str` there while the row stands, and whose
 /// declaration the row holds while it stands.
 pub(crate) unsafe fn write_row_loan(

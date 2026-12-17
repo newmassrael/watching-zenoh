@@ -1131,6 +1131,10 @@ pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callba
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
+/// A holder of the engine that keeps it standing no longer than its session's other holders do:
+/// what an entity's block holds of its session ([`crate::entity_handle::EntityHandle`]).
+pub(crate) type EngineWeak = wz_capi_coop::EngineWeak<Engine>;
+
 /// A write filter's row of the engine, lent under one hold of its session
 /// (`wz_capi_coop::Session::change_write_filter`).
 #[cfg(feature = "publisher-settings")]
@@ -7437,9 +7441,9 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
     entity_id_of(
         // SAFETY: the caller's.
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
-            let engine = handle.engine();
-            let eid = wz_capi_port::SessionApi::entity_id_of(&**engine, handle.row())?;
-            Some((wz_capi_port::SessionApi::zid(&**engine), eid))
+            let engine = handle.engine()?;
+            let eid = wz_capi_port::SessionApi::entity_id_of(&*engine, handle.row())?;
+            Some((wz_capi_port::SessionApi::zid(&*engine), eid))
         }),
     )
 }

@@ -447,6 +447,74 @@ impl<T> Deref for Shared<T> {
     }
 }
 
+/// A holder of a held value that keeps no count of the value, only of where it lies: the value is
+/// dropped by its last [`Shared`] whatever holders of this kind are left, and [`Self::upgrade`]
+/// takes a holder of it while one is left. A value placed in counted memory is kept here as a
+/// count of that memory, so its place and its count there stand until the last of these lets go,
+/// as an `Arc`'s count stands for its `Weak`s, and its place names no later value. A value of the
+/// heap has no memory apart from it to keep, and is held here by a count of the value itself.
+pub struct SharedWeak<T> {
+    /// Where the value lies, as its holders name it.
+    value: NonNull<T>,
+}
+
+// SAFETY: a weak holder hands out only holders of the value (`Shared`), which are `Send` and
+// `Sync` for such a `T`, and gives back a count on whichever thread lets go.
+unsafe impl<T: Send + Sync> Send for SharedWeak<T> {}
+// SAFETY: as `Send`.
+unsafe impl<T: Send + Sync> Sync for SharedWeak<T> {}
+
+impl<T> Shared<T> {
+    /// A holder of where the value lies that keeps no count of the value ([`SharedWeak`]).
+    pub fn downgrade(this: &Self) -> SharedWeak<T> {
+        let weak = SharedWeak { value: this.value };
+        // SAFETY: this holder keeps the value and its head standing, so the count is live.
+        unsafe { weak.count().as_ref() }.retain();
+        weak
+    }
+}
+
+impl<T> SharedWeak<T> {
+    /// A holder of the value while one is left; `None` once its last holder let go.
+    pub fn upgrade(&self) -> Option<Shared<T>> {
+        // SAFETY: the value's place stands while this holds the count `Self::count` names: the
+        // memory it is placed in, or the value itself.
+        unsafe { Shared::retain_live(self.value) }
+    }
+
+    /// Where the value lies, whether or not it is still held.
+    pub fn as_ptr(this: &Self) -> NonNull<T> {
+        this.value
+    }
+
+    /// The count this holds: of the memory the value is placed in, or of the value of the heap.
+    fn count(&self) -> NonNull<Kept> {
+        // SAFETY: the value lies in a `Held<T>` whose head stands while a count named here is
+        // held, and the head's memory is written once, when it is placed.
+        unsafe {
+            let held = Shared::held_of(self.value);
+            ptr::addr_of!((*held.as_ptr()).head.memory)
+                .read()
+                .unwrap_or(held.cast())
+        }
+    }
+}
+
+impl<T> Clone for SharedWeak<T> {
+    fn clone(&self) -> Self {
+        // SAFETY: this holder's count keeps its place live, so another is taken of it.
+        unsafe { self.count().as_ref() }.retain();
+        Self { value: self.value }
+    }
+}
+
+impl<T> Drop for SharedWeak<T> {
+    fn drop(&mut self) {
+        // SAFETY: this holder's count, given back once; nothing is read through it after.
+        unsafe { Kept::release(self.count()) }
+    }
+}
+
 /// Memory for one held value of `T`, its head written and its value not yet: of the heap
 /// ([`Self::try_new`]), or a place in memory a count keeps ([`Self::placed`]). What an owner that
 /// is not to be refused once it has begun takes first, writes its value in where it stays, part by
@@ -972,4 +1040,58 @@ mod tests {
 
     /// What the memory's last count does where another test reads `GIVEN_BACK`: nothing.
     unsafe fn given_back_unseen(_kept: NonNull<Kept>) {}
+
+    /// A weak holder of a placed value keeps a count of the memory the value lies in and none of
+    /// the value: the value is dropped by its last holder, no holder is taken of it after, and the
+    /// memory's last count is the weak holders'. Turned red by a weak holder that counts the value
+    /// (the value outlives its holders) or not the memory (its count reaches zero first).
+    #[test]
+    fn a_weak_holder_keeps_a_placed_values_memory_and_not_the_value() {
+        let drops = Cell::new(0);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+        // SAFETY: the memory's count is leaked, so its place stands for the whole test.
+        let count = || unsafe { memory.as_ref() }.count.load(Ordering::Relaxed);
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let value =
+            unsafe { Shared::placed(NonNull::from(&mut room).cast(), Counted(&drops), memory) };
+        // SAFETY: the memory's own holder lets go; the value holds a count of it.
+        unsafe { Kept::release(memory) };
+        assert_eq!(count(), 1, "CONTROL: the value's count of its memory");
+        let weak = Shared::downgrade(&value);
+        let other = weak.clone();
+        assert_eq!(count(), 3, "each weak holder counts the memory");
+        let held = weak.upgrade().expect("a holder is left");
+        assert!(Shared::ptr_eq(&held, &value));
+        drop(held);
+        drop(value);
+        assert_eq!(drops.get(), 1, "the last holder dropped the value");
+        assert!(
+            weak.upgrade().is_none(),
+            "a dropped value is not held again"
+        );
+        assert_eq!(count(), 2, "the weak holders keep its memory");
+        drop(other);
+        drop(weak);
+        assert_eq!(count(), 0, "the last weak holder lets the memory go");
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A weak holder of a value of the heap, which lies in no memory apart from it, keeps the
+    /// value: it is dropped by the last of its holders and weak holders. Turned red by a weak
+    /// holder of a heap value that takes no count at all, whose value would go under it.
+    #[test]
+    fn a_weak_holder_of_a_heap_value_keeps_the_value() {
+        let drops = Cell::new(0);
+        let Ok(value) = Shared::try_boxed(Counted(&drops)) else {
+            panic!("the heap has room");
+        };
+        let weak = Shared::downgrade(&value);
+        drop(value);
+        assert_eq!(drops.get(), 0, "the weak holder keeps it");
+        drop(weak.upgrade().expect("still held"));
+        drop(weak);
+        assert_eq!(drops.get(), 1, "dropped once, by the last");
+    }
 }

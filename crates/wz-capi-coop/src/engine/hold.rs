@@ -16,7 +16,7 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(any(feature = "engine-rows", test))]
 use wz_capi_port::EngineHolder;
-use wz_runtime_coop::kept::Shared;
+use wz_runtime_coop::kept::{Shared, SharedWeak};
 
 #[cfg(any(feature = "engine-rows", test))]
 use super::ReachEngine;
@@ -65,6 +65,39 @@ impl<E: wz_capi_port::SessionApi> EngineHold<E> {
         // SAFETY: the caller's: the engine is the value of a `Shared` whose place stands.
         let held = unsafe { Shared::retain_live(engine) }.map(Self)?;
         (!wz_capi_port::SessionApi::is_closed(&*held.0)).then_some(held)
+    }
+}
+
+impl<E> EngineHold<E> {
+    /// A holder of where the engine lies that keeps it standing no longer than its other holders
+    /// do ([`EngineWeak`]).
+    pub fn weak(this: &Self) -> EngineWeak<E> {
+        EngineWeak(Shared::downgrade(&this.0))
+    }
+}
+
+/// A holder of a session's engine that keeps nothing of the engine standing, only its session's
+/// image, so the address it names is of this engine for as long as it is held: an entity's own
+/// hold of its session, as zenoh-pico's entities hold theirs weakly
+/// (`vendor/zenoh-pico/include/zenoh-pico/net/subscribe.h` @ `_z_session_weak_t _zn;`). The engine
+/// goes with its last [`EngineHold`], its arena's memory with the last of these as well.
+pub struct EngineWeak<E>(SharedWeak<E>);
+
+impl<E> EngineWeak<E> {
+    /// A holder of the engine while one is left; `None` once its last holder let go.
+    pub fn hold(&self) -> Option<EngineHold<E>> {
+        self.0.upgrade().map(EngineHold)
+    }
+
+    /// Where the engine lies, whether or not it still stands.
+    pub fn as_ptr(this: &Self) -> *const E {
+        SharedWeak::as_ptr(&this.0).as_ptr().cast_const()
+    }
+}
+
+impl<E> Clone for EngineWeak<E> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
     }
 }
 
