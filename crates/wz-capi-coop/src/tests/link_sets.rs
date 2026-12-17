@@ -293,6 +293,82 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
     });
 }
 
+/// A key past the session's bound is refused at the key before anything a set or a table says,
+/// as it was when the key was measured before the session was taken: on a session whose policy
+/// is off and on one whose policy admits the set with its subscriber table full, and on a session
+/// that closed. The CONTROL is a key within the bound, refused by the set, the table and the close.
+/// Turned red by a key measured after the set's, the table's or the close's refusal
+/// (`DeclareOrder::refused`, `SessionTables::name_key`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() {
+    use super::entity_tables::{lowered, open_under};
+    use wz_capi_port::{DeclareRefusal, DeclareRequest, OwnPrefix, SessionDrive};
+    use wz_session_core::limit_binding::Quota;
+
+    let request = |keyexpr: &'static str| DeclareRequest {
+        keyexpr,
+        own: OwnPrefix::Whole,
+        held: None,
+        announced_on: Some(WireKey::literal()),
+        retracts_naming_key: true,
+        links: slots([DIALLED]).into(),
+        order: wz_capi_port::EntityOrder::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+        ),
+    };
+    let limits = || {
+        lowered(|l| {
+            l.select_max_keyexpr_bytes(Quota::at_most(8))?;
+            l.select_max_subscriptions(Quota::at_most(1))
+        })
+    };
+    let (long, short) = ("demo/k/too/long", "demo/k");
+    let too_long = Some(DeclareRefusal::Key(Refusal::KeyTooLong));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let off = open_under(&sim, limits());
+        assert_eq!(off.declare_entity(request(long)).err(), too_long);
+        assert_eq!(
+            off.declare_entity(request(short)).err(),
+            Some(DeclareRefusal::Key(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            ))),
+            "CONTROL: the set refused"
+        );
+        SessionDrive::close(&*off);
+        assert_eq!(off.declare_entity(request(long)).err(), too_long);
+        assert_eq!(
+            off.declare_entity(request(short)).err(),
+            Some(DeclareRefusal::Key(Refusal::Closed)),
+            "CONTROL: the close refused"
+        );
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let on = sim.open_ip_under(
+            crate::CoopConfig {
+                limits: limits(),
+                ..sim.config()
+            },
+            sets_policy(),
+        );
+        on.declare_entity(request("demo/a"))
+            .expect("the one subscriber on its set");
+        assert_eq!(on.declare_entity(request(long)).err(), too_long);
+        assert!(
+            matches!(
+                on.declare_entity(request(short)),
+                Err(DeclareRefusal::Entity(_))
+            ),
+            "CONTROL: the full table refused"
+        );
+    });
+}
+
 /// A publisher's set is kept by its write filter's record and every write of it goes by it: once the
 /// router declares a subscriber, which opens both filters, the publisher limited to a port's slot sends
 /// the dial role's face nothing and the one limited to slot 0, which writes after it, reaches the

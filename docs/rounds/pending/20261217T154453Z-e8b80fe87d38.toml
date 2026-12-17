@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement L3-1, steps b2 to b4 re-merged onto main: the declare path writes each declaration once.
+'''
+changes = '''
+- Merge of the b2..b4 chain onto origin/main fe8a6858e2; one conflict in engine.rs kept the local-subscriber and local-queryable policy asserts and took main's batch_link doc.
+'''
+verification = '''
+- coop held_keys 28/28; coop group,open-plan,liveliness,router,link-sets 72/72.
+- Kind: structural replacement L3-1.
+'''
+carry = '''
+- b5; session-core tests and clippy after items 2635 and 2616.
+'''

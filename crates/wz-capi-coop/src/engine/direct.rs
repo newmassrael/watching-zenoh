@@ -7776,12 +7776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.keep_peer_interests();
             // When the program's declarations go on the wire, and whether they leave it before the
             // close, is the session's, stated before anything is declared.
-            tables_mut(&mut core.app).rule_keyexprs(
-                core.engine.policy.declared_key_announce(),
-                core.engine.policy.declared_key_retire(),
-                core.engine.policy.redeclared_key_announce(),
-            );
-            core.rule_declarations();
+            tables_mut(&mut core.app).rule(&core.engine.policy);
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
