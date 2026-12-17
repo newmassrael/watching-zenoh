@@ -1,9 +1,15 @@
 title = "a sample the session hands its subscribers carries its payload as a run"
 design = "docs/size/steps/t-bytes.md"
 section = "6.3"
-status = "not-started"
+status = "branch"
+branch = "tbputa3-1218"
+change = "Ibac7d70b4749ba943e93f7949e8c8dc028f47150"
 families = ["publish-tx"]
 cases = ["*"]
 owner = "e2e-core-c-1215"
 estimate = [-600, 0]
+# the pico marshal's lent chain and kept join, the coop cell read of a flat run, the heartbeat
+# read across pieces; ship not read (its base build failed). Since TB-PUT-a1's base, a1+a2+a3:
+# nostd +1544, pdef +2896, api +848 (a2's api not compared); a4 and b are to take it back
+measured = ["nostd=+224", "pdef=+160", "api=+432"]
 after = ["TB-PUT-a2"]
