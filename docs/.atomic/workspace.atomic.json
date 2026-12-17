@@ -5371,6 +5371,96 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6049": {
+      "decision_summary": "The edge doors refuse what the API cannot hold at the door (D1): a key or payload past its bound is refused with EINVAL rather than an out-of-memory code, and the door rules sit in one body.",
+      "changes_bullets": [
+        "crates/wz-capi-pico, wz-capi-port, wz-capi-coop, wz-capi-core, wz-session-core, wz-ext-pubsub; deploy/size-steps/register/KH-2.toml."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets on the seven crates; pico 25/25 default and arena, coop 2/2, session-core 2/2, port 1/1, core 1/1; size verdicts d1a and d1b2 win on all four images, d1c is a defect fix (OOM to EINVAL)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Non-canonical key matching test against zenohd 1.10.2 decides the canon policy next."
+      ]
+    },
+    "Round 6050": {
+      "decision_summary": "The preset wire items: a group asks its members only for what they hold, an Err reply goes on the band of the QoS it names, a First's chain ends by the continuation's judge, and zenoh's session rules are held to their capability with zenoh-pico's cookie value stated in the release builds.",
+      "changes_bullets": [
+        "wz-capi-coop group ask; reply Err band; reassembly chain end; config session-rule tests and the release cookie value; capi-c missing-policy test."
+      ],
+      "verification_bullets": [
+        "Size verdict against d13cd05990: nostd -240, pdef -208, api -352, ship -280, RAM 0 in all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lane's next tip (af743d5370) follows on this one and is being measured."
+      ]
+    },
+    "Round 6051": {
+      "decision_summary": "The landing derives the generated files from their sources: a merge never resolves a generated file by text, and the integrator writes them with wz-config-write on the merged tree.",
+      "changes_bullets": [
+        "bx.toml wz-config-write action inputs/outputs and [land.merge.derived]; .gitattributes merge=wz-derived; scripts derived_merge and derive_outputs_gate; design note docs/design/merge-conflict-structure.md."
+      ],
+      "verification_bullets": [
+        "bx --action wz-config-write --learn at 572f3df3eb: the action looked at 355 files, its inputs cover all of them, exit 0; derived_merge --selftest/--check, derive_outputs_gate --selftest/--check, wz_config --check PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1b (sources/features/*.scxml derived at landing) follows on this."
+      ]
+    },
+    "Round 6052": {
+      "decision_summary": "The capture crate builds with dissect on again: the judge transfer-start fields import Vec in the no_std module, and the test helper reading them is gated on dissect (repays the red from b0e5193b13).",
+      "changes_bullets": [
+        "crates/wz-capture/src/e2e_plane.rs"
+      ],
+      "verification_bullets": [
+        "clippy -p wz-capture --features dissect --all-targets -D warnings rc0; default form --all-targets rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6053": {
+      "decision_summary": "The session-core bundle tests build without codec-join again: the JOIN S flag is imported from the codec where it exists and named in the test module where it does not (repays E0432 from 2f6ba7765b and 16ec3e46a7).",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions/bundle_tests.rs"
+      ],
+      "verification_bullets": [
+        "wz-session-core --features storage-profile,session-unicast,action-trace,rx-push,codec-push no_unicast_use 5 passed, +codec-join 5 passed; clippy --all-targets -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6054": {
+      "decision_summary": "Mbed TLS records go through the stream each call hands, so the DLL carries one record path: ship -2,876 B, nostd, pdef and api 0, RAM 0.",
+      "changes_bullets": [
+        "crates/wz-tls-mbedtls (record send path)"
+      ],
+      "verification_bullets": [
+        "size-verdict 507e3cfd6b vs 10fb67a678: nostd 0, pdef 0, api 0, ship -2876, RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tls-open-one (1d62f1d54a, tio3) and the TLS 1.3 PSK change (80b856ede8) follow on this branch."
+      ]
     }
   },
   "inventory_entries": {
