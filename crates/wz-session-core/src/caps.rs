@@ -214,6 +214,16 @@ const _: () = assert!(
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_QUERYABLES: usize = generated::MAX_QUERYABLES;
 
+/// The batches a stream link's transmit ring holds where each link lends its session one ring
+/// (`crate::tx_ring::RING_RECORDS`): past one, the batches a window filled are written together.
+/// `build.rs` reads the same name to count the ring's records.
+pub const LINK_TX_BATCHES: usize = generated::LINK_TX_BATCHES;
+
+/// The batches a link's receive buffer holds, each link's own or each of the pool its links share:
+/// past one, a read into a buffer that holds nothing takes as many of the peer's batches as have
+/// arrived, and the link hands them over one after another without reading again.
+pub const LINK_RX_BATCHES: usize = generated::LINK_RX_BATCHES;
+
 /// The rows of a session's queryables kept for the queryables of history caches beside
 /// [`MAX_QUERYABLES`]: a cache's queryable takes one while the session's share of them has one
 /// free, and an application's never does. `0` reserves none.

@@ -102,6 +102,10 @@ pub(crate) const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
 #[cfg(target_os = "macos")]
 pub(crate) const SEND_FLAGS: c_int = 0;
 
+/// The most buffers one gathered write hands the stack, within every host's `IOV_MAX`: a link
+/// whose ring has published more writes the rest with its next write.
+const GATHER_PARTS: usize = 64;
+
 /// A failed open of a stream socket as the stack's refusal of the link: a family the kernel has
 /// no socket of is permanent for the locator, no descriptor left is worth a later try, a port
 /// another socket holds is that, and anything else is the other end's or the port's answer, as a
@@ -651,6 +655,40 @@ impl StreamSocket for PosixTcpSocket {
         }
     }
 
+    // One `sendmsg` of the parts, up to `GATHER_PARTS` of them, as `write`'s one `send`: the
+    // stack takes what its buffer has room for of them in order, and the link hands the rest again.
+    fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, PosixNetError> {
+        let mut iov = [libc::iovec {
+            iov_base: core::ptr::null_mut(),
+            iov_len: 0,
+        }; GATHER_PARTS];
+        let mut count = 0usize;
+        for (slot, part) in iov.iter_mut().zip(parts) {
+            slot.iov_base = part.as_ptr().cast_mut().cast();
+            slot.iov_len = part.len();
+            count = count.saturating_add(1);
+        }
+        // SAFETY: a `msghdr` of zeroes names no address, no control data and no buffer; the
+        // buffers are set below.
+        let mut message: libc::msghdr = unsafe { core::mem::zeroed() };
+        message.msg_iov = iov.as_mut_ptr();
+        // `size_t` or `int` by the host's C library; `count` is at most `GATHER_PARTS`.
+        message.msg_iovlen = count as _;
+        loop {
+            // SAFETY: `message` names `count` live iovecs, each over a part that is live and
+            // readable for its length; `sendmsg` only reads them.
+            let sent = unsafe { libc::sendmsg(self.fd, &message, SEND_FLAGS) };
+            if sent >= 0 {
+                return Ok(sent as usize);
+            }
+            match errno() {
+                libc::EINTR => continue,
+                libc::EAGAIN => return Ok(0),
+                other => return Err(PosixNetError::Write(other)),
+            }
+        }
+    }
+
     // A connect under way reports room once it ends, made or refused, and `SO_ERROR` says which.
     fn connected(&mut self) -> Result<bool, PosixNetError> {
         if !poll_writable(self.fd, 0) {
@@ -800,6 +838,20 @@ mod tests {
         };
         assert!(!v6, "a connection over the IPv4 loopback");
         assert!(mss > 0, "the stack's MSS, got {mss}");
+    }
+
+    /// The parts of a gathered write reach the peer as one run of bytes, in order, and the write
+    /// answers every byte of them taken; no part answers none. Turned red by a write that sends
+    /// the first part alone, or the parts out of order.
+    #[test]
+    fn a_gathered_write_sends_its_parts_in_order() {
+        let (near, mut far) = pair();
+        let parts: [&[u8]; 3] = [b"one", b"", b"three"];
+        assert_eq!(near.write_gather(&parts), Ok(8));
+        let mut got = [0u8; 8];
+        far.read_exact(&mut got).expect("the peer reads both parts");
+        assert_eq!(&got, b"onethree");
+        assert_eq!(near.write_gather(&[]), Ok(0), "no part, no byte");
     }
 
     /// This end's address and the peer's, of a stream over IP.

@@ -147,6 +147,36 @@ config WZ_LIMIT_MAX_QUERYABLES
 	  The queryables a session holds at once, a background one included until
 	  the session closes. Declaring one more is refused while the table is full.
 
+config WZ_LIMIT_LINK_TX_BATCHES
+	int "LINK_TX_BATCHES"
+	range 1 64
+	default 1
+	help
+	  How many batches a stream link's transmit ring holds, in a build whose links
+	  each lend their session one ring. At 1 the ring is the batch the session
+	  writes, and a batch a window filled is written to the stream as it fills. Past
+	  1, a batch a window filled is left in the ring while the ring has room for
+	  another, and the batches left there are written together, in one write of the
+	  stream, once the ring is full, the window ends, or a frame that may not wait is
+	  sent behind them; a larger value writes more batches in one system call and
+	  costs a batch of RAM per link for each.
+
+config WZ_LIMIT_LINK_RX_BATCHES
+	int "LINK_RX_BATCHES"
+	range 1 64
+	default 1
+	help
+	  How many batches a link's receive buffer holds, each link's own or each of the
+	  pool its links share. At 1 the buffer is one batch, as zenoh-pico's, and a read
+	  takes at most the batch it begins. Past 1, a read into a buffer that holds
+	  nothing takes as many of the peer's batches as have arrived, up to this many,
+	  and the link hands them to its session one after another without reading
+	  again; a read for the rest of a batch still reads no further than that batch's
+	  end, so a link over a shared pool gives its buffer back once its batches are
+	  handed over. Costs (N - 1) batches of RAM for each receive buffer: one for each
+	  link, or one for each buffer of the pool (RX_POOL_BUFFERS) where the links
+	  share one.
+
 config WZ_LIMIT_MAX_HISTORY_QUERYABLES
 	int "MAX_HISTORY_QUERYABLES"
 	default 0

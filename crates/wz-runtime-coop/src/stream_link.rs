@@ -216,6 +216,24 @@ pub trait StreamSocket: Sized {
     /// the stream holds: the link writes nothing more and is lost where its receive meets that end.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
 
+    /// [`Self::write`] of `parts`, one after another as one run of bytes, as far as the stream
+    /// takes them: how many it took, counted from the first byte of the first part, fewer than
+    /// all only where the stream had no room for more. The link hands it every record its ring has
+    /// published, so a stack that takes several buffers in one call (a socket's `sendmsg`) writes
+    /// them in one. The provided form writes them part by part, a write each, up to the first the
+    /// stream did not take whole.
+    fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, Self::Error> {
+        let mut taken = 0usize;
+        for part in parts {
+            let took = self.write(part)?;
+            taken = taken.saturating_add(took);
+            if took < part.len() {
+                break;
+            }
+        }
+        Ok(taken)
+    }
+
     /// [`Self::write`] of a frame the session sends at the priority `lane`: a connection that
     /// carries each priority apart (a QUIC link's stream per priority) writes it where that
     /// priority goes. The link hands each frame over whole, its rest after a write that took part
@@ -3213,7 +3231,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// owes its stream asks here, one body for all.
     #[inline(never)]
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
-        tx.region().owes() || self.framing.owes_control()
+        (tx.region().owes() && !tx.region().parked()) || self.framing.owes_control()
     }
 
     /// Whether a write to the stream returns without waiting for it: always for a stream that
@@ -3252,6 +3270,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// for it. Out of line: every step of the link writes through it, one body for all of them.
     #[inline(never)]
     fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
+        // Every write of what is owed writes what was left for later too.
+        tx.region().unpark();
         let mut took = false;
         loop {
             if self.unwritable() {
@@ -3321,15 +3341,50 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
-            #[cfg(not(feature = "posted-writes"))]
+            #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
             tx.region().write_first(|rest| {
-                #[cfg(feature = "quic")]
-                let written = self.socket.write_lane(rest, Priority::from_wire(mark));
-                #[cfg(not(feature = "quic"))]
-                let written = self.socket.write(rest);
-                match written {
+                match self.socket.write_lane(rest, Priority::from_wire(mark)) {
                     Ok(taken) => {
                         short = taken < rest.len();
+                        took |= taken > 0;
+                        taken
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        0
+                    }
+                }
+            });
+            #[cfg(all(
+                not(feature = "posted-writes"),
+                not(feature = "quic"),
+                not(any(test, wz_link_parks))
+            ))]
+            tx.region()
+                .write_first(|rest| match self.socket.write(rest) {
+                    Ok(taken) => {
+                        short = taken < rest.len();
+                        took |= taken > 0;
+                        taken
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        0
+                    }
+                });
+            // Every record published one after another goes to the stream in one write.
+            #[cfg(all(
+                not(feature = "posted-writes"),
+                not(feature = "quic"),
+                any(test, wz_link_parks)
+            ))]
+            tx.region().write_published(|parts| {
+                let handed = parts
+                    .iter()
+                    .fold(0usize, |sum, part| sum.saturating_add(part.len()));
+                match self.socket.write_gather(parts) {
+                    Ok(taken) => {
+                        short = taken < handed;
                         took |= taken > 0;
                         taken
                     }
@@ -3637,7 +3692,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(lent) = tx.region().lend_for(want, headroom, lane) {
             return Some(lent);
         }
-        if !self.owes_held(tx) {
+        // A ring full of what was left for later is written now, to lend its bytes again.
+        if !self.owes_held(tx) && !tx.region().parked() {
             return None;
         }
         self.write_owed(tx);
@@ -3674,6 +3730,59 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
     ) -> LinkSendOutcome {
         self.hand_over(slot, start, len, reliability, priority)
+    }
+
+    // A batch a window filled is left in the ring unwritten while the ring has room behind it for
+    // another (`TxRegion::park`), so the batches of a window leave in one write of the stream
+    // (`StreamSocket::write_gather`): once the ring has no such room, once a frame that may not
+    // wait is handed over behind them, or once the link's KeepAlive or Close would follow them.
+    // A frame the link could not write in that one write is handed over as any frame is: one of a
+    // stream whose writes stand or that carries lanes, one before the link's opening is answered,
+    // and one behind a unit of the framing's own.
+    #[cfg(any(
+        wz_link_parks,
+        all(
+            test,
+            wz_many_records,
+            not(any(feature = "quic", feature = "posted-writes"))
+        )
+    ))]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    pub(crate) fn tx_slot_park(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        if cfg!(any(feature = "quic", feature = "posted-writes")) {
+            return self.hand_over(slot, start, len, reliability, priority);
+        }
+        let tx = self.tx.hold();
+        if self.unwritable() || self.framing.opening() || self.framing.owes_control() {
+            drop(tx);
+            return self.hand_over(slot, start, len, reliability, priority);
+        }
+        let ring = tx.region();
+        let parked = ring.park(
+            slot,
+            start,
+            len,
+            lane_mark(priority),
+            |bytes, at, end, _| self.seal(bytes, at, end),
+        );
+        if parked == Some(true) {
+            return LinkSendOutcome::Sent;
+        }
+        self.write_owed(&tx);
+        if parked.is_none() {
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize)
+        } else if self.unwritable() {
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        } else {
+            LinkSendOutcome::Sent
+        }
     }
 
     // The Close is the link's last write: published behind every frame lent before it, the
@@ -3741,24 +3850,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        if len == 1
-            && !ring.leads(slot)
-            && ring.byte(slot, start) == Some(wz_session_core::wire_const::T_MID_KEEP_ALIVE)
-        {
-            ring.abort(slot);
-            return LinkSendOutcome::Sent;
-        }
         // A frame that leads is written from where it was sealed, the walk of what is owed
         // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
         // stream took part of, which goes first, or what is still owed once the frame is written.
         let mut failed = None;
         let mut begun = false;
+        let mut spoken = false;
         let through = ring.publish(
             slot,
             start,
             len,
             lane_mark(priority),
-            |bytes, at, end| self.seal(bytes, at, end),
+            |bytes, at, end, leads| {
+                spoken = !leads
+                    && len == 1
+                    && bytes.get(at) == Some(&wz_session_core::wire_const::T_MID_KEEP_ALIVE);
+                if spoken {
+                    return None;
+                }
+                self.seal(bytes, at, end)
+            },
             |rest| {
                 if self.framing.control_begun() {
                     begun = true;
@@ -3782,6 +3893,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
         let Some(through) = through else {
+            if spoken {
+                // What was left for later speaks the line in its place, so it may not wait longer.
+                if ring.parked() {
+                    self.write_owed(&tx);
+                }
+                return LinkSendOutcome::Sent;
+            }
             // A reservation refused here is let go, and may have led the ring: what was published
             // behind it leads now, and is written with the rest.
             self.write_owed(&tx);
@@ -4656,6 +4774,9 @@ mod tests {
         low_water: Cell<Option<usize>>,
         /// How many shutdowns the stream was asked.
         shutdowns: Cell<u32>,
+        /// The stream takes the parts of a gathered write in one write, as a socket's `sendmsg`
+        /// does; otherwise it writes them as the provided form does, a write each.
+        gathers: Cell<bool>,
         /// How many asks of whether the peer has every byte answer that it has not yet.
         undelivered: Cell<u32>,
         /// Each ask of whether the peer has every byte, and the answer.
@@ -4724,6 +4845,21 @@ mod tests {
             }
             if taken > 0 {
                 self.writes.borrow_mut().push(bytes[..taken].to_vec());
+            }
+            Ok(taken)
+        }
+
+        fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, Broken> {
+            if self.gathers.get() {
+                return self.write(&parts.concat());
+            }
+            let mut taken = 0;
+            for part in parts {
+                let took = self.write(part)?;
+                taken += took;
+                if took < part.len() {
+                    break;
+                }
             }
             Ok(taken)
         }
@@ -6240,6 +6376,53 @@ mod tests {
             || StreamFraming::LengthPrefix,
             &StreamFraming::LengthPrefix,
         );
+    }
+
+    /// A pooled buffer that holds several batches (`LINK_RX_BATCHES` past one, here the test pool's
+    /// `POOL_BUFFER_BYTES`) takes every batch that has arrived in one read and hands them over
+    /// without reading again; the part of a batch at its end is read on only to that
+    /// batch's end, the batch behind it left in the stream, so the buffer goes back to the pool
+    /// once its batches are handed over and the other link of the pool reads. Turned red by a
+    /// receive that reads again for a batch its buffer holds whole, or by one that reads a pooled
+    /// buffer to its end for the rest of a batch (`room_end` not bounding it), which keeps the
+    /// buffer held while the other link waits.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_buffer_of_several_batches_takes_them_in_one_read() {
+        let pool = pool(1);
+        let (a, b) = (pooled(pool), pooled(pool));
+        let fourth = batch(b"four");
+        let fifth = batch(b"fifth");
+        queue(
+            &a,
+            &[
+                batch(b"one").as_slice(),
+                &batch(b"two"),
+                &batch(b"three"),
+                &fourth[..3],
+            ]
+            .concat(),
+        );
+        assert_eq!(received(&a).as_deref(), Some(&b"one"[..]));
+        let reads = a.pipe().reads.get();
+        assert_eq!(received(&a).as_deref(), Some(&b"two"[..]));
+        assert_eq!(received(&a).as_deref(), Some(&b"three"[..]));
+        assert_eq!(a.pipe().reads.get(), reads, "three batches of one read");
+        assert_eq!(received(&a), None, "part of the fourth");
+        assert_eq!(pool.in_use(), 1, "the part holds the buffer");
+        queue(&b, &batch(b"other"));
+        assert_eq!(received(&b), None, "no buffer to read into");
+        assert!(b.waits_for_buffer());
+        queue(&a, &[&fourth[3..], fifth.as_slice()].concat());
+        assert_eq!(received(&a).as_deref(), Some(&b"four"[..]));
+        assert_eq!(
+            *a.pipe().pieces.borrow(),
+            [fifth],
+            "the batch behind waits in the stream, whole"
+        );
+        assert_eq!(pool.in_use(), 0, "the buffer is back in the pool");
+        assert_eq!(received(&b).as_deref(), Some(&b"other"[..]));
+        assert_eq!(received(&a).as_deref(), Some(&b"fifth"[..]));
     }
 
     /// Over a pool of one buffer, a link reads a handshake message longer than the buffer through,
@@ -8412,6 +8595,121 @@ mod tests {
         );
         link.tx_slot_abort(other.grant.slot);
         link.tx_slot_abort(freed.grant.slot);
+        assert!(ring_is_free(&link));
+    }
+
+    /// The frames a link published while its stream had no room leave together once it has: the
+    /// stream is handed them in one gathered write. CONTROL: a stream that writes the parts one by
+    /// one is handed the same bytes, a write each. Turned red by a link that writes what it owes a
+    /// record at a time (`TxRegion::write_first` in `StreamFlow::write_owed`). A build whose
+    /// streams post their writes or carry lanes, or whose ring keeps one record, writes a record
+    /// at a time.
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[test]
+    fn frames_owed_together_leave_in_one_write() {
+        for gathers in [true, false] {
+            let link = trying();
+            link.pipe().gathers.set(gathers);
+            link.pipe().full.set(true);
+            assert_eq!(send_lent(&link, b"one", None), LinkSendOutcome::Sent);
+            assert_eq!(send_lent(&link, b"two", None), LinkSendOutcome::Sent);
+            assert!(link.pipe().writes.borrow().is_empty(), "nothing taken yet");
+            link.pipe().full.set(false);
+            link.service();
+            assert!(!link.owes(), "everything owed is written");
+            let written = link.pipe().writes.borrow().clone();
+            assert_eq!(written.concat(), [batch(b"one"), batch(b"two")].concat());
+            assert_eq!(
+                written.len(),
+                if gathers { 1 } else { 2 },
+                "one write for both frames where the stream gathers"
+            );
+        }
+    }
+
+    /// Hand `link` a frame of `bytes` it lends ([`lend`]) as a batch a window filled, which may
+    /// wait in the ring for the batches behind it.
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    fn park_lent(link: &StreamFlow, bytes: &[u8]) -> LinkSendOutcome {
+        let grant = lend(link, bytes);
+        link.tx_slot_park(
+            grant.slot,
+            grant.headroom,
+            bytes.len(),
+            Reliability::Reliable,
+            Priority::DEFAULT,
+        )
+    }
+
+    /// A batch a window filled waits in the ring, unwritten and owing no write, so neither the
+    /// link's service nor the owner's wait on room writes it; the frame handed over behind it
+    /// writes both in one write. Turned red by a park that writes while the ring has room
+    /// (`TxRegion::park`), by a parked batch the service writes (`StreamFlow::owes_held` that
+    /// counts it), or by a frame behind it written on its own.
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[test]
+    fn a_batch_left_for_later_leaves_with_the_frame_behind_it() {
+        let link = trying();
+        link.pipe().gathers.set(true);
+        assert_eq!(park_lent(&link, b"one"), LinkSendOutcome::Sent);
+        assert!(link.pipe().writes.borrow().is_empty(), "left for later");
+        assert!(
+            !link.owes_write(),
+            "nothing asks the owner to wait for room"
+        );
+        link.service();
+        assert!(
+            link.pipe().writes.borrow().is_empty(),
+            "nor does the service write it"
+        );
+        assert_eq!(send_lent(&link, b"two", None), LinkSendOutcome::Sent);
+        assert_eq!(
+            *link.pipe().writes.borrow(),
+            [[batch(b"one"), batch(b"two")].concat()],
+            "both in one write"
+        );
+        assert!(ring_is_free(&link));
+    }
+
+    /// Batches a window filled are left in the ring while it has room for another, and the one
+    /// that leaves it none writes them all, in the order they were lent, in one write. Turned red
+    /// by a park that answers room where the ring has none, which leaves the window's next batch
+    /// no room to be lent, or by a write of the last batch alone.
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[test]
+    fn a_ring_full_of_batches_left_for_later_writes_them_in_one_write() {
+        let link = trying();
+        link.pipe().gathers.set(true);
+        let mut parked = Vec::new();
+        while link.pipe().writes.borrow().is_empty() {
+            let byte = b'a' + u8::try_from(parked.len()).expect("a few batches");
+            assert_eq!(park_lent(&link, &[byte; 3]), LinkSendOutcome::Sent);
+            parked.push(batch(&[byte; 3]));
+            assert!(
+                parked.len() <= wz_session_core::tx_ring::RING_RECORDS,
+                "the ring fills"
+            );
+        }
+        assert_eq!(*link.pipe().writes.borrow(), [parked.concat()]);
+        assert!(parked.len() > 1, "several batches together");
+        assert!(ring_is_free(&link));
+    }
+
+    /// A KeepAlive behind batches left for later is let go and they are written in its place: a
+    /// stream that sent nothing for a lease's quarter speaks the line with them. Turned red by a
+    /// KeepAlive let go with the batches still waiting.
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[test]
+    fn a_keep_alive_behind_a_batch_left_for_later_writes_the_batch() {
+        let link = trying();
+        let keep = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+        assert_eq!(park_lent(&link, b"one"), LinkSendOutcome::Sent);
+        assert_eq!(send_lent(&link, &[keep], None), LinkSendOutcome::Sent);
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"one"),
+            "the batch, and no KeepAlive behind it"
+        );
         assert!(ring_is_free(&link));
     }
 

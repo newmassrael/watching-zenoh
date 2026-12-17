@@ -144,10 +144,26 @@ line for a KeepAlive, and a Close is not written to a stream that takes nothing.
 
 | sub-step | change | red test first |
 |---|---|---|
-| S5a | the ring of a build whose links hold one batch and whose session sends on one conduit (`wz_one_record`: lend-only, no QoS conduits, no pipeline, no slot) keeps one record and no book: free, the writer's, or the reader's with its part taken | `tx_ring::one`: the record is reserved again only once the reader took the whole of it (red if `place` answers while it is held, or a part taken gives it back) |
+| S5a | the ring of a build whose links hold one batch and whose session sends on one conduit (`wz_one_record`: lend-only, no QoS conduits, no pipeline, no slot) keeps one record and no book: free, the writer's, or the reader's with its part taken; replaced by the one book of any number of records (above) | `tx_ring::book`: the record is reserved again only once the reader took the whole of it (red if `place` answers while it is held, or a part taken gives it back) |
 | S5b, S5c | replaced by section 4.2: the send place rewritten over the one record, the in-place wait its R5 | |
 | S5d | `tx_lend` / `tx_slot_send` / `tx_slot_abort` and the grants deleted, the ring's contract (`ring_reserve` / `ring_commit` / `ring_abort`, section 4.2) the one each link answers (`tx_reserve` is another thing, a slot kept back for a conduit, `link.rs`), after `tokio-T9` | none: a deletion; the ring tests carry over |
 | S5e | the `transport-tx-lend` / `tx-lend-only` selector's sites folded into the one ring path, the selector's features deleted, lwIP on the ring, after `tokio-T9` | a build that names the old features is refused by Cargo; the lwIP send over a span (red if the span is copied into a lent slot) |
+
+One book serves a ring of any number of records (2026-12-16), so the build of one batch keeps no book
+of its own and `wz_one_record` is `wz_ring_of_batches`. A record names its own turn, its bytes are
+those left to take (`at .. end`), and its state says whose it is, the reader that takes of it
+included; the book holds nothing beside its records. So a record gone frees its place at once and
+nothing is settled, a part taken moves where the record starts, a reader needs no flag beside the
+book, and every end of a hold on a record is one change (`Book::leave`). A reservation is itself the
+writer's hold on its bytes, so they are reached without asking the book. Whether a frame leads is told
+to its seal in the take that finds it (`TxRing::hand_through`), where a link leaves out a KeepAlive
+behind another frame.
+
+A window's put that its open frame has no room for is sent by the full push, and not by the one-step
+put opening the next frame itself: that second opening was tried and folded (2026-12-16), because the
+frame it opens is `push_within`'s own, reached by a body and a writer of its own that no image had, so
+the release's library grew by about 860 bytes (`PlaceState::open_next`, the branch of
+`LinkLeg::in_one_step`, the step's `write_wire`) and nothing of the full push went with them.
 
 ### 4.2 The send place on the link's one record (2026-12-11)
 
