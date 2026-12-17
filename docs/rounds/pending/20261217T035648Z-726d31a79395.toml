@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Main's reds are repaid: the parked offer is asked only where the window push sends, so the session-unicast test build has no dead code, and the replay names test has its census row; the earlier repairs below ride along.
+'''
+changes = '''
+wz-session-core send_place cfg; docs/census files.md row; earlier red repairs in runtime-coop faces tests, capi-pico link facts and session-mcu.
+'''
+verification = '''
+Defect repairs judged by their reproductions: session-unicast clippy --all-targets -D warnings rc 0, logic census ok, faces tests 117, link_facts 13, session-mcu 2 passed.
+'''
+carry = '''
+Still red on main and next for the reds lane: lease_expiry two, coop multilink two, walk_lookup one, pico-ext replay-cache E0433.
+'''
