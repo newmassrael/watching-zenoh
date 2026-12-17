@@ -59,12 +59,31 @@ use core::ptr::NonNull;
 #[cfg(feature = "commit-rows")]
 use crate::late_commit::{LateRows, OpenCommit};
 
+// A class its holders take from through copies of one handle, with no lock: its free list is this
+// module's, its head a word swapped whole.
+mod shared;
+#[cfg(target_has_atomic = "32")]
+pub use shared::NativeHead;
+pub use shared::{FreeList, HeadWord, LinkWord, SharedChunks, CHUNK_ALIGN, CLASS_RECORD};
+
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
 /// size and the span's start are multiples of it.
 pub const LINK_BYTES: usize = core::mem::size_of::<u32>();
 
 /// The link that ends a chain; also the bound of the chunks' indices, none of which is it.
 const END: u32 = u32::MAX;
+
+/// The free chunk a free list's link names from chunk `at`: the link is the distance past the chunk
+/// after it, so a link of zero names the next chunk and a span of zeros is every chunk free in
+/// order. The one reading of a link, whichever class keeps it.
+const fn next_of(at: u32, past: u32) -> u32 {
+    at.wrapping_add(1).wrapping_add(past)
+}
+
+/// The link chunk `at` keeps to name free chunk `next`, as [`next_of`] reads it.
+const fn past_of(at: u32, next: u32) -> u32 {
+    next.wrapping_sub(at.wrapping_add(1))
+}
 
 /// A chunk of a pool, by its place among the pool's chunks, or of a table, by its place among all
 /// the table's chunks, the classes' in the order they are laid.
@@ -273,7 +292,7 @@ impl ChunkPool {
         // SAFETY: the caller's: a free chunk holds the distance to the next free one past the
         // chunk after it, in its first bytes, at whatever alignment its size leaves it.
         let past = unsafe { chunk.cast::<u32>().as_ptr().read_unaligned() };
-        at.wrapping_add(1).wrapping_add(past)
+        next_of(at, past)
     }
 
     /// Make `next` the free chunk after free chunk `at`, as [`Self::free_after`] reads it.
@@ -284,7 +303,7 @@ impl ChunkPool {
             self.chunk(at)
                 .cast::<u32>()
                 .as_ptr()
-                .write_unaligned(next.wrapping_sub(at.wrapping_add(1)))
+                .write_unaligned(past_of(at, next))
         };
     }
 
@@ -653,7 +672,13 @@ impl<const N: usize> ChunkTable<N> {
     /// The smallest class whose chunks hold `bytes` and that has any chunk, free or held; `None`
     /// when none does. What a holder asks once, when it is made, for the class it takes from.
     pub fn class_for(&self, bytes: usize) -> Option<usize> {
-        class_for(&self.pools, bytes)
+        class_for(&self.pools, bytes, 1)
+    }
+
+    /// [`Self::class_for`] for a holder that asks its chunk aligned to `align`, a power of two:
+    /// the smallest class whose chunks hold `bytes` and every one of which starts on `align`.
+    pub fn class_for_aligned(&self, bytes: usize, align: usize) -> Option<usize> {
+        class_for(&self.pools, bytes, align)
     }
 
     /// A free chunk of class `class`, held until it is given back ([`Self::give`]); `None` when
@@ -983,13 +1008,15 @@ fn clear_links(pools: &[ChunkPool]) {
     }
 }
 
-/// [`ChunkTable::class_for`] over the pools: one body for every table.
+/// [`ChunkTable::class_for_aligned`] over the pools: one body for every table. A pool's chunks
+/// all start on `align` where its first does and its size is a multiple of it.
 #[inline(never)]
-fn class_for(pools: &[ChunkPool], bytes: usize) -> Option<usize> {
+fn class_for(pools: &[ChunkPool], bytes: usize, align: usize) -> Option<usize> {
+    let within = align.wrapping_sub(1);
     let mut found: Option<(usize, usize)> = None;
     for (at, pool) in pools.iter().enumerate() {
         let size = pool.size();
-        if pool.count == 0 || size < bytes {
+        if pool.count == 0 || size < bytes || (pool.first as usize | size) & within != 0 {
             continue;
         }
         if found.is_none_or(|(_, least)| size < least) {
@@ -1065,7 +1092,7 @@ fn give_place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
+    use std::vec::Vec;
 
     /// Memory aligned to a link.
     struct Span([u32; 64]);
@@ -1212,7 +1239,7 @@ mod tests {
         assert_eq!(outside.len(), 3, "the pool hands out none of the share's");
         assert!(pool.reserve(1).is_none(), "the pool is spent");
         let chain = share.take_chain(3 * 12).expect("three of the share's");
-        let mut ids = alloc::vec![chain];
+        let mut ids = std::vec![chain];
         while let Some(next) = ChunkSpan::of(&share).after(*ids.last().expect("one")) {
             ids.push(next);
         }
@@ -1446,6 +1473,34 @@ mod tests {
         assert_eq!(table.class_for(65), None);
     }
 
+    /// The class for an aligned length is the smallest whose chunks hold it and all start on the
+    /// alignment: a class whose first chunk or whose size is off it is passed over for a larger
+    /// one, and an alignment of one asks what the length alone does. Turned red by an alignment
+    /// read off the first chunk alone, or not read at all.
+    #[test]
+    fn the_class_for_an_aligned_length_passes_over_chunks_off_the_alignment() {
+        #[repr(C, align(64))]
+        struct Aligned([u8; 160]);
+        let mut span = Aligned([0; 160]);
+        let base = NonNull::from(&mut span.0).cast::<u8>();
+        // SAFETY: the array is aligned, zero, holds the span and is used by nothing else.
+        let table =
+            unsafe { ChunkTable::over(base, &plan([class(64, 1), class(24, 1), class(32, 2)])) }
+                .expect("an aligned span");
+        assert_eq!(table.class_for_aligned(20, 1), table.class_for(20));
+        assert_eq!(
+            table.class_for_aligned(20, 8),
+            Some(1),
+            "24 bytes at 64, on 8"
+        );
+        assert_eq!(
+            table.class_for_aligned(20, 16),
+            Some(0),
+            "the class of 24 is off 16 by its size, the class of 32 by its first chunk at 88"
+        );
+        assert_eq!(table.class_for_aligned(20, 128), None);
+    }
+
     /// A chain is taken whole or not at all, of the fewest chunks whose bytes past their links hold
     /// the length, read in order and given back together; an empty length takes one chunk. Turned
     /// red by a chain that takes a part of what it needs, a link that skips a chunk, or a give-back
@@ -1466,7 +1521,7 @@ mod tests {
         assert_eq!(pool.free(), 3, "nothing taken");
         let head = pool.take_chain(2 * 12 + 1).expect("three chunks");
         assert_eq!(pool.free(), 0);
-        let mut chunks = alloc::vec![head];
+        let mut chunks = std::vec![head];
         while let Some(next) = ChunkSpan::of(&pool).after(*chunks.last().expect("one")) {
             chunks.push(next);
         }
@@ -1621,7 +1676,7 @@ mod tests {
             span.0[20..].iter().all(|&word| word == DIRTY),
             "past the span"
         );
-        let taken: alloc::vec::Vec<usize> = core::iter::from_fn(|| table.take_in(0))
+        let taken: Vec<usize> = core::iter::from_fn(|| table.take_in(0))
             .map(ChunkId::index)
             .collect();
         assert_eq!(taken, [0, 1, 2]);

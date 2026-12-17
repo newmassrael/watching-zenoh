@@ -11,7 +11,7 @@
 //! that buffer's handle; its encoding schema, payload and attachment follow as one stream across
 //! its chain. A cache's queue lies in a chunk of the same class.
 
-use crate::chunks::{ChunkClass, ChunkPlan, ChunkPool, LINK_BYTES};
+use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkPool, LINK_BYTES};
 
 /// A table of cached samples, one pool of one class: a session's, or one over bytes a program lent
 /// a cache of its own. Every chunk lies one after another, so where a chunk

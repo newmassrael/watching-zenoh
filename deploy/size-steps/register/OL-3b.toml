@@ -1,0 +1,12 @@
+title = "the op once: the read one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["read-turn", "inbound"]
+cases = ["*"]
+owner = "readturn"
+estimate = [5000, 7000]
+after = ["OL-2d"]
+
+# LegAfterTake has two makers, the put's LinkLeg (OL-3a) and the get's RequestLeg (OL-3c): the
+# trait and its leg walk through a vtable go with whichever of the two lands later.

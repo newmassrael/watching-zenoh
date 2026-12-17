@@ -601,6 +601,12 @@ pub trait EngineCallbacks:
     /// The tables of the ABI's own the session's region holds, laid out after the session's own
     /// rows and reached through the session alone ([`AbiPlaces`]).
     type Places: AbiPlaces;
+
+    /// The listeners of the session's faces its program declares, which the engine's face plane
+    /// holds beside the sinks of the session's own parts
+    /// ([`wz_session_core::face_plane::FacePlane::listeners`]): a type of the ABI's own for an ABI
+    /// whose programs declare listeners, `()` for one whose watchers are sinks alone.
+    type FaceListeners: wz_session_core::face_plane::FaceListeners;
 }
 
 /// The port's callback set: the sinks every ABI over the port shares, the form of the tokio engine
@@ -620,6 +626,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
 // region.
 impl EngineCallbacks for PortCallbacks {
     type Places = NoPlaces;
+    type FaceListeners = ();
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine

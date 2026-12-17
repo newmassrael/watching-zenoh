@@ -1,0 +1,12 @@
+title = "text once: a locator read in the driver"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "folded"
+into = ["WS-2"]
+families = ["text"]
+cases = ["*"]
+owner = "ws-text-scout"
+estimate = [2500, 4000]
+
+# OL-8a to OL-8j are budgets per job, not design: each counts in the design's sum once its owner
+# names the bodies it deletes and the zenoh-pico body each is measured against.
