@@ -1383,6 +1383,85 @@ fn a_stray_datagram_on_a_udp_port_takes_no_face() {
     });
 }
 
+/// What each of two clients puts on a `udp/` port reaches the subscriber of a listener read as a
+/// team under the concurrent-reads policy within a few milliseconds of the world's clock, its
+/// idle wait three seconds. The two links share the port's one socket, so a read of one link can
+/// take the other's datagram off it; the reader of that other link then waits on a socket that
+/// holds nothing for it. CONTROL: every put is heard, in the order sent. Turned red by a read that
+/// takes another link's datagram and wakes nobody (the link's reader never handed to
+/// `SessionDatagramLink::wake_on_input`), whose put is heard only once a later datagram, a
+/// client's KeepAlive a third of its lease on, ends that wait. Run under each seed of `SEEDS`, the
+/// listener's read driven as a team of two owners the world turns (`Sim::hand_team`), the clock
+/// moved 1 ms a turn.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link"),
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
+    use wz_session_core::policy::ConcurrentReads;
+
+    const BOUND_MS: u32 = 3_000;
+    const AT_ONCE_MS: u64 = 20;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.listen = vec![format!("udp/{SESSION_HOST}:0")];
+                config.idle_wait_ms = BOUND_MS;
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            },
+        );
+        let listener = sim.hand_team(engine, 2);
+        let heard = hearing(&listener, "demo/u/**");
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the listener to hold both faces", || {
+            listener.faces_up() == 2
+        });
+        let clock = sim.clock();
+        let mut late_ms = Vec::new();
+        for (round, peer) in [&first, &second, &first, &second, &second, &first]
+            .into_iter()
+            .enumerate()
+        {
+            let before = heard.lock().unwrap().len();
+            let sent_us = clock.now_us();
+            put(
+                peer,
+                "demo/u/x",
+                &[u8::try_from(round).expect("a few rounds")],
+            );
+            sim.turns_with_time(1, "the listener to hear the put", || {
+                heard.lock().unwrap().len() > before
+            });
+            late_ms.push(clock.now_us().saturating_sub(sent_us) / 1_000);
+        }
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [[0u8], [1], [2], [3], [4], [5]].map(|payload| payload.to_vec()),
+            "CONTROL: every put heard, in the order sent"
+        );
+        assert!(
+            late_ms.iter().all(|&ms| ms <= AT_ONCE_MS),
+            "a put was heard past {AT_ONCE_MS} ms of the world's clock: {late_ms:?}"
+        );
+    });
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one
