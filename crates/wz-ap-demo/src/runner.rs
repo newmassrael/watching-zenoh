@@ -2679,7 +2679,7 @@ fn initiator_namespace(role: &Role) -> io::Result<MadeIn> {
         .map_err(|e| {
             io::Error::other(format!("wz-ap-demo: no keys for --namespace {ns:?}: {e:?}"))
         })?;
-        return Ok(Some(namespace));
+        return Ok(MadeIn::new(Some(namespace)));
     }
     #[cfg(not(feature = "namespace"))]
     let _ = role;

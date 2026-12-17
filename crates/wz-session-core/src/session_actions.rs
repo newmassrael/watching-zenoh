@@ -3899,16 +3899,22 @@ impl LinkSeed {
     }
 }
 
-/// The namespace a session is made in, fixed for its life: `Option<Namespace>` in a build with
-/// `routing-namespace`, `()` in one without, so an opener states it in every build and
-/// `MadeIn::default()` makes a session in none.
+/// The namespace a session is made in, fixed for its life ([`HalvesMaking::made_in`]). The same
+/// type in every build, so an opener states it whatever the build: `MadeIn::default()` makes a
+/// session in none, and only a build with `routing-namespace` can name one (`MadeIn::new`).
+#[derive(Clone, Debug, Default)]
+pub struct MadeIn {
+    #[cfg(feature = "routing-namespace")]
+    namespace: Option<Namespace>,
+}
+
 #[cfg(feature = "routing-namespace")]
-pub type MadeIn = Option<Namespace>;
-/// The namespace a session is made in, fixed for its life: `Option<Namespace>` in a build with
-/// `routing-namespace`, `()` in one without, so an opener states it in every build and
-/// `MadeIn::default()` makes a session in none.
-#[cfg(not(feature = "routing-namespace"))]
-pub type MadeIn = ();
+impl MadeIn {
+    /// Made in `namespace`, `None` for none.
+    pub fn new(namespace: Option<Namespace>) -> Self {
+        Self { namespace }
+    }
+}
 
 /// The two halves of a link's action bundle, not yet made: what
 /// [`SessionLinkActions::build_held`] hands the holder of the halves, which writes them where it
@@ -4227,16 +4233,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: SessionInitParams,
         clock: T,
         seed: LinkSeed,
-        namespace: MadeIn,
+        made_in: MadeIn,
     ) {
-        #[cfg(not(feature = "routing-namespace"))]
-        let _ = namespace;
         // The two halves of the namespace are made of one validated prefix, so they never
         // disagree on it.
         #[cfg(feature = "routing-namespace")]
-        let namespace_ingress = namespace.clone().map(NamespaceIngress::new);
+        let namespace_ingress = made_in.namespace.clone().map(NamespaceIngress::new);
         #[cfg(feature = "routing-namespace")]
-        let namespace_egress = namespace.map(Namespace::into_prefix);
+        let namespace_egress = made_in.namespace.map(Namespace::into_prefix);
+        #[cfg(not(feature = "routing-namespace"))]
+        let MadeIn {} = made_in;
         // R121e — seed the outbound Frame SN with `params.initial_sn`
         // so the first emitted Frame matches the value announced in
         // the OpenSyn/OpenAck body. The peer enforces this start

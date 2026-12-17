@@ -28,7 +28,7 @@
 use std::sync::Arc;
 
 use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_glue::new_session_actions_made_in;
+use wz_runtime_tokio::session_glue::{new_session_actions_made_in, MadeIn};
 use wz_runtime_tokio_test_support::{fixture_params_with_zid, LifecycleRecordingDriver};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 
@@ -45,10 +45,10 @@ fn live_keyexpr_alias_definition_ships_namespaced() {
         driver.clone(),
         fixture_params_with_zid(0x01),
         TokioTime::new(),
-        Some(wz_session_core::namespace::Namespace::with_keys(
+        MadeIn::new(Some(wz_session_core::namespace::Namespace::with_keys(
             OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
             wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
-        )),
+        ))),
     )
     .expect("the heap has room");
     actions.enter_established();

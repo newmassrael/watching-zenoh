@@ -5698,7 +5698,7 @@ pub async fn connect_and_open_session_with_namespace(
         initiate_installing(
             dialed,
             params,
-            Some(namespace),
+            MadeIn::new(Some(namespace)),
             |_actions| {},
             clock,
             max_iters,
@@ -5750,6 +5750,7 @@ pub async fn initiate_and_open_session(
 /// before any wire byte, held to `timeouts`: the one body of the bare, auth-on and namespaced
 /// opens, so a dial that holds its node's open bound and one that does not differ in nothing
 /// else.
+#[allow(clippy::too_many_arguments)]
 async fn initiate_installing<I>(
     connected: DialedLink,
     params: SessionInitParams,
@@ -6323,7 +6324,7 @@ pub async fn initiate_and_open_session_with_namespace(
     initiate_installing(
         connected,
         params,
-        Some(namespace),
+        MadeIn::new(Some(namespace)),
         |_actions| {},
         clock,
         max_iters,
@@ -6856,7 +6857,8 @@ pub async fn accept_and_open_session_with_namespace(
         .map_err(OpenError::SnResolution)?;
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(accepted, params.link_rx, &params.policy, &params.limits);
-    let (actions, mut engine) = wire_session_engine(outbound, params, Some(namespace), clock)?;
+    let (actions, mut engine) =
+        wire_session_engine(outbound, params, MadeIn::new(Some(namespace)), clock)?;
 
     wz_session_core::drive::step_session(&mut engine, E::InboundStart);
     drive_open_loop(

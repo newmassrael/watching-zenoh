@@ -13998,11 +13998,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link's session is made in the session's namespace and keeps it for its life, as
         // upstream's face takes it from its session's config at open.
         #[cfg(feature = "routing-namespace")]
-        let made_in = state
-            .engine
-            .config
-            .link_namespace(&state.engine.namespace)
-            .cloned();
+        let made_in = wz_session_core::session_actions::MadeIn::new(
+            state
+                .engine
+                .config
+                .link_namespace(&state.engine.namespace)
+                .cloned(),
+        );
         #[cfg(not(feature = "routing-namespace"))]
         let made_in = wz_session_core::session_actions::MadeIn::default();
         let mut calls = LinkMaking::<Abi> {

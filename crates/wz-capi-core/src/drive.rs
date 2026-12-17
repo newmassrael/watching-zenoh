@@ -240,7 +240,7 @@ impl Dialer {
         let auth = self.auth.clone();
         // The session is made in the node's namespace and keeps it for its life.
         #[cfg(feature = "routing-namespace")]
-        let made_in = self.namespace.clone();
+        let made_in = wz_runtime_tokio::session_glue::MadeIn::new(self.namespace.clone());
         #[cfg(not(feature = "routing-namespace"))]
         let made_in = wz_runtime_tokio::session_glue::MadeIn::default();
         let admission = self.admission.clone();

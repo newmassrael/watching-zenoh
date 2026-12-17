@@ -527,7 +527,7 @@ fn bundle_in_namespace() -> Bundle {
         sink,
         params(),
         StillClock,
-        Some(namespace),
+        super::MadeIn::new(Some(namespace)),
     )
     .expect("the heap has room");
     (actions, link)
@@ -2382,7 +2382,7 @@ mod action_trace {
         );
         assert_eq!(bare.trace_snapshot().namespace_dropped_pushes, 0);
 
-        let (actions, _link) = bundle_in_namespace();
+        let (actions, _link) = super::bundle_in_namespace();
         let mut admit = NamespaceAdmit(&actions);
         assert!(
             admit.push(&mut literal("myns/in")),
@@ -13795,10 +13795,10 @@ mod namespace_egress {
             sink_of(&link),
             made(),
             StillClock,
-            Some(crate::namespace::Namespace::with_keys(
+            crate::session_actions::MadeIn::new(Some(crate::namespace::Namespace::with_keys(
                 OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
                 crate::table_hasher::TableHasher::from_seeds(1, 2),
-            )),
+            ))),
         )
         .expect("the heap has room");
         actions.enter_established();

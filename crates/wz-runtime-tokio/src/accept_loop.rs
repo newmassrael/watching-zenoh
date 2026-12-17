@@ -1363,7 +1363,7 @@ impl FaceTemplate {
         #[cfg(feature = "session-extauth")]
         let auth = self.auth;
         #[cfg(feature = "routing-namespace")]
-        let made_in = self.namespace;
+        let made_in = MadeIn::new(self.namespace);
         #[cfg(not(feature = "routing-namespace"))]
         let made_in = MadeIn::default();
         let admission = self.admission;
