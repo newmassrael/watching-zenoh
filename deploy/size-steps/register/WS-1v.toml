@@ -1,0 +1,9 @@
+title = "the faces' watchers replaced whole: WS-1 to WS-1f read in one verdict"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.1"
+status = "folded"
+into = ["WS-1", "WS-1s", "WS-1o", "WS-1f"]
+families = ["rest", "declare", "links", "connectivity"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "ws-conn-1216"
+measured = ["pico-api-coop-nostd=-1792", "pico-client-coop-nostd=+0"]
