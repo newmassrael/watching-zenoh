@@ -3352,13 +3352,13 @@ mod tests {
     /// its id and the declaration and the rest of the key its retraction names, and a group the
     /// key whole, the form the peers were told it by and the traffic the entity took. The CONTROL
     /// is the kind and the id. Turned red by `retraction_of` dropping the names or the group's
-    /// facts, or by `read_row` reading them after the declaration went.
+    /// facts, or by `end_entity` reading them after the declaration went.
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction};
+        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction, Undone};
 
         with_placed_tables(|tables| {
             let declared = tables
@@ -3391,15 +3391,17 @@ mod tests {
                 None,
                 "the subscriber holds the declaration"
             );
-            let undeclared = tables
-                .undeclare_subscriber(subscriber.handle)
-                .expect("the subscriber stood");
+            let Some(Undone::Gone(undeclared)) =
+                tables.undeclare(DeclaredRow::of(subscriber.handle), true)
+            else {
+                panic!("the subscriber stood");
+            };
             assert_eq!(
-                undeclared.keyexpr.map(|gone| gone.id),
+                undeclared.keys[0].map(|gone| gone.id),
                 Some(declared.id),
                 "the declaration went with the row"
             );
-            let facts = undeclared.retraction.as_ref();
+            let facts = undeclared.facts.as_ref();
             let gone =
                 super::super::retraction_of(DeclaredTable::Subscribers, subscriber.id, facts);
             match gone {
@@ -3951,8 +3953,12 @@ mod tests {
             );
 
             // A told row and an untold one go, and two rows come into whatever slots are free.
-            assert!(tables.undeclare_subscriber(rows[0].handle).is_some());
-            assert!(tables.undeclare_subscriber(rows[3].handle).is_some());
+            assert!(tables
+                .undeclare(DeclaredRow::of(rows[0].handle), true)
+                .is_some());
+            assert!(tables
+                .undeclare(DeclaredRow::of(rows[3].handle), true)
+                .is_some());
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
 
             link.room.set(usize::MAX);
@@ -4500,7 +4506,7 @@ mod tests {
                 declared_value(tables, elsewhere, None).is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
-            let undeclared = tables.undeclare_subscriber(declared.handle);
+            let undeclared = tables.undeclare(row, true);
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(
