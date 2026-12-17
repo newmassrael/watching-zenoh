@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay a main red: the tokio aggregate-subscriber test expects the retraction in the shape the session's retraction-naming policy writes.
+'''
+changes = '''
+- runtime-tokio session tests: the expected bytes come from session.actions().retraction_names(Subscriber, None, ..); the checked id is still the one the declaration was made under.
+'''
+verification = '''
+- The test failed before at tests.rs:11129 and passes after (1 passed); clippy runtime-tokio all-targets rc0; logic_census, reason_citation, soft_job and deterministic gates rc0.
+- Kind: defect fix (test red from d4201d4540 and 1c1ad84102), images 0.
+'''
+carry = '''
+- None.
+'''
