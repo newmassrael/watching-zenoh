@@ -1,0 +1,4 @@
+step = "WS-1s"
+change = "Ib863493fc22e3963fbb14cdde3be76aaf39ed5d3"
+commit = "a840e0d2e5"
+unmeasured = "read in one verdict with WS-1, both on dc4bd1f3d5 against 8be639469a: pico-api-coop-nostd -1856, pico-client-coop-nostd +0"
