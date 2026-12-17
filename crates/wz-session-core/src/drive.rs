@@ -106,9 +106,9 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// The one place a failure of the link under a session is told to its machine: the event for a
 /// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, the
 /// session's own lease's end included, or `peer.close` for a Close its peer sent). `link.failing` where the session's
-/// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): a
-/// client's session under `client-sessions`, as zenoh-pico's client closes its transport with
-/// EXPIRED on every failure of its lease and read tasks
+/// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): any
+/// session under `every-session`, and a client's under `client-sessions`, as zenoh-pico's
+/// client closes its transport with EXPIRED on every failure of its lease and read tasks
 /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
 /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`) and its peer lets an expired peer go
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
@@ -2063,9 +2063,9 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
-    // Read for its length alone. One whose extension chain must be refused ends the session, as
-    // any message's does.
-    if passed_over && !message.ext_admission().is_refusal() {
+    // Read for its length alone. One whose extension chain must be refused ended the read above,
+    // and with it the session, as any message's does.
+    if passed_over {
         let outcome = if silent {
             DriverLoopOutcome::HandshakeStrayIgnored
         } else {
@@ -2074,7 +2074,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         return (outcome, None, used);
     }
     let mut decided = None;
-    let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
+    let outcome = match crate::inbound::control_event(facts) {
         Some(event) => decide_admitted(event, facts, message.chain(), &mut decided, actions),
         None => match facts {
             #[cfg(feature = "codec-keep-alive")]
@@ -2717,10 +2717,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
+        actions.lease_lost();
         let event = failing_event(&actions.params, true, E::LinkLost);
         step_session(engine, event);
         LeaseCheckOutcome::Expired
@@ -3243,7 +3240,7 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's
 /// keepalive tick, `max(established_at, keepalive_tick_at) + keepalive_interval_ms`,
-/// or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
+/// the establishment itself while no tick has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
 /// the lease deadline watches the PEER's silence, this one watches OURS —
 /// zenoh-pico's keep-alive task wakes every
 /// `_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR` and emits when nothing was
@@ -3294,7 +3291,8 @@ pub(crate) struct KeepaliveDeadlines {
     #[cfg(feature = "link-wire-reports")]
     companion: Option<u64>,
     /// The word of the start of the link's tick these deadlines were read in, which the judge that
-    /// ends it finds unchanged: a second judge of the same tick finds it ended.
+    /// ends it finds unchanged: a second judge of the same tick finds it ended. Under
+    /// `after-last-send`, the word of the line's last send ([`take_keepalive_due`]).
     tick: u64,
 }
 
@@ -3323,12 +3321,36 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         .link
         .stamps_while(LinkState::keepalive_armed, LinkState::line_words)?;
     let (_, tick, line) = words;
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    let after_send = paces_after_last_send(actions);
+    #[cfg(not(feature = "carries-keep-alive-after-send"))]
+    let after_send = false;
     let interval = actions.keepalive_interval_ms();
+    // Under `tick` the first tick ends at the establishment, as zenoh-pico's keep-alive task first
+    // turns as the transport starts (`vendor/zenoh-pico/src/net/session.c` @
+    // `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and then after
+    // each interval: its ticks end at 0, i, 2i. Under `after-last-send` the first due is an
+    // interval after the establishment, as zenoh's tracker first sleeps a whole one
+    // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).
+    let first = if word_stamp(tick).is_none() && !after_send {
+        0
+    } else {
+        interval
+    };
+    // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    let (tick, line) = if after_send {
+        let sent = actions.link.tx.sent_word();
+        (sent, crate::session_actions::later_word(words.0, sent))
+    } else {
+        (tick, line)
+    };
     let line = word_stamp(line);
     // A driver whose hand-over is its write has every frame mark the tick (`emit_on_link`), so
     // the establishment and the tick are all the speech its line has, and no clock is read.
     #[cfg(not(feature = "link-wire-reports"))]
-    let link = line.map(|b| b.saturating_add(interval));
+    let link = line.map(|b| b.saturating_add(first));
     #[cfg(feature = "link-wire-reports")]
     let (link, companion) = {
         let now = actions.clock.now_monotonic_ms();
@@ -3347,7 +3369,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
             None
         };
         // No stamp is below every stamp, so each `max` is the later of those there are.
-        let link = line.max(written).map(|b| b.saturating_add(interval));
+        let link = line.max(written).map(|b| b.saturating_add(first));
         // The companion's line is its own last write and nothing the session marks: its frames
         // never mark the link's tick (`emit_on_link`), and the link's never stand in for it.
         let class = crate::reliability::Reliability::BestEffort;
@@ -3429,7 +3451,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     let mut emitted = false;
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
-    let tick_ended = due(deadlines.link) && actions.link.end_keepalive_tick(deadlines.tick, now_ms);
+    let tick_ended = due(deadlines.link) && take_keepalive_due(actions, deadlines.tick, now_ms);
     if tick_ended {
         let mut refused = None;
         let silent = actions
@@ -3460,6 +3482,46 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     } else {
         K::WithinInterval
     }
+}
+
+/// Whether the session paces its keep-alives after the link's last send (`keep-alive-pace`), which
+/// only a build that carries `keep-alive-after-send` may.
+#[cfg(feature = "carries-keep-alive-after-send")]
+#[inline]
+fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+) -> bool {
+    matches!(
+        actions.params.policy.keep_alive_pace(),
+        crate::policy::KeepAlivePace::AfterLastSend
+    )
+}
+
+/// Take the keep-alive due of `actions`' link a judge at `now_ms` found passed, by the word
+/// `read` its deadlines were read at ([`KeepaliveDeadlines`]): `false` where another judge took
+/// it first. The one place the session's `keep-alive-pace` decides when a KeepAlive is owed:
+/// under `tick`, as zenoh-pico's keep-alive task, the tick ends here and the KeepAlive goes only if
+/// the line was silent in it (`Transmitted::end_tick`), so a line that spoke just after a tick
+/// began is silent for up to two intervals; under `after-last-send`, as zenoh's link writer
+/// restarts its keep-alive at each batch (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `keep_alive_tracker.reset();`), the due is an interval after the last send, the line was
+/// silent since, and the tick's mark is cleared so the KeepAlive goes.
+#[cfg(feature = "transport-keepalive")]
+#[inline]
+fn take_keepalive_due<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    read: u64,
+    now_ms: u64,
+) -> bool {
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        let taken = actions.link.tx.take_sent_due(read, now_ms);
+        if taken {
+            actions.link.tx.transmitted.clear();
+        }
+        return taken;
+    }
+    actions.link.end_keepalive_tick(read, now_ms)
 }
 
 /// The FSM engine [`new_session_engine`] yields, named once here.
@@ -3788,8 +3850,9 @@ mod mandatory_extension_seam_tests {
     /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
     /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
     /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
-    /// both. Turned red by a seam that judges a Reply's chain by the `M` bit alone, or by the
-    /// build's rule and not the one it is handed.
+    /// both, by zenoh-pico's rules and by the build's. Turned red by a seam that judges a Reply's
+    /// chain by the `M` bit alone, or by the build's rule and not the one it is handed, or by a
+    /// chain hook that asks the Reply's rule only beside C33's rules.
     #[cfg(all(feature = "alloc", feature = "codec-response"))]
     #[test]
     fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
@@ -3808,19 +3871,21 @@ mod mandatory_extension_seam_tests {
             .map(|messages| messages.len())
         };
         let mut judged = 0;
-        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-            if !ReplyExtChain::DOMAIN.contains(rule) {
-                continue;
+        for base in [ChainRules::PICO, ChainRules::BUILD] {
+            for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
+                if !ReplyExtChain::DOMAIN.contains(rule) {
+                    continue;
+                }
+                judged += 1;
+                let rules = base.reading_replies_by(rule);
+                let want = if rule == ReplyExtChain::Refuse {
+                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
+                } else {
+                    Ok(1)
+                };
+                assert_eq!(admitted(rules, &with_ext), want, "{base:?} {rule:?}");
+                assert_eq!(admitted(rules, &without), Ok(1), "{base:?} {rule:?}");
             }
-            judged += 1;
-            let rules = ChainRules::BUILD.reading_replies_by(rule);
-            let want = if rule == ReplyExtChain::Refuse {
-                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
-            } else {
-                Ok(1)
-            };
-            assert_eq!(admitted(rules, &with_ext), want, "{rule:?}");
-            assert_eq!(admitted(rules, &without), Ok(1), "{rule:?}");
         }
         assert!(judged >= 1, "the build's domain holds a value");
     }

@@ -5072,73 +5072,85 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     stated.apply(opts);
-    let Some(ke) = keyexpr_str(keyexpr) else {
+    // A key made of a text not in canon form is sent in its canon form, which a router matches,
+    // and refused where it has none, which no router delivers (`crate::keyexpr::with_sent_key`).
+    let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
     };
-    if let Err(code) = crate::keyexpr::written_key(ke, state.ext.key_gate()) {
+    if let Err(code) = crate::keyexpr::written_key(held, state.ext.key_gate()) {
         return code;
     }
-    let engine = engine_ref(state);
-    // A write to a set that names no node but the session's own is meant for its subscribers
-    // alone, as one of the `SessionLocal` locality is.
-    #[cfg(feature = "publication-targets")]
-    let remote = opts.allowed_destination.allows_remote()
-        && opts
-            .target_nodes()
-            .is_none_or(|nodes| nodes.names_another(engine.session_zid().as_slice()));
-    #[cfg(not(feature = "publication-targets"))]
-    let remote = opts.allowed_destination.allows_remote();
-    // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
-    // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
-    // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
-    // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
-    // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
-    // write meant for this session's subscribers alone sends nothing there either. A session
-    // whose close has begun is read as closed. A prepared session takes no write before its start
-    // (`zext_session_start`): its links are not opened, and the write is refused rather than
-    // taken as one sent to no link; the prepared state is the extension's own, so no write of
-    // zenoh-pico's meets it.
-    let closed = if remote {
-        Z_ERR_TRANSPORT_NOT_AVAILABLE
-    } else {
-        Z_OK
-    };
-    let refused = life_refusal(engine, closed);
-    if refused != Z_OK {
-        return refused;
+    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `held` was read above.
+    unsafe {
+        crate::keyexpr::with_sent_key(keyexpr, held, |ke, rewritten| {
+            let engine = engine_ref(state);
+            // A write to a set that names no node but the session's own is meant for its subscribers
+            // alone, as one of the `SessionLocal` locality is.
+            #[cfg(feature = "publication-targets")]
+            let remote = opts.allowed_destination.allows_remote()
+                && opts
+                    .target_nodes()
+                    .is_none_or(|nodes| nodes.names_another(engine.session_zid().as_slice()));
+            #[cfg(not(feature = "publication-targets"))]
+            let remote = opts.allowed_destination.allows_remote();
+            // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
+            // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
+            // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
+            // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
+            // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
+            // write meant for this session's subscribers alone sends nothing there either. A session
+            // whose close has begun is read as closed. A prepared session takes no write before its start
+            // (`zext_session_start`): its links are not opened, and the write is refused rather than
+            // taken as one sent to no link; the prepared state is the extension's own, so no write of
+            // zenoh-pico's meets it.
+            let closed = if remote {
+                Z_ERR_TRANSPORT_NOT_AVAILABLE
+            } else {
+                Z_OK
+            };
+            let refused = life_refusal(engine, closed);
+            if refused != Z_OK {
+                return refused;
+            }
+            // A session the application drives refuses, and counts, a write made while no link of it is
+            // up, as zenoh-pico answers a write with no transport: nothing is held to send later.
+            if remote && engine.write_unlinked() {
+                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+            }
+            // A write addressed to a node no established link reaches is sent nothing, and is not widened
+            // to the others; one that falls back to its groups is the engine's to send where a group the
+            // session joined holds the node, as the engine reads its members.
+            #[cfg(feature = "publication-options")]
+            if let Some(node) = stated.destination() {
+                if !opts.allowed_destination.allows_remote()
+                    || !crate::publication::reaches(engine, node, stated.falls_back())
+                {
+                    stated.no_route();
+                    return Z_OK;
+                }
+            }
+            let wire = if rewritten {
+                wz_capi_port::WireKey::literal()
+            } else {
+                wire_key_of(keyexpr, engine)
+            };
+            // A put on a message the session protects puts the frame that protects it.
+            #[cfg(feature = "config-e2e")]
+            if opts.kind == SampleKind::Put {
+                if let Some(judge) = engine.sample_judge() {
+                    return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
+                        let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
+                        stated.sent(&sent);
+                        publish_code(sent)
+                    });
+                }
+            }
+            let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
+            stated.sent(&sent);
+            publish_code(sent)
+        })
     }
-    // A session the application drives refuses, and counts, a write made while no link of it is
-    // up, as zenoh-pico answers a write with no transport: nothing is held to send later.
-    if remote && engine.write_unlinked() {
-        return Z_ERR_TRANSPORT_NOT_AVAILABLE;
-    }
-    // A write addressed to a node no established link reaches is sent nothing, and is not widened
-    // to the others; one that falls back to its groups is the engine's to send where a group the
-    // session joined holds the node, as the engine reads its members.
-    #[cfg(feature = "publication-options")]
-    if let Some(node) = stated.destination() {
-        if !opts.allowed_destination.allows_remote()
-            || !crate::publication::reaches(engine, node, stated.falls_back())
-        {
-            stated.no_route();
-            return Z_OK;
-        }
-    }
-    let wire = wire_key_of(keyexpr, engine);
-    // A put on a message the session protects puts the frame that protects it.
-    #[cfg(feature = "config-e2e")]
-    if opts.kind == SampleKind::Put {
-        if let Some(judge) = engine.sample_judge() {
-            return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
-                stated.sent(&sent);
-                publish_code(sent)
-            });
-        }
-    }
-    let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
-    stated.sent(&sent);
-    publish_code(sent)
+    .unwrap_or_else(|code| code)
 }
 
 /// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
@@ -5409,14 +5421,22 @@ unsafe fn declare_publisher_into(
         &entity.handle.ext.policy,
     )?;
     let session = entity.session;
-    let publisher = PlainPublisher::declare(
-        session,
-        entity.key,
-        entity.existing,
-        &declared,
-        entity.links,
-        node,
-    )?;
+    // A key made of a text not in canon form is declared and published in its canon form, which
+    // names no declaration of the caller's, and refused where it has none
+    // (`crate::keyexpr::with_sent_key`).
+    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
+    let publisher = unsafe {
+        crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
+            PlainPublisher::declare(
+                session,
+                key,
+                entity.existing.filter(|_| !rewritten),
+                &declared,
+                entity.links,
+                node,
+            )
+        })
+    }??;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());

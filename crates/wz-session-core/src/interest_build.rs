@@ -22,7 +22,9 @@ use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
-use crate::policy::{InterestForm, LivelinessInterestKeyexprs, LivelinessInterestQos};
+#[cfg(feature = "alloc")]
+use crate::policy::InterestForm;
+use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos};
 
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::InterestOwned;
@@ -418,6 +420,22 @@ impl InterestAsk {
     /// Whether tokens are among what it asks for.
     pub const fn asks_tokens(self) -> bool {
         !self.ends() && self.kinds.bits() & InterestKinds::TOKENS.bits() != 0
+    }
+
+    /// What it sends, as its receiver's rules read it ([`crate::extbound::carries_interest`]): the
+    /// Final where it ends one, else what it asks for, subscribers and queryables being the
+    /// entities.
+    pub const fn sent(self) -> crate::extbound::InterestSent {
+        if self.ends() {
+            return crate::extbound::InterestSent::Final;
+        }
+        let entities = InterestKinds::SUBSCRIBERS.bits() | InterestKinds::QUERYABLES.bits();
+        crate::extbound::InterestSent::Ask {
+            current: self.current,
+            future: self.future,
+            entities: self.kinds.bits() & entities != 0,
+            tokens: self.kinds.bits() & InterestKinds::TOKENS.bits() != 0,
+        }
     }
 
     /// Whether it is a liveliness get's, the tokens that stand now and no more: the one interest

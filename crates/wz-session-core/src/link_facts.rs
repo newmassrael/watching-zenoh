@@ -399,7 +399,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
         fn link_mtu_for(&self, class: Reliability) -> usize {
             match class {
                 Reliability::Reliable => 9_000,
@@ -446,7 +446,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// How many words hold the TCP connection, and how often a placement asks the link for it.
@@ -539,7 +539,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
         fn link_mtu_for(&self, class: Reliability) -> usize {
             match class {
                 Reliability::Reliable => usize::MAX,
@@ -635,7 +635,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: crate::link::CloseWait) {}
             fn link_ends(&self) -> Option<LinkEnds<'_>> {
                 self.0.set(self.0.get().saturating_add(1));
                 Some(LinkEnds::named(LinkKind::UnixsockStream, LOCAL, PEER))
@@ -738,7 +738,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
         fn link_mtu_for(&self, class: Reliability) -> usize {
             ask(of_class(&self.mtu, class));
             1_500
@@ -841,7 +841,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: crate::link::CloseWait) {}
             fn link_subject(&self) -> Option<&LinkSubject> {
                 static OTHER: LinkSubject = LinkSubject {
                     kind: Some(LinkKind::Quic),

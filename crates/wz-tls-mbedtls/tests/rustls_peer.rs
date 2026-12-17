@@ -259,7 +259,7 @@ fn a_tls_locator_opens_the_stream_link_over_the_channel_on_the_hosts_links() {
         "the link hands the session the key the router proved"
     );
 
-    link.close_blocking();
+    link.close(wz_session_core::link::CloseWait::Room);
     let presented = served
         .join()
         .expect("the router's thread")

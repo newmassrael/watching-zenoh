@@ -99,6 +99,52 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
     Ok(key)
 }
 
+/// Hands `send` the text a put or a get sends of the key `ke` lends, whose text `key` the caller
+/// read and judged, and whether that text is a rewriting of the key's own: the key's text where it
+/// is in canon form, and otherwise its canon form, which a router matches as the key's set, or
+/// `Z_EINVAL` where the text has none, which no router delivers (zenohd drops such a key with
+/// `Invalid KE reached the system`).
+///
+/// A key a constructor proved canon ([`PROVEN_CANON`]) is not walked again; every other one is: a
+/// key a door made of a text taken as given (`keyexpr-canonical-only` off), a declaration of one,
+/// and a view an unchecked constructor made, which carry no mark and are told apart from a key of
+/// no session by nothing they hold. A rewritten text names no declaration: the one the key begins
+/// with covers the text as given, so the caller sends the rewriting whole.
+///
+/// # Safety
+/// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
+#[inline]
+pub(crate) unsafe fn with_sent_key<R>(
+    ke: *const z_loaned_keyexpr_t,
+    key: &str,
+    send: impl FnOnce(&str, bool) -> R,
+) -> Result<R, ZResult> {
+    // SAFETY: the caller's: `ke` is a live loan.
+    let judged = unsafe { proof_of(ke) } & PROVEN_CANON != 0;
+    if judged || judge_canon(key, false).is_ok() {
+        return Ok(send(key, false));
+    }
+    canonized_then(key, send)
+}
+
+/// [`with_sent_key`]'s rewriting: `key`'s canon form, in a room of the bound on this frame alone,
+/// handed to `send`, so the frame of a send of a key in canon form holds no room.
+#[cold]
+#[inline(never)]
+fn canonized_then<R>(key: &str, send: impl FnOnce(&str, bool) -> R) -> Result<R, ZResult> {
+    let mut room =
+        [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
+    match canonize_parts_as(
+        &[key.as_bytes()],
+        &mut room,
+        KeyexprDialect::Pico,
+        PartsForm::Canonized,
+    ) {
+        Ok(form) => Ok(send(form, true)),
+        Err(_) => Err(Z_EINVAL),
+    }
+}
+
 /// The bit slot 2 of a key's loan carries when the checked constructor that made the key found its
 /// text admitted by [`canon_key`]: in canon form and within the build's bound.
 const PROVEN_CANON: usize = 0b01;
@@ -189,9 +235,9 @@ pub(crate) fn pico_safe_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZRes
 /// A text not in canon form is refused, neither passed on nor rewritten, as upstream zenoh refuses
 /// one wherever a key is made of text (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
 /// `fn try_from(value: &'a str) -> Result<Self, Self::Error> {`). zenoh-pico checks only its view
-/// constructor and copies the text of its owned one as given; wz does not follow that gap. A
-/// program whose text needs rewriting asks an `_autocanonize` door, or the join, which rewrite it as
-/// both originals do.
+/// constructor and copies the text of its owned one as given, as the owned constructors here do
+/// where the build's `keyexpr-canonical-only` is off ([`key_make`]). A program whose text needs
+/// rewriting asks an `_autocanonize` door, or the join, which rewrite it as both originals do.
 ///
 /// The key it takes is handed back judged, so a door that keeps the judgement with the text judges
 /// it once.
@@ -876,9 +922,9 @@ unsafe fn key_from(
         // canonized, held to the bound and stored by the body the concatenation and the join use.
         // pico copies the text and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
         // `z_keyexpr_canonize((char *)_z_string_data(&key->_val._inner._keyexpr),`), answering
-        // its canonize status; a text taken as it is answers as a concatenation does, `Z_EINVAL`
-        // for one not in canon form. The form's length is written back where the door asks for
-        // it (`len_at` is null where it does not).
+        // its canonize status; a text taken as it is is kept as a concatenation keeps its result.
+        // The form's length is written back where the door asks for it (`len_at` is null where
+        // it does not).
         let parts = if has(how::CANONIZE) {
             KeyParts::Whole
         } else {
@@ -1176,8 +1222,15 @@ pub(crate) unsafe fn declare_keyexpr_on(
     };
     match DeclaredKeyexpr::declare_on(engine_held(state), literal, declared_of(keyexpr), links) {
         Ok(key) => {
-            // The literal passed the whole outbound gate above.
-            owned_keyexpr_at(declared, key, PROVEN);
+            // The literal passed the whole outbound gate above where the session judges keys;
+            // otherwise the declaration keeps what was proved of the key it names, so a key not
+            // proved canon is judged where it is sent, and sent in its canon form (`with_sent_key`).
+            let proof = if state.ext.key_gate().judges() {
+                PROVEN
+            } else {
+                proof_of(keyexpr)
+            };
+            owned_keyexpr_at(declared, key, proof);
             Z_OK
         }
         Err(rc) => rc,
@@ -1307,17 +1360,14 @@ unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr, pr
 }
 
 /// Build an owned keyexpr from a NUL-terminated string (pico
-/// `z_keyexpr_from_str`), REJECTING a non-canon input with `Z_EINVAL`, as the
-/// checked view constructor rejects it.
+/// `z_keyexpr_from_str`), the text taken as it is, never canonized.
 ///
-/// Rejecting rather than repairing is upstream's split: the `_autocanonize`
-/// siblings exist precisely because this one does not canonize. A constructor
-/// that silently canonized would make `z_keyexpr_from_str("a//b")` succeed
-/// where upstream fails, and the program would never learn its keyexpr was
-/// malformed. zenoh-pico's copies the text unjudged
+/// A text not in canon form is kept as given, as zenoh-pico's copies it unjudged
 /// (`vendor/zenoh-pico/src/api/api.c` @
-/// `return _z_declared_keyexpr_from_substr(&key->_val, name, len);`), unlike its
-/// own view constructor; that gap is not followed.
+/// `return _z_declared_keyexpr_from_substr(&key->_val, name, len);`), where the build's
+/// `keyexpr-canonical-only` is off: a declaration of it sends that text, and a put or a get sends
+/// its canon form, or is refused where it has none. On, as zenoh and zenoh-c, it is refused with
+/// `Z_EINVAL`; the `_autocanonize` siblings take it either way.
 ///
 /// # Safety
 /// `keyexpr` must be valid and writable; `name` must be null or a valid
@@ -1337,8 +1387,7 @@ pub unsafe extern "C" fn z_keyexpr_from_str(
 }
 
 /// Build an owned keyexpr from an explicitly-sized substring (pico
-/// `z_keyexpr_from_substr`), rejecting a non-canon input as
-/// [`z_keyexpr_from_str`] does.
+/// `z_keyexpr_from_substr`), the text taken as [`z_keyexpr_from_str`] takes it.
 ///
 /// # Safety
 /// `keyexpr` must be valid and writable; `name` must be null or point at `len`
@@ -1482,11 +1531,11 @@ pub unsafe extern "C" fn z_keyexpr_take_from_loaned(
 /// chunk passes `"/c"`. Nothing is rewritten: a `*` meeting a `*` at the seam is
 /// refused with `Z_EINVAL`, as both originals refuse it
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `if (left_data[left_len - 1] == '*' && len > 0 && right[0] == '*') {`), and so is a
-/// result not in canon form (`"a/**" + "/*"`), as upstream zenoh refuses it
-/// (`zenoh/src/api/key_expr.rs` @
-/// `key_expr: OwnedKeyExpr::try_from(format!("{self}{s}"))?,`). zenoh-pico keeps such a
-/// result as it is; wz does not follow that gap.
+/// `if (left_data[left_len - 1] == '*' && len > 0 && right[0] == '*') {`). A result not in
+/// canon form (`"a/**" + "/*"`) is kept as it is, as zenoh-pico keeps it, where the build's
+/// `keyexpr-canonical-only` is off, and refused with `Z_EINVAL` where it is on, as upstream zenoh
+/// refuses it (`zenoh/src/api/key_expr.rs` @
+/// `key_expr: OwnedKeyExpr::try_from(format!("{self}{s}"))?,`).
 ///
 /// # Safety
 /// `key` must be valid and writable; `left` must be null or a live loaned
@@ -1528,9 +1577,10 @@ enum KeyParts {
 /// ([`canonize_parts_as`]) into a buffer of the bound, and the form is kept with `left`'s
 /// declaration while it still begins with the bytes that declaration covers
 /// ([`DeclaredKeyexpr::made_of`]). Appended bytes are taken only as they are: a `*` meeting a
-/// `*` at the seam is refused with `Z_EINVAL` before the result is judged, and then a result not
-/// in canon form. A whole text is the appended bytes of an empty left, so it meets no seam, and
-/// is canonized or taken as it is as the door says.
+/// `*` at the seam is refused with `Z_EINVAL`, and a result not in canon form is kept as it is
+/// where the build's `keyexpr-canonical-only` is off ([`PartsForm::Verbatim`]) and refused where
+/// it is on ([`PartsForm::AsGiven`]). A whole text is the appended bytes of an empty left, so it
+/// meets no seam, and is canonized or taken as it is as the door says.
 ///
 /// The bound is held to the form and not to the text, as pico keeps only the form: a form past the
 /// bound is refused as a key past pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text
@@ -1587,8 +1637,10 @@ unsafe fn key_make(
         };
         let form = if parts == KeyParts::Whole {
             PartsForm::Canonized
-        } else {
+        } else if crate::session::opening_policy().keyexpr_canonical_only() {
             PartsForm::AsGiven
+        } else {
+            PartsForm::Verbatim
         };
         (b"".as_slice(), tail, form)
     };
@@ -1611,8 +1663,15 @@ unsafe fn key_make(
         }
         Err(_) => return Z_EINVAL,
     };
+    // A text taken verbatim is proved only where it is in canon form: one that is not stays
+    // unmarked, which a put or a get of it reads to send its canon form (`with_sent_key`).
+    let proof = if form != PartsForm::Verbatim || judge_canon(canon, false).is_ok() {
+        proof_of_canon(canon)
+    } else {
+        0
+    };
     match DeclaredKeyexpr::made_of(declared_of(left), canon) {
-        Ok(key) => owned_keyexpr_at(out, key, proof_of_canon(canon)),
+        Ok(key) => owned_keyexpr_at(out, key, proof),
         Err(code) => return code,
     }
     if !len_at.is_null() {
@@ -1687,7 +1746,9 @@ unsafe fn key_pair(
     };
     if asks & ask::EQUALS != 0 && a == b {
         Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS
-    } else if asks & ask::INCLUDES != 0 && wz_session_core::keyexpr_match::keyexpr_includes(a, b) {
+    } else if asks & ask::INCLUDES != 0
+        && wz_session_core::keyexpr_canon::keyexpr_includes_as_canon(a, b)
+    {
         Z_KEYEXPR_INTERSECTION_LEVEL_INCLUDES
     } else if asks & ask::INTERSECTS != 0
         && wz_session_core::keyexpr_match::keyexpr_intersects(a, b)
@@ -1956,15 +2017,18 @@ mod door_reading_tests {
         );
     }
 
-    /// The owned constructors refuse a text not in canon form with `Z_EINVAL`, the code the
-    /// checked view constructors answer, and leave the destination null; the same keys in canon
-    /// form are made. Turned red by the owned constructor copying the text unjudged, as
-    /// zenoh-pico's does, or answering another code than the view's.
+    /// The owned checked constructors take a text not in canon form as the build's
+    /// `keyexpr-canonical-only` says: refused with the `Z_EINVAL` the checked view constructors
+    /// answer, the destination left null, where it is on, as zenoh and zenoh-c refuse it; kept
+    /// as given and unmarked where it is off, as zenoh-pico copies it, so a put or a get of it
+    /// sends its canon form. The same keys in canon form are made either way. Turned red by
+    /// `key_make` choosing its form without the policy, or marking a kept text canon.
     #[test]
-    fn the_owned_constructors_refuse_a_text_not_in_canon_form() {
+    fn the_owned_constructors_take_a_text_not_in_canon_form_as_the_policy_says() {
+        let canonical_only = crate::session::opening_policy().keyexpr_canonical_only();
         // SAFETY: owned keys of this frame, each let go of once, and C strings that outlive them.
         unsafe {
-            for refused in [
+            for given in [
                 c"zenoh//test",
                 c"zenoh/test/",
                 c"/zenoh/test",
@@ -1973,24 +2037,32 @@ mod door_reading_tests {
             ] {
                 let mut view = unchecked(c"x");
                 assert_eq!(
-                    z_view_keyexpr_from_str(&mut view, refused.as_ptr()),
+                    z_view_keyexpr_from_str(&mut view, given.as_ptr()),
                     Z_EINVAL,
-                    "{refused:?}: the view refuses it"
+                    "{given:?}: the view refuses it"
                 );
-                let mut key = z_owned_keyexpr_t::null_value();
-                assert_eq!(
-                    z_keyexpr_from_str(&mut key, refused.as_ptr()),
-                    Z_EINVAL,
-                    "{refused:?}"
-                );
-                assert!(!z_internal_keyexpr_check(&key), "{refused:?}: left null");
-                let text = refused.to_bytes();
-                assert_eq!(
-                    z_keyexpr_from_substr(&mut key, text.as_ptr().cast(), text.len()),
-                    Z_EINVAL,
-                    "{refused:?}"
-                );
-                assert!(!z_internal_keyexpr_check(&key), "{refused:?}: left null");
+                let text = given.to_bytes();
+                for by_substr in [false, true] {
+                    let mut key = z_owned_keyexpr_t::null_value();
+                    let code = if by_substr {
+                        z_keyexpr_from_substr(&mut key, text.as_ptr().cast(), text.len())
+                    } else {
+                        z_keyexpr_from_str(&mut key, given.as_ptr())
+                    };
+                    if canonical_only {
+                        assert_eq!(code, Z_EINVAL, "{given:?}");
+                        assert!(!z_internal_keyexpr_check(&key), "{given:?}: left null");
+                    } else {
+                        assert_eq!(code, Z_OK, "{given:?}");
+                        assert_eq!(
+                            keyexpr_str(z_keyexpr_loan(&key)).map(str::as_bytes),
+                            Some(text),
+                            "{given:?}: kept as given"
+                        );
+                        assert_eq!(proof_of(z_keyexpr_loan(&key)), 0, "{given:?}: unmarked");
+                        z_keyexpr_drop(z_keyexpr_move(&mut key));
+                    }
+                }
             }
             for made in [c"zenoh/test", c"a/*/**", c"demo/$*x"] {
                 let mut key = z_owned_keyexpr_t::null_value();
@@ -2003,6 +2075,7 @@ mod door_reading_tests {
                     keyexpr_str(z_keyexpr_loan(&key)).map(str::as_bytes),
                     Some(made.to_bytes())
                 );
+                assert_ne!(proof_of(z_keyexpr_loan(&key)) & PROVEN_CANON, 0, "{made:?}");
                 z_keyexpr_drop(z_keyexpr_move(&mut key));
             }
         }
@@ -2426,13 +2499,25 @@ mod key_from_tests {
                 (NULL, None, 0, 0),
             ]
         };
-        let refused_owned: Row = [
-            (OK, Some("a/b"), 3, PROVEN),
-            (EINVAL, None, 9, 0),
-            (EINVAL, None, 10, 0),
-            (NULL, None, 3, 0),
-            (NULL, None, 0, 0),
-        ];
+        // A text not in canon form is refused where the build's `keyexpr-canonical-only` is on,
+        // and kept as given and unmarked where it is off.
+        let taken_owned: Row = if crate::session::opening_policy().keyexpr_canonical_only() {
+            [
+                (OK, Some("a/b"), 3, PROVEN),
+                (EINVAL, None, 9, 0),
+                (EINVAL, None, 10, 0),
+                (NULL, None, 3, 0),
+                (NULL, None, 0, 0),
+            ]
+        } else {
+            [
+                (OK, Some("a/b"), 3, PROVEN),
+                (OK, Some("demo/$*/x"), 9, 0),
+                (OK, Some("home//temp"), 10, 0),
+                (NULL, None, 3, 0),
+                (NULL, None, 0, 0),
+            ]
+        };
         let table: [(Door, Row); 13] = [
             (Door::ViewStr, refused_view),
             (Door::ViewSubstr, refused_view),
@@ -2440,8 +2525,8 @@ mod key_from_tests {
             (Door::ViewSubstrUnchecked, unchecked_view),
             (Door::ViewStrAuto, canonized([3, 9], EINVAL, PROVEN)),
             (Door::ViewSubstrAuto, canonized([3, 8], EINVAL, PROVEN)),
-            (Door::OwnedStr, refused_owned),
-            (Door::OwnedSubstr, refused_owned),
+            (Door::OwnedStr, taken_owned),
+            (Door::OwnedSubstr, taken_owned),
             (Door::OwnedStrAuto, canonized([3, 9], NULL, PROVEN)),
             (Door::OwnedSubstrAuto, canonized([3, 8], NULL, PROVEN)),
             (
@@ -2679,10 +2764,13 @@ mod bound_tests {
     }
 
     /// A concatenation is taken only as it is: a result in canon form is the key, and one that is
-    /// not is refused with `Z_EINVAL` and the destination left null, whether canonizing would
-    /// rewrite it (a `*` after `**`, a lone `$*` chunk, a text past the bound whose form is
-    /// short) or not; a `*` meeting a `*` at the seam is refused even where the result is canon.
-    /// Turned red by a concatenation that canonizes its result, or that drops the seam rule.
+    /// not (a `*` after `**`, a lone `$*` chunk) is never rewritten: where the build's
+    /// `keyexpr-canonical-only` is on it is refused with `Z_EINVAL` and the destination left
+    /// null, and where it is off it is the key as given, unmarked; a text past the bound whose
+    /// form is short is refused either way, as not canon or as past the bound. A `*` meeting a
+    /// `*` at the seam is refused even where the result is canon. Turned red by a concatenation
+    /// that canonizes its result, that drops the seam rule, or that chooses its form without the
+    /// policy.
     #[test]
     fn a_concatenation_is_taken_only_as_it_is() {
         unsafe {
@@ -2693,20 +2781,25 @@ mod bound_tests {
             assert_eq!(keyexpr_str(z_keyexpr_loan(&made)), Some("a/b/c"));
             z_keyexpr_drop(z_keyexpr_move(&mut made));
 
+            let canonical_only = crate::session::opening_policy().keyexpr_canonical_only();
             let (rc, mut wild) = owned("a/**");
             assert_eq!(rc, Z_OK);
-            let (rc, refused) = concat(&wild, "/*");
-            assert_eq!(rc, Z_EINVAL, "a/**/* is not canon, and is not rewritten");
-            assert!(
-                !z_internal_keyexpr_check(&refused),
-                "nothing is left behind"
-            );
-            let (rc, refused) = concat(&ab, "/$*");
-            assert_eq!(rc, Z_EINVAL, "a lone `$*` chunk is not rewritten");
-            assert!(
-                !z_internal_keyexpr_check(&refused),
-                "nothing is left behind"
-            );
+            for (left, tail, given) in [(&wild, "/*", "a/**/*"), (&ab, "/$*", "a/b/$*")] {
+                let (rc, mut made) = concat(left, tail);
+                if canonical_only {
+                    assert_eq!(rc, Z_EINVAL, "{given} is not canon, and is not rewritten");
+                    assert!(!z_internal_keyexpr_check(&made), "nothing is left behind");
+                } else {
+                    assert_eq!(rc, Z_OK, "{given}");
+                    assert_eq!(
+                        keyexpr_str(z_keyexpr_loan(&made)),
+                        Some(given),
+                        "not rewritten"
+                    );
+                    assert_eq!(proof_of(z_keyexpr_loan(&made)), 0, "{given}: unmarked");
+                    z_keyexpr_drop(z_keyexpr_move(&mut made));
+                }
+            }
 
             let (rc, mut star) = owned("a/*");
             assert_eq!(rc, Z_OK);
@@ -2726,7 +2819,14 @@ mod bound_tests {
             assert_eq!(rc, Z_OK);
             let longer = "/**".repeat(3 * MAX_KEYEXPR_BYTES);
             let (rc, refused) = concat(&short, &longer);
-            assert_eq!(rc, Z_EINVAL);
+            assert_eq!(
+                rc,
+                if canonical_only {
+                    Z_EINVAL
+                } else {
+                    Z_ERR_SYSTEM_OUT_OF_MEMORY
+                }
+            );
             assert!(
                 !z_internal_keyexpr_check(&refused),
                 "nothing is left behind"
@@ -2906,27 +3006,35 @@ mod bound_tests {
     }
 
     /// The owned checked constructors judge a text as the body that makes every owned key does,
-    /// holding the bound to the key they store: a text in canon form is made with both marks, one
-    /// not in canon form is `Z_EINVAL` even where it is past the bound and its form is not, and a
-    /// canon text past the bound is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`; each refusal leaves the key
-    /// null. zenoh-pico copies the text unjudged and answers only for its heap
+    /// holding the bound to the key they store: a text in canon form is made with both marks, and
+    /// a canon text past the bound is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`. A text not in canon form is,
+    /// where the build's `keyexpr-canonical-only` is on, `Z_EINVAL` even where it is past the
+    /// bound and its form is not, as upstream zenoh refuses it; where it is off, it is the key as
+    /// given and unmarked, as zenoh-pico copies it unjudged and answers only for its heap
     /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
-    /// `return _z_string_check(&dst->_keyexpr) ? _Z_RES_OK : _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), so it
-    /// keeps every text not in canon form refused here. Turned red by the constructors taking a
-    /// text's canonical form for the text (`KeyParts::Taken` read as `KeyParts::Whole`), or judging
-    /// the length of the text before whether it is canon.
+    /// `return _z_string_check(&dst->_keyexpr) ? _Z_RES_OK : _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), so
+    /// one past the bound is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`. Each refusal leaves the key null.
+    /// Turned red by the constructors taking a text's canonical form for the text
+    /// (`KeyParts::Taken` read as `KeyParts::Whole`), or judging the length of the text before
+    /// whether it is canon where the policy is on.
     #[test]
     fn an_owned_key_taken_as_it_is_is_judged_where_every_owned_key_is_made() {
         let stem = key_of(MAX_KEYEXPR_BYTES - 10);
         let long = format!("{stem}/**/**/**/**");
         assert!(long.len() > MAX_KEYEXPR_BYTES);
         let past = key_of(MAX_KEYEXPR_BYTES + 1);
-        for (text, code) in [
-            ("demo/a/**", Z_OK),
-            ("demo/**/*", Z_EINVAL),
-            ("demo//a", Z_EINVAL),
-            (long.as_str(), Z_EINVAL),
-            (past.as_str(), Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        let canonical_only = crate::session::opening_policy().keyexpr_canonical_only();
+        let (not_canon, long_not_canon) = if canonical_only {
+            (Z_EINVAL, Z_EINVAL)
+        } else {
+            (Z_OK, Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        };
+        for (text, code, proof) in [
+            ("demo/a/**", Z_OK, PROVEN),
+            ("demo/**/*", not_canon, 0),
+            ("demo//a", not_canon, 0),
+            (long.as_str(), long_not_canon, 0),
+            (past.as_str(), Z_ERR_SYSTEM_OUT_OF_MEMORY, 0),
         ] {
             let mut key = z_owned_keyexpr_t::null_value();
             // SAFETY: an owned key of this frame, let go of once, and a text that outlives the call.
@@ -2939,7 +3047,7 @@ mod bound_tests {
                 assert_eq!(z_internal_keyexpr_check(&key), code == Z_OK, "{text}");
                 if code == Z_OK {
                     assert_eq!(keyexpr_str(z_keyexpr_loan(&key)), Some(text));
-                    assert_eq!(proof_of(z_keyexpr_loan(&key)), PROVEN);
+                    assert_eq!(proof_of(z_keyexpr_loan(&key)), proof, "{text}");
                     z_keyexpr_drop(z_keyexpr_move(&mut key));
                 }
             }
@@ -3058,10 +3166,11 @@ mod bound_tests {
 
     /// Every door that canonizes answers a text no canonizing makes a key of with zenoh-pico's
     /// code: the owned canonizing constructor, the join and the in-place canonize with pico's
-    /// canonize status for the cause, as pico's do; the concatenation, which in pico canonizes
-    /// nothing and refuses only with `_Z_ERR_INVALID`, with that code (`Z_EINVAL`). Each leaves
-    /// its destination null. Turned red by a refusal of any cause folded onto one code, or by the
-    /// concatenation answering a canonize status pico's never answers.
+    /// canonize status for the cause, as pico's do, each leaving its destination null. The
+    /// concatenation canonizes nothing: where the build's `keyexpr-canonical-only` is on it
+    /// refuses such a text with `Z_EINVAL`, and where it is off it keeps it as pico's does.
+    /// Turned red by a refusal of any cause folded onto one code, or by the concatenation
+    /// answering a canonize status pico's never answers.
     #[test]
     fn every_canon_refusal_answers_picos_code() {
         unsafe {
@@ -3095,20 +3204,23 @@ mod bound_tests {
                 let tail = text
                     .strip_prefix("home")
                     .expect("each text opens with home");
-                assert_eq!(
-                    z_keyexpr_concat(
-                        &mut key,
-                        z_keyexpr_loan(&home),
-                        tail.as_ptr() as *const c_char,
-                        tail.len(),
-                    ),
-                    Z_EINVAL,
-                    "concat {text}"
+                let concatenated = z_keyexpr_concat(
+                    &mut key,
+                    z_keyexpr_loan(&home),
+                    tail.as_ptr() as *const c_char,
+                    tail.len(),
                 );
-                assert!(
-                    !z_internal_keyexpr_check(&key),
-                    "{text}: nothing is left behind"
-                );
+                if crate::session::opening_policy().keyexpr_canonical_only() {
+                    assert_eq!(concatenated, Z_EINVAL, "concat {text}");
+                    assert!(
+                        !z_internal_keyexpr_check(&key),
+                        "{text}: nothing is left behind"
+                    );
+                } else {
+                    assert_eq!(concatenated, Z_OK, "concat {text}: kept as given");
+                    assert_eq!(keyexpr_str(z_keyexpr_loan(&key)), Some(text));
+                    z_keyexpr_drop(z_keyexpr_move(&mut key));
+                }
 
                 let right = text
                     .strip_prefix("home/")

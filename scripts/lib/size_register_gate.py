@@ -55,7 +55,9 @@ of work inside one area of one case, read from the explain report the size ledge
   when the design holds several), its `status` as decided (branch, not-started, folded: carried
   by the steps it names in `into`, withdrawn; none once it landed, below), the branch it is
   built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
-  removed, low and high), what was measured (`measured`, `case=+-bytes`), its `owner`, the
+  removed, low and high), what was measured (`measured`, `<image>=+-bytes` of an image the landing's
+  verdict judges, `nostd`, `pdef`, `api` or `ship` as scripts/size-verdict.sh names them, or
+  `<case>=+-bytes` of a case of the ledger it names; the view gives each image a column), its `owner`, the
   `change` that carries it (the Change-Id of the commit that completes it, or of the last one built
   of it), which a step on a branch names, the
   bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
@@ -186,6 +188,14 @@ REST = "rest"
 SIDES = ("wz", "pico")
 MARK = "# ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----"
 MEASURED = re.compile(r"([A-Za-z0-9_.-]+)=([+-]\d+)")
+#: The images a landing is judged by, by the names scripts/size-verdict.sh gives them (its `ACTION`),
+#: each with the case of the size ledger that is the same image, None where the ledger has none. A
+#: step's `measured` names a verdict's images so, whether or not the step reaches the case: a verdict
+#: measures every image of the tip it judges, and a growth of an image no step reaches is the one a
+#: register must not lose.
+VERDICT_IMAGES = {"nostd": "pico-client-coop-nostd", "pdef": None, "api": "pico-api-coop-nostd", "ship": None}
+#: The script whose `ACTION` names the verdict's images (`VERDICT_IMAGES` is held to it).
+VERDICT_SCRIPT = pathlib.Path("scripts/size-verdict.sh")
 STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 KEYS = {
@@ -712,6 +722,56 @@ def state_of(step: dict, landed: set[str]) -> str | None:
     return "landed" if step["id"] in landed else step.get("status")
 
 
+def image_of(key: str) -> str:
+    """The verdict's image a `measured` key names: itself, or the image a ledger case is, or the case."""
+    return next((image for image, case in VERDICT_IMAGES.items() if case == key), key)
+
+
+def measured_problems(label: str, step: dict, cases: list[str]) -> list[str]:
+    """What a step's `measured` breaks: each is `<image>=+-bytes` of an image of the verdict
+    (`VERDICT_IMAGES`), or `<case>=+-bytes` of a case of the ledger the step names, and no image
+    is measured twice, under one name or under its image's and its case's."""
+    found = []
+    named: dict[str, str] = {}
+    for measured in step.get("measured", []):
+        match = MEASURED.fullmatch(measured)
+        if not match:
+            found.append(f"{label}: measured {measured!r} is not `<image or case>=<+ or -><bytes>`")
+            continue
+        key = match.group(1)
+        if key not in VERDICT_IMAGES and (key not in cases or ("*" not in step["cases"]
+                                                               and key not in step["cases"])):
+            found.append(f"{label}: measured on `{key}`, no image of the verdict "
+                         f"({', '.join(VERDICT_IMAGES)}) and no case of the ledger it names")
+            continue
+        image = image_of(key)
+        if image in named:
+            found.append(f"{label}: measured `{named[image]}` and `{key}`, one image twice")
+        named[image] = key
+    return found
+
+
+def measured_cells(step: dict) -> tuple[dict[str, str], list[str]]:
+    """A step's `measured` as the view shows it: the change of each image of the verdict, by its
+    name, and the measurements of the other cases of the ledger as they are written."""
+    images: dict[str, str] = {}
+    other: list[str] = []
+    for measured in step.get("measured", []):
+        match = MEASURED.fullmatch(measured)
+        image = image_of(match.group(1)) if match else None
+        if image in VERDICT_IMAGES:
+            images[image] = match.group(2)
+        else:
+            other.append(measured)
+    return images, other
+
+
+def verdict_images_of(script: str) -> list[str]:
+    """The images the text of scripts/size-verdict.sh judges: the keys of its `ACTION`."""
+    match = re.search(r"^declare -A ACTION=\((.*)\)$", script, re.M)
+    return re.findall(r"\[([a-z]+)\]=", match.group(1)) if match else []
+
+
 def reason_problems(label: str, entry: dict) -> list[str]:
     """What an `unmeasured` of a row or a record breaks: only a step filed late gives it, with a
     reason."""
@@ -960,13 +1020,7 @@ def check(text: str, root: pathlib.Path, git: Git,
                 else:
                     notes.append(f"{label}: branch {step['branch']} is not in this clone, which may not "
                                  "hold the lanes' branches (--branches judges it)")
-        for measured in step.get("measured", []):
-            match = MEASURED.fullmatch(measured)
-            if not match:
-                found.append(f"{label}: measured {measured!r} is not `case=+bytes` or `case=-bytes`")
-            elif match.group(1) not in cases or ("*" not in step["cases"]
-                                                 and match.group(1) not in step["cases"]):
-                found.append(f"{label}: measured on `{match.group(1)}`, a case it does not name")
+        found += measured_problems(label, step, cases)
 
     for accept in register.all("accept"):
         if (accept["case"], accept["area"], accept["family"]) not in seen:
@@ -1116,8 +1170,9 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
                        f"{over:,} | {', '.join(named) or '-'} |")
         out.append("")
     out += ["## Steps", "",
-            "| step | status | families | cases | estimate | measured | design | owner |",
-            "|---|---|---|---|---:|---|---|---|"]
+            f"| step | status | families | cases | estimate | {' | '.join(VERDICT_IMAGES)} | measured on a case "
+            "| design | owner |",
+            "|---|---|---|---|---:|" + "---:|" * len(VERDICT_IMAGES) + "---|---|---|"]
     order = {status: at for at, status in enumerate(STATUSES)}
     for step in sorted(steps, key=lambda s: (order.get(state_of(s, landed), 9), s["id"])):
         estimate = bytes_range(*step["estimate"]) if "estimate" in step else "-"
@@ -1135,9 +1190,11 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
             state += f" into {', '.join(step['into'])}"
         if "reason" in step:
             state += f": {step['reason']}"
+        images, other = measured_cells(step)
         out.append(f"| {step['id']}: {step['title']} | {state} | {', '.join(step['families'])} | "
-                   f"{', '.join(step['cases'])} | {estimate} | {', '.join(step.get('measured', [])) or '-'} | "
-                   f"[{where}]({link}) | {step['owner']} |")
+                   f"{', '.join(step['cases'])} | {estimate} | "
+                   + "".join(f"{images.get(image, '-')} | " for image in VERDICT_IMAGES)
+                   + f"{', '.join(other) or '-'} | [{where}]({link}) | {step['owner']} |")
     out += ["", "## Documents", "", "| document | what it is | replaces |", "|---|---|---|"]
     for document in sorted(register.all("document"), key=lambda d: d["path"]):
         where = document["path"].removeprefix(f"{DOCS.as_posix()}/")
@@ -1466,6 +1523,40 @@ def selftest() -> int:
                 filed.replace('measured = ["peer=-120"]\n', ''), "landed with nothing measured")
         refused("a folded or withdrawn step with a landed row is refused",
                 accepted, "is withdrawn and has a row in")
+        # The verdict's images: measured by their names on any step, each once, and shown each in a
+        # column of its own.
+        images = filed.replace('measured = ["peer=-120"]', 'measured = ["peer=-120", "pdef=+12", "ship=+2772"]')
+        found_now, _ = check(images, root, git)
+        # Red if pdef or ship were held to the cases the step reaches, as the ledger's cases are.
+        expect("a step measured on the verdict's pdef and ship, which no case of the ledger is, passes",
+               found_now == [], found_now)
+        view = render_view(parse(images)[0], rows)
+        expect("the view gives each image of the verdict a column and the other cases one",
+               "| estimate | nostd | pdef | api | ship | measured on a case |" in view
+               and "| - | +12 | - | +2772 | peer=-120 |" in view, view)
+        refused("a step measured on a name that is no image and no case is refused",
+                filed.replace('"peer=-120"', '"peer=-120", "zz=+1"'), "no image of the verdict (nostd, pdef, api, ship)")
+        refused("a step measured on a case of the ledger it does not name is refused",
+                filed.replace('"peer=-120"', '"peer=-120", "client=-1"'), "no case of the ledger it names")
+        refused("a step that measures one image twice is refused",
+                filed.replace('"peer=-120"', '"peer=-120", "ship=+1", "ship=+2"'), "`ship` and `ship`, one image twice")
+        ledger_text = (root / LEDGER).read_text(encoding="utf-8")
+        (root / LEDGER).write_text(json.dumps({**json.loads(ledger_text), "cases": {
+            **json.loads(ledger_text)["cases"], "pico-client-coop-nostd": {}}}), encoding="utf-8")
+        both = filed.replace('cases = ["peer"]', 'cases = ["*"]').replace(
+            '"peer=-120"', '"peer=-120", "pico-client-coop-nostd=-1", "nostd=-1"')
+        # Red if an image were measured once by its case's name and once by its own.
+        refused("a step that measures an image by its name and by its case's is refused", both,
+                "`pico-client-coop-nostd` and `nostd`, one image twice")
+        (root / LEDGER).write_text(ledger_text, encoding="utf-8")
+        expect("a case of the ledger that is an image of the verdict is shown in that image's column",
+               measured_cells({"measured": ["pico-api-coop-nostd=-5", "peer=+1", "bad"]})
+               == ({"api": "-5"}, ["peer=+1", "bad"]))
+        script = (ROOT / VERDICT_SCRIPT).read_text(encoding="utf-8")
+        # Red if size-verdict.sh judged an image the register cannot record, or named one otherwise.
+        expect("the verdict's images are the ones scripts/size-verdict.sh judges, by its names",
+               verdict_images_of(script) == list(VERDICT_IMAGES), verdict_images_of(script))
+        expect("a script with no ACTION judges no image", verdict_images_of("echo\n") == [])
         landed_file([{"step": "S1", "change": other}])
         refused("a landed row whose change the history lacks is refused", filed, "is in no commit")
         landed_file([{"step": "S1", "change": change, "commit": "aaa111"}])

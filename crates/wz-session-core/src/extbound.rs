@@ -306,8 +306,8 @@ pub const INITIAL_INTEREST_ID: u64 = 0;
 /// hands every token to every liveliness subscriber whatever the id
 /// (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_declare(`);
 /// zenoh's peer hat answers them on the session's behalf, so its session is told them as live
-/// declarations. No session mints the id for an interest of its own (`crate::wire_id::next_interest_id`
-/// starts at 1).
+/// declarations. No session of a node numbers an interest of its own 0: the node's ids start at 1
+/// (`crate::session_tables::SessionTables::take_entity_id`).
 pub const fn answers_current_interest(interest_id: Option<u64>) -> bool {
     match interest_id {
         Some(id) => id != INITIAL_INTEREST_ID,
@@ -405,6 +405,265 @@ pub const fn stands_north_of(own: WhatAmI, peer: Option<WhatAmI>) -> bool {
         None => false,
     }
 }
+
+/// An Interest a node sends, as the rules of its receiver read it ([`wire_legality`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterestSent {
+    /// An Interest that asks: for what is declared now (`current`), for what is declared later
+    /// (`future`), for subscribers or queryables (`entities`) and for tokens (`tokens`).
+    Ask {
+        current: bool,
+        future: bool,
+        entities: bool,
+        tokens: bool,
+    },
+    /// The Final that ends an Interest.
+    Final,
+}
+
+/// What a peer session asks the peers beside it, by the session's two policies of it: whether it
+/// asks them for subscribers and queryables (`peer-asks-peers-entities`), and whether it ends on
+/// them the Interests it asked (`peer-ends-asks-on-peers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerAsks {
+    pub entities: crate::policy::PeerAsksPeersEntities,
+    pub ends: crate::policy::PeerEndsAsksOnPeers,
+}
+
+impl PeerAsks {
+    /// The two policies as the session's snapshot `policy` holds them.
+    pub const fn of(policy: &crate::policy::SessionPolicy) -> Self {
+        Self {
+            entities: policy.peer_asks_peers_entities(),
+            ends: policy.peer_ends_asks_on_peers(),
+        }
+    }
+}
+
+/// What the receiver of a message does with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireVerdict {
+    /// Taken.
+    Legal,
+    /// Refused with a log, and nothing else.
+    Dropped,
+    /// A `debug_assert!` of the receiver fails: a build with debug assertions aborts, any other
+    /// goes on with its tables out of step.
+    DebugAbort,
+    /// An `unreachable!` of the receiver: it aborts in every build.
+    Abort,
+}
+
+/// What the peer of role `peer` does with `sent`, sent by a node of role `own` whose policies
+/// say what it asks the peers beside it (`asks`): the one table of which Interests a link may
+/// carry (docs/design/wire-legality.md). The link's direction is read by [`stands_north_of`]
+/// each way, and a peer whose role has not arrived is judged by nothing.
+///
+/// - An Interest from a router is refused by every receiver
+///   (`zenoh/src/net/routing/dispatcher/interests.rs` @
+///   `"Ignoring interest from router (unsupported)"`).
+/// - A node south of the sender is asked nothing and told no Final: a client's north face is the
+///   client hat, which handles neither (`zenoh/src/net/routing/hat/client/interests.rs` @
+///   `unreachable!("south-bound client hat")`), and nothing is lost by it, as a client pushes
+///   its declarations north unasked (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+///   `fn propagate_subscriber(`, and zenoh-pico's `vendor/zenoh-pico/src/net/primitives.c`
+///   @ `z_result_t _z_send_declare(_z_session_t *zn, const _z_network_message_t *n_msg) {`).
+/// - A node north of the sender takes either, but for an Interest asking only for now for
+///   anything but tokens (`zenoh/src/net/routing/dispatcher/interests.rs` @
+///   `"Current interests may only refer to tokens (illegal)"`).
+/// - A peer beside the sender is one of the original its policies name. zenoh's north-bound peer
+///   hat answers current subscribers and queryables only to a face south of it
+///   (`zenoh/src/net/routing/hat/peer/interests.rs` @
+///   `debug_assert!(ctx.src_face.region.bound().is_south());`) and ends no Interest
+///   (@ `debug_assert!(!self.region().bound().is_north());`); zenoh-pico's takes both. Two
+///   routers end none either (`zenoh/src/net/routing/hat/router/interests.rs` @
+///   `fn unregister_interest(`).
+pub fn wire_legality(
+    own: WhatAmI,
+    peer: Option<WhatAmI>,
+    sent: InterestSent,
+    asks: PeerAsks,
+) -> WireVerdict {
+    use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
+    let Some(remote) = peer else {
+        return WireVerdict::Legal;
+    };
+    let south = stands_north_of(own, peer);
+    let north = stands_north_of(remote, Some(own));
+    let beside_peer = own == WhatAmI::Peer && remote == WhatAmI::Peer && !south && !north;
+    match sent {
+        InterestSent::Ask { .. } if own == WhatAmI::Router => WireVerdict::Dropped,
+        InterestSent::Ask { .. } if south && remote == WhatAmI::Client => WireVerdict::Abort,
+        InterestSent::Ask { .. } if south => WireVerdict::Dropped,
+        InterestSent::Ask {
+            current,
+            future,
+            entities,
+            ..
+        } if beside_peer && entities => match asks.entities {
+            PeerAsksPeersEntities::WhenARouter => WireVerdict::Legal,
+            // zenoh's dispatcher drops an Interest asking only for now before its hat reads it.
+            PeerAsksPeersEntities::Never if current && !future => WireVerdict::Dropped,
+            PeerAsksPeersEntities::Never if current => WireVerdict::DebugAbort,
+            PeerAsksPeersEntities::Never => WireVerdict::Legal,
+        },
+        InterestSent::Ask {
+            current,
+            future,
+            entities,
+            tokens,
+        } if current && !future && (entities || !tokens) => WireVerdict::Dropped,
+        InterestSent::Ask { .. } => WireVerdict::Legal,
+        InterestSent::Final if north => WireVerdict::Legal,
+        InterestSent::Final if south && remote == WhatAmI::Client => WireVerdict::Abort,
+        InterestSent::Final if beside_peer && asks.ends == PeerEndsAsksOnPeers::Always => {
+            WireVerdict::Legal
+        }
+        // Two clients meet nowhere: the link has no receiver's rule to break.
+        InterestSent::Final if own == WhatAmI::Client && remote == WhatAmI::Client => {
+            WireVerdict::Legal
+        }
+        InterestSent::Final => WireVerdict::DebugAbort,
+    }
+}
+
+/// Whether a link from a node of role `own` to a peer of role `peer` carries the Interest or
+/// Final `sent`, under the node's policies `asks`: the one question every Interest and Final a
+/// link would send is asked. A node south of this one is asked nothing and told no end, whatever
+/// it would make of either, as it pushes north what it declares unasked. Any other peer is sent
+/// only what its receiver takes ([`wire_legality`] reads it legal): one it would drop goes
+/// unanswered, and a sender waiting on it would wait for nothing. An Interest that asks for what
+/// is declared later goes only where its Final is taken too, since an Interest whose end the peer
+/// cannot take would stand there for good. Every one is carried while the peer's role has not
+/// arrived.
+///
+/// Read as that table by pairs of roles: a router carries nothing to any peer, which stands south
+/// of it or, a router, ignores what it asks; a peer beside a peer carries what the two policies
+/// say; any other pair carries all but an Interest for what stands now that asks for more than
+/// tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
+/// things a link may be sent ([`InterestSent::place`]), worked out when the crate is built
+/// ([`carried_by`]).
+pub const fn carries_interest(
+    own: WhatAmI,
+    peer: Option<WhatAmI>,
+    sent: InterestSent,
+    asks: PeerAsks,
+) -> bool {
+    let Some(remote) = peer else {
+        return true;
+    };
+    if matches!(own, WhatAmI::Router) || stands_north_of(own, peer) {
+        return false;
+    }
+    let mask = if matches!((own, remote), (WhatAmI::Peer, WhatAmI::Peer)) {
+        use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+        match (asks.entities, asks.ends) {
+            (E::Never, F::Never) => BESIDE_PEER[0],
+            (E::Never, F::Always) => BESIDE_PEER[1],
+            (E::WhenARouter, F::Never) => BESIDE_PEER[2],
+            (E::WhenARouter, F::Always) => BESIDE_PEER[3],
+        }
+    } else {
+        ELSEWHERE
+    };
+    mask >> sent.place() & 1 != 0
+}
+
+impl InterestSent {
+    /// Its place among the 17 things a link may be sent, the bit of it in a mask of them
+    /// ([`carries_interest`]): an Interest by its four answers, `current` lowest, and the Final
+    /// last.
+    pub const fn place(self) -> u32 {
+        match self {
+            Self::Ask {
+                current,
+                future,
+                entities,
+                tokens,
+            } => {
+                current as u32
+                    | (future as u32) << 1
+                    | (entities as u32) << 2
+                    | (tokens as u32) << 3
+            }
+            Self::Final => 16,
+        }
+    }
+
+    /// The one at `place` ([`Self::place`]), the Final for every place past the Interests'.
+    pub const fn at(place: u32) -> Self {
+        if place >= 16 {
+            return Self::Final;
+        }
+        Self::Ask {
+            current: place & 1 != 0,
+            future: place & 2 != 0,
+            entities: place & 4 != 0,
+            tokens: place & 8 != 0,
+        }
+    }
+}
+
+/// Whether a link from a peer or a client that does not stand north of its peer carries `sent`:
+/// beside a peer (`beside_peer`) as the session's policies `asks` say, elsewhere all but what
+/// every receiver drops. An Interest for what is declared later goes only where its Final is taken.
+const fn carried_by(beside_peer: bool, asks: PeerAsks, sent: InterestSent) -> bool {
+    use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
+    let end_taken = !beside_peer || matches!(asks.ends, PeerEndsAsksOnPeers::Always);
+    match sent {
+        InterestSent::Final => end_taken,
+        InterestSent::Ask {
+            current,
+            future,
+            entities,
+            tokens,
+        } => {
+            let taken = if beside_peer && entities {
+                !current || matches!(asks.entities, PeerAsksPeersEntities::WhenARouter)
+            } else {
+                !(current && !future && (entities || !tokens))
+            };
+            taken && (!future || end_taken)
+        }
+    }
+}
+
+/// The mask of what [`carried_by`] carries, one bit at each place ([`InterestSent::place`]).
+const fn carried_mask(beside_peer: bool, asks: PeerAsks) -> u32 {
+    let mut mask = 0;
+    let mut place = 0;
+    while place <= 16 {
+        if carried_by(beside_peer, asks, InterestSent::at(place)) {
+            mask |= 1 << place;
+        }
+        place = place.wrapping_add(1);
+    }
+    mask
+}
+
+/// The masks of a peer beside a peer, by `peer-asks-peers-entities` and then
+/// `peer-ends-asks-on-peers`, `never` first in each.
+const BESIDE_PEER: [u32; 4] = {
+    use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+    const fn beside(entities: E, ends: F) -> u32 {
+        carried_mask(true, PeerAsks { entities, ends })
+    }
+    [
+        beside(E::Never, F::Never),
+        beside(E::Never, F::Always),
+        beside(E::WhenARouter, F::Never),
+        beside(E::WhenARouter, F::Always),
+    ]
+};
+
+/// The mask of every other pair a link may carry an Interest on, which no policy moves.
+const ELSEWHERE: u32 = carried_mask(
+    false,
+    PeerAsks {
+        entities: crate::policy::PeerAsksPeersEntities::Never,
+        ends: crate::policy::PeerEndsAsksOnPeers::Never,
+    },
+);
 
 /// The interest id the envelope of a declaration sent for `cause` over `face` carries, under
 /// the session's `initial-push-interest-id` `policy`: the one rule of it.
@@ -522,6 +781,212 @@ mod tests {
             DeclaredFace::of(Peer, Some(Peer), Some(Bound::South)),
             DeclaredFace::NorthBound
         );
+    }
+
+    /// Every pair of roles and every kind of Interest against the table of
+    /// docs/design/wire-legality.md, under zenoh's values of the two policies and zenoh-pico's.
+    /// A node south of the sender is asked and ended nothing under either; a peer beside it is
+    /// asked for entities and ended on only under zenoh-pico's values; a router asks nothing.
+    /// Turned red by the south arms (`south && remote == WhatAmI::Client`) dropped, by a policy
+    /// value read the other way round, or by a Future Interest carried where its Final is not.
+    #[test]
+    fn each_role_carries_the_interests_its_peer_takes() {
+        use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+        let zenoh = PeerAsks {
+            entities: E::Never,
+            ends: F::Never,
+        };
+        let pico = PeerAsks {
+            entities: E::WhenARouter,
+            ends: F::Always,
+        };
+        let filter = InterestSent::Ask {
+            current: true,
+            future: true,
+            entities: true,
+            tokens: false,
+        };
+        let subscriber = InterestSent::Ask {
+            current: false,
+            future: true,
+            entities: false,
+            tokens: true,
+        };
+        let get = InterestSent::Ask {
+            current: true,
+            future: false,
+            entities: false,
+            tokens: true,
+        };
+        let only_now = InterestSent::Ask {
+            current: true,
+            future: false,
+            entities: true,
+            tokens: false,
+        };
+        // (own, peer, sent, zenoh's verdict, zenoh-pico's verdict)
+        use WireVerdict::{Abort, DebugAbort, Dropped, Legal};
+        let rows = [
+            (Peer, Client, filter, Abort, Abort),
+            (Peer, Client, subscriber, Abort, Abort),
+            (Peer, Client, get, Abort, Abort),
+            (Peer, Client, InterestSent::Final, Abort, Abort),
+            (Router, Client, filter, Dropped, Dropped),
+            (Router, Client, InterestSent::Final, Abort, Abort),
+            (Router, Peer, subscriber, Dropped, Dropped),
+            (Router, Peer, InterestSent::Final, DebugAbort, DebugAbort),
+            (Router, Router, filter, Dropped, Dropped),
+            (Router, Router, InterestSent::Final, DebugAbort, DebugAbort),
+            (Peer, Peer, filter, DebugAbort, Legal),
+            (Peer, Peer, only_now, Dropped, Legal),
+            (Peer, Peer, subscriber, Legal, Legal),
+            (Peer, Peer, get, Legal, Legal),
+            (Peer, Peer, InterestSent::Final, DebugAbort, Legal),
+            (Peer, Router, filter, Legal, Legal),
+            (Peer, Router, only_now, Dropped, Dropped),
+            (Peer, Router, InterestSent::Final, Legal, Legal),
+            (Client, Peer, filter, Legal, Legal),
+            (Client, Router, subscriber, Legal, Legal),
+            (Client, Router, InterestSent::Final, Legal, Legal),
+            (Client, Client, InterestSent::Final, Legal, Legal),
+        ];
+        for (own, peer, sent, under_zenoh, under_pico) in rows {
+            assert_eq!(
+                wire_legality(own, Some(peer), sent, zenoh),
+                under_zenoh,
+                "{own:?} to {peer:?}, {sent:?}, zenoh's values"
+            );
+            assert_eq!(
+                wire_legality(own, Some(peer), sent, pico),
+                under_pico,
+                "{own:?} to {peer:?}, {sent:?}, zenoh-pico's values"
+            );
+        }
+        for sent in [filter, subscriber, get, InterestSent::Final] {
+            assert_eq!(
+                wire_legality(Peer, None, sent, zenoh),
+                Legal,
+                "a peer whose role has not arrived is judged by nothing"
+            );
+        }
+    }
+
+    /// A link carries an Interest only where its peer takes it and, for one that asks for what is
+    /// declared later, its Final too: a peer beside the sender is asked a liveliness
+    /// subscriber's Interest under zenoh-pico's values and not under zenoh's, though zenoh's peer
+    /// takes the Interest itself, as it would not take its end; a liveliness get, which has no
+    /// Final, is carried under both. A node south of the sender is carried nothing, though a
+    /// peer south of a router would only drop the router's Interest, and neither is an Interest
+    /// its receiver drops: a router's get to a router, or what asks a peer for key expressions
+    /// alone. CONTROL: a router north of the sender is carried both. Turned red by
+    /// `carries_interest` judging the Interest alone, reading no direction itself, or carrying
+    /// what its receiver drops.
+    #[test]
+    fn a_link_carries_an_interest_only_where_its_end_is_taken_too() {
+        use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+        let subscriber = InterestSent::Ask {
+            current: false,
+            future: true,
+            entities: false,
+            tokens: true,
+        };
+        let get = InterestSent::Ask {
+            current: true,
+            future: false,
+            entities: false,
+            tokens: true,
+        };
+        let zenoh = PeerAsks {
+            entities: E::Never,
+            ends: F::Never,
+        };
+        let pico = PeerAsks {
+            entities: E::WhenARouter,
+            ends: F::Always,
+        };
+        assert!(!carries_interest(Peer, Some(Peer), subscriber, zenoh));
+        assert!(carries_interest(Peer, Some(Peer), subscriber, pico));
+        assert!(carries_interest(Peer, Some(Peer), get, zenoh));
+        assert!(!carries_interest(Peer, Some(Client), get, pico));
+        let keyexprs_now = InterestSent::Ask {
+            current: true,
+            future: false,
+            entities: false,
+            tokens: false,
+        };
+        for asks in [zenoh, pico] {
+            assert!(!carries_interest(Router, Some(Peer), keyexprs_now, asks));
+            assert!(
+                !carries_interest(Peer, Some(Peer), keyexprs_now, asks),
+                "dropped by its receiver, so not carried"
+            );
+            assert!(
+                !carries_interest(Router, Some(Router), get, asks),
+                "a router ignores a router's Interest, so its get goes nowhere"
+            );
+        }
+        for asks in [zenoh, pico] {
+            assert!(
+                carries_interest(Peer, Some(Router), subscriber, asks),
+                "CONTROL: a router north of the peer"
+            );
+        }
+    }
+    /// Each of the 17 things a link may be sent has a place of its own, and the one at a place is
+    /// the one that has it, so a mask read at a place reads what was sent. Turned red by a place
+    /// two answers share, or by `InterestSent::at` reading a bit `place` does not write.
+    #[test]
+    fn each_thing_sent_has_a_place_of_its_own() {
+        for place in 0..=16 {
+            assert_eq!(InterestSent::at(place).place(), place, "{place}");
+        }
+        assert_eq!(InterestSent::at(17), InterestSent::Final);
+    }
+
+    /// The rule a link reads is the table's, for every pair of roles, a peer whose role has not
+    /// arrived, every Interest and Final and every value of the two policies: carried where the
+    /// sender does not stand north of the peer and its receiver takes what is sent, and an
+    /// Interest that asks for what is declared later goes only where its Final is taken too.
+    /// Turned red by an arm of `carries_interest` the table does not bear out, such as a router's
+    /// get to a router carried, or a peer's Interest for entities to come carried to a peer under
+    /// `never`.
+    #[test]
+    fn a_link_carries_only_what_its_receiver_takes() {
+        use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+        let asked = (0..16u8).map(|bits| InterestSent::Ask {
+            current: bits & 1 != 0,
+            future: bits & 2 != 0,
+            entities: bits & 4 != 0,
+            tokens: bits & 8 != 0,
+        });
+        let sents: alloc::vec::Vec<InterestSent> = asked.chain([InterestSent::Final]).collect();
+        let mut excluded = 0;
+        for own in [Router, Peer, Client] {
+            for peer in [None, Some(Router), Some(Peer), Some(Client)] {
+                for (entities, ends) in [
+                    (E::Never, F::Never),
+                    (E::Never, F::Always),
+                    (E::WhenARouter, F::Never),
+                    (E::WhenARouter, F::Always),
+                ] {
+                    let asks = PeerAsks { entities, ends };
+                    let taken = |sent| wire_legality(own, peer, sent, asks) == WireVerdict::Legal;
+                    for &sent in &sents {
+                        let to_come = matches!(sent, InterestSent::Ask { future: true, .. });
+                        let table = !stands_north_of(own, peer)
+                            && taken(sent)
+                            && (!to_come || taken(InterestSent::Final));
+                        excluded += usize::from(!table);
+                        assert_eq!(
+                            carries_interest(own, peer, sent, asks),
+                            table,
+                            "{own:?} to {peer:?}, {sent:?}, {asks:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(excluded > 0, "CONTROL: the table excludes some sends");
     }
 
     /// The envelope's rule over the policy's two values and the three faces a declaration is

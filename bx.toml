@@ -477,9 +477,10 @@ needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 # and puts it first on PATH with CC and CXX naming it, and refuses the run by name on a machine
 # without it: bx lays the entry at `prefix_link` and tells a run nothing of where it is. `needed_by`
 # is each run that asks for it there, so bx places it where the compiler is: the size verdict's
-# images (scripts/size-verdict.sh hands its program pinned_cc.py's text, then the program imports
-# the cost gate), the size ledger's explanation (scripts/size-explain.sh), the comparison of
-# zenoh-pico and the measurements (scripts/pico-compare.sh) and the AP matrix (its build and run).
+# images of the cost gate (the actions size-nostd, size-pdef and size-api, whose
+# scripts/lib/size_image.py gives the build the driver's pin before the program imports the cost
+# gate), the size ledger's explanation (scripts/size-explain.sh), the comparison of zenoh-pico and
+# the measurements (scripts/pico-compare.sh) and the AP matrix (its build and run).
 # Any other run needs no compiler built from source and goes to a machine without it. The cost
 # gate's lane is not among them: a hosted job runs it too, and holds no pinned compiler yet.
 [platform.linux.tools.cc]
@@ -491,7 +492,7 @@ prefix_link     = "~/.local/gcc/{version}"
 install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
-needed_by       = ["import capability_cost_gate", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
+needed_by       = ["size_image.py build nostd", "size_image.py build pdef", "size_image.py build api", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
 
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
@@ -927,6 +928,80 @@ reproducible = false
 network = "pinned"
 tools = ["kconfiglib", "cc"]
 
+# THE IMAGES OF THE SIZE VERDICT (scripts/size-verdict.sh): each a product of bx RFC 0105, made once in the
+# fleet for what it is built from and kept, taken by `bx --product size-<image> --at <driver> --source measured=<commit>
+# --source toolchain=<commit> [--source peer=<commit>] --into <dir>`. The driver is the commit the verdict runs from;
+# its program (scripts/lib/size_image.py) builds the tree laid at products/size-src as Layer C1cs builds the case, or
+# links the release DLL as Layer C1pd does, with the rust-toolchain.toml laid at products/size-toolchain, and writes
+# the receipt of scripts/lib/size_verdict.py. The measured tree is projected on what an image is built from (bx RFC
+# 0107, 15): the workspace and its path dependencies, the generated sources, the captures a crate includes, the
+# configuration and the scripts that build it, bx.toml for the tool it resolves kconfiglib by; so a commit that moves
+# none of them is the same product as its parent. Of vendor/, the submodules an image is built from and no other:
+# vendor/sce (the workspace's path dependencies), vendor/zenoh-pico (the headers and the reference the packager and
+# capability_cost_gate.py read), vendor/mbedtls and vendor/tf-psa-crypto (wz-tls-mbedtls's build.rs, by
+# wz-capi-coop's `tls-mbedtls`). vendor/freertos-kernel and vendor/lwip are read by freertos-sys's and lwip-sys's
+# build.rs alone, which no image reaches (`cargo tree -p wz-capi-pico --all-features -i` finds neither), and a source
+# lays a submodule's own submodules only when this repository holds them (bx RFC 0105, 19). `size-ship`'s peer is the tree whose capabilities the DLL is built
+# with as far as it shares them; the verdict names the measured tree there for the whole DLL. A source the call does
+# not give is the commit deploy/size-pair.commit holds. A size is no measurement of time: no quiet machine is asked
+# for. The images of the cost gate are built with the C compiler the driver pins (`cc`, given by scripts/lib/pinned_cc.py
+# with the driver's pin), so a base is built with the head's; the DLL is linked by its own toolchain and asks none.
+# The driver's .cargo/config.toml is an input: the image is built in the copy, so cargo reads it as the
+# configuration of a parent directory under the measured tree's own, on both sides alike.
+# A cargo build that links the host's C library is not byte-reproducible, so one traced run is kept; its crates
+# are pinned by Cargo.lock's checksums. The floor is above every peak recorded of one image's build, 0.60 to 1.71 GB
+# over thirteen builds on three machines (2026-12-09), and of the DLL's link, 2.2 to 2.8 GB over Layer C1pd's runs.
+[actions.size-nostd]
+run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/toolchain/cc/pin.json"]
+products = ["products/size-nostd"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib", "cc"]
+memory = { floor_mb = 2048, want_mb = 3072 }
+
+[actions.size-pdef]
+run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/toolchain/cc/pin.json"]
+products = ["products/size-pdef"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib", "cc"]
+memory = { floor_mb = 2048, want_mb = 3072 }
+
+[actions.size-api]
+run = "python3 scripts/lib/size_image.py build api products/size-api"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/toolchain/cc/pin.json"]
+products = ["products/size-api"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib", "cc"]
+memory = { floor_mb = 2048, want_mb = 3072 }
+
+[actions.size-ship]
+run = "python3 scripts/lib/size_image.py build ship products/size-ship"
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }, { name = "peer", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-peer", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
+products = ["products/size-ship"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 3072, want_mb = 4096 }
+
 [checks.perf-pair]
 plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
 uses = ["perf-base-arms", "perf-head-arms"]
@@ -1319,7 +1394,7 @@ inputs = [
     "rust-toolchain.toml",
     "scripts/**",
     "sources/**",
-    "vendor/**",
+    "vendor/sce/**",
 ]
 outputs = ["docs/formal/transport/TransportChart*.tla"]
 cache = true

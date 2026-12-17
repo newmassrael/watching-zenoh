@@ -190,7 +190,7 @@ impl BoxedLinkDriver for RecordingLinkDriver {
             .push(handed);
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
     fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         self.subject.as_ref()
     }
@@ -423,7 +423,7 @@ impl BoxedLinkDriver for RefusingLinkDriver {
         LinkSendOutcome::Dropped(self.cause)
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// A [`SessionLinkActions`] whose driver refuses every write with `cause`.
@@ -590,7 +590,7 @@ impl BoxedLinkDriver for ObserverProbeLinkDriver {
         wz_session_core::link::RoomAnswer::at_once(wz_session_core::link::LinkRoom::Free)
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// [`recording_actions`] twin backed by an `ObserverProbeLinkDriver` (a code

@@ -260,6 +260,26 @@ wz = []
 pico = []
 about = "what no family names"
 
+# ---- accepted cells: a losing cell no step is to take back, and why ----
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
+[[accept]]
+case = "pico-client-coop-nostd"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
+[[accept]]
+case = "pico-peer-coop"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -387,8 +407,20 @@ path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
 [[document]]
+path = "docs/size/steps/per-session-bound.md"
+about = "the heap cell under a per-session bound: one allocation body against the three stores, accepted"
+
+[[document]]
+path = "docs/size/steps/one-give-of-objects.md"
+about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
+
+[[document]]
 path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
+
+[[document]]
+path = "docs/size/steps/one-store-of-chunks.md"
+about = "WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders"
 
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
@@ -533,3 +565,7 @@ about = "The sessions area won by structure: every job at or under zenoh-pico's 
 [[document]]
 path = "docs/size/win-design/sessions-one-layer.md"
 about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
+
+[[document]]
+path = "docs/size/steps/one-declaration-writer.md"
+about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"

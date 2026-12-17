@@ -1,7 +1,6 @@
 title = "one body for each piece of the read turn and the open made in two or more"
 design = "docs/size/steps/b1-read-turn.md"
 section = "4"
-status = "branch"
 branch = "sizestruct-a1"
 families = ["read-turn", "open-close", "peers"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]

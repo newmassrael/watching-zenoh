@@ -683,6 +683,27 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclTokenParts<'a> {
 
 
 
+/// The admission set `pico` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value read, the
+/// bytes a known body leaves unread read past.
+pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: false,
+    refuse_unread_body: false,
+    bodies: &[],
+};
+
+/// The admission set `strict` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value refused, the
+/// bytes a known body leaves unread refused.
+pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: true,
+    refuse_unread_body: true,
+    bodies: &[],
+};
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `UndeclTokenView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -858,8 +879,23 @@ pub const UNDECL_TOKEN_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = 
 #[allow(dead_code)]
 pub type UndeclTokenExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-// The chain `extensions` is scanned by the table other chains of its set state
-// alike, printed once in its entry codec's module (docs/adr/0225, D3).
+/// What the chain `extensions` admits is the admission other chains of its set
+/// state alike, printed once in its entry codec's module (docs/adr/0225, D1).
+///
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth and the bits of its entry's carrier that end it, as data the
+/// runtime's one scan reads, handed beside the site its entries are shown to a
+/// hook at.
+static UNDECL_TOKEN_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+).admitting(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -867,6 +903,7 @@ pub struct UndeclTokenView<'a> {
     pub header: u8,
     pub id: u64,
     pub extensions: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
+    pub wire_expr: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
 }
 
 impl<'a> Default for UndeclTokenView<'a> {
@@ -875,6 +912,7 @@ impl<'a> Default for UndeclTokenView<'a> {
             header: 0x07u8,
             id: Default::default(),
             extensions: Default::default(),
+            wire_expr: Default::default(),
         }
     }
 }
@@ -916,14 +954,46 @@ impl<'a> UndeclTokenView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The read is the one body of the views of its set read alike with it, in
-    /// the set's module of shared bodies (docs/adr/0225, D4 and D6), handed
-    /// this view's sites; it answers the fields it read, which this view holds.
-    #[inline(always)]
+    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
+    /// view that embeds, dispatches to or lists this one reads it through this
+    /// one function, out of line where the set reads it from two sites or more
+    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     pub fn read_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
-        let super::shared_bodies::ShapedViewB22B2DDD9A1778F5 { header, id, extensions, } =
-            super::shared_bodies::ShapedViewB22B2DDD9A1778F5::read_with(cursor, UNDECL_TOKEN_EXTENSIONS_SITE, _hook);
-        Self { header, id, extensions, }
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        #[allow(clippy::needless_late_init)]
+        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [::sce_forge_runtime::codec::Maybe::none()];
+        if (header & 0x80u8) != 0 {
+            let _rest = cursor.rest();
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &UNDECL_TOKEN_EXTENSIONS_SCAN, UNDECL_TOKEN_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2, 0, &[(0x5f, 0)], &mut _slots_extensions)));
+            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+        } else {
+            extensions = None;
+        }
+        let [_kept_wire_expr] = _slots_extensions;
+        Self {
+            header,
+            id,
+            extensions: extensions.into(),
+            wire_expr: _kept_wire_expr,
+        }
+
     }
 
     /// [`Self::read_into_with`] with `()` for the hook, which is shown
@@ -937,9 +1007,9 @@ impl<'a> UndeclTokenView<'a> {
     /// refusal `_out` holds what the reads made of the frame and is not to
     /// be read.
     ///
-    /// The view is read by the one body of the views of its set read alike
-    /// with it, in the set's module of shared bodies (docs/adr/0225, D4 and
-    /// D6), which builds it as a value.
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
     #[inline(always)]
     pub fn read_into_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         *_out = Self::read_with(cursor, _hook);
@@ -1014,6 +1084,18 @@ impl<'a> UndeclTokenView<'a> {
 
 #[allow(dead_code)]
 impl<'a> UndeclTokenView<'a> {
+    /// The fields the view keeps the entry of a known identity of the chain
+    /// `extensions` in (docs/adr/0180, D6): each identity, the place of
+    /// its field and of the entry within the field's `Maybe`, which the
+    /// chain's row names beside its admission.
+    const LAYOUT_EXTENSIONS_KEPT: &'static [::sce_forge_runtime::codec::KeptEntry] = &[
+        ::sce_forge_runtime::codec::KeptEntry {
+            id: 0x5f,
+            at: ::core::mem::offset_of!(Self, wire_expr),
+            value_at: <::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>::VALUE_OFFSET,
+        },
+    ];
+
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
     /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
@@ -1032,7 +1114,7 @@ impl<'a> UndeclTokenView<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: Some(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2), kept: Self::LAYOUT_EXTENSIONS_KEPT, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -1048,8 +1130,9 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclTokenView<'a> {
         ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
         ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
         ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>(|v| &v.wire_expr);
         let _: fn(&Self) = |v| {
-            let Self { header: _, id: _, extensions: _ } = v;
+            let Self { header: _, id: _, extensions: _, wire_expr: _ } = v;
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
