@@ -110,6 +110,12 @@ branch brought into a file that keeps what it held (the store, a test record, an
 reads the file it writes, or has a `when`, and what a merge drops there no landing brings back: its
 outputs are not among them.
 
+An output pattern is derived as a whole (`Derived.patterns`): every file under it, the ones a
+merge meets and the ones neither side has yet, is the landing's to write. `regen-codegen`'s
+`out/**` is one: a lane that moves a source regenerates it, two lanes that each do meet there in
+SCE's generated text, and the landing runs the generator again on what merged. .gitattributes and
+`[land.merge.derived]` name such an output by its pattern, and our copy is its merge.
+
 ## Where the merged tree comes from
 
 git runs a merge driver on the three copies of one path while the merge is still in memory, so the
@@ -199,9 +205,9 @@ it, and names the modules the hooks' scripts would lose.
                                     the merge of one derived path, with the host giving git,
                                     cargo's fetch and resolution and the merged tree's
                                     generator (GitHost)
-    landing_derived(bx_text) -> frozenset[str]
+    landing_derived(bx_text) -> Derived
                                     the files every landing derives whole from other files and a
-                                    lane writes too
+                                    lane writes too, by path and by pattern
     generation(bx_text) -> (inputs, outputs) | None
                                     what the landing's derive of the generated files reads and
                                     writes, where [land] derive names it
@@ -259,7 +265,7 @@ import sys
 import tarfile
 import tempfile
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Iterable, Iterator
 
 # `tomllib` is stdlib from 3.11 and the floor is 3.10: the floor's TOML reader is a sibling, and a
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
@@ -1109,9 +1115,9 @@ class GitHost:
             made = self.generation()
         except Refused:
             landing, made = frozenset(), None
-        kept = landing - (made[1] if made is not None else frozenset())
+        written = made[1] if made is not None else frozenset()
         paths = [p for p in merged.get("asked", [])
-                 if pathlib.PurePosixPath(p).name != LOCK and p not in kept]
+                 if pathlib.PurePosixPath(p).name != LOCK and (p not in landing or p in written)]
         if not paths:
             return None
         made = self._derive(root, paths, entry)
@@ -1306,13 +1312,33 @@ def landing_actions(bx_text: str) -> list[tuple[list[str], list[str]]]:
     return out
 
 
-def landing_derived(bx_text: str) -> frozenset[str]:
+class Derived(frozenset):
+    """The files every landing derives: the paths an action names, which are the members, and every
+    file under a pattern it names (`patterns`); `in` reads both."""
+
+    patterns: tuple[str, ...]
+
+    def __new__(cls, paths: Iterable[str] = (), patterns: Iterable[str] = ()) -> "Derived":
+        made = super().__new__(cls, paths)
+        made.patterns = tuple(sorted(set(patterns)))
+        return made
+
+    def __contains__(self, path: object) -> bool:
+        return frozenset.__contains__(self, path) or (isinstance(path, str) and covered(list(self.patterns), path))
+
+
+def is_pattern(path: str) -> bool:
+    """Whether an output of bx.toml names files by a pattern."""
+    return "*" in path or "?" in path
+
+
+def landing_derived(bx_text: str) -> Derived:
     """The files every landing writes whole from other files and a merge may meet, of a bx.toml
-    text: each output that is one path of an action `landing_actions` gives, none of whose inputs
-    covers it, and which a lane writes too (none of `LANDING_ONLY`)."""
-    return frozenset(path for inputs, outputs in landing_actions(bx_text) for path in outputs
-                     if "*" not in path and "?" not in path and not covered(inputs, path)
-                     and not covered(list(LANDING_ONLY), path))
+    text: each output, a path or a pattern, of an action `landing_actions` gives, none of whose
+    inputs covers it, and which a lane writes too (none of `LANDING_ONLY`)."""
+    kept = [path for inputs, outputs in landing_actions(bx_text) for path in outputs
+            if not covered(inputs, path) and not covered(list(LANDING_ONLY), path)]
+    return Derived((p for p in kept if not is_pattern(p)), (p for p in kept if is_pattern(p)))
 
 
 def generation(bx_text: str) -> tuple[list[str], frozenset[str]] | None:
@@ -1335,11 +1361,14 @@ def landing_writes(actions: list[tuple[list[str], list[str]]], path: str) -> boo
 
 def derived_paths(root: pathlib.Path = ROOT, generated: dict[str, str] | None = None) -> set[str]:
     """Every tracked Cargo.lock, every file a generator writes (`generated`, or generated_paths)
-    and every file the landing derives, from the root."""
-    locks = {p for p in _tracked(root) if pathlib.PurePosixPath(p).name == LOCK}
+    and every file the landing derives, a tracked one under a pattern among them, from the root."""
+    tracked = _tracked(root)
+    locks = {p for p in tracked if pathlib.PurePosixPath(p).name == LOCK}
     if generated is None:
         generated = generated_paths(root)
-    return locks | set(generated) | landing_derived((root / BX_TOML).read_text(encoding="utf-8"))
+    landing = landing_derived((root / BX_TOML).read_text(encoding="utf-8"))
+    under = {p for p in tracked if covered(list(landing.patterns), p)}
+    return locks | set(generated) | set(landing) | under
 
 
 def generated_paths(root: pathlib.Path = ROOT) -> dict[str, str]:
@@ -1362,9 +1391,10 @@ def attributed_paths(root: pathlib.Path, paths: set[str]) -> set[str]:
     return {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == DRIVER}
 
 
-def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> list[str]:
+def declaration_findings(derived: set[str], attributed: set[str], bx: dict,
+                         patterns: tuple[str, ...] = ()) -> list[str]:
     """Where .gitattributes or [land.merge.derived] of bx.toml does not name exactly the derived
-    files."""
+    files: those under an output pattern the landing derives (`patterns`) by that pattern."""
     out: list[str] = []
     for p in sorted(derived - attributed):
         out.append(f"{p}: a derived file .gitattributes does not give merge={DRIVER}")
@@ -1383,9 +1413,17 @@ def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> l
         return out
     for p in sorted({p for p in paths if paths.count(p) > 1}):
         out.append(f"{BX_TOML}: [land.merge.{BX_MERGE}] names {p} twice")
+    named = [p for p in paths if is_pattern(p)]
+    for p in sorted(set(patterns) - set(named)):
+        out.append(f"{p}: the landing derives the files under it, and [land.merge.{BX_MERGE}] of {BX_TOML} "
+                   f"does not name the pattern")
+    for p in sorted(set(named) - set(patterns)):
+        out.append(f"{p}: [land.merge.{BX_MERGE}] of {BX_TOML} names the pattern, but no landing derives "
+                   f"the files under it")
     for p in sorted(derived - set(paths)):
-        out.append(f"{p}: a derived file [land.merge.{BX_MERGE}] of {BX_TOML} does not name")
-    for p in sorted(set(paths) - derived):
+        if not covered(named, p):
+            out.append(f"{p}: a derived file [land.merge.{BX_MERGE}] of {BX_TOML} does not name")
+    for p in sorted(set(paths) - derived - set(named)):
         out.append(f"{p}: [land.merge.{BX_MERGE}] of {BX_TOML} names it, but it is no Cargo.lock, no "
                    f"file a generator writes and no file the landing derives")
     return out
@@ -1618,10 +1656,11 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
     try:
         generated = generated_paths(root)
         derived = derived_paths(root, generated)
+        bx_text = (root / BX_TOML).read_text(encoding="utf-8")
+        patterns = landing_derived(bx_text).patterns
     except ValueError as err:
         return [f"what this tree derives does not read: {err}"]
     try:
-        bx_text = (root / BX_TOML).read_text(encoding="utf-8")
         bx = merge_table(bx_text)
     except ValueError as err:
         return [f"{BX_TOML}: [land.merge.{BX_MERGE}] does not read: {err}"]
@@ -1633,8 +1672,8 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
         landing = generation_findings(bx_text, root, generated)
     except ValueError as err:
         landing = [f"{BX_TOML}: [actions.{GENERATE_ACTION}] does not read: {err}"]
-    return (generator_findings(generated) + declaration_findings(derived, attributed_paths(root, derived), bx)
-            + tools + landing)
+    return (generator_findings(generated)
+            + declaration_findings(derived, attributed_paths(root, derived), bx, patterns) + tools + landing)
 
 
 # --- the replay -----------------------------------------------------------------------------------
@@ -2264,6 +2303,11 @@ def selftest() -> int:
     out = merge_path(view, "b", "o", "t", host)
     expect("a file the landing derives and no generator writes is our copy beside them",
            out.text == "o" and host.asked == [], (out, host.asked))
+    host = _Host(generation=gen, landing=Derived({kconfig}, ("out/**",)))
+    out = merge_path("out/wz-codecs/a_sm.rs", "b", "o", "t", host)
+    # Red if a file under a derived pattern is text-merged or generated from the merged tree.
+    expect("a file under an output pattern the landing derives is our copy, with nothing asked",
+           out.text == "o" and host.asked == [] and "landing derives" in (out.note or ""), (out, host.asked))
 
     # What the landing derives, read off bx.toml.
     def landed(derive: str = '["view"]', inputs: str = '["deploy/register.toml"]', rest: str = "",
@@ -2280,11 +2324,22 @@ def selftest() -> int:
             "an action that reads a directory over its output": landed(inputs='["docs"]'),
             "an action that reads a pattern over its output": landed(inputs='["**/*.md"]'),
             "an action that declares no input": landed(inputs="[]"),
-            "a pattern": landed(outputs='["docs/*.md"]'),
+            "a pattern an action held by a `when` writes": landed(outputs='["docs/*.md"]',
+                                                                   rest='when = ["docs/pending/*.toml"]\n'),
+            "a pattern the action reads": landed(outputs='["docs/*.md"]', inputs='["docs/**"]'),
+            "a pattern of the corpus the landing alone writes": landed(outputs=f'["{LANDING_ONLY[0]}"]'),
             "no [land]": "[actions.view]\n"}.items():
         # Red if a file whose lost lines no landing brings back is read as one the landing derives.
-        expect(f"{what} derives no file of a landing", landing_derived(bx_text) == frozenset(),
-               landing_derived(bx_text))
+        got = landing_derived(bx_text)
+        expect(f"{what} derives no file of a landing", got == frozenset() and got.patterns == (),
+               (got, got.patterns))
+    by_pattern = landing_derived(landed(outputs='["out/**"]', inputs='["sources/**"]'))
+    # Red if a generated tree two lanes regenerate is left to git's text merge, or the pattern takes
+    # in what it does not name.
+    expect("an output pattern is derived whole: every file under it, and nothing beside it",
+           by_pattern.patterns == ("out/**",) and "out/a/b_sm.rs" in by_pattern and "out/new.rs" in by_pattern
+           and "outside/a.rs" not in by_pattern and "sources/a.scxml" not in by_pattern and by_pattern == frozenset(),
+           (by_pattern, by_pattern.patterns))
     generated = landing_actions(landed(inputs='["sources/**", "gen/kept.toml"]', outputs='["gen/**"]'))
     # Red if a conflict in a file the landing writes is the author's, or one in a file it reads is not.
     expect("a file under an output pattern is the landing's, and not one the action reads",
@@ -2308,6 +2363,9 @@ def selftest() -> int:
            and not any(p.startswith(("docs/.atomic/", "docs/abi/")) or p.split("/")[0] == "deploy"
                        for p in here - made_files),
            sorted(here - made_files))
+    # Red if the SCE output under out/** is left to git's text merge in a clone again.
+    expect("this repository's landing derives the generated tree out/** by its pattern, and no other pattern",
+           here.patterns == ("out/**",) and "out/wz-session-core/x_sm.rs" in here, here.patterns)
 
     # The landing's derive of the generated files, read off bx.toml and held to the generator.
     gen_bx = (f'[actions.{GENERATE_ACTION}]\nrun = "{GENERATE_RUN}"\n'
@@ -2442,6 +2500,18 @@ def selftest() -> int:
     derived = {"crates/Cargo.lock", "deploy/Kconfig"}
     good_bx = {"land": {"merge": {BX_MERGE: {"paths": sorted(derived), "driver": BX_DRIVER}}}}
     expect("declarations that name the derived files pass", declaration_findings(derived, derived, good_bx) == [])
+    under = derived | {"out/a.rs", "out/b/c.rs"}
+    by_glob = {"land": {"merge": {BX_MERGE: {"driver": BX_DRIVER, "paths": sorted(derived) + ["out/**"]}}}}
+    expect("a derived pattern names the files under it in [land.merge.derived]",
+           declaration_findings(under, under, by_glob, ("out/**",)) == [],
+           declaration_findings(under, under, by_glob, ("out/**",)))
+    # Red if a pattern the landing derives, or one it does not, passes unnamed or named.
+    expect("a pattern the landing derives that [land.merge.derived] does not name is a finding, and its files",
+           any("out/**: the landing derives" in f for f in declaration_findings(under, under, good_bx, ("out/**",)))
+           and any(f.startswith("out/a.rs: a derived file") for f in declaration_findings(under, under, good_bx, ("out/**",))))
+    expect("a pattern [land.merge.derived] names that no landing derives is a finding",
+           any("out/**: [land.merge" in f and "no landing derives" in f
+               for f in declaration_findings(derived, derived, by_glob, ())))
     found = declaration_findings(derived, {"crates/Cargo.lock", "README.md"}, {"land": {"merge": {BX_MERGE: {
         "paths": ["crates/Cargo.lock", "crates/Cargo.lock", "x"], "driver": "python3 other.py"}}}})
     for word in ("deploy/Kconfig: a derived file .gitattributes", "README.md: .gitattributes gives it",

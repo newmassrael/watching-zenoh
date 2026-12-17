@@ -149,6 +149,9 @@ the generator (in memory) instead of the tree; none of them changes what it judg
    keeping main's copy in every clone, declared in `.gitattributes` and `[land.merge.derived]` as
    one list, and only for files a derive is sure to write after the merge. A lane's commit that
    changes the fixture corpus is refused; `wz_config.py --write` stops writing it in a lane.
+   Built: the corpus (the landing's `package-fixtures` its one writer, pre-push gates 1l and 1m)
+   and `out/**` (`landing_derived` reads `regen-codegen`'s output pattern, so every file under it
+   keeps our copy in a merge and gate 0m does not compare it). The ABI files follow.
 4. The declaration's Rust outputs at build time (R1), one output a step, smallest first:
    `feature_bits`, the limits of each crate, `caps` and `caps_binding`, the conformance items,
    `static_key_ids`, `policy`. Each is held byte for byte to its Python emitter, which is then

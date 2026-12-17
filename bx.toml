@@ -2083,10 +2083,12 @@ driver = "python3 scripts/lib/kconfig_fragment.py --merge %O %A %B %P --marker-s
 # as that ("fetch failed: <crate>"), and each returns the item as a conflict; so is a lock both
 # sides moved a package of to other versions. A file a derive of `[land]` writes whole on every
 # landing, from other files alone (docs/size/README.md), keeps the tip's copy: it is derived again
-# after the merge. The paths are listed one by one because a pattern
-# here may not cover a path another merge covers; --check, a leg of scripts/run-ci.sh, holds the
-# list to the tracked locks, the generated files and the files the landing derives, and .gitattributes names the same driver as
-# `wz-derived` for a session's own clone. The replay of history's lock merges, and the fetch and
+# after the merge. So does every file under such a derive's output pattern (`out/**`, which
+# `regen-codegen` writes), named here by that pattern alone; any other path is listed one by one,
+# since a pattern here may not cover a path another merge covers. --check, a leg of
+# scripts/run-ci.sh, holds the list to the tracked locks, the generated files and the files the
+# landing derives, and .gitattributes names the same driver as `wz-derived` for a session's own
+# clone. The replay of history's lock merges, and the fetch and
 # resolution on a registry and a git remote on disk, are the driver's --selftest.
 [land.merge.derived]
 paths  = [
@@ -2136,6 +2138,7 @@ paths  = [
     "docs/size/README.md",
     "examples/pinned-library/Cargo.lock",
     "oracles/Cargo.lock",
+    "out/**",
     "scripts/lib/lane_forms_derived.toml",
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",

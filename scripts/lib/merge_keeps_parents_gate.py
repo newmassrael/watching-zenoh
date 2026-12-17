@@ -33,6 +33,7 @@ could not. Then:
     bx.toml) is not compared: every landing writes it again, whole and from other files alone, so
     no side of it a merge kept or dropped is in what lands. A derive output that keeps what it
     held (the store, a test record, an ABI register) is not one, and is compared like any file.
+    A file under an output pattern the landing derives (`out/**`) is one such file.
 
 R is made as `git merge` makes it, so a merge driver `.gitattributes` names (`merge=wz-derived`,
 `wz-row-table`, `wz-ratchet-table`) does in R what it did in M: the re-merge runs with a git
@@ -113,7 +114,7 @@ from typing import TypeVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from derived_merge import landing_derived  # noqa: E402
+from derived_merge import Derived, landing_derived  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, links_beside, repo_env, scratch_objects  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -613,7 +614,8 @@ def refusal_lines(v: Verdict) -> list[str]:
 def rule_of(land: LandMerges, derived: frozenset[str]) -> str:
     """The digest of what a merge is held to: this program and the git reads under it, the drivers
     declared and the files not compared."""
-    digest = hashlib.sha256(repr((sorted(land.items()), sorted(derived))).encode("utf-8"))
+    patterns = sorted(getattr(derived, "patterns", ()))
+    digest = hashlib.sha256(repr((sorted(land.items()), sorted(derived), patterns)).encode("utf-8"))
     for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py")):
         digest.update(source.read_bytes())
     return digest.hexdigest()[:32]
@@ -1094,6 +1096,12 @@ def selftest() -> int:
         expect("a merge that differs only in a file the landing derives passes, and says so",
                v.findings == [] and v.derived == ["docs/view.md"], (v.derived, refusal_lines(v)))
         expect("a range of it passes", run_range(root, f"{ours}..{one}", still) == EXIT_OK)
+        v = judge(root, one, still, derived=Derived((), ("docs/**",)))
+        # Red when a file under an output pattern the landing derives is compared.
+        expect("a file under a derived output pattern is not compared either, and is named",
+               v.findings == [] and v.derived == ["docs/view.md"], (v.derived, refusal_lines(v)))
+        expect("the patterns derived are in the rule a passed merge is kept under",
+               rule_of({}, Derived((), ("docs/**",))) != rule_of({}, frozenset()))
         v = judge(root, two, still)
         # Red when a derived file among a merge's differences lets the others through.
         expect("another file changed beside it is refused, and the derived one is not named",
