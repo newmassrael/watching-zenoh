@@ -999,7 +999,10 @@ mod tests {
         // SAFETY: the place is a `SharedPlace` of the value's type, used by nothing else while the
         // value lives, and the memory's count is live until the end of the test.
         let claim = unsafe {
-            SharedClaim::in_place_retiring_first(NonNull::from(&mut place).cast(), &hold)
+            SharedClaim::<Parent<'_>>::in_place_retiring_first(
+                NonNull::from(&mut place).cast(),
+                &hold,
+            )
         };
         let value = Parent {
             ends: &ends,
