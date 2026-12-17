@@ -1880,15 +1880,16 @@ into = ["G0-L"]
 
 [[step]]
 id = "G0-d"
-title = "the open's groups placed and turned by the open's one walk of rows"
+title = "a group's face made by the one face maker, as an added face's"
 design = "docs/size/steps/group-one-face.md"
 section = "2.2"
-status = "not-started"
+status = "branch"
+branch = "group-g0d-open-1217"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-group"
-estimate = [1500, 2300]
-deletes = ["Session::settle_groups", "Session::open_groups", "Session::first_group_steps"]
+estimate = [0, 800]
+deletes = ["Groups::make_group_face"]
 
 [[step]]
 id = "G0-e"

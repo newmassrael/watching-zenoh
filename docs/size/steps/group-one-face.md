@@ -96,16 +96,24 @@ part estimated from the bodies it is folded into.
 | step | goes | bytes now | adds | estimate (`api`) |
 |---|---|---:|---|---:|
 | G0-L the link's writers of each kind lifted above the face's push (GKN-4 reopened at the writer; G0-a to G0-c folded into it) | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group`, `GroupNotes::answer_owed`, `GroupNotes::answer_member`, `MemberAnswer`, `StageReplies` | 1,791 + 2,639 + 1,451 / about 5,800 / about 6,000 | the link's writers over a face's push, the group's policy a face fact | designed after G0-g, with measurement |
-| G0-d the open's groups in the open's one walk of rows | `Session::settle_groups` (`open_groups`, `first_group_steps` inlined) | 2,844 / 2,953 / 3,608 | the group's row made and joined by the open's placing of rows, its first turn the walk's | -1,500 to -2,300 |
+| G0-d a group's face made by the one face maker | the row's making and the tables' telling copied in `Groups::make_group_face` (inlined in `Session::settle_groups`, 2,844 / 2,953 / 3,608 in all) | a part of `settle_groups` | the group's row taken by `FaceLinks::take_row`, as an added face's; its tables told by `FaceLinks::link_tables`, its link a group | 0 to -800 |
 | G0-e a group's join placed as a link's | `GroupPump::seat`, `GroupRow::place`, the `LendTx` call of `group_last`, the group arms of `Session::look` (`group_after`, `group_last`) | 2,561 / 1,526 / 3,217, and the arms inlined in the look | the join's send part placed by the look's one placing of a link (`owe_placing`, `begin_handshake`) | -1,500 to -2,500 |
 | G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait | -2,000 to -3,000 |
 | G0-g the member table as the face's peers (GKN-5 (a)) | `MulticastDispatcher`'s `find_by_src`, `depart`, `session_duties`, `peer_zid`, `PeerSlot::leave` as named bodies | 1,087 / 1,316 / 1,070 | one body of the member's peer row | -600 to -1,100 |
 
-Sum of the estimates of G0-d to G0-g: `api` -5,600 to -8,900; G0-L is estimated by its own
+Sum of the estimates of G0-d to G0-g: `api` -4,100 to -7,400; G0-L is estimated by its own
 design. Kept: `join_group` (the group's join, zenoh-pico's `_z_multicast_transport_create`), the
 member reports told to the program (`next_group_member`, `DirectSink::retract_member`) and
 `GroupFace::due_us`. `pdef` moves as `api` does; `ship` by the same bodies and its two stacks'
 opens (G2 below).
+
+G0-d was first drawn as the open's groups joined by each row's life. Read at its start
+(2026-12-17), that changes what the open answers: the open joins each group at the pace of the
+listen persistence, refuses a group on another's port at once, and names the group whose link did
+not open, while the life joins at the group's redial pace, and its dial arm joins again only a
+group joined once (`join_group_again` reads the face a first join makes). The open's join stays
+the open's, as a port's listen does, and G0-d is narrowed to the face's making, which the group's
+open had copied from an added face's.
 
 ### 2.3 Order, each step at or below base
 
@@ -114,8 +122,8 @@ Each step is judged alone at its tip, against the main it merged, on `nostd`, `p
 `mcu-freertos-two-session`): none may grow. The order takes the choreography first, where the
 duplicated bodies are, and the writers last:
 
-1. G0-d: the open, which no other step touches.
-2. G0-e: the placing, after G0-d, as the open places the group's first send part through it.
+1. G0-d: the face's making, which no other step touches.
+2. G0-e: the placing, after G0-d, over the open G0-d leaves.
 3. G0-f: the step, after G0-e, as the step's try of the place and its owed sends go through the
    placing G0-e made the link's.
 4. G0-g: the member table, as G0-f decides where the member's row is reached from.
