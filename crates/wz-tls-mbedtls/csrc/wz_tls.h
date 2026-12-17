@@ -308,6 +308,12 @@ int wz_tls_es256_verify(const uint8_t *point, const uint8_t *message, size_t len
  * started). */
 int wz_tls_random(uint8_t *out, size_t len);
 
+/** SHA-256 over `head` then `tail` into `out`, by the library's built-in compression: 0, or the
+ * library's negative error. Keeps no state and allocates nothing, so it needs neither the
+ * library's start nor its lock. Defined by `wz_tls_sha256.c`, which the pinned build compiles. */
+int wz_tls_sha256_two(const uint8_t *head, size_t head_len, const uint8_t *tail, size_t tail_len,
+		      uint8_t out[32]);
+
 /** The uncompressed point (65 bytes: 0x04, x, y) of the identity's key: 0, or a negative error
  * (not started, or MBEDTLS_ERR_PK_TYPE_MISMATCH for a key that is not P-256). The key a node seals
  * its replies to sealed lifecycle commands with (docs/command-seal.md, decision D21), so its zid

@@ -175,6 +175,7 @@ fn main() {
     let mut channel = cc::Build::new();
     channel
         .file(csrc.join("wz_tls.c"))
+        .file(csrc.join("wz_tls_sha256.c"))
         .include(&csrc)
         .include(&config)
         .include(&include)
