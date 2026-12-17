@@ -18,13 +18,13 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 113
+#define ZEXT_ABI_REVISION 114
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
  *   79  tx-probe, revision 18
  *   83  tx-stream-owed, revision 18
- *   155  window-joins, revision 109 */
+ *   155  window-joins, revision 114 */
 
 /* The id of each capability not retired, the one zext_capability_present
  * takes (zext/version.h). */
