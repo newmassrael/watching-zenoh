@@ -568,7 +568,10 @@ enum Command {
         wz_session_core::interest_build::InterestKinds,
     ),
     /// Ask the session, as Interest `.0`, for its declarations as `.1` asks, on the key `.2`
-    /// named whole.
+    /// named whole: put on the wire as asked, past the rule of what a link of the stand-in's own
+    /// role carries (`SessionLinkActions::carries_interest`), since the node it stands in for may
+    /// ask what a wz node of that role does not, such as a CURRENT Interest of entities, which
+    /// zenoh's receivers drop and zenoh-pico's answer.
     #[cfg(all(feature = "listen", feature = "interest-answer"))]
     Ask(
         u64,
@@ -1808,7 +1811,19 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::Ask(id, ask, key) => {
-                let _ = self.actions.send_interest_kinds(id, ask, 0, Some(key));
+                let interest = wz_session_core::interest_build::build_interest_asked(
+                    id,
+                    ask,
+                    self.actions.interest_form(),
+                    0,
+                    Some(key),
+                )
+                .expect("an Interest on a key named whole");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Interest(interest),
+                    true,
+                    false,
+                );
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::EndInterest(id) => {
