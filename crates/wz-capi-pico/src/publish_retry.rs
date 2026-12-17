@@ -493,7 +493,13 @@ mod tests {
                 if wz_capi_coop::CARRIES_ADMISSION_RETRY {
                     assert_eq!(taken, Z_OK);
                     let kept = retry_of(retry(3, 5));
-                    assert_eq!(handle.puts_with_retry(), kept);
+                    assert_eq!(
+                        handle
+                            .reach()
+                            .expect("its session stands")
+                            .puts_with_retry(),
+                        kept
+                    );
                     assert_eq!(
                         zext_publisher_set_settings(
                             loaned,
@@ -506,7 +512,13 @@ mod tests {
                         (retry(3, 5), 6),
                         "the priority alone changed"
                     );
-                    assert_eq!(handle.puts_with_retry(), kept);
+                    assert_eq!(
+                        handle
+                            .reach()
+                            .expect("its session stands")
+                            .puts_with_retry(),
+                        kept
+                    );
                     world.turns_until("a bare put of the publisher to be heard", || {
                         let mut moved = payload();
                         let _ =
@@ -520,7 +532,13 @@ mod tests {
                 } else {
                     assert_eq!(taken, ZEXT_ERR_UNSUPPORTED);
                 }
-                assert_eq!(handle.puts_with_retry(), None);
+                assert_eq!(
+                    handle
+                        .reach()
+                        .expect("its session stands")
+                        .puts_with_retry(),
+                    None
+                );
                 assert_eq!(read().retry, retry(0, 0), "taken away");
                 assert_eq!(
                     z_undeclare_publisher(z_publisher_move(&mut publisher)),

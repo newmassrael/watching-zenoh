@@ -7328,7 +7328,8 @@ pub unsafe extern "C" fn z_session_is_closed(zs: *const z_loaned_session_t) -> b
     })
 }
 
-/// Borrow a publisher's keyexpr (pico `z_publisher_keyexpr`).
+/// Borrow a publisher's keyexpr (pico `z_publisher_keyexpr`): null once its session is gone, whose
+/// engine kept the key in the publisher's row.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -7338,9 +7339,9 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        match unsafe { crate::pubsub::publisher_at(publisher.cast()) } {
-            Some(handle) => handle.loaned_keyexpr(),
-            None => core::ptr::null(),
+        match unsafe { crate::pubsub::publisher_on(publisher) } {
+            Ok(on) => on.loaned_keyexpr(),
+            Err(_) => core::ptr::null(),
         }
     })
 }
@@ -7356,7 +7357,9 @@ pub unsafe extern "C" fn z_publisher_id(
 ) -> crate::entity::z_entity_global_id_t {
     // SAFETY: the caller's: a null or live loaned publisher.
     entity_id_of(
-        unsafe { crate::pubsub::publisher_at(publisher.cast()) }.map(|handle| handle.global_id()),
+        unsafe { crate::pubsub::publisher_on(publisher) }
+            .ok()
+            .map(|on| on.global_id()),
     )
 }
 
@@ -7389,7 +7392,7 @@ pub unsafe extern "C" fn z_querier_id(
 ) -> crate::entity::z_entity_global_id_t {
     // SAFETY: the caller's: a null or live loaned querier.
     entity_id_of(
-        unsafe { crate::querier::querier_at(querier.cast()) }.map(|handle| handle.global_id()),
+        unsafe { crate::querier::querier_at(querier.cast()) }.and_then(|handle| handle.global_id()),
     )
 }
 

@@ -975,13 +975,16 @@ impl FaceListener for Listening {
 /// row, then each link; its departure each link, then its transport, at its last row.
 pub(crate) type Listeners = ListenerRows<Listening>;
 
-/// What an owned listener's C block holds, of either plane: a count of its session's engine,
+/// What an owned listener's C block holds, of either plane: a weak hold of its session's engine,
 /// first, so the block's first word is never null while the listener stands and a block of zero
 /// bits is null, and the listener's id on that engine's face plane, which its release undeclares.
-/// No place of the session's is taken for the listener: it lies in its row of the plane.
+/// No place of the session's is taken for the listener: it lies in its row of the plane. The block
+/// keeps the engine standing no longer than the session's own holders do, as zenoh-pico's
+/// listener holds its session (`vendor/zenoh-pico/src/api/connectivity.c` @
+/// `_z_session_rc_t session_rc = _z_session_weak_upgrade(&listener->_session);`).
 #[repr(C)]
 pub(crate) struct ListenerHandle {
-    engine: crate::session::EngineHold,
+    engine: crate::session::EngineWeak,
     id: usize,
 }
 
@@ -2293,17 +2296,20 @@ mod option_default_tests {
 
 /// Undeclare the listener of either plane whose handle is in the owned block at `block`: stopped
 /// on its engine's face plane, its closure let go of once no call is running it (which runs its
-/// `drop(context)`), and then the block's count of the engine given back. A listener the end of
-/// its session let go of already is no longer on the plane, and nothing is let go of twice.
+/// `drop(context)`), and then the block's weak hold of the engine given back. A listener the end
+/// of its session let go of already is no longer on the plane, and nothing is let go of twice; one
+/// whose session is gone went with it, and is answered `Z_OK` as zenoh-pico answers it.
 ///
 /// # Safety
 /// `block` is a listener's owned block holding a live handle, let go of once, here.
 unsafe fn release_listener(block: *mut u8) -> ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<ListenerHandle>().read() };
-    crate::session::EngineHold::as_ref(&handle.engine)
-        .face_listeners()
-        .undeclare(handle.id);
+    if let Some(engine) = handle.engine.hold() {
+        crate::session::EngineHold::as_ref(&engine)
+            .face_listeners()
+            .undeclare(handle.id);
+    }
     Z_OK
 }
 
@@ -2576,7 +2582,7 @@ unsafe fn write_handle(out: *mut c_void, engine: &crate::session::EngineHold, id
         // SAFETY: the caller's: the block holds a handle (the assertion of each family).
         unsafe {
             out.cast::<ListenerHandle>().write(ListenerHandle {
-                engine: crate::session::EngineHold::clone(engine),
+                engine: crate::session::EngineHold::weak(engine),
                 id,
             });
         }
@@ -3423,6 +3429,48 @@ mod session_row_tests {
             2,
             "the session's end released the background listener's context"
         );
+    }
+
+    /// A listener's handle kept past its session keeps none of its engine: the session's drop
+    /// drops the engine and lets the listener go with it, and the handle's undeclare after finds
+    /// no engine, answers `Z_OK` as zenoh-pico does, and lets nothing go twice. Turned red by a
+    /// handle that holds a count of the engine (`write_handle` cloning the hold): the engine then
+    /// stands past the session's drop.
+    #[test]
+    fn a_listener_kept_past_its_session_keeps_none_of_its_engine() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned here.
+        let engine = crate::session::EngineHold::weak(crate::session::engine_held(
+            unsafe { crate::session::session_handle(z_session_loan(&session)) }
+                .expect("an open session"),
+        ));
+        let mut listener = declare_handled(&session, &DROPS);
+        // SAFETY: the block holds the handle the declare wrote, borrowed here and not let go of.
+        let held = unsafe { &*core::ptr::from_ref(&listener).cast::<ListenerHandle>() };
+        assert_eq!(
+            crate::session::EngineWeak::as_ptr(&held.engine),
+            crate::session::EngineWeak::as_ptr(&engine),
+            "CONTROL: the block names the session's engine"
+        );
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        assert!(
+            engine.hold().is_none(),
+            "the session's drop dropped its engine"
+        );
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "the session's end released the listener's context"
+        );
+        // SAFETY: the handle written by the declare above, let go of once.
+        let undeclared = unsafe {
+            z_undeclare_transport_events_listener(z_transport_events_listener_move(&mut listener))
+        };
+        assert_eq!(undeclared, Z_OK);
+        assert!(listener.handle.is_null());
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "nothing is released twice");
     }
 
     /// A session holds as many transport listeners as its limit admits, and one more is refused

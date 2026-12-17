@@ -2813,14 +2813,24 @@ impl PlainPublisher {
     }
 }
 
-/// What a publisher's owned C block holds: a count of its session's engine, first, so the block's
-/// first word is never null while the publisher stands and a block of zero bits is null, and the
-/// publisher, its write filter, whose row keeps everything else of it. No place of the session's
-/// arena is taken for the publisher beside its filter's row.
+/// What a publisher's owned C block holds: a weak hold of its session's engine, first, so the
+/// block's first word is never null while the publisher stands and a block of zero bits is null,
+/// and the publisher, its write filter, whose row keeps everything else of it. No place of the
+/// session's arena is taken for the publisher beside its filter's row. The block keeps the engine
+/// standing no longer than the session's own holders do, as zenoh-pico's publisher holds its
+/// session (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&pub->_zn);`).
 #[repr(C)]
 pub(crate) struct PublisherHandle {
-    engine: crate::session::EngineHold,
+    engine: crate::session::EngineWeak,
     publisher: PlainPublisher,
+}
+
+/// A publisher reached through its session's engine, held for one call: what every door of the
+/// publisher that reads or writes its session works on.
+pub(crate) struct PublisherOn<'a> {
+    engine: crate::session::EngineHold,
+    publisher: &'a PlainPublisher,
 }
 
 const _: () = assert!(
@@ -2851,6 +2861,29 @@ pub(crate) unsafe fn publisher_at<'a>(block: *const c_void) -> Option<&'a Publis
 }
 
 impl PublisherHandle {
+    /// The publisher on its session's engine, held for the call; `None` once the session is gone.
+    pub(crate) fn reach(&self) -> Option<PublisherOn<'_>> {
+        Some(PublisherOn {
+            engine: self.engine.hold()?,
+            publisher: &self.publisher,
+        })
+    }
+
+    /// Whether a matching listener may be declared on the publisher, as its settings last left it.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn takes_matching(&self) -> bool {
+        self.publisher.bits().matching()
+    }
+}
+
+impl PublisherOn<'_> {
+    /// Whether the publisher's session lets a publish state a retry
+    /// ([`PlainPublisher::admits_retry`]).
+    #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
+    pub(crate) fn admits_retry(&self) -> bool {
+        self.publisher.admits_retry()
+    }
+
     /// What the publisher's settings have it send its writes with ([`PlainPublisher::settings`]).
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn settings(&self) -> LiveSettings {
@@ -2876,19 +2909,6 @@ impl PublisherHandle {
         let mut opts = put_options();
         assert!(self.publisher.apply(&self.engine, &mut opts).is_ok());
         opts.admission_retry
-    }
-
-    /// Whether a matching listener may be declared on the publisher, as its settings last left it.
-    #[cfg(feature = "publisher-settings")]
-    pub(crate) fn takes_matching(&self) -> bool {
-        self.publisher.bits().matching()
-    }
-
-    /// Whether the publisher's session lets a publish state a retry
-    /// ([`PlainPublisher::admits_retry`]).
-    #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
-    pub(crate) fn admits_retry(&self) -> bool {
-        self.publisher.admits_retry()
     }
 
     /// Send the publisher's writes from the next on with what `change` makes of its settings and
@@ -2955,20 +2975,43 @@ impl PublisherHandle {
     pub(crate) fn loaned_keyexpr(&self) -> *const z_loaned_keyexpr_t {
         self.publisher.lend(&self.engine)
     }
+
+    /// The publisher's write filter on its engine: what its matching status is read off and its
+    /// matching listeners are declared on.
+    pub(crate) fn filter_on(&self) -> FilterOn<'_> {
+        self.publisher.filter_on(&self.engine)
+    }
 }
 
-/// The write filter of the publisher a loaned publisher's block names, on the engine it holds:
-/// what its matching status is read off and its matching listeners are declared on. `None` for a
-/// null loan or a null block.
+/// The publisher a loaned publisher's block names, reached through its session's engine for the
+/// call: `Z_ERR_NULL` for a null loan or a null block, `Z_ERR_SESSION_CLOSED` once its session is
+/// gone.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher, which stands for `'a`.
-pub(crate) unsafe fn publisher_filter<'a>(
+pub(crate) unsafe fn publisher_on<'a>(
     publisher: *const z_loaned_publisher_t,
-) -> Option<FilterOn<'a>> {
+) -> Result<PublisherOn<'a>, ZResult> {
     // SAFETY: the caller's.
-    let handle = unsafe { publisher_at(publisher.cast()) }?;
-    Some(handle.publisher.filter_on(&handle.engine))
+    let handle = unsafe { publisher_at(publisher.cast()) }.ok_or(Z_ERR_NULL)?;
+    handle.reach().ok_or(Z_ERR_SESSION_CLOSED)
+}
+
+/// `body` run on the write filter of the publisher a loaned publisher's block names, on its
+/// session's engine held for the call, or on the code [`publisher_on`] refuses it with: what a
+/// matching door reads the status of and declares a listener on.
+///
+/// # Safety
+/// `publisher` must be null or a live loaned publisher, which stands for the call.
+pub(crate) unsafe fn with_publisher_filter<R>(
+    publisher: *const z_loaned_publisher_t,
+    body: impl FnOnce(Result<FilterOn<'_>, ZResult>) -> R,
+) -> R {
+    // SAFETY: the caller's.
+    match unsafe { publisher_on(publisher) } {
+        Ok(on) => body(Ok(on.filter_on())),
+        Err(code) => body(Err(code)),
+    }
 }
 
 /// Owned publisher (pico `z_owned_publisher_t`). Round 1 uses a handle model;
@@ -3046,16 +3089,19 @@ impl z_owned_subscriber_t {
 
 /// Let go of a publisher's block: its write filter is retracted, its matching listeners with it,
 /// each waited for until its closure's `drop(context)` has run, and the row lets the publisher's
-/// key and declaration go with it; then the block's count of the engine is given back. Answers
-/// `Z_OK` on a closed session too, as zenoh-pico's undeclaration of a publisher asks nothing of
-/// its session (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write_filter_clear(&pub->_filter);`).
+/// key and declaration go with it; then the block's weak hold of the engine is given back. Answers
+/// `Z_OK` on a closed session too, and on one gone, whose engine took the publisher's row with it,
+/// as zenoh-pico's undeclaration of a publisher asks nothing of its session
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write_filter_clear(&pub->_filter);`).
 ///
 /// # Safety
 /// `block` is a publisher's owned block holding a live handle, let go of once, here.
 unsafe fn release_publisher(block: *mut u8) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<PublisherHandle>().read() };
-    handle.publisher.retract(&handle.engine);
+    if let Some(engine) = handle.engine.hold() {
+        handle.publisher.retract(&engine);
+    }
     crate::result::Z_OK
 }
 impl_handle_ownership7!(
@@ -5176,6 +5222,9 @@ unsafe fn send_on_publisher<'a>(
     let Some(handle) = publisher_at::<'a>(publisher.cast()) else {
         return crate::abi::vacant_code(publisher, Z_ERR_SESSION_CLOSED);
     };
+    let Some(handle) = handle.reach() else {
+        return Z_ERR_SESSION_CLOSED;
+    };
     #[cfg(feature = "publish-retry")]
     if let Some(retry) = retry {
         if !handle.publisher.admits_retry() {
@@ -5460,7 +5509,7 @@ unsafe fn declare_publisher_into(
     // `PublisherHandle`).
     unsafe {
         out.cast::<PublisherHandle>().write(PublisherHandle {
-            engine: crate::session::EngineHold::clone(session.engine),
+            engine: crate::session::EngineHold::weak(session.engine),
             publisher,
         });
     }
@@ -6331,13 +6380,12 @@ mod tests {
         drop(sink);
     }
 
-    /// A publisher and a querier each hold one count of their session's engine in their handles,
-    /// and their write filters none: each declaration adds its one count, and each undeclaration
-    /// gives it back. A matching listener, a liveliness token and a queryable, whose blocks hold
-    /// their entity's handle, hold the engine weakly and add no count. Turned red by a write filter
-    /// that holds the engine again (`WriteFilter`), a handle that takes more than its one count
-    /// (`PublisherHandle`, `QuerierHandle`), an undeclaration that leaves its count, or an entity's
-    /// handle that counts the engine (`EntityHandle`).
+    /// No entity's block counts its session's engine: a publisher and a querier hold it weakly in
+    /// their handles and their write filters not at all, and a matching listener, a liveliness token
+    /// and a queryable, whose blocks hold their entity's handle, hold it weakly too; no declaration
+    /// adds a count, and no undeclaration takes one. Turned red by a write filter that holds the
+    /// engine again (`WriteFilter`), a handle that counts it (`PublisherHandle`, `QuerierHandle`,
+    /// `EntityHandle`), or an undeclaration that gives back a count it never took.
     #[cfg(all(
         feature = "peer",
         feature = "query",
@@ -6346,7 +6394,7 @@ mod tests {
     ))]
     #[test]
     #[cfg(feature = "link-tcp")]
-    fn each_entity_reaches_its_engine_through_its_places_one_count() {
+    fn no_entity_counts_its_engine() {
         use crate::liveliness::{
             z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
             z_owned_liveliness_token_t,
@@ -6389,11 +6437,7 @@ mod tests {
                 z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
                 Z_OK
             );
-            assert_eq!(
-                counted(),
-                1,
-                "the publisher's handle alone holds the engine"
-            );
+            assert_eq!(counted(), 0, "the publisher's handle holds none");
             let mut status: z_owned_closure_matching_status_t = core::mem::zeroed();
             assert_eq!(
                 z_closure_matching_status(&mut status, Some(ignore), None, core::ptr::null_mut()),
@@ -6408,26 +6452,30 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the listener's handle holds none");
+            assert_eq!(counted(), 0, "the listener's handle holds none");
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the publisher's count is left");
+            assert_eq!(
+                counted(),
+                0,
+                "nor does the listener's undeclaration take one"
+            );
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK
             );
-            assert_eq!(counted(), 0, "the publisher gave its handle's count back");
+            assert_eq!(counted(), 0, "and the publisher's undeclaration takes none");
 
             let mut querier: z_owned_querier_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_querier(loaned_session, &mut querier, &caller, core::ptr::null_mut()),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the querier's handle alone holds the engine");
+            assert_eq!(counted(), 0, "the querier's handle holds none");
             assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
-            assert_eq!(counted(), 0, "the querier gave its handle's count back");
+            assert_eq!(counted(), 0, "and its undeclaration takes none");
 
             let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
             assert_eq!(
@@ -6467,6 +6515,95 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A publisher kept past its session keeps none of its engine: the session's drop drops the
+    /// engine, and then a put is refused with `Z_ERR_SESSION_CLOSED` as zenoh-pico's put answers
+    /// with no session, no key is lent, a matching status is refused with `Z_ERR_SESSION_CLOSED`,
+    /// a matching listener with `Z_ERR_GENERIC` as pico refuses it, its closure let go of, and the
+    /// undeclaration answers `Z_OK` and leaves the block null. Turned red by a handle that counts
+    /// the engine (`EngineHold::weak` in `declare_publisher_into`): the engine then stands past
+    /// the session's drop.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_publisher_kept_past_its_session_keeps_none_of_its_engine() {
+        use crate::matching::{
+            z_closure_matching_status, z_closure_matching_status_move, z_matching_status_t,
+            z_owned_closure_matching_status_t, z_publisher_declare_matching_listener,
+            z_publisher_get_matching_status,
+        };
+        use crate::session::{
+            engine_held, listening_on_loopback, z_publisher_keyexpr, z_session_drop,
+            z_session_loan, z_session_move, EngineHold,
+        };
+
+        unsafe extern "C" fn ignore(_status: *const z_matching_status_t, _context: *mut c_void) {}
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle =
+            unsafe { session_handle(loaned_session) }.expect("an open session has its handle");
+        let engine = EngineHold::weak(engine_held(handle));
+        let key = "demo/past/pub";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        let mut publisher = z_owned_publisher_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults; the publisher is let go
+        // of once, through its moved owned value.
+        unsafe {
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            let loaned = z_publisher_loan(&publisher);
+            assert!(
+                !z_publisher_keyexpr(loaned).is_null(),
+                "CONTROL: the publisher lends its key while its session stands"
+            );
+            let mut status = z_matching_status_t { matching: true };
+            assert_eq!(z_publisher_get_matching_status(loaned, &mut status), Z_OK);
+            z_session_drop(z_session_move(&mut session));
+            assert!(
+                engine.hold().is_none(),
+                "the session's drop dropped its engine"
+            );
+            let mut payload = z_owned_bytes_t::null_value();
+            let copied = crate::bytes::z_bytes_copy_from_buf(&mut payload, b"late".as_ptr(), 4);
+            assert_eq!(copied, Z_OK);
+            assert_eq!(
+                z_publisher_put(
+                    loaned,
+                    crate::bytes::z_bytes_move(&mut payload),
+                    core::ptr::null()
+                ),
+                Z_ERR_SESSION_CLOSED
+            );
+            assert!(z_publisher_keyexpr(loaned).is_null(), "no key is lent");
+            assert_eq!(
+                z_publisher_get_matching_status(loaned, &mut status),
+                Z_ERR_SESSION_CLOSED
+            );
+            let mut closure: z_owned_closure_matching_status_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_matching_status(&mut closure, Some(ignore), None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    loaned,
+                    core::ptr::null_mut(),
+                    z_closure_matching_status_move(&mut closure),
+                ),
+                Z_ERR_GENERIC
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert!(publisher.handle.is_null(), "the block is null");
+        }
     }
 
     /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
@@ -7053,8 +7190,8 @@ mod tests {
         }
     }
 
-    /// A publisher's handle is its session's engine and its write filter: its block holds one
-    /// count of the engine and no place of the session's, and the encoding it was declared with
+    /// A publisher's handle is its session's engine and its write filter: its block holds a weak
+    /// hold of the engine and no place of the session's, and the encoding it was declared with
     /// lies in its filter's row, a schema that is not UTF-8 kept as its bytes, laid over a put that
     /// carries none and rendered as pico renders it. Once the publisher is let go of its filter's
     /// row is gone and its block null. Turned red by a schema kept as other bytes or not kept, an
@@ -7110,8 +7247,8 @@ mod tests {
         }
         assert_eq!(
             crate::session::EngineHold::holders(&engine),
-            before + 1,
-            "the block holds one count of the engine"
+            before,
+            "the block holds no count of the engine"
         );
         let loaned = &owned as *const z_owned_publisher_t as *const z_loaned_publisher_t;
         // SAFETY: the publisher stands until it is let go of below.
