@@ -13814,6 +13814,19 @@ mod namespace_egress {
                 "the keyexpr's declaration"
             );
         }
+        #[cfg(feature = "session-reconnect")]
+        {
+            let from = taken(&link);
+            assert_eq!(
+                actions.replay_one_entry(crate::reconnect::CachedDeclaration::Token {
+                    token_id: 12,
+                    mapping_id: 0,
+                    suffix: Some("demo/rt".into()),
+                }),
+                Ok(())
+            );
+            assert!(wrote(&link, from, "myns/demo/rt"), "the replayed token");
+        }
         let from = taken(&link);
         assert_eq!(
             actions.send_interest_liveliness_subscriber(5, false, 0, Some("demo/l")),
