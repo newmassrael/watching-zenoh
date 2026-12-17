@@ -4924,12 +4924,12 @@ pub struct AllocatorMemory;
 
 impl ArenaMemory for AllocatorMemory {
     fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-        wz_session_core::on_use::take_block(layout, false)
+        wz_heap::take_block(layout, false)
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's contract: `reserve` took `base` for `layout`, given back once.
-        unsafe { wz_session_core::on_use::give_block(base, layout) }
+        unsafe { wz_heap::give_block(base, layout) }
     }
 }
 
@@ -5226,8 +5226,7 @@ impl OwnHandle {
         let layout =
             Layout::from_size_align(bytes, ARENA_ALIGN).map_err(|_| ArenaRefused::TooLarge)?;
         // The layout's size is not zero, so the on-use policy's entry takes a block of it.
-        let base = wz_session_core::on_use::take_block(layout, true)
-            .ok_or(ArenaRefused::NoMemory { bytes })?;
+        let base = wz_heap::take_block(layout, true).ok_or(ArenaRefused::NoMemory { bytes })?;
         Ok(Some(Self {
             place: HandlePlace { base, bytes },
         }))
@@ -5252,7 +5251,7 @@ impl Drop for OwnHandle {
         let HandlePlace { base, bytes } = self.place;
         if let Ok(layout) = Layout::from_size_align(bytes, ARENA_ALIGN) {
             // SAFETY: `taken` took the block for this layout, given back once, here.
-            unsafe { wz_session_core::on_use::give_block(base, layout) };
+            unsafe { wz_heap::give_block(base, layout) };
         }
     }
 }

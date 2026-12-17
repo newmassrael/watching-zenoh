@@ -171,7 +171,7 @@ impl OwnTable {
         if self.lent >= self.count() {
             return None;
         }
-        let block = wz_session_core::on_use::take_block(Self::layout(self.bytes)?, zeroed)?;
+        let block = wz_heap::take_block(Self::layout(self.bytes)?, zeroed)?;
         // SAFETY: the block is aligned to `ARENA_ALIGN`, which a pointer's alignment divides, and
         // the place starts `ARENA_ALIGN` bytes in, inside the block and aligned as it is.
         let place = unsafe {
@@ -198,7 +198,7 @@ impl OwnTable {
         }
         // SAFETY: the block is the one `take` took for this layout, so not null, and goes back
         // once, here: its holder gave the place up with this call.
-        unsafe { wz_session_core::on_use::give_block(NonNull::new_unchecked(block), layout) };
+        unsafe { wz_heap::give_block(NonNull::new_unchecked(block), layout) };
         self.lent = self.lent.saturating_sub(1);
         true
     }
