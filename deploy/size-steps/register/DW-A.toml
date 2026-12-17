@@ -1,0 +1,10 @@
+title = "every declaration a session sends written from its parts by the one writer, the heap form too"
+design = "docs/size/steps/one-declaration-writer.md"
+section = "3"
+status = "branch"
+branch = "pp-send-1217"
+change = "I608f13357545b42a0d61dfc711277e8299f3d818"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "pp-send-1217"
+deletes = ["send_declare_from_parts"]

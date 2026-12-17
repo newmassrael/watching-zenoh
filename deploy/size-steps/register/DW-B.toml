@@ -1,0 +1,9 @@
+title = "no owned declaration builder: a router forwards lent pieces, tools read the writer's bytes"
+design = "docs/size/steps/one-declaration-writer.md"
+section = "5"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "pp-send-1217"
+after = ["DW-A"]
+deletes = ["build_declare_kexpr", "build_declare_subscriber", "build_declare_queryable", "build_declare_token"]
