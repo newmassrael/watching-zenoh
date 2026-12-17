@@ -291,7 +291,10 @@ A child that lies in its parent's places and reads the parent (an advanced publi
 the engine's arena) does not count it: a count would make a cycle the parent's last holder never
 reaches. Its reference is the kernel's `Under<T>`: one pointer, `Copy`, no count, read as `&T`,
 made by `unsafe fn Under::of(parent: NonNull<T>)`, whose contract is I12 (the parent's last holder
-retires every child holding one before the parent's value goes). It is not `Lent` (OK-4a), which
+retires every child holding one before the parent's value goes). A parent says how by the kernel's
+`RetiresFirst::retire_children(&self)`, which `kept`'s retiring-first placements
+(`Shared::placed_retiring_first`, `SharedClaim::placed_retiring_first`, `in_place_retiring_first`)
+run at no holder left, through a shared reference, before the value is dropped where it lies. It is not `Lent` (OK-4a), which
 lends a place of an arena once, by its generation. No second definition of that reference stands
 outside the kernel; a lane that needs one takes it from here (coordinator's assignment).
 
@@ -369,7 +372,7 @@ bound as its own policy, so the policy is written once and named, not repeated.
 | I8 | a held value lies where its layout says (`VALUE_AT`), the pointer arithmetic is in bounds and keeps provenance | Miri under both Stacked and Tree Borrows with `-Zmiri-strict-provenance`; Kani's pointer checks |
 | I9 | a `ZeroEmpty` type's zero bytes are a valid empty value | `zero_empty!` (field by field, compile time); the inventory gate refuses a hand-written impl |
 | I10 | a lent place is lent to one borrower at a time, by its generation | `Lent<'a, T>` (OK-4a); Kani; Miri |
-| I12 | the engine's last holder lets go of its children first: when it leaves (`PicoPlaces::drop`), the objects of the session's arena places (an advanced publisher, an advanced subscriber, the keys and answers their caches keep, and the like) are retired before the engine's value goes; a child reads its parent through `wz_own::Under` and does not count it, so no count cycle keeps the engine, no `Under` outlives its parent, and a block outside holds the engine weakly, only to tell whether it is gone | structure: the retiring walk is the one body a close runs to let a listener go, so the last holder's drop and a close retire the same children in the same order; `Under::of` is `unsafe` with this row as its contract, and the inventory gate counts its calls; the engine's own tests (a last holder's drop with every kind of child placed, each retired before the engine's value is dropped); Miri over those tests (Vmiri), since what the order prevents is a child's read of a freed engine. Not loom: the walk is one thread's, and the atomics it reaches are the kernel's, which loom already searches. Not Kani: the walk runs over the engine's whole state, past any bound a harness holds; the kernel's part of it, a weak hold refused once the engine's last count is given back, is I5 |
+| I12 | before the engine's value is dropped, its last holder's run retires its children through a shared reference to it: the objects of the session's arena places (an advanced publisher, an advanced subscriber, the keys and answers their caches keep, and the like) are retired while the engine stands whole, and at that point the count is 0, so no door can take a hold of it; a child reads its parent through `wz_own::Under` and does not count it, so no count cycle keeps the engine, no `Under` outlives its parent, and a block outside holds the engine weakly, only to tell whether it is gone. The walk runs in the last holder's run (`kept::Shared::placed_retiring_first`, `SharedClaim::in_place_retiring_first`, the parent's `wz_own::RetiresFirst`), not in the engine's own drop: a child's read through its `Under` inside a drop that holds `&mut self` reads past a unique reference the drop holds, undefined under Stacked and Tree Borrows alike | structure: the retiring walk is the one body a close runs to let a listener go, so the last holder's run and a close retire the same children in the same order; `Under::of` is `unsafe` with this row as its contract, and the inventory gate counts its calls; `kept::tests::a_placed_parent_retires_its_child_at_no_holder_before_it_is_dropped` and `kept::tests::a_parent_claimed_in_a_field_retires_its_child_before_it_is_dropped` (the child first, a reach refused while it retires), run under Miri with Stacked and with Tree Borrows (Vmiri's `kept` unit), with the engine's own tests (a last holder's run with every kind of child placed); loom's `interleavings::a_reach_racing_a_parent_that_retires_its_child_never_reads_a_retired_child` (a reach that holds reads before the walk, none is taken once it began). Not Kani: the walk runs over the engine's whole state, past any bound a harness holds; the kernel's part of it, a reach refused once the last count is given back, is I5 |
 | I11 | every test of the kernel reads the invariant, not only the result | cargo-mutants scope `own-kernel` with a row of `missed = 0`: a mutant of `Count`, `Owed` or `Claim` that no test kills fails the lane (`mutation_ratchet_gate` refuses a row's `missed` that grows, so a row of 0 holds 0) |
 
 The model-based test (I1, I5, I7) is deterministic and needs no new dependency: every sequence of
@@ -404,7 +407,7 @@ and are searched by loom instead.
 |---|---|---|---|---|
 | `Kown` (new, `layer_kown_ownership_kernel`) | legs: `tests` (`cargo test -p wz-own`, the enumeration), `loom` (`RUSTFLAGS="--cfg loom" cargo test -p wz-own --release interleavings`, in a target directory of its own), `miri-sb` and `miri-tb` (the pinned nightly of `crates/wz-fuzz/rust-toolchain.toml`), `kani` (after OK-7), `mutants` (`WZ_CMUT_PART=own-kernel`) | E (the nightly, Kani and cargo-mutants are the machine's), presubmit once measured | `packages = [".:wz-own"]`: the kernel's sources, manifest and lock lines | tests 20-40 s, loom 30-90 s, Miri 60-150 s each, Kani 2-10 min in parts of at most 300 s, mutants 60-200 s with 4 jobs [estimate] |
 | `unsafe_inventory_gate` (wz-verify, Layer C0) | counts unsafe per crate, class and contract (`unsafe impl ZeroEmpty`, `unsafe impl CountLayout`, `Owed::from_raw` calls) against `deploy/unsafe_inventory.toml`; a crate of class `none` holding `unsafe` fails; a count above its row fails (ratchet); a crate of class `none` without `#![forbid(unsafe_code)]` fails | D, presubmit | `crates/**.rs`, the table | seconds |
-| Vmiri (exists) | gains the units of the ownership crates that use the kernel (`kept` and the ports of OK-3) | E, postsubmit | as today | as today |
+| Vmiri (exists) | gains the units of the ownership crates that use the kernel (`kept`, its retiring-first tests of I12 among them, under Stacked and Tree Borrows, and the ports of OK-3) | E, postsubmit | as today | as today |
 | Cmut (exists) | its `own-kernel` scope runs in `Kown` instead; the others as today | E, postsubmit | as today | as today |
 
 A landing that changes the kernel moves the key of `Kown` and is judged by it before it lands; a
@@ -420,7 +423,7 @@ OK-6 moves it once its parts are measured under the bound.
 
 The kernel's unsafe code lies in `crates/wz-own/src/{count,owed,claim,lent,zero,raw,fatal}.rs`. Its
 tests are named by module, so a lane, Vmiri or a filter names them by prefix: `count::`, `owed::`,
-`claim::`, `lent::`, `zero::`, `raw::` (unit), `sequences::` (the enumeration), `interleavings::` (loom's
+`claim::`, `under::`, `lent::`, `zero::`, `raw::` (unit), `sequences::` (the enumeration), `interleavings::` (loom's
 scenarios, `cfg(loom)`), `proofs::` (the Kani harnesses, `cfg(kani)`, run by
 `cargo kani` alone).
 
