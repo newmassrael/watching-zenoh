@@ -532,8 +532,9 @@ pub struct Psk {
 #[cfg(feature = "psk")]
 impl Psk {
     /// The key `key` named by `identity`. A key or an identity of no bytes, or one longer than
-    /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`].
-    pub fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
+    /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`]. A `const fn`,
+    /// so that a key an image is built with is a `static` it lends for the program.
+    pub const fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
         if key.is_empty()
             || key.len() > PSK_KEY_MAX
             || identity.is_empty()
@@ -547,8 +548,11 @@ impl Psk {
             identity: [0; PSK_IDENTITY_MAX],
             identity_len: identity.len(),
         };
-        psk.key[..key.len()].copy_from_slice(key);
-        psk.identity[..identity.len()].copy_from_slice(identity);
+        psk.key.split_at_mut(key.len()).0.copy_from_slice(key);
+        psk.identity
+            .split_at_mut(identity.len())
+            .0
+            .copy_from_slice(identity);
         Ok(psk)
     }
 
