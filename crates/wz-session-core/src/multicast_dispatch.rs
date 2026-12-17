@@ -2996,17 +2996,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return Some(last);
         }
         let found = match self.by_src.lookup(&src) {
-            Some(found) => {
-                if let Some(idx) = found {
-                    debug_assert!(
-                        self.peers
-                            .get(idx)
-                            .is_some_and(|peer| peer.matches_src(src)),
-                        "the index names row {idx} for a member that row does not hold"
-                    );
-                }
-                found
-            }
+            // A row the index names is the member's only where that row holds the address: one
+            // that holds another's is read as no member's, so no datagram moves another member's
+            // gates or lease, and a JOIN from the address is admitted afresh, which writes the
+            // index anew.
+            Some(found) => found.filter(|&idx| {
+                self.peers
+                    .get(idx)
+                    .is_some_and(|peer| peer.matches_src(src))
+            }),
             None => self.scan_by_src(src),
         };
         if let Some(idx) = found {
@@ -3779,6 +3777,39 @@ mod tests {
         );
         // SAFETY: the place was made in `slot` above and is dropped once.
         unsafe { slot.assume_init_drop() };
+    }
+
+    /// A row the index names for an address is read as the member's only where the row holds
+    /// that address: a datagram from an address the index names another member's row for is read
+    /// from no member, and the member in that row keeps its gate. The CONTROL is that member's own
+    /// frame, read on its row. Turned red by a lookup that takes the index's row unchecked
+    /// (`MulticastDispatcher::find_by_src`), under which the datagram moved A's gate.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn an_index_that_names_another_members_row_reads_the_datagram_from_no_member() {
+        use crate::table_growth::RowIndex;
+        let mut d = running_growing::<2>(MulticastConfig::new(5_000));
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let a_row = d.peer_index_by_src(SRC_A).expect("A's row");
+        d.by_src.admitted(SRC_C, a_row);
+        assert!(
+            matches!(
+                d.admit_member_head(SRC_C, frame_head(true, 40), 10),
+                HeadIngest::UnknownPeer
+            ),
+            "C's datagram is read from no member"
+        );
+        assert!(
+            matches!(
+                d.admit_member_head(SRC_A, frame_head(true, 0), 20),
+                HeadIngest::Judged {
+                    peer_idx,
+                    verdict: RxAdmit::Accept,
+                    ..
+                } if peer_idx == a_row
+            ),
+            "CONTROL: A's frame, on A's row, its gate where A left it"
+        );
     }
 
     /// A fresh announcer's JOIN baseline (`next_sn` 0 on both channels at
