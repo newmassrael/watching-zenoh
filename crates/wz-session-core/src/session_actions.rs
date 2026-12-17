@@ -14401,10 +14401,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 sent => sent,
             };
+            // An express Put that left is refused as its send is where the link failed what its
+            // drain handed over (`Self::flush_express`).
             #[cfg(feature = "transport-batching")]
-            if express && sent.is_ok() {
-                self.flush_express(priority);
-            }
+            let sent = match sent {
+                Ok(left) if express => self.flush_express(priority).map(|()| left),
+                sent => sent,
+            };
             #[cfg(not(feature = "transport-batching"))]
             let _ = express;
             let PutAsk::Asked(how) = ask else {

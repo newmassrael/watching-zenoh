@@ -1913,7 +1913,7 @@ impl PlaceState {
                     if self.leaves(io, message.express, ride.in_window) {
                         self.send_batch(io, deadline.left_us() > 0);
                     }
-                    return Ok(PushOutcome::Pushed);
+                    return Ok(self.pushed(io));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -1939,7 +1939,7 @@ impl PlaceState {
                 if self.leaves(io, message.express, ride.in_window) {
                     self.send_batch(io, opened.may_wait);
                 }
-                Ok(PushOutcome::Pushed)
+                Ok(self.pushed(io))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
