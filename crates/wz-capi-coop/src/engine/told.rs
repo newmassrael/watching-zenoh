@@ -193,7 +193,12 @@ struct Pick {
 impl Pick {
     /// Offer the row at `at`, which `stands` as the reader asks. Whether the walk ends on it. A
     /// change untold is asked of the plane's queue, never of a walk, so none is chosen for it.
+    /// The rows are walked in more than one walk (the faces', then the groups' members), so a
+    /// pick that found its row ends every walk after it, which leaves the row chosen.
     fn offer(&mut self, at: RowAt, stands: bool) -> bool {
+        if self.found.is_some() {
+            return true;
+        }
         let (AskedRow::Standing(left) | AskedRow::Announced(left)) = &mut self.asked else {
             return false;
         };
@@ -1129,6 +1134,41 @@ mod pick_tests {
                 RowAt::Member(at, row) => (2, at, row),
             };
             assert_eq!(back, cell, "{seat:?} names its cell back");
+        }
+    }
+
+    /// A row once chosen stays chosen: every row offered after it, in the faces' walk or the
+    /// members' walk that follows it, ends the walk and replaces nothing, whether the row was
+    /// chosen by its cursor or beside it (a face's joined link, chosen with the cursor left).
+    /// Turned red by an `offer` that counts on past a row found.
+    #[test]
+    fn a_row_found_ends_every_walk_after_it() {
+        #[cfg(feature = "group")]
+        let after = [RowAt::Face(2), RowAt::Member(0, 0), RowAt::Member(0, 1)];
+        #[cfg(not(feature = "group"))]
+        let after = [RowAt::Face(2), RowAt::Face(3)];
+        for asked in [AskedRow::Standing, AskedRow::Announced] {
+            let mut pick = Pick {
+                asked: asked(0),
+                found: None,
+            };
+            assert!(pick.offer(RowAt::Face(1), true), "the walk ends on its row");
+            for at in after {
+                assert!(pick.offer(at, true), "a walk after it ends at once");
+                assert_eq!(found(&pick), Some(1), "the row chosen stays");
+            }
+            let mut beside = Pick {
+                asked: asked(2),
+                found: Some(RowAt::Face(4)),
+            };
+            for at in after {
+                assert!(beside.offer(at, true), "a walk after it ends at once");
+                assert_eq!(
+                    found(&beside),
+                    Some(4),
+                    "the row chosen beside the cursor stays"
+                );
+            }
         }
     }
 
