@@ -1240,10 +1240,27 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::hold_send`] that waits for nothing ([`PlaceLock::try_hold_place`]): the send,
     /// [`Lend::Empty`] while the place holds no parts, and [`Lend::Held`] while another thread
     /// holds the place or the calling thread is inside a hold of it.
-    // Out of line, as `Self::hold_send` is: every try of a face's place, a view's act on the link
-    // and a lend of its session among them, takes it through this one body.
-    #[inline(never)]
+    // A place another thread may hold is tried through one body, a view's act on the link and a
+    // lend of its session among its callers; a flag's try is as short as the call, so it stays
+    // where it is made, as `Self::taken_if_free` does.
+    #[inline(always)]
     pub fn try_hold_send(&self) -> Lend<SiteSend<'_, K, P>> {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
+            self.try_hold_send_called()
+        } else {
+            self.try_hold_send_here()
+        }
+    }
+
+    /// [`Self::try_hold_send`] as a call.
+    #[inline(never)]
+    fn try_hold_send_called(&self) -> Lend<SiteSend<'_, K, P>> {
+        self.try_hold_send_here()
+    }
+
+    /// [`Self::try_hold_send`] where it is made.
+    #[inline(always)]
+    fn try_hold_send_here(&self) -> Lend<SiteSend<'_, K, P>> {
         let Some(mut held) = self.place.try_hold_place() else {
             return Lend::Held;
         };
