@@ -6,7 +6,7 @@ branch = "group-g0e-place-1217"
 change = "I4a04a51b937fc4ab8024fa878b9140c47fb10e4a"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-group"
+owner = "group-one"
 estimate = [1500, 2500]
 measured = ["pico-api-coop-nostd=+0"]
 deletes = ["GroupPump::seat", "GroupRow::place", "Session::group_after", "Session::group_last"]
