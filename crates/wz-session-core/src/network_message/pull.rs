@@ -359,7 +359,7 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::ResponseFinal,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
@@ -384,7 +384,7 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Declare,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
@@ -424,7 +424,7 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Interest,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
@@ -450,7 +450,7 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Oam,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
