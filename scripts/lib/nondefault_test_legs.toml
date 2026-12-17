@@ -8018,6 +8018,12 @@
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
 
+# The declarations a node relays, written by the one writer, in a build of `declare-relay` and no
+# declaration plane.
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes|"
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
+
 # A reply whose key a deployment's shared ids name (`lent_response`'s mirrored key): written by
 # the direct writer as the codec's owned reply names it. Its test is built with
 # `shared-key-ids`; the filter is the module path.
