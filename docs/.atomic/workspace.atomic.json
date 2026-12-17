@@ -6276,6 +6276,43 @@
       "carry_forward_bullets": [
         "Step 5 tidies the byte cell types; a diet takes LentByteCells::claim out of line."
       ]
+    },
+    "Round 6102": {
+      "decision_summary": "Repay two main reds: a Close a link sends over is written on the stack with no allocation, and the loss tests read through the closing timeout.",
+      "changes_bullets": [
+        "hand_close and send_link_close share send_close_bytes, which write_close writes on the stack; write_close out of line; Layer F codec-close witness follows write_close; encode_close stays for heap forms.",
+        "redial_heap reads until the life is Backoff or Dialing; liveliness waits with steps_with_time.",
+        "Deleted old bodies: hand_close's heap arm, send_link_close's Vec."
+      ],
+      "verification_bullets": [
+        "redial_heap:: connectivity 8 passed; liveliness:: 12 passed; clippy session-core and capi-coop forms rc0; static gates rc0.",
+        "Kind: defect fix (main reds since 77da71d857)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "redial_heap connectivity tests run in no lane form."
+      ]
+    },
+    "Round 6103": {
+      "decision_summary": "Key expressions are held in canonical form where pico and the router read them, and a router passes a declaration on as it came by a named policy whose default is the preset's.",
+      "changes_bullets": [
+        "Router writes a Push in canonical form once at the entry; declarations, undeclarations, interests and request keys resolve to canonical form or are dropped.",
+        "New policy router-declared-key (as-given default, canon): resolve_declared and resolve_sourced hold the key by it; linkstate complete checks read includes_as_canon.",
+        "capi-pico put and get send owned keys (a null state no longer reads as judged); the three includes checks are one keyexpr_includes_as_canon."
+      ],
+      "verification_bullets": [
+        "capi-pico keyexpr:: ran 43; router not_in_canon_form ran 2, complete-queryable ran 1, policy_tests ran 4; session-core keyexpr_canon ran 17; open-plan ran 3; integration ran 2.",
+        "Static gates, deterministic_test_layer, wz_config --check rc0.",
+        "Kind: defect fix with a promise-layer policy; classification tests assert same, stronger guarantee and preset defect against zenohd and pico."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
