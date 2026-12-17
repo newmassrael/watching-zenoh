@@ -1483,8 +1483,7 @@ mod tests {
     /// queryables with their completeness, its tokens, and whether it ended its initial
     /// declarations.
     #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
+        feature = "declare-relay",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "liveliness-token"
@@ -1535,8 +1534,7 @@ mod tests {
 
     /// `tables` read `messages` of their peer, each by the table of its kind.
     #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
+        feature = "declare-relay",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "liveliness-token"

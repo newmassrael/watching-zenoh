@@ -980,8 +980,9 @@ fn stamp_interest_reply(declare: &mut DeclareOwned, interest_id: u64) {
 /// `declare` in the envelope of the interest `interest` names, as the session's envelope rule
 /// settles it for the declaration's cause (`crate::extbound::declaration_interest`); unchanged
 /// where it names none.
-// Gated as its senders in `session_actions` are: the declarations a namespace decorates.
+// The oracle of the envelope rule a test of the one writer compares its bytes with.
 #[cfg(all(
+    test,
     feature = "storage-profile",
     feature = "session-unicast",
     feature = "routing-namespace",
