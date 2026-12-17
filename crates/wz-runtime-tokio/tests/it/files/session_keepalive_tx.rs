@@ -182,9 +182,9 @@ mod keepalive_emitter {
     /// The keepalive worker is the machine's duty for `Established` alone:
     /// its exit stops it, so a session in `Closing` sends no KeepAlive after
     /// its Close frame however long the line stays idle, and neither drive
-    /// loop nor the pacer has a wake to arm for one. The transport is still
-    /// available in `Closing` (only `Closed` releases the link), so the
-    /// stopped worker is the only thing that keeps the emit off the wire.
+    /// loop nor the pacer has a wake to arm for one. The Close also shuts the
+    /// link's send gate as it is handed over, so nothing the link writes while
+    /// it drains leaves behind the Close.
     #[test]
     fn keepalive_stops_when_the_session_leaves_established() {
         use wz_runtime_tokio::session_glue::keepalive_wake_deadline;
@@ -203,8 +203,8 @@ mod keepalive_emitter {
             "the exit from Established stops the keepalive worker"
         );
         assert!(
-            actions.link.tx.transport_available.is_open(),
-            "Closing still holds the link, so the transport gate does not stop the emit"
+            !actions.link.tx.transport_available.is_open(),
+            "the Close shut the send gate as it was handed over"
         );
         assert_eq!(
             keepalive_wake_deadline(&actions),
@@ -343,7 +343,7 @@ mod keepalive_emitter {
             *self.ms_since_write.lock().unwrap()
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     fn queued_setup(
@@ -449,7 +449,7 @@ mod keepalive_emitter {
             None
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// The companion is kept alive by its own clock, as upstream's companion link

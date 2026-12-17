@@ -259,15 +259,21 @@ impl TokioReplyBacking {
     /// query's replies, which no rule governs. A `DeclareFinal` is asked and admitted, since no
     /// rule governs it: it ends the member's Interest.
     #[cfg(feature = "access-acl-multicast")]
-    fn admitted(&self, send: &OwnedSend) -> bool {
+    fn admitted(&self, send: &mut OwnedSend) -> bool {
         use wz_session_core::network_message::NetworkMessage;
         let Some(gate) = &self.gate else {
             return true;
         };
-        // A relayed Push answers nothing, so every answer is a message.
-        let Some(message) = send.message().filter(|_| send.is_reply()) else {
-            return true;
+        // The gate reads a message held whole: a reply queued as the bytes its writer wrote is read
+        // back first, and sent as that message. Bytes that do not read back are no message the
+        // gate could admit.
+        let Ok(message) = send.message_mut() else {
+            return false;
         };
+        let message = &*message;
+        if !message.is_reply() {
+            return true;
+        }
         #[cfg(feature = "codec-response-final")]
         if let NetworkMessage::ResponseFinal(_) = message {
             return true;
@@ -299,7 +305,9 @@ impl TokioReplyBacking {
     /// Push `send` through the producer, once the gate admits it.
     fn send(&self, send: OwnedSend) {
         #[cfg(feature = "access-acl-multicast")]
-        if !self.admitted(&send) {
+        let mut send = send;
+        #[cfg(feature = "access-acl-multicast")]
+        if !self.admitted(&mut send) {
             return;
         }
         let _ = self.producer.push(send);
@@ -311,15 +319,16 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
         self.send(send);
     }
 
-    // The producer carries owned messages: a reply lent for the call is pushed as its owned
-    // message, and one the wire cannot carry is not pushed, and is the sink's to answer.
+    // The producer carries sends its pipeline frames later: a reply lent for the call is pushed as
+    // the send its writer wrote, and one the wire cannot carry is not pushed, and is the sink's to
+    // answer.
     #[inline(always)]
     fn enqueue_reply(
         &self,
         reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
     ) -> wz_session_core::multicast_reply_sink::Enqueued {
         use wz_session_core::multicast_reply_sink::Enqueued;
-        match reply.owned() {
+        match reply.written() {
             Some(send) => {
                 self.send(send);
                 Enqueued::Taken

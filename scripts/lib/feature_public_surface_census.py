@@ -880,6 +880,9 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 #
 # `wz-session-control` too: the cooperative engine is the one crate that names it and turns its
 # `group` on, a claim no predicate above holds a row to.
+#
+# `wz-heap` too: the crates that take their blocks through it name it, and its `block-pool` is
+# turned on by the build that holds no heap, a claim no predicate above holds a row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-auth",
@@ -888,6 +891,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-capi-pico-ext",
         "wz-capi-port",
         "wz-cdylib-runtime",
+        "wz-heap",
         "wz-host-net",
         "wz-ext-pubsub",
         "wz-node-time",

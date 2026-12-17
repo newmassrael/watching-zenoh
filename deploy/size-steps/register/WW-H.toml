@@ -1,9 +1,11 @@
 title = "one store of blocks: every fixed place a chunk of one table, one count head"
-design = "docs/size/win-design/win-wire.md"
-section = "7"
-status = "not-started"
+design = "docs/size/steps/one-store-of-chunks.md"
+section = "9"
+status = "withdrawn"
 families = ["heap", "open-close"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "session-open-s1c-1216"
 estimate = [2800, 4300]
-deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "object_slot::Lender", "process_pool::Reserved", "image::take_block", "image::take_tail"]
+deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "image::take_block", "image::take_tail"]
+after = ["WW-H1"]
+reason = "closed at step 4: a merge of the pool into the shared class deletes about 300 of the 1,170 bytes of chunks and costs RAM a link a chunk (owner, 2026-12-17); steps 1 to 4 are WW-H1 and WW-H2, the heap cell's next replacement WW-P"

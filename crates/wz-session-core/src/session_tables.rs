@@ -4112,9 +4112,11 @@ fn answers(queryable: &str, complete: bool, key: &str, complete_required: bool) 
     }
 }
 
+/// A queryable's key is held as the program declared it, which may not be in canon form, so its
+/// inclusion is read on its form.
 #[cfg(feature = "keyexpr-includes")]
 fn includes(superset: &str, subset: &str) -> bool {
-    crate::keyexpr_match::keyexpr_includes(superset, subset)
+    crate::keyexpr_canon::keyexpr_includes_as_canon(superset, subset)
 }
 
 /// Without the inclusion matcher a key includes only itself: never an inclusion that is not one.
