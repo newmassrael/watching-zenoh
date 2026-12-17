@@ -6815,7 +6815,9 @@ mod counted_gets {
         });
         let owned = counted_as(StatMessage::Query, space, |actions| {
             prepare(actions);
-            let request = parts.owned_request().expect("the owned request");
+            let request = parts
+                .owned_request(actions.query_form())
+                .expect("the owned request");
             assert_eq!(actions.dispatch_request(request, true), Ok(()), "{parts:?}");
         });
         [lent, owned]
@@ -13177,12 +13179,15 @@ mod namespace_egress {
 /// `liveliness-interest-keyexprs` = `ask` and for the tokens alone under `omit`, the session's
 /// value read where the Interest is written, from its parts under `tx-lend-only` and from the
 /// owned message otherwise: the two frames differ in the `K` bit of the body header and nowhere
-/// else. Turned red by a send that asks `K` whatever the session's value.
+/// else. The subscriber's carries the QoS extension under `liveliness-interest-qos` = `carry`
+/// alone, the get's under neither, which is the CONTROL. Turned red by a send that asks `K` or
+/// writes the extension whatever the session's value.
 #[cfg(feature = "declare-interest")]
 #[test]
-fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() {
+fn a_liveliness_interest_is_written_as_the_sessions_policies_say() {
     use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
-    use crate::policy::LivelinessInterestKeyexprs;
+    use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos, SessionPolicy};
+    use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use std::sync::Mutex;
 
@@ -13233,13 +13238,10 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
         fn tx_slot_abort(&self, _slot: TxSlot) {}
     }
 
-    let frames_for = |value: LivelinessInterestKeyexprs| {
+    let frames_under = |select: &dyn Fn(&mut SessionPolicy)| {
         let link = Arc::new(KeptFrames::default());
         let mut params = params();
-        params
-            .policy
-            .select_liveliness_interest_keyexprs(value)
-            .expect("the policy's domain holds every value");
+        select(&mut params.policy);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
@@ -13254,8 +13256,15 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             Ok(())
         );
         let frames = link.sent.lock().expect("the sends").clone();
-        assert_eq!(frames.len(), 2, "{value:?}: one frame each");
+        assert_eq!(frames.len(), 2, "one frame each");
         frames
+    };
+    let frames_for = |value: LivelinessInterestKeyexprs| {
+        frames_under(&|policy: &mut SessionPolicy| {
+            policy
+                .select_liveliness_interest_keyexprs(value)
+                .expect("the policy's domain holds every value");
+        })
     };
     let asked = frames_for(LivelinessInterestKeyexprs::Ask);
     let omitted = frames_for(LivelinessInterestKeyexprs::Omit);
@@ -13272,6 +13281,26 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             [(0x79, 0x78)],
             "K | T | R | N | M under ask, K clear under omit"
         );
+    }
+    // The QoS extension's literal entry: id 0x01 as a z64, the declare QoS.
+    const QOS_EXT: [u8; 2] = [0x21, 0x08];
+    let pico = frames_under(&|policy: &mut SessionPolicy| {
+        policy
+            .select_liveliness_interest_qos(LivelinessInterestQos::Omit)
+            .expect("zenoh-pico's value is in every build");
+    });
+    for frame in &pico {
+        assert!(!frame.ends_with(&QOS_EXT), "{frame:02x?}");
+    }
+    if LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Carry) {
+        let zenoh = frames_under(&|policy: &mut SessionPolicy| {
+            policy
+                .select_liveliness_interest_qos(LivelinessInterestQos::Carry)
+                .expect("inside the domain");
+        });
+        assert_eq!(zenoh[0], pico[0], "CONTROL: the get");
+        assert!(zenoh[1].ends_with(&QOS_EXT), "{:02x?}", zenoh[1]);
+        assert_eq!(zenoh[1].len(), pico[1].len() + QOS_EXT.len());
     }
 }
 

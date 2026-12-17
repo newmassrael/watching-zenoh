@@ -1,9 +1,10 @@
 title = "one link flow: a stream's and a datagram's link one body, the framing its data"
 design = "docs/size/win-design/win-wire.md"
 section = "5.1"
-status = "not-started"
+change = "Icb09b4addc079e539d859e78db7ab4c5b1104bb4"
 families = ["links", "read-turn", "publish-tx"]
-cases = ["pico-api-coop-nostd"]
-owner = "ww-unit-link-1216"
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "link-slots"
 estimate = [800, 2000]
+measured = ["pico-api-coop-nostd=-576", "pico-client-coop-nostd=-488"]
 deletes = ["DatagramFlow", "LinkBody::Datagram", "LinkPlace::stream", "LinkPlace::datagram"]

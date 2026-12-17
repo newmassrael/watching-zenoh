@@ -612,7 +612,7 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
-    let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+    let _ = wz_capi_port::answer_query(&**engine, row, view.keyexpr, &mut |out| {
         cache.answer(key, view, &mut *out, now, filter);
     });
 }

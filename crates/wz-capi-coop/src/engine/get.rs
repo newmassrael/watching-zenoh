@@ -4,21 +4,19 @@
 //! The requesting end of a query on the cooperative engine: a get is a row of the session's
 //! tables (`PendingGetRow`: its request id, gate, consolidation, legs, deadline and end), and its
 //! callback that row's record ([`ReplyRow`]), whose life is the row's latch (P11), as a
-//! subscriber's is. A reply let through to the get, what the get held back and its timeout are
-//! each handed to the callback by a call begun on the latch under the session's lock and made
-//! after it ([`GetCall`]); the call that ends last of a get retired while it ran lets its row go
-//! where it lies (`SessionTables::release_get_over`).
+//! subscriber's is. A reply let through to the get is handed to the callback by a call begun on the
+//! latch under the session's lock and made after it ([`GetCall`]); the call that ends last of a get
+//! retired while it ran lets its row go where it lies (`SessionTables::release_get_over`).
 //!
 //! A get ends in one of two ways, and its calls tell them apart. Ended by its answer or its
-//! deadline, it still hands what it held back and its timeout, by calls the deliveries begin before
-//! they retire its row. Cancelled by its asker, or by the session's close, it hands nothing more:
-//! a call begun before the cancellation and made after it hands nothing, and the cancellation
-//! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
-//! asker undeclares it.
+//! deadline, it still hands what it held back and its timeout, by the hand-out that took its row
+//! out of the tables, from the row in hand. Cancelled by its asker, or by the session's close, it
+//! hands nothing more: a call begun before the cancellation and made after it hands nothing, and
+//! the cancellation returns only once no call of it runs, as zenoh and zenoh-pico end a get's
+//! delivery when its asker undeclares it.
 
 use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
-use wz_session_core::callbacks::GetCallback;
 use wz_session_core::reply_sink::ReplyRef;
 
 use crate::atomic::{AtomicBool, Ordering};
@@ -134,6 +132,22 @@ impl<R: PortReply> RowRecord<R, GetShown, ()> {
         }
     }
 
+    /// Hand `reply` to the get's callback, its timestamp left out unless the get shows it, unless
+    /// the get was cancelled since: what the one hand-out makes of a call begun on the row, and of
+    /// the row of an ended get it took out of the tables (`Session::call_pinned`). A call begun
+    /// before an end by answer or by deadline still hands it, and the callback is dropped only once
+    /// the last call ended.
+    pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
+        if self.shown.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if self.shown.expose {
+            self.sink.hand(reply);
+        } else {
+            self.sink.hand(&reply.without_timestamp());
+        }
+    }
+
     /// Mark the get cancelled, with the session held, before its row is retired: no call of its
     /// callback hands anything from here, whenever it was begun.
     pub(crate) fn cancel(&self) {
@@ -167,9 +181,10 @@ impl<R: PortReply> RowRecord<R, GetShown, ()> {
     }
 }
 
-/// A call of a get's callback the session began under its lock and makes after it: a reply let
-/// through, a reply the get held back, or its timeout. Neither copied nor dropped unended: each is
-/// ended once ([`Self::end`]), or the get's row would keep its slot for good.
+/// A call of a get's callback the session began under its lock and makes after it, by the one
+/// hand-out (`Session::call_pinned`), riding in the walk it hands: a reply let through, a reply the
+/// get held back, or its timeout. One pointer, the row's. Neither copied nor dropped unended: each
+/// is ended once ([`Self::end`]), or the get's row would keep its slot for good.
 #[must_use = "a call is ended, or its get's row is never let go of"]
 pub(crate) struct GetCall<Abi: EngineCallbacks> {
     call: RowCall<super::GetLatched<Abi>>,
@@ -181,24 +196,12 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
         Self { call }
     }
 
-    /// Hand `reply` to the get's callback, its timestamp left out unless the get shows it, unless
-    /// the get was cancelled since the call was begun. A call begun before an end by answer or by
-    /// deadline still hands it: the deliveries begin the calls of what the get held and of its
-    /// timeout before they retire its row, and the callback is dropped only once the last of them
-    /// ended.
-    pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
+    /// The get's record, read where its row lies.
+    pub(crate) fn row(&self) -> &ReplyRow<Abi> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a get's callback or what it is shown after it is begun but its
         // cancellation, which is atomic.
-        let row = unsafe { self.call.row() }.callback();
-        if row.shown.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        if row.shown.expose {
-            row.sink.hand(reply);
-        } else {
-            row.sink.hand(&reply.without_timestamp());
-        }
+        unsafe { self.call.row() }.callback()
     }
 
     /// End the call: what its ender does of the get's row, the last call of a retired get letting
@@ -207,6 +210,52 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held.
         unsafe { super::finish(self.call) }
+    }
+}
+
+/// A get an end of gets took out of the tables (`SessionTables::take_get`), as the end's walk of
+/// the one hand-out hands it once the session's lock is let go of (`Session::call_pinned`): what
+/// it held, lent whole, then its timeout, through its row in hand or through the call begun on it
+/// where one of it ran. Lies in the frame of the end that took it; the walk borrows it.
+pub(crate) struct EndedGet<'t, Abi: EngineCallbacks> {
+    /// What it held back, lent to this walk alone.
+    pub(crate) held: &'t wz_session_core::reply_hold::HeldLentChain<crate::RowPolicy>,
+    /// The reply its deadline owes it, after what it held.
+    pub(crate) timeout: Option<&'t ReplyRef<'static>>,
+    /// What it is handed through.
+    pub(crate) by: EndedBy<Abi>,
+}
+
+/// What an ended get is handed through ([`EndedGet`]).
+pub(crate) enum EndedBy<Abi: EngineCallbacks> {
+    /// Its row, handed back by value where no call of it ran: dropped once handed, with no lock
+    /// held.
+    Row(ReplyRow<Abi>),
+    /// The call begun on its row where one ran: ended once handed, and the call that ends last lets
+    /// the row go.
+    Call(GetCall<Abi>),
+    /// Nothing: a call of it runs and it has nothing to hand, so the last call lets its row go.
+    Nothing,
+}
+
+impl<Abi: EngineCallbacks> EndedGet<'_, Abi> {
+    /// The record the get is handed through, if anything is.
+    pub(crate) fn row(&self) -> Option<&ReplyRow<Abi>> {
+        match &self.by {
+            EndedBy::Row(row) => Some(row),
+            EndedBy::Call(call) => Some(call.row()),
+            EndedBy::Nothing => None,
+        }
+    }
+
+    /// Hand `row`, the get's record, what the get held, then its timeout.
+    pub(crate) fn hand_to(&self, row: &ReplyRow<Abi>) {
+        // SAFETY: the tables stand and keep their rows apart from themselves (`ROWS_STAY_APART`),
+        // and the rows of the chain are lent to this walk alone.
+        unsafe { self.held.each(|reply| row.hand(&reply.record())) };
+        if let Some(reply) = self.timeout {
+            row.hand(reply);
+        }
     }
 }
 
@@ -250,7 +299,7 @@ mod tests {
             !row.retire(),
             "a call runs, so the row is not let go of yet"
         );
-        call.hand(&timeout_reply(7));
+        call.row().hand(&timeout_reply(7));
         assert_eq!(handed.load(Ordering::Relaxed), 1);
         assert!(
             matches!(call.end(), CallEnd::LetGo(_)),
@@ -262,7 +311,7 @@ mod tests {
     /// A reply racing a cancellation: one call was made before the cancellation and hands its
     /// reply, one begun before it and made after it hands nothing, and no call begins after it.
     /// The callback is reached once, and never after the cancellation, while each call still ends
-    /// and the last lets the row go. Turned red by `GetCall::hand` handing a reply without reading
+    /// and the last lets the row go. Turned red by `ReplyRow::hand` handing a reply without reading
     /// the cancellation, or by `ReplyRow::cancel` not marking it.
     #[test]
     fn a_reply_racing_a_cancellation_never_reaches_the_callback_after_it() {
@@ -274,14 +323,14 @@ mod tests {
         let racing = GetCall::<wz_capi_port::PortCallbacks>::new(
             row.begin().expect("a standing get begins a call"),
         );
-        before.hand(&timeout_reply(7));
+        before.row().hand(&timeout_reply(7));
         assert_eq!(handed.load(Ordering::Relaxed), 1);
         row.cancel();
         assert!(
             !row.retire(),
             "two calls run, so the row is not let go of yet"
         );
-        racing.hand(&timeout_reply(7));
+        racing.row().hand(&timeout_reply(7));
         assert_eq!(
             handed.load(Ordering::Relaxed),
             1,
