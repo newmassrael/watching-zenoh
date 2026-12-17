@@ -1369,6 +1369,11 @@ mod tests {
         ];
         let mut judged = 0usize;
         for reply in replies {
+            assert_eq!(
+                reply.encoded(|message| OwnedSend::written(message).map(|_| ())),
+                Some(Ok(())),
+                "reply {judged} is written"
+            );
             let written = reply
                 .written()
                 .unwrap_or_else(|| panic!("reply {judged} is written"));
