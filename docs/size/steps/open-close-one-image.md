@@ -625,13 +625,13 @@ replacement is judged when it is finished (owner, 2026-12-17).
 | OI-1 | nothing refuses after the parts are written: one take, one lend, one refusal (6.1) | in the region form, `OpenHold` and its methods, `LentBeside`, `Written::Lent` and the lent branches of `let_go_state`, the refusals of `OpenHold::vacant`, `place`, `listen_rows` and `runtime`, `look_up`'s | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a refusal is answered after a part is written); every span is lent before the lend's one refusal (red when one is asked after it) | 500 to 900 / 300 to 600 / 400 to 750 |
 | OI-2 | the open writes what the config states, over the zero | the stores of zero, `None`, `false` and empty cells of the engine's place (about thirty fields of `Session::assemble`'s writes), each left as the take zeroed it (`bounded::left_empty`) under the pattern that names every field | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written) | 300 to 700 / 200 to 500 / 250 to 600 |
 | OI-3 | the close one walk of the image's rows, then one give (6.3) | `Tickers::take_all` and its second table: the waiting jobs go in the rows' walk | a close lets go of each waiting job once, after the lock (red when one is let go of under the lock or left past the close) | 50 to 250 / 0 / 0 |
-| OI-4 | the zid made once, in its wire form, at the door | `wire_zid`, the open's `session_zid`, `SessionZid::new`'s second check, `lowercase_hex` at the open | a session opened with a configured zid answers it in wire form and in text, made once (red when the open converts it again) | 350 to 500 / 250 to 350 / 250 to 350 |
+| OI-4 | the zid made once, in its wire form, at the door (6.4) | `wire_form`, `wire_zid` (into `WireZid::trimmed`), pico's trim at the door | a session announces the zid its config states as it is (red when the open writes it in a form of its own); a zid with a trailing zero is not in its wire form | 50 to 150 / 50 to 150 / 50 to 150 |
 | OI-6 | the door's open one call | `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested` as bodies of their own | the door's open tests as they read now (`wz-capi-pico` open and close) | 400 to 600 / 150 to 250 / 200 to 300 |
 
 OI-5 (an endpoint read where the config holds it) is withdrawn: the config holds no text of its
 endpoints (`OpenInput`); the texts are the ABI's, borrowed for the open alone, so the session
 copies them. Their write moves into OI-1's lend, before any part is written. OI-2 and OI-3 are read
-to the line, as OI-1 is in 6.1, in 6.2 and 6.3.
+to the line, as OI-1 is in 6.1, in 6.2 and 6.3; OI-4 in 6.4.
 
 ### 6.1 The open read to the line (2026-12-17)
 
@@ -733,6 +733,31 @@ case (explain report of 2026-12-17); the client and the peer build no periodic j
 
 So OI-3 deletes `Tickers::take_all` and its second table, and its estimate is that body and
 that table's drop (api 50 to 250, client and peer 0) and the table's place on the close's stack.
+
+### 6.4 The zid read to the line (2026-12-17)
+
+Read in `session_zid`, `wire_zid`, `wire_form`, `fresh_zid` and `derived_zid` (`engine.rs`),
+`stated_zid` and `pico_uuid_wire` (`wz-capi-pico`, `session.rs`), `ConfiguredZid`
+(`wz-open-plan`) and `credential_identity` (`wz-session-core`) at `295310e2e6`. Bytes are
+whole symbols of the api case (explain report of 2026-12-17).
+
+- **The doors made the wire form already.** pico's door reads its UUID and trims it
+  (`pico_uuid_wire`, 265, through `id_len` and `SessionZid::new`); the plan's reads zenoh's hex,
+  trimmed (`ConfiguredZid`). The open trimmed and checked a configured zid again
+  (`wire_form` through `wire_zid`, 110, and `SessionZid::new` once more).
+- **`wire_form`, goes (OI-4).** `CoopConfig::zid` is a `WireZid`, a zid whose last byte is not
+  zero, so the open takes a configured one as it is.
+- **`wire_zid`, goes into `WireZid::trimmed`.** The one trim of the pico door, the draw and the
+  derivation (`wz-session-core`, `session_zid.rs`); pico's own trim at the door goes with it.
+- **`session_zid` (326), stays.** A zid drawn or derived needs the session's entropy and its
+  listeners, which only the open holds; the configured arm is a copy now.
+- **`lowercase_hex` and `zid_from_wire`, stay.** Not the open's: the scout's and the lookup's
+  reading of a peer's zid (`scout/autoconnect.rs`, `look_up.rs`, `engine/gossip.rs`).
+- **The text, not the open's.** The open makes no text of its zid; `z_info_zid` and the admin
+  space make it where it is asked.
+
+So OI-4 deletes the configured zid's second trim and check and pico's trim at the door, about
+50 to 150 bytes in each case.
 
 ## 7. Folds and owners
 
