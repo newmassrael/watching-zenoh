@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI step OI-1c (last of OI-1): the region's lend writes every refusable part before the first write, so assemble refuses nothing after the lend.
+'''
+changes = '''
+- lend_session returns open::Lent; admission rows and the claim room are asked after the plan and before the image take; lend takes LendAsks.
+- Deleted old bodies: region OpenHold and LentRows, PortsLent, GivenUp, assemble's held refusal paths, the region Written::Lent, LentBeside face_rows and link_rows.
+'''
+verification = '''
+- coop lib tests in four forms passed; clippy coop six forms rc0; check pico and coop seven forms rc0; static, size_register and merge_keeps_parents gates rc0.
+- Kind: structural replacement OI, step OI-1c (OI-1 complete).
+'''
+carry = '''
+- size of OI-1 at completion; app-transport and face-spans form tests.
+'''
