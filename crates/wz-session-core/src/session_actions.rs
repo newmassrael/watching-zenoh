@@ -2871,8 +2871,8 @@ pub struct SendAs {
 }
 
 /// Whether a put on a link at rest is written into the bytes its link lends and handed over in the
-/// call that sends it ([`SessionLinkActions::send_put`]): a build whose links each lend their one
-/// ring record, which a frame its send place opens is laid in whole and leaves from.
+/// call that sends it ([`SessionLinkActions::send_put`]): a build whose links lend a record of
+/// their ring, which a frame its send place opens is laid in whole and leaves from.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 pub const PUSHES_AT_REST: bool = cfg!(wz_rest_puts);
 
