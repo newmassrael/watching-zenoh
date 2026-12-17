@@ -5025,6 +5025,82 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6026": {
+      "decision_summary": "A row of a transfer says where that transfer began, in the form the transfers document already gives it: the segment block and the transfer_message block carry begun, and transfer_message also carries transfer_row, the key of its row in the transfers document. A start that cannot be known is written as {\"at\":null} and never made up: rows were not read before it, and the first part seen does not open the message. A transfer whose first part was lost begins at the first part seen; missing_ranges says what came before. The file and live paths differ only by seq, because a file document gives its rows no numbers. A judge that let go of a transfer keeps its start beside the row that judged it last, and lets it go with that row, so a trim costs what it takes.",
+      "changes_bullets": [
+        "wz-app-frame segment_chain names the part a transfer began with. wz-capture: begun on segment and transfer_message, transfer_row on transfer_message and on each transfers row; the live begun.seq stays after the table lets the row go. E2eMemory::advance takes the rows' numbering. Revisions: fields 103, row_facts 44, transfers 5; numbered keys, the header's contract text and the C consumer follow. Known limit, stated in the header: two transfers of one number begun in different Frames of one TCP packet can share at in a file document."
+      ],
+      "verification_bullets": [
+        "By name, at the merge tip: 302 tests of wz-capture with dissect (among them 11 transfer_begun tests, 2 of segment_chain, 2 of the transfer ledger, a judge letting go of a transfer's start with its rows, and the two e2e_memory tests of the landed judge), all pass; 31 of wz-capi-dissect pass, 1 ignored. The 11 transfer_begun tests on the base before the change: 0 passed, 11 failed, each for begun or transfer_row missing; they cover a lost first part, a number reused after superseded, windowed reads and reads after a trim. Clippy of wz-capture with dissect and of wz-capi-dissect clean. The C consumer built with -Werror, linked to the release library, ran: rc 0, header read as C++."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Not checked: in a file document lists have no numbers, so parts of one stream key on two flows may be read as one stream, which can make the file and live paths differ. The field_values document's partial blocks carry no begun."
+      ]
+    },
+    "Round 6027": {
+      "decision_summary": "A get's legs, ends and peer answers are taken by the step that owns them, once: the separate retire, next-get and claimed walks and the peer queryable run are gone.",
+      "changes_bullets": [
+        "The get table and its steps in wz-session-core and wz-capi-coop, the peer queryable answer path, and the size register's F5 steps with their readings by body."
+      ],
+      "verification_bullets": [
+        "Size verdict of 784bd28b9a against 01397011e9: nostd 0, pdef -408, api -696, host DLL -596 B; RAM nostd 0, pdef -200, api -200, host DLL -200. The two commits after it change only the register and its render."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6028": {
+      "decision_summary": "The rules a key is judged by, and the names its fields are declared with, are found through a tree of their patterns' chunks, literal children apart from wild ones: a key walks only the branches its chunks reach, and the candidates are confirmed by the existing matcher, so the first rule in declaration order still wins and verbatim chunks, $* and wildcards a build leaves off are judged as before. Remembering each key's answer was not chosen: a key seen first still costs every rule, and the memory grows with the keys without a bound or a rule for when the rules change. The router's key-expression index was not taken: it needs external crates this crate does not depend on, and answers intersection, not covering. The wildcard field names, left one by one by the landed name index, move onto the same tree in this landing, as the residue of the same seam.",
+      "changes_bullets": [
+        "wz-capture: rule_list.rs (RuleList, with covering and value_mut) and its tests. The format, segment and transfer rules of FormatMap and the judge's copy JudgingRules are RuleLists; first_covering is gone. payload_names keeps one RuleList of names by path for exact and wildcard patterns alike."
+      ],
+      "verification_bullets": [
+        "30,000 samples in a debug build, steps and time before and after: literal patterns, 941 rules 28,230,000 to 150,000 steps, 4,296 to 222 ms; 100 rules 640 to 237 ms; 1 rule 231 to 222 ms. Wildcard patterns demo/*/k{i}, 941 rules 13,160 to 225 ms. Field and selection documents under 1, 100 and 941 rules, literal and wildcard, are the same bytes from the old search and the tree. Random rules and keys (40 seeds) and random names (30 seeds) are answered as the linear search answers them; the steps to a key's rule and name stay the same beside 1, 100 and 941 rules, and with the old search put back the three step tests fail (2, 100, 941; names 42 against 4,002). By name: rule_list in both forms, 702 proto, payload, declaration and name tests, the two e2e_memory tests; clippy of wz-capture in both forms clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Not measured: a release build and a recorded capture under the consumer's rules."
+      ]
+    },
+    "Round 6029": {
+      "decision_summary": "A client no longer dies asking a peer south of it for what it cannot answer: liveliness subscribers, write filters and snapshots ask no client, and the interest record is gated on declare-interest alone, with every kind's send gathered in one send_interest body.",
+      "changes_bullets": [
+        "wz-session-core send_interest one body and the interest record gate; wz-capi-coop tests south_interest and wire_legality."
+      ],
+      "verification_bullets": [
+        "Defect repair: the six south_interest and wire_legality tests that died on unreachable pass. Size verdict against 7ae8f21e7a: nostd +196, pdef +112, api +112, ship +104, RAM 0; no copy per instance, accepted as the repair's bytes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The router-beside-router interest repair follows as its own item."
+      ]
+    },
+    "Round 6030": {
+      "decision_summary": "Main's reds are repaid: the parked offer is asked only where the window push sends, so the session-unicast test build has no dead code, and the replay names test has its census row; the earlier repairs below ride along.",
+      "changes_bullets": [
+        "wz-session-core send_place cfg; docs/census files.md row; earlier red repairs in runtime-coop faces tests, capi-pico link facts and session-mcu."
+      ],
+      "verification_bullets": [
+        "Defect repairs judged by their reproductions: session-unicast clippy --all-targets -D warnings rc 0, logic census ok, faces tests 117, link_facts 13, session-mcu 2 passed.",
+        "Also: the lease-expiry Close tests open a Client (lease-expiry-close form 3 passed, without the feature 1 passed); init_ack_cookie is compiled only where a test reads it (push form check --tests clean)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Still red on main and next for the reds lane: lease_expiry two, coop multilink two, walk_lookup one, pico-ext replay-cache E0433."
+      ]
     }
   },
   "inventory_entries": {
