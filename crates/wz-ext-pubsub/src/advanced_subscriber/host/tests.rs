@@ -3298,7 +3298,7 @@ fn a_subscribers_get_is_asked_at_the_request_qos() {
         CongestionControl::Drop,
         "CONTROL: the wire's default drops"
     );
-    assert_eq!(parts.qos, parts.dialect.request_qos());
+    assert_eq!(parts.qos, QosLevel::REQUEST);
     assert_eq!(parts.qos.congestion(), CongestionControl::Block);
 }
 

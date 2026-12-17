@@ -3386,6 +3386,10 @@ pub struct Session<
     /// row holds is sent in ([`CoopConfig::wire_dialect`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     wire_dialect: WireDialect,
+    /// The form the session writes the Request of a query in, read off its policy at the open
+    /// (`QueryForm::of`): what its router role writes a query it routes in.
+    #[cfg(feature = "query")]
+    query_form: wz_session_core::policy::QueryForm,
     /// Whether `handed` holds a leg, written under its lock: a publish that reads it clear takes
     /// no lock for the queue, which is otherwise two lock round trips on every put of a stream for
     /// what is almost always nothing. A publish that reads it stale leaves the leg to the next
@@ -10241,14 +10245,15 @@ fn note_owed(column: &core::cell::Cell<registry::LinkLegs>, at: usize) {
     column.set(noted);
 }
 
-/// The owned request of `parts` whose value is the descriptor of `buffer`, the buffer the value
-/// lies in, under the encoding the parts state, beside the reference the descriptor carries for
+/// The owned request of `parts`, written in `form`, whose value is the descriptor of `buffer`, the
+/// buffer the value lies in, under the encoding the parts state, beside the reference the descriptor carries for
 /// its receiver, taken before the request is built and given back unless the send that takes the
 /// request commits it. The value rides as the list of slices after the marker
 /// (`request_build::attach_query_value_shm`), so the parts' own value slot is left empty.
 #[cfg(all(feature = "query", feature = "transport-shm"))]
 fn shm_request(
     parts: wz_session_core::query_parts::GetParts<'_>,
+    form: wz_session_core::policy::QueryForm,
     buffer: &wz_session_core::extshm::ShmSendHandle,
 ) -> Result<
     (
@@ -10272,7 +10277,7 @@ fn shm_request(
         },
         ..parts
     };
-    let mut request = parts.owned_request()?;
+    let mut request = parts.owned_request(form)?;
     // The owned builder makes a Query of every get's parts: a body of another kind is a request
     // whose value has no slot to ride in.
     let wz_session_core::wire::RequestOwnedVariant::CodecZenohQuery(query) = &mut request.body
@@ -10343,7 +10348,8 @@ impl GetSend<'_> {
         parts: wz_session_core::query_parts::GetParts<'_>,
         buffer: &wz_session_core::extshm::ShmSendHandle,
     ) -> Result<ShmMessage, SendWireError> {
-        let (request, reservation) = shm_request(parts, buffer).map_err(SendWireError::Codec)?;
+        let (request, reservation) =
+            shm_request(parts, actions.query_form(), buffer).map_err(SendWireError::Codec)?;
         let msg = wz_session_core::network_message::NetworkMessage::Request(Box::new(request));
         #[cfg(feature = "routing-namespace")]
         let msg = {
@@ -14517,7 +14523,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The one link's first turn goes through its wire, which the read takes with the link's
         // place once the look that brought it up has let go of the session's lock
-        // (`Session::turn_replay`).
+        // (`Session::turn_replay`). Where the dialect asks a new link nothing, its peer is asked of
+        // none of the liveliness subscribers numbered before now (`Replay::asked`).
+        #[cfg(feature = "liveliness")]
+        {
+            let config = &self.engine.config;
+            let asks = config
+                .wire_dialect
+                .asks_each_new_link(config.whatami == WhatAmI::Client);
+            let made_from = tables(&self.app).next_entity_id();
+            if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+                face.up.replay.came_up(asks, made_from);
+            }
+        }
         #[cfg(wz_initial_final)]
         self.start_link_replay(at, now_us / 1000, peer_hat);
         #[cfg(not(wz_initial_final))]
@@ -16124,6 +16142,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply_keys = core.engine.config.reply_keys;
         #[cfg(any(feature = "query", feature = "queryable"))]
         let wire_dialect = core.engine.config.wire_dialect;
+        #[cfg(feature = "query")]
+        let query_form = wz_session_core::policy::QueryForm::of(&core.engine.policy);
         let longest_key = resolve_limits(&core.engine.config).max_keyexpr_bytes();
         // The slots the session's value names, at most the room's, which holds the build's; a
         // value of no bound takes every slot the room holds (`PlanRoom::init_at`).
@@ -16232,6 +16252,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).wire_dialect).write(wire_dialect);
+            #[cfg(feature = "query")]
+            addr_of_mut!((*at).query_form).write(query_form);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
@@ -16409,6 +16431,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reply_keys: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     wire_dialect: _,
+                #[cfg(feature = "query")]
+                    query_form: _,
                 sending_on: _,
                 #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
                     declares_run: _,
@@ -20414,14 +20438,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What every link is asked by a query, read off it once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
         // come, under the key gate of the session's dialect alone
-        // (`ReplyKeyDialect::snapshot_accepts`). Its consolidation is written in the numbering of
-        // the session's dialect.
-        let request = asked_for
-            .query
-            .map(|query| wz_session_core::query_parts::QueryParts {
-                dialect: self.wire_dialect,
-                ..query.parts
-            });
+        // (`ReplyKeyDialect::snapshot_accepts`).
+        let request = asked_for.query.map(|query| query.parts);
         // The get's one callback, its token and what completes a reply, until the first hold
         // begins its row with them: dropped with no lock held where that hold begins none.
         let mut by = Some(GetBy {
