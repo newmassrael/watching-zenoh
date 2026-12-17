@@ -16110,7 +16110,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have the dial role's face looked at by the next read, though it rests: its rest mark let go
     /// of and its life's entry armed at once (`Self::arm_life`).
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn look_at_the_dial_role_next(&self) {
         let dial = self.direct.dial();
         self.direct.set_rests(dial, false);
@@ -16118,7 +16125,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Where the dial role's life stands.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn dial_role_phase(&self) -> Option<LinkPhase> {
         let at = self.direct.dial().at();
         let held = self.lock_called();
