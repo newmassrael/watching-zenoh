@@ -64,7 +64,7 @@ use crate::late_commit::{LateRows, OpenCommit};
 mod shared;
 #[cfg(target_has_atomic = "32")]
 pub use shared::NativeHead;
-pub use shared::{link_bytes, FreeList, HeadWord, SharedChunks, CHUNK_ALIGN, CLASS_RECORD};
+pub use shared::{FreeList, HeadWord, LinkWord, SharedChunks, CHUNK_ALIGN, CLASS_RECORD};
 
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
 /// size and the span's start are multiples of it.

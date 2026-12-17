@@ -48,7 +48,7 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
 pub use crate::runtime_cell::{AtomicFlag, CellFlag};
-use wz_heap::chunks::{HeadWord, SharedChunks, CLASS_RECORD};
+use wz_heap::chunks::{LinkWord, SharedChunks, CLASS_RECORD};
 
 // The model checker's atomics, which a runtime's tests bind where its build binds the core's.
 #[cfg(all(feature = "model", any(unix, windows)))]
@@ -437,18 +437,24 @@ impl<F: CellFlag> Drop for CountedBuf<F> {
     }
 }
 
+/// The link of each cell of a table of byte cells: two bytes. A table's count is the session's
+/// limits', not a constant of the build, so every table takes the width the most of them asks
+/// for, and a claim and a release read one width in every table.
+pub type CellLink = u16;
+
 /// The class of chunks a table of byte cells of the form `F` lends its cells from
 /// ([`SharedChunks`]): its free list's head a `Cell` where one task claims and releases, an
-/// atomic where a cell may be given back on any thread.
-type CellClass<F> = SharedChunks<<F as CellFlag>::Head>;
+/// atomic where a cell may be given back on any thread; its links a [`CellLink`] each.
+type CellClass<F> = SharedChunks<<F as CellFlag>::Head, CellLink>;
 
-/// The most cells a table of byte cells holds in any form on this target: what the narrowest head
-/// of its forms names ([`HeadWord::MOST`]).
+/// The most cells a table of byte cells holds in any form on this target: what its links name,
+/// which no head of its forms names fewer than.
+pub const MOST_CELLS: usize = <CellLink as LinkWord>::MOST as usize;
+
+// Every form of a table holds as many cells as its links name.
+const _: () = assert!(SharedChunks::<Cell<u32>, CellLink>::MOST == MOST_CELLS);
 #[cfg(target_has_atomic = "32")]
-pub const MOST_CELLS: usize = <wz_heap::chunks::NativeHead as HeadWord>::MOST as usize;
-/// The most cells a table of byte cells holds on this target, whose one form is one task's.
-#[cfg(not(target_has_atomic = "32"))]
-pub const MOST_CELLS: usize = <Cell<u32> as HeadWord>::MOST as usize;
+const _: () = assert!(SharedChunks::<wz_heap::chunks::NativeHead, CellLink>::MOST == MOST_CELLS);
 
 /// A table of `N` buffers of `SIZE` bytes, to be a `static`:
 ///
@@ -457,14 +463,14 @@ pub const MOST_CELLS: usize = <Cell<u32> as HeadWord>::MOST as usize;
 /// let buf = RX.claim().expect("a free buffer");
 /// ```
 ///
-/// Laid as a lent table of one task's form is ([`LentByteCells`]): the class's record, a link of
-/// a byte for each cell and the cells from the next multiple of sixteen. Its record's shape is
+/// Laid as a lent table of one task's form is ([`LentByteCells`]): the class's record, a link
+/// ([`CellLink`]) for each cell and the cells from the next multiple of sixteen. Its record's shape is
 /// written by its claims, the type naming it, and its list and its links are free as their zero
 /// bytes, so every byte of a table of free cells is zero and the table is placed in `.bss`.
 #[repr(C, align(16))]
 pub struct ByteCells<const SIZE: usize, const N: usize> {
     record: UnsafeCell<[u32; 4]>,
-    links: UnsafeCell<[u8; N]>,
+    links: UnsafeCell<[CellLink; N]>,
     cells: Cells<SIZE, N>,
 }
 
@@ -482,15 +488,12 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
     pub const fn new() -> Self {
         const {
             assert!(SIZE <= u32::MAX as usize, "a cell's length is a u32");
-            assert!(
-                N <= u8::MAX as usize,
-                "a static table's links are a byte each"
-            );
+            assert!(N <= MOST_CELLS, "a cell's place fits its link");
             assert!(
                 core::mem::size_of::<[u32; 4]>() == CLASS_RECORD,
                 "the record a lent table lays"
             );
-            match SharedChunks::<Cell<u32>>::head_bytes(N) {
+            match CellClass::<Cell<bool>>::head_bytes(N) {
                 Some(head) => assert!(
                     head == core::mem::offset_of!(Self, cells),
                     "the cells where a lent table's lie"
@@ -516,7 +519,7 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
     }
 
     /// The table as the class its cells are lent from, its shape written: the type's.
-    fn class(&self) -> SharedChunks<Cell<u32>> {
+    fn class(&self) -> CellClass<Cell<bool>> {
         let record = self.record.get();
         // SAFETY: the record is the table's own, written only by this task (the profile's rule),
         // and a shape of a `u32` each (`Self::new`); the links and the cells follow it as a lent
@@ -612,7 +615,7 @@ pub(crate) fn no_cells() -> NonNull<u8> {
 pub(crate) unsafe fn lay_record(at: NonNull<u8>, size: usize, count: usize) -> bool {
     count <= MOST_CELLS
         // SAFETY: the caller's.
-        && unsafe { SharedChunks::<Cell<u32>>::lay(at, size, count, true) }.is_some()
+        && unsafe { CellClass::<Cell<bool>>::lay(at, size, count, true) }.is_some()
 }
 
 impl LentByteCells {
@@ -621,8 +624,7 @@ impl LentByteCells {
     pub const RECORD_BYTES: usize = CLASS_RECORD;
 
     /// The bytes in front of the cells of a table of `count` cells: its record, then the link of
-    /// each cell, as wide as the count needs ([`wz_heap::chunks::link_bytes`]), to the next multiple
-    /// of sixteen, so the cells start as aligned as the record does. The same in every form. None
+    /// each cell ([`CellLink`]), to the next multiple of sixteen, so the cells start as aligned as the record does. The same in every form. None
     /// for a table of no cell, which lays nothing; `usize::MAX` past what a table holds.
     pub const fn head_bytes(count: usize) -> usize {
         if count == 0 {
@@ -631,7 +633,7 @@ impl LentByteCells {
         if count > MOST_CELLS {
             return usize::MAX;
         }
-        match SharedChunks::<Cell<u32>>::head_bytes(count) {
+        match CellClass::<Cell<bool>>::head_bytes(count) {
             Some(bytes) => bytes,
             None => usize::MAX,
         }
@@ -1592,9 +1594,9 @@ mod tests {
         drop((claims, again, then));
         assert_eq!(table.in_use(), 0);
         assert_eq!(
-            [1, 16, 17, 256].map(LentByteCells::head_bytes),
+            [1, 8, 9, 256].map(LentByteCells::head_bytes),
             [32, 32, 48, 16 + 512],
-            "a record and a link a cell, to sixteen"
+            "a record and a two-byte link a cell, to sixteen"
         );
     }
 
