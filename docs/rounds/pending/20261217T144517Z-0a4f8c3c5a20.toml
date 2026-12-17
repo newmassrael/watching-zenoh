@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build each consumer shape a manifest declares before landing, so a pinned consumer build cannot break on main unseen.
+'''
+changes = '''
+- Cargo.toml [[package.metadata.wz.consumer-shapes]]: wz-ap-demo analyzer-full and analyzer-peer, wz-capi-dissect analyzer; C1bf presubmit builds each through the link.
+- form_coverage fails SHAPE for a declared shape no presubmit form builds with the same feature resolution.
+'''
+verification = '''
+- form_coverage check rc0 and non-vacuous; selftests ok; allfeat_clippy_plan 5 and repository 1 passed; clippy wz-verify rc0; check of the three shapes rc0; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- C1bf lane first run judges the links; profile is not compared by the gate.
+'''
