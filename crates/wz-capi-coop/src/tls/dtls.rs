@@ -194,6 +194,3 @@ where
         Ok(DtlsPort::new(socket, psk, cookies, self.clock.clone()))
     }
 }
-
-#[cfg(test)]
-mod tests;

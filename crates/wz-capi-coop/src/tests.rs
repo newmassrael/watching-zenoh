@@ -7986,6 +7986,9 @@ mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
+// A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
+#[cfg(feature = "link-dtls")]
+mod dtls_keys;
 // Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
 #[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
 mod host_dtls;
