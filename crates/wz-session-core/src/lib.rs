@@ -1779,15 +1779,6 @@ pub mod routed_push;
 #[cfg(all(feature = "alloc", feature = "codec-linkstate"))]
 pub mod linkstate_oam;
 
-// Outbound DECLARE / UNDECLARE network-message builders
-// (`build_declare_*` / `build_undeclare_*` / `build_declare_final`)
-// hoisted from `wz-runtime-tokio::session_glue` so both runtime profiles
-// share one DECLARE-builder SSOT. Owned `Vec` output (alloc-gated) and
-// `codec-declare` gated. Distinct from the `declare` module (the
-// remote-declaration registries) — this is the outbound encode side.
-#[cfg(all(feature = "alloc", feature = "codec-declare"))]
-pub mod declare_build;
-
 // Declare routing-context source `node_id` (P4 routing, linkstate port step
 // c3c-3 atom3a): `read_declare_source` / `set_declare_source` over the
 // Declare `ext_nodeid` extension — the control-plane forward seam naming the
@@ -1812,7 +1803,7 @@ pub mod declare_ext_keyexpr;
 // `read_declare_qos` / `set_declare_qos` over the `zextz64!(0x1, false)` QoS
 // extension zenoh stamps on the Declare ENVELOPE — `Priority::Control` plus
 // `CongestionControl::Block`, the class that keeps a declaration out of the
-// drop-on-congestion band. Every `declare_build` envelope carries it; the
+// drop-on-congestion band. Every Declare envelope a stamped session writes carries it; the
 // module owns the value, the header byte and the omit-on-DEFAULT rule.
 // `alloc`-gated only — the Interest arm rides the SAME extension (upstream's
 // Interest codec compares against `declare::ext::QoSType`), and
@@ -1835,14 +1826,14 @@ pub mod interest_build;
 #[cfg(all(feature = "alloc", feature = "codec-response-final"))]
 pub mod response_final_build;
 
-// Fixed-memory step S9d -- the control messages (a `Declare`, an `Interest`, a
-// `ResponseFinal`) written as the codec's BORROWED views over the caller's own
-// text, ready to encode into the slot a link lends, where `declare_build`,
-// `interest_build` and `response_final_build` make the owned mirror (a `String`
-// and a `Vec` per message) and encode that. Byte-equal to those builders, which
-// the module's tests hold for every input they take. The Declare family is
-// `codec-declare`-gated and the `ResponseFinal` writer `codec-response-final`-gated,
-// as their builders are.
+// Fixed-memory step S9d -- the control messages written from the caller's own
+// text, ready to encode into the slot a link lends: every declaration by its one
+// writer (`LentDeclaration`), and an `Interest` and a `ResponseFinal` as the
+// codec's BORROWED views, where `interest_build` and `response_final_build` make
+// the owned mirror and encode that. The module's tests hold a declaration to a
+// peer's and to zenoh-pico's bytes, and the rest to their builders. The Declare
+// family is `codec-declare`-gated and the `ResponseFinal` writer
+// `codec-response-final`-gated.
 #[cfg(feature = "storage-profile")]
 pub mod lent_control;
 

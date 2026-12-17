@@ -3,7 +3,7 @@
 
 //! Declare-envelope `ext_qos` — the QoS class zenoh stamps on the Declare
 //! network message, and the SSOT for the one extension every
-//! `declare_build` envelope of a `stamped` session carries.
+//! Declare envelope a `stamped` session writes carries.
 //!
 //! zenoh types the field as `pub type QoS = zextz64!(0x1, false)`
 //! (`commons/zenoh-protocol/src/network/declare.rs:67`) — extension id `0x1`,
@@ -158,13 +158,11 @@ impl DeclareForm {
 
 /// The Declare ENVELOPE header a writer of `form` emits: `N_MID_DECLARE`, with the `Z`
 /// chain bit exactly when `form` stamps the `ext_qos` of [`QOS_DECLARE`]. The bit and the
-/// chain are two halves of one fact, so they are named together here and the owned builders
-/// (`declare_build`, and the leaving engine's own) and the borrowed writers (`lent_control`)
-/// all read this one function: a
-/// writer that set one without the other would emit a header promising extensions that are not
-/// there, which the peer reads as a truncated message rather than as a missing field. Here and
-/// not in `declare_build` because that module builds owned records and so needs the heap,
-/// while the writers do not.
+/// chain are two halves of one fact, so they are named together here, and the one writer of a
+/// declaration (`lent_control`) and the leaving engine's owned builders both read this one
+/// function: a writer that set one without the other would emit a header promising extensions
+/// that are not there, which the peer reads as a truncated message rather than as a missing
+/// field.
 #[cfg(feature = "codec-declare")]
 pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
     match written_form(form) {
@@ -197,8 +195,8 @@ pub fn qos_ext<S: ExtEntryStorage>(qos: QosLevel) -> ExtEntryOwned<S> {
     }
 }
 
-/// The Declare envelope's extension chain as every
-/// `declare_build` builder of `form` emits it: under `stamped` exactly one entry,
+/// The Declare envelope's extension chain as an owned builder of `form` (the leaving engine's)
+/// emits it: under `stamped` exactly one entry,
 /// the `ext_qos` carrying [`QOS_DECLARE`], and under `implied` none. The single place
 /// the "what does a freshly built Declare carry" question is answered, so a new builder
 /// cannot forget it by copying a stale literal.

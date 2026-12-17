@@ -533,3 +533,72 @@ pub fn undecl_token_naming(id: u64, mapping_id: u16, suffix: &str) -> UndeclToke
     undeclare.extensions = Some(Bounded::one(keyexpr_ext(mapping_id, suffix))).into();
     undeclare
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(declare: DeclareOwned) -> Vec<u8> {
+        declare
+            .try_as_borrowed()
+            .expect("a fixture has a borrowed view")
+            .encode_to_vec()
+    }
+
+    fn expected(body: &[u8], text: &str) -> Vec<u8> {
+        let mut bytes = vec![wz_codecs::wire_const::N_MID_DECLARE];
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    }
+
+    /// A declaration of a key of the receiver's table is written as zenoh-pico writes it
+    /// (`vendor/zenoh-pico/src/protocol/codec/declarations.c` @
+    /// `z_result_t _z_declaration_encode(`): the `M` flag clear, the `N` flag for a suffix, the id
+    /// and the mapping as VLEs. Turned red by a fixture that sets the
+    /// `M` flag on a key of the receiver's, or writes the mapping in other bytes.
+    #[test]
+    fn a_declaration_on_the_receivers_key_is_written_as_zenoh_pico_writes_it() {
+        let cases = [
+            (
+                declare(decl_subscriber_nonlocal(5, 7, None)),
+                expected(&[0x02, 0x05, 0x07], ""),
+            ),
+            (
+                declare(decl_subscriber_nonlocal(5, 7, Some("abc"))),
+                expected(&[0x22, 0x05, 0x07, 0x03], "abc"),
+            ),
+            (
+                declare(decl_subscriber_nonlocal(5, 200, None)),
+                expected(&[0x02, 0x05, 0xC8, 0x01], ""),
+            ),
+            (
+                declare(decl_queryable_nonlocal(9, 7, None)),
+                expected(&[0x04, 0x09, 0x07], ""),
+            ),
+            (
+                declare(decl_queryable_nonlocal(9, 7, Some("abc"))),
+                expected(&[0x24, 0x09, 0x07, 0x03], "abc"),
+            ),
+            (
+                declare(decl_queryable_nonlocal(9, 200, None)),
+                expected(&[0x04, 0x09, 0xC8, 0x01], ""),
+            ),
+            (
+                declare(decl_token_nonlocal(11, 7, None)),
+                expected(&[0x06, 0x0B, 0x07], ""),
+            ),
+            (
+                declare(decl_token_nonlocal(11, 7, Some("abc"))),
+                expected(&[0x26, 0x0B, 0x07, 0x03], "abc"),
+            ),
+            (
+                declare(decl_token_nonlocal(11, 200, None)),
+                expected(&[0x06, 0x0B, 0xC8, 0x01], ""),
+            ),
+        ];
+        for (declaration, expected) in cases {
+            assert_eq!(bytes(declaration), expected);
+        }
+    }
+}

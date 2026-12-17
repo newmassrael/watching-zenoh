@@ -15913,7 +15913,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// declare-subscriber)`-gated, so a build with `declare-subscriber` ON and
     /// `liveliness-token` OFF compiled two callers of a method that did not
     /// exist (E0599). R311y530 fixed the BUILDER half of exactly this — it
-    /// routed the final reply through the ungated `declare_build` twin
+    /// routed the final reply through an ungated writer
     /// precisely so the arm would compile without `liveliness-token` — and
     /// left the SINK it calls still gated on the old feature. Fixing the
     /// producer and not auditing the consumer is the recurring shape; the rule
@@ -17005,20 +17005,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Interest replies need to close a multi-DECLARE reply batch".
     //
     // R311y346 DELETES it. That future arrived and took the other road:
-    // `build_declare_final_reply` (declare_build.rs) is the interest-response
-    // terminator, live in the router (router_forward.rs),
-    // and it stamps the id the wire requires. The stub had ZERO callers and
-    // could not have acquired a correct one -- it dispatched `build_declare_final`
+    // the final reply (`LentDeclaration::FinalReply`) is the interest-response
+    // terminator, and it stamps the id the wire requires. The stub had ZERO callers
+    // and could not have acquired a correct one -- it dispatched `build_declare_final`
     // NEAT, i.e. `interest_id: None`, and pico HARD-ERRORS on a DeclFinal with no
-    // interest_id (`_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN`, declare_build.rs's
-    // own :944-951 note). pico never emits that shape either: every emit runs
-    // through `_z_optional_id_make_some(interest_id)`
+    // interest_id (`_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN`). pico never emits that
+    // shape either: every emit runs through `_z_optional_id_make_some(interest_id)`
     // (vendor/zenoh-pico/src/session/interest.c:185), so even the UNSOLICITED
     // peer-push sends `Some(0)`, not None. So this was not dead code awaiting a
     // caller; it was unreachable code that was wrong by construction.
-    //
-    // `build_declare_final` does NOT orphan on this deletion --
-    // `build_declare_final_reply` reuses it and the codec tests name it.
     //
     // What the stub GESTURED at is real and wz does not have it: pico pushes its
     // whole declaration set to a freshly accepted peer and closes it with

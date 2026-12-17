@@ -872,7 +872,7 @@ fn a_datagram_of_two_frames_is_read_frame_by_frame() {
 }
 
 /// The SEND side of the same records, measured and not claimed. A session sends a
-/// control record by building an owned message (`declare_build`, `interest_build`,
+/// control record by building an owned message (the declaration's record, `interest_build`,
 /// `response_final_build`) and encoding it into the slot its link lends; the encode
 /// is free, the owned message is what allocates (its extension chain is a heap
 /// list). These are the counts of that build for the three records the slot profile
