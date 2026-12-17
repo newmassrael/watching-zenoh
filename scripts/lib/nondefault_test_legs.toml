@@ -6730,6 +6730,14 @@
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd std" = ""
 
+# The datagram link of the slot profile with its fragments paced, built without the allocator:
+# the one form whose kept frames read their header and last byte out of the ring, which no other
+# leg compiles.
+"wz-runtime-coop:udp_link:::62975aee" = "wz-runtime-coop|hook|udp_link::|"
+"wz-runtime-coop:udp_link:::62975aee -default" = ""
+"wz-runtime-coop:udp_link:::62975aee fragment-pacing" = ""
+"wz-runtime-coop:udp_link:::62975aee session-slot" = ""
+
 # The cooperative engine's vsock links (`vsock`): a dial and a listener naming their ends by their
 # addresses, and the refusals. The host's sockets need the kernel's loopback transport and run in
 # `bx vsock-loopback`.

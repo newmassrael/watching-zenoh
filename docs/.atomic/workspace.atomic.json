@@ -4875,6 +4875,21 @@
       "carry_forward_bullets": [
         "The session-mcu fragment pacing tests, the codec-request dead field and the quic get through a router are paid by the next item of the same lane."
       ]
+    },
+    "Round 6016": {
+      "decision_summary": "TxRegion::byte and TxLanes::byte come back as defect fixes: 30beff1f52 took them away while the paced udp link still read a kept frame's head with them, so runtime-coop with fragment-pacing on a slot session did not build.",
+      "changes_bullets": [
+        "The session-core tx region and lanes, a test of the lent frame byte, and a nondefault leg for runtime-coop udp_link with fragment-pacing and session-slot."
+      ],
+      "verification_bullets": [
+        "Defect fix: runtime-coop --no-default-features --features session-slot,fragment-pacing failed with E0599 twice and now builds; a_lent_frame_byte_is_read_inside_its_reservation_alone is new; row_table and nondefault_feature_legs gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The paced udp link reads its head from seal and the ring becomes the queue in the rtc lane's next item, which deletes these two bodies again."
+      ]
     }
   },
   "inventory_entries": {
