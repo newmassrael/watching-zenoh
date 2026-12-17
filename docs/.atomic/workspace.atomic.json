@@ -5551,6 +5551,21 @@
       "carry_forward_bullets": [
         "l3-group: G0-f."
       ]
+    },
+    "Round 6061": {
+      "decision_summary": "A udp listener under a read team hears each client at once, not at its idle wait bound: the regression test for the shared port socket waking the owner of the link whose datagram it took, plus the leg that runs it.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests::listen, nondefault_test_legs.toml (one hook leg)"
+      ],
+      "verification_bullets": [
+        "a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound ran=1 pass on main form udp-listen,read-team,driven-reader,connectivity,transport-multilink,query,queryable; red without the fact_wake_on_input registration (3,333 ms per put); clippy 0; 14 static gates rc0; test only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
