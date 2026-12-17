@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OL-8d1 step 3 of 3: the send reads express from the message alone, so the express argument is gone from every send shape.
+'''
+changes = '''
+- SendAs, PlainPutParams, Egress, Held, Owed, OwnedPush and StagedPush lose express; egress verdicts and overwrite return the message and its priority (7 crates, -636 +221).
+- Tests set QoS before established (tokio fixture, router Rig::negotiated); egress_gate LONG case is gated on fragmentation.
+- Tests: an egress rule that makes a put express drains the window from the message; router band and tokio multilink tests set QoS before established.
+'''
+verification = '''
+- checks of nine crates and forms rc0; session-core 92, 114, 15, 247, router 50 and 36, capi-coop 1 and 5, tokio 16 and 35, runtime-coop 81, multicast 4 passed; static gates rc0.
+- Kind: structural replacement step (register OL-8d1), completion judged with the step.
+- After main a19b794135: router egress 42, tokio multilink 16 and it 1 passed; clippy of 11 crate forms rc0.
+'''
+carry = '''
+- none.
+'''
