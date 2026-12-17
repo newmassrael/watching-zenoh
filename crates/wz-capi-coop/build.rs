@@ -124,6 +124,11 @@
 //! (`wz_face_places`) or under the send lock (`wz_send_lock`), the take that decides a write
 //! notes its faces and each leg, a group's too, settles its own (`src/engine/link_report.rs`).
 //!
+//! And of whether the door of a publish reads its statements one by one, as the cfg
+//! `wz_publish_statements` reads it: where the build carries out one of them, a write's report
+//! (`wz_write_reports`) among them. Any other build refuses every statement a publish makes
+//! (`src/engine/push/statements.rs`).
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -214,6 +219,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_senders)");
     println!("cargo:rustc-check-cfg=cfg(wz_write_reports)");
+    println!("cargo:rustc-check-cfg=cfg(wz_publish_statements)");
     println!("cargo:rustc-check-cfg=cfg(wz_tx_coalesce)");
     // A message sent on a group leaves its frame open for a read's next step, which ends a wait on
     // the session's wake, where the build carries `group-tx-coalesce`, a read waits on a thread of
@@ -337,8 +343,19 @@ fn main() {
     // send lock: the take that decides the write notes the faces it goes to by their places, and
     // each leg settles its own once the take let the session go. The forms whose one leg holds
     // the session send by no face's place and refuse a report.
-    if set("CARGO_FEATURE_LINK_REPORT") && (face_places || send_lock) {
+    let write_reports = set("CARGO_FEATURE_LINK_REPORT") && (face_places || send_lock);
+    if write_reports {
         println!("cargo:rustc-cfg=wz_write_reports");
+    }
+    // The door of a publish refuses by name each statement the build carries none of out, and is
+    // one refusal of them all where it carries out none.
+    if write_reports
+        || set("CARGO_FEATURE_LINK_SETS")
+        || set("CARGO_FEATURE_ADMISSION_RETRY")
+        || set("CARGO_FEATURE_PUBLISH_TARGET")
+        || set("CARGO_FEATURE_ATOMIC_TX")
+    {
+        println!("cargo:rustc-cfg=wz_publish_statements");
     }
     if takes_faces {
         if face_places {

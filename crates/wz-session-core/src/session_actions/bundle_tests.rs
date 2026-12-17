@@ -15532,7 +15532,7 @@ fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declaratio
     ] {
         let (actions, _link) = bundle();
         actions.note_link_role(accepted);
-        actions.fact_peer_whatami(|slot| *slot = role.map(|said| said.to_wire()));
+        actions.note_peer_role(role.map(|said| said.to_wire()));
         assert_eq!(
             actions.peer_declarations_settled(),
             !watched,
@@ -15543,5 +15543,24 @@ fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declaratio
             actions.peer_declarations_settled(),
             "the peer's final settles the link, accepted {accepted}, the peer said {role:?}"
         );
+    }
+    // The role the settle reads is the one an admitted Init records, and the settle reads it
+    // under no lock.
+    use crate::inbound::{ControlFacts, InitFacts};
+    let (actions, _link) = bundle();
+    actions.note_link_role(false);
+    for (role, settled) in [(WhatAmI::Router, true), (WhatAmI::Peer, false)] {
+        actions.admit_init(&ControlFacts::Init(InitFacts {
+            is_ack: true,
+            version: wz_codecs::wire_const::PROTOCOL_VERSION,
+            whatami: role.to_wire(),
+            zid: None,
+            s: None,
+            cookie: None,
+        }));
+        let mut read = !settled;
+        let holds = holds_in(|| read = actions.peer_declarations_settled());
+        assert_eq!(read, settled, "a dialled link whose InitAck said {role:?}");
+        assert_eq!(holds, 0, "the role is read under no lock");
     }
 }

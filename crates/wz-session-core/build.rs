@@ -289,34 +289,58 @@ fn main() {
     // and that routes each conduit to the one link its binding holds, so the link the room is asked
     // of is the link the frame leaves by. An aggregating build records the slot, which a conduit
     // routed to another link meanwhile finds by it.
-    // A link's ring holds one record: the build lends every frame, its arena gives each link one
-    // batch, and one conduit writes at a time, so the batch the session writes is the one its link
-    // writes out.
-    println!("cargo:rustc-check-cfg=cfg(wz_one_record)");
-    let one_record = lend_only
+    // A link's ring holds the session's batches alone (`tx_ring::RING_RECORDS`): the build lends
+    // every frame and one conduit writes at a time, so the ring holds as many records as the
+    // batches the build names for it (`LINK_TX_BATCHES`, read here as `caps` reads it). At one,
+    // the batch the session writes is the one its link writes out.
+    println!("cargo:rustc-check-cfg=cfg(wz_ring_of_batches)");
+    println!("cargo:rerun-if-env-changed=WZ_LIMIT_LINK_TX_BATCHES");
+    let link_batches = std::env::var("WZ_LIMIT_LINK_TX_BATCHES")
+        .ok()
+        .and_then(|batches| batches.trim().parse::<usize>().ok())
+        .unwrap_or(1);
+    let batch_ring = lend_only
         && on("CARGO_FEATURE_ALLOC")
         && !on("CARGO_FEATURE_SESSION_SLOT")
         && !on("CARGO_FEATURE_TRANSPORT_QOS")
         && !on("CARGO_FEATURE_LINK_PIPELINE");
-    if one_record {
-        println!("cargo:rustc-cfg=wz_one_record");
+    if batch_ring {
+        println!("cargo:rustc-cfg=wz_ring_of_batches");
     }
 
-    // Whether a link's send place writes its batch in its link's one ring record
-    // (`transport_tx::RingLend`): a build of one record whose conduits each route to the binding's
+    // Whether a link's send place writes its batch in a record of its link's ring
+    // (`transport_tx::RingLend`): a build of one ring whose conduits each route to the binding's
     // one link, so the record a batch is written in is always that link's.
     let one_link =
         lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast);
-    let ring_place = one_record && one_link;
+    let ring_place = batch_ring && one_link;
     println!("cargo:rustc-check-cfg=cfg(wz_ring_place)");
     if ring_place {
         println!("cargo:rustc-cfg=wz_ring_place");
     }
 
-    // Whether a put on a conduit at rest is laid into the one ring record its link lends and handed
+    // Whether a batch a window filled is left in its link's ring for a later write
+    // (`BatchLend::offer_parked`): a ring place whose ring holds more than one batch, so the
+    // batches a window fills leave together, in one write of the stream, once the ring is full, the
+    // window ends, or a frame that may not wait is handed over behind them.
+    // Said to the runtime crates (`links`) too, whose stream links write what was left for later
+    // in one gathered write only where something is; and whether a ring keeps more than one
+    // record, which their tests of such a write ask.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_parks)");
+    let link_parks = ring_place && link_batches > 1;
+    if link_parks {
+        println!("cargo:rustc-cfg=wz_link_parks");
+    }
+    println!("cargo:link_parks={}", u8::from(link_parks));
+    println!(
+        "cargo:many_records={}",
+        u8::from(!(batch_ring && link_batches <= 1))
+    );
+
+    // Whether a put on a conduit at rest is laid into the ring record its link lends and handed
     // over in the call that sends it (`session_actions::PUSHES_AT_REST`): a frame the link's send
-    // place opens is laid whole in that record and leaves from it, over links that each lend their
-    // one ring record. Never a behaviour a build names: it is what the send place does there.
+    // place opens is laid whole in that record and leaves from it, over links that lend a record
+    // of their ring. Never a behaviour a build names: it is what the send place does there.
     println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
     if ring_place && unicast_runtime_items && on("CARGO_FEATURE_CODEC_PUSH") {
         println!("cargo:rustc-cfg=wz_rest_puts");

@@ -49,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pico_upstream_programs as pup  # noqa: E402  the Windows host and its build under a sanitizer
+from instrumentation import Instrumentation  # noqa: E402  what the library is built under
 import pico_windows_package as pwp  # noqa: E402  the release's link, the digest, cl and the headers
 import wz_config  # noqa: E402  the profile's resolved build
 
@@ -66,7 +67,7 @@ FUZZ_SH = ROOT / "scripts" / "fuzz.sh"
 # libFuzzer's coverage as scripts/fuzz.sh gives it to the targets it builds (`fuzz_rustflags`, which
 # the selftest holds these to): its counters, its comparison tracing and no branch folding that
 # would hide an edge. The sanitizer and the standard library are the sanitizer build's own
-# (`pup.windows_sanitizer_configs`); nothing of the library's code is changed (`cfg(fuzzing)` is
+# (`Instrumentation.cargo_configs`); nothing of the library's code is changed (`cfg(fuzzing)` is
 # not given), so what differs from the release build is the instrumentation alone.
 COVERAGE = ("-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=4",
             "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters", "-Cllvm-args=-sanitizer-coverage-pc-table",
@@ -81,6 +82,7 @@ BOUNDS = {f"wz_fuzz_{what}_{end}": f"__{end}___sancov_{section}"
           for what, section in (("counters", "cntrs"), ("pcs", "pcs")) for end in ("start", "stop")}
 BOUND_EXPORTS = tuple(f"-Clink-arg=/EXPORT:{name}={symbol},DATA" for name, symbol in BOUNDS.items())
 SANITIZER = "address"
+INSTRUMENT = Instrumentation.under_sanitizer(SANITIZER, COVERAGE + BOUND_EXPORTS)
 # libFuzzer, whose `main` drives the harness, given to cl as an option of its own beside the
 # sanitizer's: cl 14.52 takes one name a `/fsanitize`, and ignores a comma list as an unknown
 # option (D9002), so the link finds no entry (LNK1561).
@@ -167,7 +169,7 @@ def run_record(profile: str, digest: str, arch: str, seconds: int, runs: int, fi
     instrumentation beside that build, and its verdict."""
     return {"schema": RUN_SCHEMA, "lane": LANE, "target": TARGET, "profile": profile, "digest": digest,
             "build": "instrumented", "arch": arch,
-            "instrumentation": [f"-Zsanitizer={SANITIZER}", pup.WINDOWS_ASAN_GLOBALS, *COVERAGE, *BOUND_EXPORTS],
+            "instrumentation": INSTRUMENT.rustflags(pwp.ARCHES[arch][0]),
             "seconds": seconds, "runs": runs, "commit": commit, "verdict": "fail" if findings else "pass",
             "findings": findings}
 
@@ -227,15 +229,14 @@ def cmd_run(profile: str, seconds: int, out: pathlib.Path, corpus: pathlib.Path 
     host = pup.Windows(pwp.ARCHES[arch][1], arch)
     out, crashes, corpus = run_paths(out, corpus)
     crashes.mkdir(parents=True, exist_ok=True)
-    sanitizer = pup.SANITIZERS[SANITIZER]
-    os.environ.setdefault(sanitizer.options_variable, sanitizer.options)
+    os.environ.update(INSTRUMENT.told(os.environ))
     digest = tree_digest(profile)
     with tempfile.TemporaryDirectory(prefix="pico-windows-fuzz-", ignore_cleanup_errors=True) as tmp:
         scratch = pathlib.Path(tmp)
         missing = host.compiler_missing(scratch, False)
         if missing:
             raise Refusal(missing)
-        lib, _ = pup.windows_host_library(profile, scratch, SANITIZER, host, COVERAGE + BOUND_EXPORTS)
+        lib, _ = pup.windows_host_library(profile, scratch, INSTRUMENT, host)
         work = scratch / "harness"
         work.mkdir()
         exe = work / f"{TARGET}.exe"

@@ -597,6 +597,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.lends_until_next_receive()
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        self.0.wake_on_input(waker);
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.0.input_wait()
     }

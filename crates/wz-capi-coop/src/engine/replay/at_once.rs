@@ -326,7 +326,11 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 /// and a pace of it can count the end in its burst (`ReplayPacing::FINAL_IN_BURST_REACHABLE`), so
 /// every other build holds the one walk out of line, [`tell_rows`].
 #[inline(never)]
-fn tell_turn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+fn tell_rows_counted<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
     core: &EngineState<L, C, Abi>,
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
@@ -458,7 +462,7 @@ pub(super) fn transfer<
     #[cfg(not(feature = "liveliness"))]
     let asks = true;
     let (next, walked, sent) = if cfg!(wz_initial_final) && ReplayPacing::FINAL_IN_BURST_REACHABLE {
-        tell_turn(core, at, legs, from..usize::MAX, most, asks, walk)
+        tell_rows_counted(core, at, legs, from..usize::MAX, most, asks, walk)
     } else {
         let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, asks, walk);
         (next, walked, 0)

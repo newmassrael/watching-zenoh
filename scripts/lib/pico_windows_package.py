@@ -487,6 +487,7 @@ from profile_input import PRESETS, PROFILE_ID_RE, preset_word  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
@@ -514,9 +515,12 @@ ARM_READS = {
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
+        "crates/wz-app-frame/catalog/synthetic.json5",
+        "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-core/include/**",
         "crates/wz-capi-core/src/lib.rs",
-        "crates/wz-capi-pico/examples/c/*.c",
+        "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/package/**",
         "crates/wz-capi-pico/src/lib.rs",
@@ -528,8 +532,11 @@ ARM_READS = {
         "crates/wz-msvc-runtime/src/symbols.rs",
         "crates/wz-tls-mbedtls/build.rs",
         "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+        "deploy/message-catalog.schema.json",
+        "deploy/no_heap_ratchet.json",
         "deploy/pico_host_ceiling.json",
-        "docs/abi/capi-pico/register.toml",
+        "deploy/wz-config.schema.json",
+        "docs/abi/*/register.toml",
         "scripts/host-bench/windows/size_ceiling.ps1",
         "scripts/lib/ucrt_apiset_exports.json",
         "vendor/zenoh-pico",
@@ -2521,7 +2528,7 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     configuration document of a capability the build lacks or one missing of a capability it has
     (`fixed_file_findings`), a file its notes name that it does not carry (`reference_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
-    (`unshipped_library_findings`), and its licence grants as its build judged them, against
+    (`unshipped_library_findings`) or one built instrumented (`instrumented_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
     findings = verify_findings(directory)
     if findings:
@@ -2548,6 +2555,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
         return [str(err)]
     try:
         exports = {rel: pe_exports(path.read_bytes()) for rel, path in dlls.items()}
+        instrumented = [f"{rel} {finding}" for rel, path in dlls.items()
+                        for finding in instrumented_findings(path.read_bytes())]
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
@@ -2559,7 +2568,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
                                           for path in directory.rglob("*") if path.is_file()],
-                                         libraries, named))
+                                         libraries, named)
+            + instrumented)
 
 
 def unshipped_library_findings(files: list[str], libraries: tuple[str, ...] | list[str],
@@ -3543,6 +3553,13 @@ def unnamed_import_findings(image: bytes) -> list[str]:
             if dll.lower() in NAMED_SYSTEM_IMPORTS and name not in NAMED_SYSTEM_IMPORTS[dll.lower()]]
 
 
+def instrumented_findings(image: bytes) -> list[str]:
+    """What the DLL `image` holds of a build under coverage, a fuzzer's counters or a sanitizer
+    (`instrumentation.marks`), which no package ships: its counters and checks are no part of the library."""
+    held = instrumentation.marks(row.name for row in pe_facts.sections(image))
+    return [f"was built instrumented (it holds {', '.join(held)}), and a package ships the library alone"] if held else []
+
+
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
     and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS`, nor one of
@@ -3551,7 +3568,8 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
     redistributable; a function it imports from an API set of the C runtime by a name the set does
     not export (`import_name_findings`); and a name of the C runtime it exports, which a program
-    linking its import library would take in place of its own C runtime's."""
+    linking its import library would take in place of its own C runtime's; or an instrumented build
+    (`instrumented_findings`)."""
     beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
@@ -3563,7 +3581,7 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
-    return findings
+    return findings + instrumented_findings(image)
 
 
 def guard_findings(image: bytes) -> list[str]:
@@ -4560,22 +4578,27 @@ def toolchain_selection(options: list[str]) -> tuple[list[str], str | None]:
     return rest, named
 
 
-def rustup_run(release: str, words: list[str]) -> tuple[int, str]:
-    """The exit status and the output of `words` run by the toolchain `release`, which rustup is kept from
-    installing."""
+def rustup_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment `environ` with rustup kept from installing a toolchain, a component or a target."""
+    return {**environ, "RUSTUP_AUTO_INSTALL": "0"}
+
+
+def rustup_run(release: str, words: list[str], environ: Mapping[str, str]) -> tuple[int, str]:
+    """The exit status and the output of `words` run by the toolchain `release` in the environment
+    `environ` its caller runs under, which rustup is kept from installing (`rustup_env`)."""
     try:
         done = subprocess.run(["rustup", "run", release, *words], cwd=CRATES, encoding="utf-8", errors="replace",
-                              env={**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                              env=rustup_env(environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except FileNotFoundError as err:
         raise Refusal(f"no rustup is found, which `{TOOLCHAIN_OPTION}` is run by") from err
     return done.returncode, done.stdout
 
 
 def toolchain_refusal(release: str, arches: list[str],
-                      runs: Callable[[str, list[str]], tuple[int, str]] = rustup_run) -> str | None:
+                      runs: Callable[[str, list[str]], tuple[int, str]]) -> str | None:
     """Why the toolchain `release` cannot build a package of each width of `arches`, or None: it is not
-    installed, is not that release, or lacks a width's standard library."""
+    installed, is not that release, or lacks a width's standard library. `runs` runs a toolchain's
+    command (`rustup_run` in the environment of the build that asks)."""
     targets = [ARCHES[arch][0] for arch in arches]
     install = (f"rustup toolchain install {release} --profile minimal "
                + " ".join(f"--target {target}" for target in targets))
@@ -10172,6 +10195,8 @@ def selftest() -> int:
         linked = toolchain_refusal("1.97.1", ["x64"], lambda _release, _words: (0, "release: 1.97.0\n"))
         expect(f"a toolchain of that name that is another release is refused ({linked})",
                linked == "the toolchain is rustc 1.97.0, and the build asks for 1.97.1")
+        expect("a toolchain's command runs in the environment it is handed, rustup kept from installing",
+               rustup_env({"PATH": "p", "RUSTUP_AUTO_INSTALL": "1"}) == {"PATH": "p", "RUSTUP_AUTO_INSTALL": "0"})
     with tempfile.TemporaryDirectory() as tmp:
         try:
             ordered_link("x86_64-pc-windows-msvc", RUN_TEXT_LIST, pathlib.Path(tmp) / "none.map", pathlib.Path(tmp))
@@ -10469,6 +10494,16 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+
+    def with_section(image: bytes, name: bytes) -> bytes:
+        """`image`, its code section named `name`: what is read of an instrumented DLL is a section's name."""
+        return image.replace(b".text\0\0\0", name.ljust(8, b"\0"), 1)
+
+    marked = {name: library_findings(with_section(clean, name)) for name in (b".lcovmap", b".lprfc", b".SCOV", b".ASAN")}
+    expect(f"a DLL built under coverage, a fuzzer's counters or a sanitizer is a finding, named by the section it "
+           f"holds ({marked})",
+           all(len(found) == 1 and "instrumented" in found[0] and name.decode() in found[0]
+               for name, found in marked.items()))
     # Control Flow Guard: a DLL as a `/guard:cf` link leaves it is no finding, at either width; one as
     # the link without it leaves it (no GUARD_CF, no load configuration) is a finding of each.
     expect(f"a DLL that takes part in Control Flow Guard is no finding, x64 and x86 "
@@ -12233,7 +12268,8 @@ def selftest() -> int:
                 for where, _ in NOSTD_BUILDS:
                     dll = stage / shipped_dll(where, differs.get("dll_library", libraries[0]), named)
                     dll.parent.mkdir(parents=True)
-                    dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
+                    dll.write_bytes(with_section(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]),
+                                                 differs.get("dll_section", b".text")))
                 named = differs.get("statement_digest", statement["digest"])
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
                             "input_digest": "sha256:" + "1" * 64,
@@ -12399,6 +12435,17 @@ def selftest() -> int:
                    f"its place in the release is missing ({word}: {findings})",
                    any(word in f for f in findings)
                    and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        instrumented = release_dir(every[:-1] + [(last_arch, last_form, {**last, "dll_section": b".lprfc"})])
+        findings, _ = release_in_major(instrumented, commit, "v0.1.0")
+        expect(f"a package whose DLL was built under coverage is a finding, and no package of a release ({findings})",
+               any("instrumented" in f and ".lprfc" in f for f in findings)
+               and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        try:
+            read_package(next(release_dir([("x64", "single", {"dll_section": b".lprfc"})]).glob("*.zip")))
+            expect("a package whose DLL was built under coverage is not weighed", False)
+        except Refusal as err:
+            expect(f"a package whose DLL was built under coverage is not weighed, saying why ({err})",
+                   "instrumented" in str(err) and ".lprfc" in str(err))
         # A package as `--build` lays it out: the manifest names its build statement by digest and
         # does not hold it, and the statement is the package's own file beside it.
         laid_out = next(release_dir([("x64", "single", {})]).glob("*.zip"))
@@ -12620,7 +12667,8 @@ def main(argv: list[str]) -> int:
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
             if rust_toolchain is not None:
-                refused = toolchain_refusal(rust_toolchain, arches)
+                refused = toolchain_refusal(rust_toolchain, arches,
+                                            functools.partial(rustup_run, environ=os.environ))
                 if refused:
                     raise Refusal(refused)
                 # Every command of the build is one of this process's, and rustup takes this variable

@@ -106,6 +106,11 @@
       "function": "^core::fmt::write$",
       "depth": 2,
       "why": "a Display that writes its parts with write! is itself called by core::fmt::write, so the function is on the stack twice; the two Displays the admin image holds the address of (Locator and Region) write only text and integers, which print with no further write, and the rule `fmt-arg` that lets a call by register reach any `::fmt` is what draws the cycle in the graph"
+    },
+    {
+      "function": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
+      "depth": 2,
+      "why": "a walked run's walker, in these images, is a run lent by `cold::put_run` (rules run-each-walked and write-walked-each), and no code of the repository makes a walked run, so a run's walk is a run laid out: `each` reaches itself once at most"
     }
   ],
   "rules": [
@@ -1075,6 +1080,42 @@
       "callees": "NONE",
       "absent_reached": "^mbedtls_ssl_conf_sni$",
       "why": "the server-name callback of a TLS server (`f_sni`), which nothing the bound reaches sets: no code of the repository calls `mbedtls_ssl_conf_sni`"
+    },
+    {
+      "id": "unit-thin-call",
+      "where": {"file": "wz-session-core/src/thin_call.rs", "anchor": "unsafe { (self.call)(self.ctx $(, $arg)*) }"},
+      "callees": "session_drive::OnUnit>::new::call$",
+      "why": "a thin callback calls the closure it borrows through the trampoline its `new` made for that closure's type (`thin_fn_mut!`): in these images the one such type whose call is reached is a link's receive handing a unit to the session (`DatagramFlow::recv_copied`, an `OnUnit`), and the image holds one trampoline, `OnUnit::new::call` made over the session's receive. A thin type of another signature reached here would hold a trampoline of its own name, which this rule does not claim"
+    },
+    {
+      "id": "run-each-laid",
+      "where": {"file": "forge-runtime/src/table/layout.rs", "anchor": "f(slice.as_slice());"},
+      "callees": "bounded::write_walked::\\{closure#0\\}$",
+      "why": "a run laid out hands each of its slices to the function it is given (`FrameRun::each`, a `&mut dyn FnMut(&[u8])`): in these images that is the closure of the codec runtime's one write of a walked run (`bounded::write_walked`, one copy for each sink), which writes the slice to the sink, the only `FnMut(&[u8])` whose address the image holds"
+    },
+    {
+      "id": "run-each-walked",
+      "where": {"file": "forge-runtime/src/table/layout.rs", "anchor": "RunForm::Walked { walk, .. } => walk.each(f),"},
+      "callees": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
+      "why": "a walked run hands its slices through its walker (a `&dyn RunWalk`), and the only walker whose table these images hold is a run itself, which `cold::put_run` lends where a cold body writes one. No code of the repository makes a walked run (`FrameRun::walked` is called only by the codec runtime's own tests), so the walk is a run laid out, and `each` is on the stack once more at most (the recursion row of `FrameRun::each`)"
+    },
+    {
+      "id": "write-walked-each",
+      "where": {"file": "forge-runtime/src/bounded.rs", "anchor": "walk.each(&mut |slice| {"},
+      "callees": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
+      "why": "the codec runtime's one write of a run through its walker (`bounded::write_walked`, one copy for each sink, out of line by design: docs/adr/0204, decision 8 of the codec engine) asks the walker for its slices; the only walker whose table these images hold is a run, lent by `cold::put_run` (rule run-each-walked)"
+    },
+    {
+      "id": "canon-sink-span",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "(self.sink)(span)"},
+      "callees": "keyexpr_canon::canonize_keyexpr_as::\\{closure#0\\}$",
+      "why": "the canonical form of a key is handed to the sink it is written into a piece at a time (`IntoSink::flush`, a `&mut dyn FnMut(&str) -> bool`): the one pass serves every policy, and the one sink these images make is the storage policy's string the form is held in (`canonize_keyexpr_as`, its closure pushing the piece)"
+    },
+    {
+      "id": "canon-sink-spelling",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "self.flush() && (self.sink)(spelling)"},
+      "callees": "keyexpr_canon::canonize_keyexpr_as::\\{closure#0\\}$",
+      "why": "a chunk the pass spells in a form of its own (`IntoSink::spell`) goes to the same sink as the kept text (rule canon-sink-span)"
     }
   ]
 }
