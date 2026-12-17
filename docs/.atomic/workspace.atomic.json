@@ -6812,6 +6812,40 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6133": {
+      "decision_summary": "Repay a main red: the zenohd Join differential fixture no longer sets a join rule the parameters dropped; the group reads its rule from the policy snapshot.",
+      "changes_bullets": [
+        "wz-integration-tests join_sn_resolution_zenohd_differential.rs drops the join_rule field line and its import; the Join bytes come from the original's join-sn-resolution alone."
+      ],
+      "verification_bullets": [
+        "The test compiles (ignored zenohd end-to-end test, run by Layer Ewirez); static gates rc0.",
+        "Kind: defect fix (test compile red from 625ee05e02), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6134": {
+      "decision_summary": "Required feature, dropped-message log: each dropped message's line is written through one cold body, with the hexadecimal writer instead of the integer LowerHex formatters.",
+      "changes_bullets": [
+        "coop tell's five diag_error_or_warn sites call one cold, out-of-line say(error, what came, Dropped, number).",
+        "The zid and the Dropped kind are written with text_out::hexadecimal; Reply and RepliesEnd share one write; the log text is byte-for-byte the same.",
+        "Restacked by cherry-pick onto origin/main (nine commits, same Change-Ids)."
+      ],
+      "verification_bullets": [
+        "session-core log dropped and diag 35, coop dropped and warnings 14 passed; clippy session-core and coop forms rc0; static gates and deterministic rc0.",
+        "Kind: required feature; images with it off were 0 at wdl4, ship measured once bx products read again."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The ship number for this step once measurement works."
+      ]
     }
   },
   "inventory_entries": {
