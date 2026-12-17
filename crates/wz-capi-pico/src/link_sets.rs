@@ -593,8 +593,8 @@ pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr
 ///
 /// # Safety
 /// As `z_declare_keyexpr`; `ext` must be null or options of their `struct_size`.
-#[cfg(feature = "keyexpr-on-links")]
 // Out of line: its upstream twin is this door stating no set, and calls it.
+#[cfg(feature = "keyexpr-on-links")]
 #[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr(
