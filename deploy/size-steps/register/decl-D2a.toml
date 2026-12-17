@@ -7,5 +7,5 @@ change = "I4ac4ef85c65f95e7ae21f3dcb5b567be4cd67e67"
 families = ["matching"]
 cases = ["*"]
 owner = "perf-tx"
-measured = ["pico-client-coop-nostd=+1712", "pico-default=+1856", "pico-api-coop-nostd=+1904"]
+measured = ["nostd=+1712", "pdef=+1856", "api=+1904", "ship=+1484"]
 deletes = ["EngineHalf::republish", "SessionTables::declared_epoch"]
