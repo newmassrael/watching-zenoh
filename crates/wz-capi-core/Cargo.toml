@@ -115,6 +115,9 @@ default = [
     # connect schedule (deploy/wz-config.toml, `reconnect-pace`, `peer-close-final`).
     "reconnect-pace",
     "peer-close-final",
+    # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
+    # face owed (deploy/wz-config.toml, `get-legs-by-face`).
+    "get-legs-by-face",
     # Each link's auth identifier and priorities, as zenoh's link reports them
     # (deploy/wz-config.toml, `link-accessors`).
     "link-accessors",
@@ -608,6 +611,9 @@ handshake-sieve = ["wz-session-core/carries-handshake-sieve"]
 # run; the carriers put the policies' other values in the domain its plan reads.
 reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
 peer-close-final = ["wz-session-core/carries-peer-close-final"]
+# A get's legs named by the faces that owe them (`get-legs-by-face`): this engine's gets keep their
+# own column, so the feature only carries the capability's name.
+get-legs-by-face = ["query"]
 # The host's interface list read without the heap (`wz-capi-pico/interface-list-no-heap`): the
 # host runtime's walk, which this engine's runtime does not link, so the feature only carries the
 # capability's name.

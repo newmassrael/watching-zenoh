@@ -495,6 +495,7 @@ fn a_cancelled_snapshot_ends_without_a_step() {
 
 /// A snapshot whose link goes ends with it, long before its deadline: the peer that owed its
 /// DeclFinal is gone.
+#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_snapshot_ends_with_its_link() {
     each_seed(|seed| {

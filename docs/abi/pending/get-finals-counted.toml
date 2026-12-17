@@ -1,0 +1,14 @@
+summary = '''
+A get of the default build counts the Finals it is owed, as zenoh-pico's pending query counts
+them: a Final of any face takes one, and a get whose face is lost before its Final stands until
+its timeout. The end of a get with its face's link is the capability `get-legs-by-face`. No
+signature, type or layout changes.
+'''
+change = "meaning"
+reason = '''
+zenoh-pico's pending query counts its Finals and the loss of its peer ends none of its gets, while
+the pico ABI's default build ended a get with the link of its face at the revision before, which
+a program written against zenoh-pico never meets. The default build's behaviour is zenoh-pico's
+again, and the end of a get with its face's link is a capability a build turns on.
+'''
+approved_by = "the owner's delegate, 2026-12-17"

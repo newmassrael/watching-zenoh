@@ -13813,9 +13813,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         while let Some(at) = self.engine.groups.let_go_next() {
             self.engine.rooms.forget(at);
             self.departed.group_ended(
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 tables_mut(&mut self.app),
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 at,
                 &self.matching,
             );
@@ -14396,7 +14396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = self.faces.get(at).map(|place| place.row.id) {
             self.departed.remove_face(
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 tables_mut(&mut self.app),
                 &self.matching,
                 HeldFace::new(at, id),
@@ -20796,9 +20796,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     if written {
                         issued = issued.saturating_add(1);
-                    } else {
-                        // Nothing was queued: the leg goes, and with it its count on the get's row.
-                        let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
+                    } else if owed {
+                        // Nothing was queued: the leg goes, and with it its count on the get's row,
+                        // taken back by the members it owed, as a count knows no face's share.
+                        let _ = tables_mut(&mut core.app).unsent_leg(
+                            get,
+                            at,
+                            wz_session_core::get_legs::LegOwes::Members(finals),
+                        );
                     }
                 }
                 row = rows.next();
@@ -20964,7 +20969,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ended: &core::cell::Cell<Option<EndedGets>>,
         refused: bool,
     ) {
-        use wz_session_core::get_legs::LegColumn;
         let over =
             tables_mut(&mut core.app).settle_get_issue(get, back.words()) == Some(LegEnded::Over);
         if over {
