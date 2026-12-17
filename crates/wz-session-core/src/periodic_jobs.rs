@@ -209,14 +209,16 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
-    // One body: each wait that weighs the jobs' due inlined the scan of the rows.
+    // One body: each wait that weighs the jobs' due inlined the scan of the rows. A running job's
+    // due is `u64::MAX`, which no minimum takes, so the scan is one pass of the dues from that
+    // word and only its answer tells it from a due.
     #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
-        self.entries
+        let earliest = self
+            .entries
             .iter()
-            .map(|entry| entry.due_ms)
-            .filter(|due| *due != u64::MAX)
-            .min()
+            .fold(u64::MAX, |earliest, entry| earliest.min(entry.due_ms));
+        (earliest != u64::MAX).then_some(earliest)
     }
 
     /// The job that has been due the longest at `now_ms`, moved out for its run and its row marked
@@ -398,6 +400,31 @@ mod tests {
             Some(10),
             "the refused job holds no row"
         );
+    }
+
+    /// The earliest due passes over a running job, and a table whose jobs all run, or that holds
+    /// none, has no due. The CONTROL is the two jobs waiting. Turned red by a scan that takes a
+    /// running job's `u64::MAX` as a due.
+    #[test]
+    fn the_earliest_due_passes_over_a_running_job() {
+        let mut tickers = Tickers::reserved(2);
+        assert_eq!(tickers.next_due_ms(), None, "no job");
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 30, job(), unowned(), 0).is_ok());
+        assert_eq!(tickers.next_due_ms(), Some(10), "CONTROL: both wait");
+        let first = tickers.take_next_due(10).expect("the first is due");
+        assert_eq!(first.0, 1);
+        assert_eq!(
+            tickers.next_due_ms(),
+            Some(30),
+            "the running one has no time"
+        );
+        let second = tickers.take_next_due(30).expect("the second is due");
+        assert_eq!(second.0, 2);
+        assert_eq!(tickers.next_due_ms(), None, "every job runs");
+        assert!(tickers.rearm(1, first.1, true, 40).is_none());
+        assert_eq!(tickers.next_due_ms(), Some(50), "put back a period on");
+        assert!(tickers.rearm(2, second.1, true, 40).is_none());
     }
 
     /// A table of no rows refuses every start.
