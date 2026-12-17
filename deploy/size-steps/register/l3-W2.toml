@@ -1,0 +1,10 @@
+title = "the read waits on its rows' entries as they stand and looks at no input"
+design = "docs/design/read-life-by-events.md"
+section = "5.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+estimate = [2654, 5000]
+deletes = ["KeptWaits", "OnKept", "Turned", "Session::pass_on_kept", "Session::step_kept", "Session::goes_on", "Session::end_at_bound", "Session::settle_kept", "Session::unlent_due_us", "Session::look_input", "DirectFace::next_input"]
+after = ["l3-W1"]
