@@ -152,6 +152,9 @@ default = [
     # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
     # face owed (`deploy/wz-config.toml`, `get-legs-by-face`).
     "get-legs-by-face",
+    # A link's keep-alive an interval after its last send, as zenoh-c's link writer sends one
+    # (`deploy/wz-config.toml`, `keep-alive-after-send`).
+    "keep-alive-after-send",
     # Each link's auth identifier and priorities, which zenoh-c's link doors answer
     # (`deploy/wz-config.toml`, `link-accessors`).
     "link-accessors",
@@ -421,6 +424,12 @@ handshake-sieve = [
 reconnect-pace = [
     "wz-capi-coop?/reconnect-pace",
     "wz-session-core/carries-reconnect-pace",
+]
+# `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
+# `keep-alive-pace` policy's `after-last-send`. On by default, as zenoh-c's link writer sends one.
+keep-alive-after-send = [
+    "wz-capi-coop?/keep-alive-after-send",
+    "wz-session-core/carries-keep-alive-after-send",
 ]
 peer-close-final = [
     "wz-capi-coop?/peer-close-final",

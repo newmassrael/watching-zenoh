@@ -41,6 +41,7 @@
   <sce:feature name="carries-initial-final-every-peer-link"/>
   <sce:feature name="carries-interest-answer"/>
   <sce:feature name="carries-interest-future"/>
+  <sce:feature name="carries-keep-alive-after-send" requires="transport-keepalive"/>
   <sce:feature name="carries-keyexpr-declare-on-interest"/>
   <sce:feature name="carries-link-admission"/>
   <sce:feature name="carries-link-takeover"/>

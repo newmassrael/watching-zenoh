@@ -509,6 +509,32 @@ fn bundle() -> Bundle {
     (actions, link)
 }
 
+/// [`bundle`] whose session states `entities` and `ends` for what it asks the peers beside it
+/// (`peer-asks-peers-entities`, `peer-ends-asks-on-peers`).
+fn bundle_asking_peers(
+    entities: crate::policy::PeerAsksPeersEntities,
+    ends: crate::policy::PeerEndsAsksOnPeers,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params
+        .policy
+        .select_peer_asks_peers_entities(entities)
+        .expect("a host build allows every value");
+    params
+        .policy
+        .select_peer_ends_asks_on_peers(ends)
+        .expect("a host build allows every value");
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
 /// A bundle and its link, as [`bundle_gapping`] makes them.
 #[cfg(all(
     feature = "codec-frame",
@@ -6976,7 +7002,7 @@ mod counted_gets {
 /// The session's facts are one row under one lock: what a door writes is what the whole row reads,
 /// and a reopen empties the handshake's part of it and keeps what is not the handshake's.
 mod facts_lock {
-    use super::{bundle, holds_in};
+    use super::{bundle, bundle_asking_peers, holds_in};
 
     #[test]
     fn a_fact_written_through_its_door_is_read_in_the_one_row() {
@@ -7039,27 +7065,64 @@ mod facts_lock {
         assert_eq!(hat, actions.meets_as_peer_hat(&peer), "the same rule");
     }
 
-    /// A peer's session carries its interests to the link of a router and of a peer, and none to
-    /// a client's: read off its own role and the one the handshake told of the link's peer.
-    /// CONTROL: a link whose peer's role has not arrived carries them. Turned red by
-    /// `carries_interest` reading the session's own role as the peer's, or reading no role as a
-    /// client's.
+    /// A peer's session carries a liveliness subscriber's Interest and its end to the link of a
+    /// router and none to a client's, a liveliness get to a peer's and none to a client's, and,
+    /// under zenoh's values of its two policies, a write filter's Interest and an end to no peer
+    /// beside it, though a get still: read off its own role, the one the handshake told of the
+    /// link's peer, the session's policies and what each asks (`InterestAsk::sent`). CONTROL: a
+    /// link whose peer's role has not arrived carries each. Turned red by `carries_interest`
+    /// reading the session's own role as the peer's, no role as a client's or the build's
+    /// policies for the session's, or by `InterestAsk::sent` reading no kind or no end.
     #[test]
     fn a_peers_session_asks_a_clients_link_nothing() {
+        use crate::interest_build::{InterestAsk, InterestKinds};
+        use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
         use crate::WhatAmI;
+        let subscriber = InterestAsk::tokens(false, true);
+        let get = InterestAsk::tokens(true, false);
+        let filter = InterestAsk {
+            kinds: InterestKinds::SUBSCRIBERS,
+            current: true,
+            future: true,
+            aggregate: false,
+        };
         let (actions, _link) = bundle();
         assert_eq!(actions.params.whatami, WhatAmI::Peer, "a peer's session");
-        assert!(actions.carries_interest(), "CONTROL: no role arrived");
-        for (peer, carried) in [
-            (WhatAmI::Router, true),
-            (WhatAmI::Peer, true),
-            (WhatAmI::Client, false),
+        for ask in [subscriber, get, filter, InterestAsk::FINAL] {
+            assert!(
+                actions.carries_interest(ask.sent()),
+                "CONTROL: no role arrived, {ask:?}"
+            );
+        }
+        for (peer, ask, carried) in [
+            (WhatAmI::Router, subscriber, true),
+            (WhatAmI::Router, InterestAsk::FINAL, true),
+            (WhatAmI::Peer, get, true),
+            (WhatAmI::Peer, filter, true),
+            (WhatAmI::Client, subscriber, false),
+            (WhatAmI::Client, get, false),
+            (WhatAmI::Client, InterestAsk::FINAL, false),
         ] {
             actions.fact_peer_whatami(|slot| *slot = Some(peer.to_wire()));
             assert_eq!(
-                actions.carries_interest(),
+                actions.carries_interest(ask.sent()),
                 carried,
-                "a peer meeting {peer:?}"
+                "a peer meeting {peer:?}, {ask:?}"
+            );
+        }
+        let (zenohs, _link) =
+            bundle_asking_peers(PeerAsksPeersEntities::Never, PeerEndsAsksOnPeers::Never);
+        zenohs.fact_peer_whatami(|slot| *slot = Some(WhatAmI::Peer.to_wire()));
+        for (ask, carried) in [
+            (filter, false),
+            (subscriber, false),
+            (InterestAsk::FINAL, false),
+            (get, true),
+        ] {
+            assert_eq!(
+                zenohs.carries_interest(ask.sent()),
+                carried,
+                "a peer meeting a peer under zenoh's values, {ask:?}"
             );
         }
     }
@@ -8943,8 +9006,9 @@ mod link_stamps {
     }
 
     /// An established bundle whose keepalive worker runs, as the machine's `Established` entry
-    /// leaves it, and the session's keepalive interval. The still clock stands at 0, the
-    /// establishment with it, so the first tick ends at the interval.
+    /// leaves it, and the session's keepalive interval, its opening tick judged. The still clock
+    /// stands at 0, the establishment with it, so the tick after the opening one ends at the
+    /// interval.
     #[cfg(feature = "transport-keepalive")]
     fn keeping_alive() -> (
         alloc::sync::Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
@@ -8954,8 +9018,69 @@ mod link_stamps {
         let (actions, link) = bundle();
         actions.enter_established();
         actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 0),
+            crate::lease::KeepAliveCheckOutcome::Emitted,
+            "CONTROL: the opening tick ends at the establishment"
+        );
         let interval = actions.keepalive_interval_ms();
         (actions, link, interval)
+    }
+
+    /// The first tick ends at the establishment, as zenoh-pico's keep-alive task first turns as
+    /// the transport starts: a line silent since then gets its KeepAlive at once, and the ticks
+    /// after end at each interval. Turned red by a first deadline an interval after the
+    /// establishment (`drive::keepalive_deadlines` adding the interval to no tick).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_first_keepalive_tick_ends_at_the_establishment() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        let interval = actions.keepalive_interval_ms();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(0),
+            "the opening tick ends at the establishment"
+        );
+        let before = written();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(check(0), K::Emitted, "the line was silent since the start");
+        assert_eq!(written(), before + 1, "one keepalive for it");
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(interval),
+            "the next tick ends an interval later"
+        );
+        assert_eq!(
+            check(interval - 1),
+            K::WithinInterval,
+            "and runs until then"
+        );
+        assert_eq!(check(interval), K::Emitted);
+        assert_eq!(written(), before + 2);
+    }
+
+    /// A frame the session sent once established, before its opening tick was judged, is speech
+    /// in that tick: no KeepAlive goes with it, as the frame reset the peer's lease. Turned red by
+    /// an opening tick that sends whatever the line said in it.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_frame_sent_at_the_establishment_holds_back_the_opening_keepalive() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        actions.link.tx.transmitted.mark();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let before = written();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(check(0), K::WithinInterval, "the line spoke in it");
+        assert_eq!(written(), before, "no keepalive");
+        let interval = actions.keepalive_interval_ms();
+        assert_eq!(check(interval), K::Emitted, "the next tick was silent");
     }
 
     /// A tick the line was silent in ends in one keepalive, at its end and not before, and that
@@ -9108,7 +9233,7 @@ mod link_stamps {
         assert_eq!(put, Some(Ok(())), "CONTROL: the put left");
         assert_eq!(
             actions.link.stamps().keepalive_tick_at,
-            None,
+            Some(0),
             "a frame writes no stamp"
         );
         let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
@@ -9356,6 +9481,11 @@ mod link_stamps {
             .expect("the heap has room");
         actions.enter_established();
         actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 0),
+            K::Emitted,
+            "CONTROL: the link's opening tick ends at the establishment, its companion's does not"
+        );
         let interval = actions.keepalive_interval_ms();
         let marks = |class, priority| {
             actions.link.tx.transmitted.clear();
@@ -9397,6 +9527,174 @@ mod link_stamps {
             link.written.load(Ordering::SeqCst),
             before + 2,
             "one keepalive on the link and one on its companion"
+        );
+    }
+}
+
+/// The session's `keep-alive-pace`: when a link's KeepAlive leaves, judged by its tick or by its
+/// last send, and the build that carries only the tick.
+mod keep_alive_pace {
+    /// An established bundle whose keepalive worker runs, as `link_stamps`' `keeping_alive` makes
+    /// it, whose session paces its keep-alives by `pace` (`keep-alive-pace`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    fn keeping_alive_by(
+        pace: crate::policy::KeepAlivePace,
+    ) -> (
+        alloc::sync::Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
+        alloc::sync::Arc<super::CountingLink>,
+        u64,
+    ) {
+        let link = alloc::sync::Arc::new(super::CountingLink::default());
+        let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = super::params();
+        params
+            .policy
+            .select_keep_alive_pace(pace)
+            .expect("a build that carries the capability allows every value");
+        let actions =
+            super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
+                sink,
+                params,
+                super::StillClock,
+            )
+            .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        // Under `tick` the opening tick ends at the establishment; under `after-last-send` no due
+        // is there yet.
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        let interval = actions.keepalive_interval_ms();
+        (actions, link, interval)
+    }
+
+    /// A clock that reads one instant, for a send the test stamps at it.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    struct SentAt(u64);
+
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    impl crate::transport_tx::SendClock for SentAt {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+    }
+
+    /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    fn send_at(
+        actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
+        at: u64,
+    ) {
+        let clock = SentAt(at);
+        let mut route = actions.route();
+        if route.clock.is_some() {
+            route.clock = Some(&clock);
+        }
+        route.emit(
+            &actions.link.tx,
+            &[0x04],
+            None,
+            crate::reliability::Reliability::Reliable,
+            crate::qos::Priority::Control,
+            crate::transport_tx::Handover::Queued,
+        );
+    }
+
+    /// Under `after-last-send` a KeepAlive leaves one interval after the line last spoke: a frame
+    /// half an interval into the second interval moves the KeepAlive to an interval after it, and
+    /// not to the end of the tick after (`tick`'s three intervals). Turned red by a judge that
+    /// reads the tick and not the last send (`drive::keepalive_deadlines`), or by a send that
+    /// stamps no time (`LinkTx::stamp_sent_by`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[test]
+    fn after_last_send_sends_an_interval_after_the_last_send() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) =
+            keeping_alive_by(crate::policy::KeepAlivePace::AfterLastSend);
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let before = written();
+        assert_eq!(
+            check(interval - 1),
+            K::WithinInterval,
+            "silent, not yet long"
+        );
+        assert_eq!(
+            check(interval),
+            K::Emitted,
+            "silent since the establishment"
+        );
+        assert_eq!(written(), before + 1, "one keepalive for it");
+        let spoke = interval + interval / 2;
+        send_at(&actions, spoke);
+        assert_eq!(written(), before + 2, "CONTROL: the frame was written");
+        assert_eq!(
+            check(2 * interval),
+            K::WithinInterval,
+            "the line spoke within the interval"
+        );
+        assert_eq!(
+            check(spoke + interval - 1),
+            K::WithinInterval,
+            "an interval since the frame has not passed"
+        );
+        assert_eq!(
+            check(spoke + interval),
+            K::Emitted,
+            "an interval since the frame, the line's last send"
+        );
+        assert_eq!(written(), before + 3, "one keepalive for that silence");
+        assert!(
+            spoke + interval < 3 * interval,
+            "before the end of the tick after"
+        );
+    }
+
+    /// Under `tick` a frame stamps no time on its link, so the session's sends read no clock for
+    /// the keep-alive, and the same frame as in the test above holds the KeepAlive to the end of the
+    /// tick after. Turned red by a route that stamps under `tick` (`SessionLinkActions::route`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[test]
+    fn tick_stamps_no_send_and_judges_by_its_tick() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) = keeping_alive_by(crate::policy::KeepAlivePace::Tick);
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let before = written();
+        assert_eq!(check(interval), K::Emitted, "the first tick was silent");
+        assert_eq!(written(), before + 1, "CONTROL: the keepalive was written");
+        assert_eq!(
+            actions.link.tx.sent_word(),
+            crate::session_actions::stamp_word(None),
+            "a session under tick stamps no send"
+        );
+        send_at(&actions, interval + interval / 2);
+        assert_eq!(
+            check(2 * interval),
+            K::WithinInterval,
+            "the second tick ends spoken"
+        );
+        assert_eq!(
+            check(2 * interval + interval / 2),
+            K::WithinInterval,
+            "an interval since the frame is no due under tick"
+        );
+        assert_eq!(check(3 * interval), K::Emitted, "the third tick was silent");
+        assert_eq!(written(), before + 3, "one keepalive for it");
+    }
+
+    /// A build without `keep-alive-after-send` has only `tick`: a session that states
+    /// `after-last-send` is refused. Turned red by a domain that holds the value without the code.
+    #[cfg(not(feature = "carries-keep-alive-after-send"))]
+    #[test]
+    fn after_last_send_is_refused_without_the_capability() {
+        let mut policy = super::params().policy;
+        assert!(policy
+            .select_keep_alive_pace(crate::policy::KeepAlivePace::AfterLastSend)
+            .is_err());
+        assert_eq!(
+            policy.keep_alive_pace(),
+            crate::policy::KeepAlivePace::Tick,
+            "the build's only value"
         );
     }
 }
@@ -13066,8 +13364,8 @@ mod unframed_door {
 }
 
 /// A lease that expires on an established session, run through the session's own timers. Where the
-/// preset tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) the machine leaves
-/// for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's
+/// build tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) and the session's
+/// `loss-close` owes it the Close, the machine leaves for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's
 /// receive task does) it ends the session as a lost link does and hands the link nothing. Both leave
 /// Established through the same exit, the lease and the keep-alive stopped.
 #[cfg(all(
@@ -13262,6 +13560,45 @@ mod lease_expiry {
         );
     }
 
+    /// A peer's session tells the end of its lease with one Close carrying EXPIRED under
+    /// `every-session`, and under the default `client-sessions` lets the link go with nothing
+    /// written, as zenoh-pico's peer. Turned red by `SessionInitParams::loss_tells_peer`
+    /// answering for a client's session alone.
+    #[cfg(feature = "lease-expiry-close")]
+    #[test]
+    fn a_peers_expired_lease_closes_once_under_every_session() {
+        use crate::close_reason::CloseReason;
+        use wz_codecs::wire_const::T_MID_CLOSE;
+
+        let (actions, link, mut engine) = established_as(WhatAmI::Peer, LossClose::EverySession)
+            .expect("CONTROL: a build that carries the lease's Close holds every-session");
+        let frames = expire(&actions, &link, &mut engine);
+        let closes = frames
+            .iter()
+            .filter(|frame| frame.first().map(|header| header & 0x1f) == Some(T_MID_CLOSE))
+            .count();
+        assert_eq!(
+            (frames.len(), closes),
+            (1, 1),
+            "one frame, a Close: {frames:?}"
+        );
+        assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
+        assert!(
+            engine.get_current_state() == S::Closing,
+            "the Close leaves before the link is let go"
+        );
+
+        let (actions, link, mut engine) = established_as(WhatAmI::Peer, LossClose::ClientSessions)
+            .expect("CONTROL: every build holds client-sessions");
+        let frames = expire(&actions, &link, &mut engine);
+        assert!(frames.is_empty(), "nothing on the wire: {frames:?}");
+        assert_eq!(actions.close_reason(), None, "no reason was staged");
+        assert!(
+            engine.is_in_final_state(),
+            "a peer's expiry under the default ends the session at once"
+        );
+    }
+
     /// An expiry that owes the peer no Close ends the session as a lost link does: no frame is
     /// handed to the link, no reason is staged, and the link is let go at once. That is a peer's
     /// session under any `loss-close`, as zenoh-pico's peer lets an expired peer go, a client's
@@ -13277,10 +13614,12 @@ mod lease_expiry {
             (WhatAmI::Peer, LossClose::Never),
             (WhatAmI::Client, LossClose::Never),
             (WhatAmI::Client, LossClose::ClientSessions),
+            (WhatAmI::Peer, LossClose::EverySession),
+            (WhatAmI::Client, LossClose::EverySession),
         ] {
             let owes_close = crate::close_reason::LEASE_EXPIRY_CLOSES
-                && role == WhatAmI::Client
-                && loss_close == LossClose::ClientSessions;
+                && (loss_close == LossClose::EverySession
+                    || role == WhatAmI::Client && loss_close == LossClose::ClientSessions);
             if owes_close {
                 continue;
             }
