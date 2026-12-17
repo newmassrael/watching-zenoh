@@ -1238,6 +1238,25 @@ mod psk {
         }
     }
 
+    /// A key a build states, made when the test compiles, is the key `Psk::new` makes of the same
+    /// bytes and identity: a handshake between the two finishes. Turned red by a stated key that
+    /// keeps other bytes or another identity (`Psk::stated`, `Psk::filled`).
+    #[test]
+    fn a_key_a_build_states_is_the_key_made_at_run_time() {
+        static STATED: Psk = Psk::stated(&KEY, b"wz-node");
+        let _library = library();
+        assert_eq!(STATED.identity(), b"wz-node");
+        assert_eq!(meet(&STATED, &Psk::new(&KEY, b"wz-node").unwrap()), Ok(()));
+    }
+
+    /// A key a build states that `Psk::new` would refuse (here an empty one) is refused where it
+    /// is made. Turned red by a stated key that skips the bounds (`Psk::stated`).
+    #[test]
+    #[should_panic(expected = "a pre-shared key or its identity is empty")]
+    fn a_key_a_build_states_that_new_refuses_stops_it() {
+        let _ = Psk::stated(&[], b"wz-node");
+    }
+
     /// A key or an identity of no bytes, or past its buffer, makes no value; one at its buffer's
     /// length does. Turned red by a bound off by one (`Psk::new`).
     #[test]

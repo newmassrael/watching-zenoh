@@ -2159,6 +2159,7 @@ driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 paths  = [
     "configs/profiles/host-c-peer.conf",
     "configs/profiles/host-client-tcp-query.conf",
+    "configs/profiles/host-dtls.conf",
     "configs/profiles/host-peer-admin-st.conf",
     "configs/profiles/host-peer-admin.conf",
     "configs/profiles/host-peer-all-st.conf",
