@@ -2029,6 +2029,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
             }
         });
+        // Only a held send makes its deadline after this wait; a sender that waits before its send
+        // asks again once it has room, with a deadline of its own.
+        #[cfg(feature = "tx-held-wait")]
         deadline.spend(answer.waited_us);
         answer.room
     }
