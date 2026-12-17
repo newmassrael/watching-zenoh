@@ -5581,6 +5581,21 @@
       "carry_forward_bullets": [
         "decl-sync: replay_room fix and the tests::replay reds of main."
       ]
+    },
+    "Round 6063": {
+      "decision_summary": "A group seated in an open batch window takes the window, and a group lost where the session redials no link is joined again; step_group returns what it took so it keeps seven arguments (main did not build in the group, threads and app-transport form). Remerged onto main by conflict resolution alone.",
+      "changes_bullets": [
+        "crates/wz-session-mcu (group_drive), crates/wz-session-core (multicast_dispatch, multicast_params), crates/wz-capi-coop (group step), nondefault test legs, generated config"
+      ],
+      "verification_bullets": [
+        "size-verdict 943f30bf46: nostd 0, pdef -32, api -168, ship +308 (defect fix, accepted); merge_keeps_parents 4865ea9645..HEAD rc0; the two group tests 2 passed (group,connectivity,app-transport,listen); clippy capi-coop default and group form, session-core, session-mcu rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "l3-group: member expiry per member (multicast lease), then G0-f."
+      ]
     }
   },
   "inventory_entries": {
