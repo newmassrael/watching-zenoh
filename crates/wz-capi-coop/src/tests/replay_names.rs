@@ -112,10 +112,12 @@ fn names_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
 
 /// A put and a get made once a new link is up and before its replay told the peer anything, the
 /// window an operation of another thread or of a callback falls into, name their key so that the
-/// peer reads them ([`amid_a_replay`]); once the replay told it the declaration they name it.
-/// CONTROLS: the first link, told the declaration, is sent it by its id, and the writes were made
-/// in that window. Turned red by a key named by a declaration the link's replay has not told
-/// (`Replays::told_every_link`, `Replays::names_on`).
+/// peer reads them: whole, or by the declaration where the form wrote the link what it was owed
+/// before it named the key (`Session::write_told_under`), which the peer then holds; once the
+/// replay told it the declaration they name it by its id. CONTROLS: the first link, told the
+/// declaration, is sent it by its id, and the writes were made in that window. Turned red by a key
+/// named by a declaration the link's replay has not told (`Replays::names_everywhere`,
+/// `Replays::names_on`), which the peer reads as an id it does not hold.
 #[test]
 fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,10 +161,16 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
         );
         writes_named(&client, id, NAMED[1]);
         sim.rest(&client);
+        let named = names_of(&next);
+        let whole = amid_a_replay(id, NAMED[1], false);
+        assert!(
+            named.len() == 2 && (named[0] == whole || named[0] == (id, None)),
+            "read before the replay, whole or by what the peer held: {named:?} (seed {seed:#x})"
+        );
         assert_eq!(
-            names_of(&next),
-            [amid_a_replay(id, NAMED[1], false), (id, None)],
-            "read before the replay, by its id after it (seed {seed:#x})"
+            named[1],
+            (id, None),
+            "by its id after the replay (seed {seed:#x})"
         );
         for hold in holds {
             hold.release(&*client);
