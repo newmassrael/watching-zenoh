@@ -7386,6 +7386,72 @@
       "carry_forward_bullets": [
         "The query-area judgement once measurement works again."
       ]
+    },
+    "Round 6167": {
+      "decision_summary": "Record the measured L3 step L3b in its register row.",
+      "changes_bullets": [
+        "l3-W1-L3 row: status branch, change I89e399e4; measured api -48, nostd +64 (Session::look +63, repaid at completion), pdef -48, ship -80, RAM 0."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check ok.",
+        "Kind: structural replacement L3, step record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the pending record once the step lands on main."
+      ]
+    },
+    "Round 6168": {
+      "decision_summary": "Repay the zephyr image clippy red: the client's idle wait is an Option, so a build with no idle wait compares nothing.",
+      "changes_bullets": [
+        "IDLE_WAIT_MS is Option<NonZeroU32>; a match picks with_idle_wait_ms or keeps the stack's tick.",
+        "Deleted old body: the if IDLE_WAIT_MS > 0 branch."
+      ],
+      "verification_bullets": [
+        "clippy thumbv7em fixed-client with and without WZ_IDLE_WAIT_MS rc0; cargo fmt --check ok.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6169": {
+      "decision_summary": "Read the four images at every landing of main: postsubmit lane C1ls records each landing's flash and RAM change against its first parent.",
+      "changes_bullets": [
+        "landing_size.py reads nostd, pdef, api and ship through size_image.image_argv; postsubmit keeps a record per landing with the Change-Ids and the register steps it filed.",
+        "size-verdict.sh loses its hand-named --base and --head; the base is the merge base found by command."
+      ],
+      "verification_bullets": [
+        "landing_size (33 cases), size_image, size_verdict and postsubmit selftests ok; static gates rc0.",
+        "Kind: defect fix (judgement tool)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "register measured read from the landing records; C1ls in its own hosted job; lanes_gate check in the lane."
+      ]
+    },
+    "Round 6170": {
+      "decision_summary": "Send an advanced put through the plain write body, with the stated-write match covering the advanced source in every form that compiles it.",
+      "changes_bullets": [
+        "adv3 as item 2625, plus write_stated's arm for WriteSource::Advanced (the reds lane fix, cherry-picked): an advanced publisher takes its publisher's retry shape."
+      ],
+      "verification_bullets": [
+        "advanced with publication-options, publish-retry and switch-doors each check rc0 (reds lane); adv3's own tests as item 2625.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
