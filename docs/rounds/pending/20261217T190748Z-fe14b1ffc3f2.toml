@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement one-declaration-writer step DW-N of 3: a namespace's prefix is the key's first piece in the one declaration writer, and a session is made in its namespace for its life, as zenoh reads it from the config at open.
+'''
+changes = '''
+- KeyPieces writes ns, "/" and the suffix as one length; MadeIn carries the namespace into every session maker; the egress prefix is an immutable field lent by reference. No namespace is installed after open (as upstream); a prefixed key past the length is Err(LengthOutOfRange) as an unprefixed one is.
+- Deleted old bodies: send_owned_declaration, namespace_egress_declare, dispatch_decorated, send_declare, set_namespace, the facts' egress Arc, the namespace arms of four answers, replay and write_retraction, LinkMaking.namespace.
+'''
+verification = '''
+- session-core namespace 35, tokio namespace 9 and open 2, capi-coop namespace 7, ap-demo partition 3 passed; clippy of six crates rc0; static gates rc0.
+- Kind: structural replacement, last step (register DW-N), judged at completion.
+'''
+carry = '''
+- size rows of DW-N.
+'''
