@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Declaration sync: a session waits a bounded time for its peer declarations to settle (declaration-sync-timeout policy), merged with main by conflict resolution alone, the generated files in their own commit; refuse_awaited takes the wz_frame_admission cfg its callers have.
+'''
+changes = '''
+crates/wz-session-core (declaration sync, refuse_awaited cfg), crates/wz-capi-coop, deploy/wz-config.toml and generated files
+'''
+verification = '''
+merge_keeps_parents_gate origin/main..a88921145a rc0; tree of a88921145a equals a20d8c5b57; link_stamps declaration watch 1/1 under codec-init-body,session-unicast and +declaration-sync-lose-link; clippy -p wz-session-core 0.
+'''
+carry = '''
+replay_room defect fix follows as its own tip.
+'''
