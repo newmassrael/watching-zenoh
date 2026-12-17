@@ -1,0 +1,11 @@
+title = "the faces one table walked by one loop: the room a count, a node's link found by the loop"
+design = "docs/size/steps/peers-one-row.md"
+section = "6.1"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "sz-get-1215"
+# Read in the explain reports of 2026-12-17: the table's bodies api 1,613, peer 1,172, client 571 B
+# against zenoh-pico's list pushed and counted inline, 66 B; target 600 / 500 / 300.
+estimate = [1000, 1300]
+deletes = ["face_table::Held", "face_table::HeldMut", "face_table::next_held", "FaceTable::split_mut", "AddedFaces::faces_full", "FaceTable::take", "LinkSupervisor::put_link", "FaceRow::write_face", "FaceRow::write_set_over_zero"]

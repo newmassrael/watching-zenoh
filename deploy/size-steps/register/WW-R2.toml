@@ -4,6 +4,6 @@ section = "5"
 status = "not-started"
 families = ["read-turn", "peers", "rest"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "sz-get-1215"
 estimate = [1000, 2000]
 deletes = ["Session::owe_placing", "FaceSite::empty_or_next"]

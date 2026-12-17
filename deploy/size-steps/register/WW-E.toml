@@ -4,6 +4,6 @@ section = "5"
 status = "not-started"
 families = ["transport", "platform", "peers"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "sz-get-1215"
 estimate = [3200, 5390]
 deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "SessionActionsBinding", "HandshakeDeadlineTracker", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial"]

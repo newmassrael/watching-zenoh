@@ -1,10 +1,12 @@
 title = "the transport is the row: one record a link, written once, its layers' views gone"
-design = "docs/size/steps/ww-u-row.md"
-section = "5"
+design = "docs/size/steps/peers-one-row.md"
+section = "6.2"
 status = "not-started"
 families = ["peers", "read-turn", "links", "transport"]
-cases = ["pico-api-coop-nostd"]
-owner = "link-slots"
-estimate = [2150, 2950]
-deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced", "OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with"]
+cases = ["*"]
+owner = "sz-get-1215"
+# The placing read by frame in the explain reports of 2026-12-17 (peers-one-row 3.1): api 5,470,
+# peer 4,908, client 3,860 B against zenoh-pico's add, 1,818 / 863 / 863; target 2,000 / 1,200 / 1,100.
+estimate = [3000, 4500]
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced", "OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with", "TransportState::place_wire", "TransportState::build_wire", "SitePlacing::fill", "SitePlacing::fill_held", "PlacedLink::lend_link", "faces::LendInto", "faces::TurnOn", "faces::ActOn", "place_session_with_router", "LinkRooms::take_place", "UnicastLink::init_in"]
 after = ["WW-L"]

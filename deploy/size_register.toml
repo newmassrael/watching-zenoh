@@ -439,6 +439,10 @@ path = "docs/size/steps/peer-rows.md"
 about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
 
 [[document]]
+path = "docs/size/steps/peers-one-row.md"
+about = "The peers cell read against zenoh-pico's add and end: a face one row, written once and ended once"
+
+[[document]]
 path = "docs/size/steps/row-latch.md"
 about = "a row's calls counted on one latch the row keeps, its kind a value"
 
