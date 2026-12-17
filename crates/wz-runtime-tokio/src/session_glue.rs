@@ -6397,8 +6397,12 @@ mod batch_tx_tests {
     #[test]
     fn an_express_message_drains_through_its_own_band_and_no_further() {
         use wz_session_core::qos::Priority;
-        let (actions, driver) = crate::test_fixtures::recording_actions();
+        // The offer is settled as the session is established, as a handshake settles it.
+        let (actions, driver) = crate::test_fixtures::handshaking_actions_with_params(
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+        );
         assert!(actions.set_qos_offer(true), "qos offer applies");
+        actions.enter_established();
         actions.batch_start().expect("batch_start");
 
         actions
@@ -6422,21 +6426,21 @@ mod batch_tx_tests {
             )
             .expect("a session with no namespace sends the plain put")
             .expect("express push");
+        let frames: Vec<_> = (0..driver.frame_count())
+            .map(|at| {
+                let (band, count, body) = frame_band(&driver.frame_bytes(at));
+                let carries = |what: &[u8]| body.windows(8).any(|w| w == what);
+                (band, count, carries(b"RTRTRTRT"), carries(b"EXEXEXEX"))
+            })
+            .collect();
         assert_eq!(
-            driver.frame_count(),
-            2,
-            "the express message took its own conduit and the more urgent one"
+            frames,
+            [
+                (Priority::RealTime, 1, true, false),
+                (Priority::Data, 1, false, true)
+            ],
+            "the express message took its own conduit and the more urgent one, more urgent first"
         );
-        let (p0, n0, body0) = frame_band(&driver.frame_bytes(0));
-        let (p1, n1, body1) = frame_band(&driver.frame_bytes(1));
-        assert_eq!(
-            (p0, p1),
-            (Priority::RealTime, Priority::Data),
-            "the more urgent conduit leaves first"
-        );
-        assert_eq!((n0, n1), (1, 1));
-        assert!(body0.windows(8).any(|w| w == b"RTRTRTRT"));
-        assert!(body1.windows(8).any(|w| w == b"EXEXEXEX"));
         assert_eq!(
             actions.batch_staged_messages(Priority::Background),
             1,
