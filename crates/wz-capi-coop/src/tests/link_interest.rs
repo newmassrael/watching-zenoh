@@ -922,15 +922,30 @@ fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_i
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, client, _heard) =
-            a_client_dials_the_listener(&sim, answering(), declare_mixed);
-        let before = client.seen(|s| s.declaration_order.len());
-        client.send(Command::Ask(ASKED, every_kind, "mixed/*"));
+        let asker = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc6, WhatAmI::Peer, CatchAll::None);
+        let session = sim.open_handed_under(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa4),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                ..client_config()
+            },
+            answering(),
+        );
+        sim.turns_until("the session to hold the asker's face", || {
+            session.faces_up() == 1
+        });
+        declare_mixed(&session);
+        sim.turns_to_rest();
+        let before = asker.seen(|s| s.declaration_order.len());
+        asker.send(Command::Ask(ASKED, every_kind, "mixed/*"));
         sim.turns_until("the DeclareFinal of the Interest", || {
-            client.seen(|s| s.interest_finals.contains(&ASKED))
+            asker.seen(|s| s.interest_finals.contains(&ASKED))
         });
         assert_eq!(
-            client.seen(|s| s.declaration_order[before..].to_vec()),
+            asker.seen(|s| s.declaration_order[before..].to_vec()),
             [
                 "subscriber",
                 "subscriber",
