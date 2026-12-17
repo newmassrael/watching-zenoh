@@ -119,7 +119,7 @@ pub use wz_session_core::multicast_params::MulticastOutcome;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use core::net::SocketAddr;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
-use wz::session_lwip::multicast_drive::{GroupTransmit, GroupTransport};
+use wz::session_lwip::multicast_drive::{GroupTransmit, GroupTransport, UDP_GROUP_DATAGRAM};
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
@@ -160,7 +160,7 @@ const MAX_PEERS: usize = 4;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 const MAX_ITERS: usize = 32;
 /// The tiny group-wide frame budget that forces the oversize Put to fragment.
-/// `judge_join` admits a peer JOIN only when its advertised `batch_size`
+/// A node admits a peer JOIN only when its advertised `batch_size`
 /// matches the receiver's, so BOTH the self params and the member's JOIN
 /// carry this value (a mismatch would silently reject the JOIN and the
 /// member's fragments would hit an `UnknownPeer` drop).
@@ -323,7 +323,7 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
         .map(|i| (i.wrapping_mul(13)) as u8)
         .collect();
     let peer = member_params(&policy);
-    let Some(member_tx) = GroupTransmit::<C>::new(&peer, None, &peer.limits) else {
+    let Some(member_tx) = GroupTransmit::<C>::new(&peer, UDP_GROUP_DATAGRAM, &peer.limits) else {
         let _ = link.leave_multicast_group(group);
         return MulticastE2eReport::no_join();
     };
@@ -490,7 +490,7 @@ impl GroupTransport for MemberGroup<'_> {
 }
 
 /// The member's parameters: a zid distinct from the node's, at the node's `batch_size`
-/// (`judge_join` admits only a match).
+/// (`join_batch_shared`: a node admits only a match).
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 fn member_params(policy: &SessionPolicy) -> MulticastParams {
     let mut peer = params(PEER_ZID, policy);
@@ -558,7 +558,6 @@ fn params(zid: SessionZid, policy: &SessionPolicy) -> MulticastParams {
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(policy, &limits),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
         policy: *policy,
         limits,

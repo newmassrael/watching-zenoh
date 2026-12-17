@@ -1197,9 +1197,6 @@ fn zenoh_group_profile(
         batch_size: batch_size.min(ZENOH_MULTICAST_BATCH),
         is_qos: node.multicast_qos,
         compression: node.multicast_compression,
-        // A document of zenoh's configuration is read for the zenoh presets, whose group follows
-        // zenoh's rule.
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
     }
 }
 

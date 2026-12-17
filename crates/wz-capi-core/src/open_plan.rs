@@ -1502,8 +1502,7 @@ mod tests {
         {
             let plan = plan_of(WhatAmI::Router, &[], &[group], &router).expect("opens");
             assert!(
-                plan.describe()
-                    .contains("compression: true, join_rule: Zenoh } shm="),
+                plan.describe().contains("compression: true } shm="),
                 "{}",
                 plan.describe()
             );
@@ -1616,7 +1615,7 @@ mod tests {
                  groups: [\"udp/224.0.0.224:7446#iface=lo GroupProfile { lease_ms: 10000, \
                  join_interval_ms: 2500, max_sessions: Some(1000), seq_num_res: Bits32, \
                  req_id_res: 2, batch_size: 8192, \
-                 is_qos: false, compression: false, join_rule: Zenoh } shm=true Subscribers\"]",
+                 is_qos: false, compression: false } shm=true Subscribers\"]",
                 "-1",
                 false,
                 0,

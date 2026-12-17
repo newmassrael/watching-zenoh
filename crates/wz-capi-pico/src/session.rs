@@ -371,7 +371,6 @@ fn pico_group(
         batch_size: pico_multicast_batch(limits),
         is_qos: false,
         compression: false,
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
     }
 }
 
