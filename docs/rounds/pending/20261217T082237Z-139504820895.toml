@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fold WW-U into WW-ROW: the pulled receive runs through the layer WW-ROW deletes, so it is built once there.
+'''
+changes = '''
+- WW-U: status folded into WW-ROW; its estimate and deleted bodies move to WW-ROW.
+- WW-ROW: estimate 2,150-2,950 B; deletes gain OnUnit, SessionDatagramLink::lend, recv_with; family transport; after WW-L only.
+- docs/size/steps/ww-u-row.md sections 4 and 5 follow the fold.
+'''
+verification = '''
+- Register and document only: size_register_gate passes for this commit; no image moves.
+- Kind: replacement WW-ROW design.
+'''
+carry = '''
+- WW-ROW is read again on the image with WW-L landed.
+'''
