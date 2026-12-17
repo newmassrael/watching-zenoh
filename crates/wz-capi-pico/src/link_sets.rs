@@ -594,6 +594,8 @@ pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr
 /// # Safety
 /// As `z_declare_keyexpr`; `ext` must be null or options of their `struct_size`.
 #[cfg(feature = "keyexpr-on-links")]
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr(
     zs: *const z_loaned_session_t,
@@ -621,6 +623,8 @@ pub unsafe extern "C" fn zext_declare_keyexpr(
 ///
 /// # Safety
 /// As `z_declare_subscriber`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_subscriber(
     zs: *const z_loaned_session_t,
@@ -650,6 +654,8 @@ pub unsafe extern "C" fn zext_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_queryable`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_queryable(
     zs: *const z_loaned_session_t,
@@ -679,6 +685,8 @@ pub unsafe extern "C" fn zext_declare_queryable(
 ///
 /// # Safety
 /// As `z_liveliness_declare_token`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_token(
     zs: *const z_loaned_session_t,
@@ -708,6 +716,8 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
 ///
 /// # Safety
 /// As `z_liveliness_declare_subscriber`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
     zs: *const z_loaned_session_t,
@@ -737,6 +747,8 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_querier`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_querier(
     zs: *const z_loaned_session_t,

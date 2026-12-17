@@ -1552,14 +1552,32 @@ pub unsafe extern "C" fn z_declare_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &QUERYABLE,
-        zs,
-        queryable.cast(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_declare_queryable(
+                zs,
+                queryable,
+                keyexpr,
+                callback,
+                options,
+                core::ptr::null(),
+            )
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &QUERYABLE,
+            zs,
+            queryable.cast(),
+            keyexpr,
+            callback.cast(),
+            options.cast(),
+        )
+    }
 }
 
 /// Declare a background queryable (pico `z_declare_background_queryable`): the

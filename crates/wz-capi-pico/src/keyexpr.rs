@@ -1308,8 +1308,17 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     declared: *mut z_owned_keyexpr_t,
     keyexpr: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    guarded(|| unsafe { declare_keyexpr_on(zs, declared, keyexpr, DoorLinks::NONE) })
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "keyexpr-on-links")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe { crate::link_sets::zext_declare_keyexpr(zs, declared, keyexpr, core::ptr::null()) }
+    }
+    #[cfg(not(feature = "keyexpr-on-links"))]
+    {
+        // SAFETY: the caller's.
+        guarded(|| unsafe { declare_keyexpr_on(zs, declared, keyexpr, DoorLinks::NONE) })
+    }
 }
 
 /// [`z_declare_keyexpr`]'s body, the declaration told to the links of `links`, which a

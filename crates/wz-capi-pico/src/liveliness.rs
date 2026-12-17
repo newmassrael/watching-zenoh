@@ -189,14 +189,31 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     keyexpr: *const z_loaned_keyexpr_t,
     _options: *const z_liveliness_token_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &TOKEN,
-        zs,
-        token.cast(),
-        keyexpr,
-        core::ptr::null_mut(),
-        core::ptr::null(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_liveliness_declare_token(
+                zs,
+                token,
+                keyexpr,
+                _options,
+                core::ptr::null(),
+            )
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &TOKEN,
+            zs,
+            token.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            core::ptr::null(),
+        )
+    }
 }
 
 /// The token door's row: a closed session takes no declaration, and the gate every declaration
@@ -299,14 +316,32 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &LIVELINESS_SUBSCRIBER,
-        zs,
-        sub.cast(),
-        keyexpr,
-        callback.cast(),
-        options.cast_const().cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_liveliness_declare_subscriber(
+                zs,
+                sub,
+                keyexpr,
+                callback,
+                options,
+                core::ptr::null(),
+            )
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &LIVELINESS_SUBSCRIBER,
+            zs,
+            sub.cast(),
+            keyexpr,
+            callback.cast(),
+            options.cast_const().cast(),
+        )
+    }
 }
 
 /// The liveliness subscriber door's row.
