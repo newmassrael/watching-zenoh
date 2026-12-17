@@ -156,8 +156,8 @@ pub extern "C" fn z_internal_congestion_control_default_push() -> z_congestion_c
 /// zenoh's default congestion control for REQUEST messages — a get (zenoh-c
 /// `z_internal_congestion_control_default_request`).
 ///
-/// `Z_CONGESTION_CONTROL_BLOCK` (0), measured: the zenoh preset's request default
-/// (`WireDialect::request_congestion`), which the get and querier option defaults write.
+/// `Z_CONGESTION_CONTROL_BLOCK` (0), measured: the request default
+/// (`CongestionControl::DEFAULT_REQUEST`), which the get and querier option defaults write.
 #[no_mangle]
 pub extern "C" fn z_internal_congestion_control_default_request() -> z_congestion_control_t {
     REQUEST_CONGESTION
@@ -167,7 +167,7 @@ pub extern "C" fn z_internal_congestion_control_default_request() -> z_congestio
 /// what [`z_internal_congestion_control_default_request`] answers and the get and querier option
 /// defaults write.
 pub(crate) const REQUEST_CONGESTION: z_congestion_control_t =
-    congestion_to_c(wz_session_core::wire_dialect::WireDialect::Zenoh.request_congestion());
+    congestion_to_c(wz_session_core::qos::CongestionControl::DEFAULT_REQUEST);
 
 // R2239 — `z_internal_congestion_control_default_response` used to be here.
 // zenoh-c 1.10.0 RETIRED it: the pinned header declares two of the family and

@@ -349,8 +349,7 @@ fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
     });
 }
 
-/// A get that states no QoS is asked at the request default of the session's dialect, which
-/// blocks, so its Request carries the QoS and the Final that ends it, sent at the query's QoS, is
+/// A get that states no QoS is asked at the request default, which blocks, in either dialect, so its Request carries the QoS and the Final that ends it, sent at the query's QoS, is
 /// held on a link with no room rather than dropped; a get that states `Drop` is asked at `Drop`,
 /// which the wire leaves out. The CONTROL is the wire's default, which drops. Turned red by a get
 /// asked at the wire's default when it states nothing, or by a stated `Drop` read as the unset
@@ -367,11 +366,6 @@ fn a_get_is_asked_at_the_request_qos_unless_it_states_drop() {
     );
     each_seed(|seed| {
         for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
-            assert_eq!(
-                dialect.request_qos().congestion(),
-                CongestionControl::Block,
-                "{dialect:?}"
-            );
             let sim = Sim::new(seed);
             let config = sim.config().spoken_in(dialect);
             let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
@@ -385,7 +379,7 @@ fn a_get_is_asked_at_the_request_qos_unless_it_states_drop() {
             }
             assert_eq!(
                 router.seen(|s| s.request_qos.clone()),
-                vec![dialect.request_qos(), QosLevel::DEFAULT],
+                vec![QosLevel::REQUEST, QosLevel::DEFAULT],
                 "{dialect:?}: the default get, then the one that states Drop"
             );
         }

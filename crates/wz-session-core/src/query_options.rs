@@ -294,8 +294,8 @@ pub struct QueryOptionsOf<'a> {
     /// the mirror of zenoh-c's `z_get_options_t.{priority, congestion_control,
     /// is_express}` / zenoh-pico's identically-named fields.
     ///
-    /// `None` asks at the request default of the options' dialect
-    /// ([`Self::effective_qos`]), which waits for room as upstream's does, so a
+    /// `None` asks at the request default ([`QosLevel::REQUEST`], read by
+    /// [`Self::effective_qos`]), which waits for room as upstream's does, so a
     /// default query carries the ext. A value equal to [`QosLevel::DEFAULT`],
     /// a stated `Drop`, is the one the wire leaves out: the suppression lives
     /// in `build_request_query_with_meta`. Set via [`Self::with_priority`] /
@@ -601,20 +601,18 @@ impl<'a> QueryOptionsOf<'a> {
         self
     }
 
-    /// The wire dialect these options are written in: zenoh's, whose request default they read
-    /// for a QoS left unstated. An ABI of another dialect describes its query with parts of its
-    /// own.
+    /// The wire dialect these options are written in: zenoh's. An ABI of another dialect describes
+    /// its query with parts of its own.
     pub const DIALECT: crate::wire_dialect::WireDialect = crate::wire_dialect::WireDialect::Zenoh;
 
-    /// The QoS the query is asked at: the one stated, else the request default of
-    /// [`Self::DIALECT`] ([`WireDialect::request_qos`](crate::wire_dialect::WireDialect::request_qos)),
-    /// which blocks. The Final that ends the query is sent at the query's QoS, so a query asked
-    /// at the wire's default (`Drop`) is one whose Final a full link may drop, and its asker is
-    /// then never told its query ended. The three per-field setters merge into this, so a
+    /// The QoS the query is asked at: the one stated, else the request default
+    /// ([`QosLevel::REQUEST`]), which blocks. The Final that ends the query is sent at the query's
+    /// QoS, so a query asked at the wire's default (`Drop`) is one whose Final a full link may
+    /// drop, and its asker is then never told its query ended. The three per-field setters merge into this, so a
     /// priority stated alone keeps the blocking congestion, as upstream's builder, which starts
     /// from `QoSType::REQUEST`, keeps it.
     pub fn effective_qos(&self) -> QosLevel {
-        self.qos.unwrap_or(Self::DIALECT.request_qos())
+        self.qos.unwrap_or(QosLevel::REQUEST)
     }
 
     /// Pin the reply target hint. `Some(target)` flips the Q_T flag
@@ -1349,7 +1347,7 @@ impl QueryAsk<'_> {
             timeout_ms: parts.timeout_ms,
             // Left unset only where it is the default the options read for none, so a query
             // that states `Drop` keeps it.
-            qos: (parts.qos != QueryOptions::DIALECT.request_qos()).then_some(parts.qos),
+            qos: (parts.qos != QosLevel::REQUEST).then_some(parts.qos),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.own_ts_stack.cloned(),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1718,14 +1716,13 @@ mod tests {
         }
     }
 
-    /// A query asked with nothing stated is asked at the request default of the options' dialect,
-    /// which blocks, and its Request carries that QoS, so the Final that ends it is sent blocking
+    /// A query asked with nothing stated is asked at the request default, which blocks, and its Request carries that QoS, so the Final that ends it is sent blocking
     /// too and a full link holds it rather than dropping it. The CONTROL is the wire's default,
     /// which drops. Turned red by `effective_qos` reading the wire's default for an unset QoS,
     /// or by `query_metadata` or `query_parts` reading the field and not `effective_qos`.
     #[test]
     fn a_query_asked_with_default_options_blocks_and_its_request_says_so() {
-        let request = QueryOptions::DIALECT.request_qos();
+        let request = QosLevel::REQUEST;
         assert_eq!(request.congestion(), CongestionControl::Block);
         assert_eq!(
             QosLevel::DEFAULT.congestion(),
@@ -1871,7 +1868,7 @@ mod tests {
             target: Some(QueryTarget::All),
             consolidation: Some(ConsolidationMode::Monotonic),
             timeout_ms: 7,
-            qos: QueryOptions::DIALECT.request_qos(),
+            qos: QosLevel::REQUEST,
             ..QueryParts::PLAIN
         }
         .composed();

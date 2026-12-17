@@ -94,40 +94,6 @@ impl WireDialect {
         }
     }
 
-    /// The congestion control a query is asked with when its asker states none: `Block` in both,
-    /// so on a link with no room the query, and the Final that ends it, which is sent at the
-    /// query's QoS, wait and are not dropped. zenoh's get and querier start from
-    /// `QoSType::REQUEST` (`zenoh/src/api/session.rs` @
-    /// `let qos: QoS = request::ext::QoSType::REQUEST.into();`), whose congestion is
-    /// `DEFAULT_REQUEST` (`commons/zenoh-protocol/src/core/mod.rs` @
-    /// `pub const DEFAULT_REQUEST: Self = Self::Block;`). zenoh-pico's `z_get_options_default` and
-    /// `z_querier_options_default` write its request default (`vendor/zenoh-pico/src/api/api.c` @
-    /// `options->congestion_control = z_internal_congestion_control_default_request();`), which
-    /// is BLOCK (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
-    /// `static inline z_congestion_control_t z_internal_congestion_control_default_request(void) {`).
-    /// A put's default is `Drop` in both, the wire's default QoS, which is why a default query
-    /// carries the QoS extension where a default put does not.
-    pub const fn request_congestion(self) -> crate::qos::CongestionControl {
-        match self {
-            Self::Zenoh | Self::Pico => crate::qos::CongestionControl::Block,
-        }
-    }
-
-    /// The QoS a query is asked at when its asker states none: data priority, not express, and
-    /// [`Self::request_congestion`]. zenoh's is `QoSType::REQUEST`
-    /// (`commons/zenoh-protocol/src/network/mod.rs` @
-    /// `Self::new(Priority::DEFAULT, CongestionControl::DEFAULT_REQUEST, false);`); zenoh-pico's
-    /// `z_get_options_default` writes `Z_PRIORITY_DEFAULT` and no express beside it
-    /// (`vendor/zenoh-pico/src/api/api.c` @ `options->priority = Z_PRIORITY_DEFAULT;`).
-    #[cfg(feature = "storage-profile")]
-    pub const fn request_qos(self) -> crate::sample::QosLevel {
-        crate::sample::QosLevel::from_parts(
-            crate::qos::Priority::DEFAULT,
-            self.request_congestion(),
-            false,
-        )
-    }
-
     /// Whether a Query's Request carries the target its asker states. zenoh's get writes it
     /// (`zenoh/src/api/session.rs` @ `ext_target: target,`). zenoh-pico's get keeps its target
     /// with the pending query and writes the default into every Request whatever its options
@@ -241,44 +207,6 @@ mod tests {
         assert_eq!(WireDialect::Zenoh.final_qos(block), block);
         assert_eq!(WireDialect::Pico.final_qos(block), QosLevel::DEFAULT);
         assert_eq!(WireDialect::default(), WireDialect::Zenoh);
-    }
-
-    /// A query asked with no QoS stated blocks in both dialects, at data priority and not express,
-    /// so its Request carries the QoS extension. The CONTROL is the wire's default QoS, a put's,
-    /// which drops. Turned red by a dialect whose request default drops, or one whose default is
-    /// the wire's and so leaves the extension off.
-    #[test]
-    fn a_query_asked_with_no_qos_stated_blocks_in_both_dialects() {
-        for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
-            assert_eq!(
-                dialect.request_congestion(),
-                crate::qos::CongestionControl::Block,
-                "{dialect:?}"
-            );
-        }
-        #[cfg(feature = "storage-profile")]
-        {
-            assert_eq!(
-                QosLevel::DEFAULT.congestion(),
-                crate::qos::CongestionControl::Drop,
-                "CONTROL: the wire's default drops"
-            );
-            for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
-                let qos = dialect.request_qos();
-                assert_eq!(
-                    qos.congestion(),
-                    dialect.request_congestion(),
-                    "{dialect:?}"
-                );
-                assert_eq!(qos.priority(), crate::qos::Priority::Data, "{dialect:?}");
-                assert!(!qos.is_express(), "{dialect:?}");
-                assert_ne!(
-                    qos,
-                    QosLevel::DEFAULT,
-                    "{dialect:?}: the Request carries it"
-                );
-            }
-        }
     }
 
     /// A close tells the peers of the session's links in zenoh's dialect alone. The CONTROL is
