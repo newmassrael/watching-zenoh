@@ -45,7 +45,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(feature = "psk")]
 use crate::channel::Psk;
 use crate::channel::{
-    AnyTransport, Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid,
+    Answer, AnyTransport, Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid,
 };
 
 /// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
@@ -268,45 +268,45 @@ impl Policy {
         role: Role,
         name: Option<DialName<'_>>,
     ) -> Result<Session<'static, AnyTransport>, TlsError> {
-        match *self {
-            Policy::Pinned(identity) => Session::open(role, identity),
+        let host;
+        let answer = match *self {
+            Policy::Pinned(identity) => Answer::Zid(identity),
             // No name is sent or checked: no certificate is read.
             #[cfg(feature = "psk")]
-            Policy::Psk(psk) => Session::open_psk(role, psk),
+            Policy::Psk(psk) => Answer::Psk(psk),
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
                 if chain.mutual && (chain.identity.is_none() || chain.roots.is_none()) {
                     return Err(TlsError::NoTrust);
                 }
-                match role {
-                    Role::Client => {
-                        let own = chain.identity.filter(|_| chain.mutual);
-                        // A host name that cannot be handed on whole is a dial refused, never one
-                        // known by no name: that would send none and check none.
-                        let host = match name {
-                            Some(DialName::Host(host)) => {
-                                Some(NameText::of(host).ok_or(TlsError::NoTrust)?)
-                            }
-                            _ => None,
-                        };
-                        let name = match (name, &host) {
-                            (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
-                            (Some(DialName::Address(at)), None) => Some(ServerName::Address(at)),
-                            _ => None,
-                        };
-                        Session::open_chain(role, own, chain.roots, name, chain.verify_name)
+                // A client presents its identity only under mutual TLS and always verifies the
+                // server; a server always presents its identity and verifies the client only
+                // under mutual TLS, and reads no name.
+                let client = role == Role::Client;
+                // A host name that cannot be handed on whole is a dial refused, never one known
+                // by no name: that would send none and check none.
+                host = match name {
+                    Some(DialName::Host(host)) if client => {
+                        Some(NameText::of(host).ok_or(TlsError::NoTrust)?)
                     }
-                    Role::Server => Session::open_chain(
-                        role,
-                        chain.identity,
-                        chain.roots.filter(|_| chain.mutual),
-                        None,
-                        false,
-                    ),
+                    _ => None,
+                };
+                Answer::Chain {
+                    own: chain.identity.filter(|_| chain.mutual || !client),
+                    trust: chain.roots.filter(|_| chain.mutual || client),
+                    name: match (name, &host) {
+                        (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
+                        (Some(DialName::Address(at)), None) if client => {
+                            Some(ServerName::Address(at))
+                        }
+                        _ => None,
+                    },
+                    check_name: client && chain.verify_name,
                 }
             }
-        }
+        };
+        Session::open_by(role, answer)
     }
 }
 
