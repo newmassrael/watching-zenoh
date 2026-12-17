@@ -173,6 +173,16 @@ the caller's key names it for the groups. `RowOrder` and its readers go. Left of
 liveliness subscriber's history, the aggregates and the matching listeners off the order; the
 next step answers those from the tables' `Made` and leaves the door the lock and the sends.
 
+(b4) takes a write filter's Interest into the tables: the order states how the Interest names the
+key and when the faces are asked it (`Asking`: never, always, or while some peer is a router,
+read under the take through `router_among`), and the tables decide whether the row asks
+(`write-filter-scope`, then the router rule) and answer the name each group is asked by
+(`Made::interest`). `routed` and `named` leave `RowAsk`, and the engine's own read of the
+group scope goes, as does `entity_table`: whether a declaration moves a matching listener is
+read off the row's table once it stands. `order_of` is one out-of-line body for the three doors.
+Left of (b): the router's hosting, the liveliness subscriber's history and the aggregates, which
+the take still reads off the entity's ask.
+
 The boundary with the declarations' telling (decl-sync, 2026-12-17): the tables' side of rows,
 keys, admission and retraction is this lane's; telling a made row to the links (`replay`,
 `at_once`, `told`, `owed`, `write_retraction`) is decl-sync's, and the seam is one call

@@ -12,4 +12,5 @@ deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNa
 # (b1) b3dc494687: StatedNaming, KeyNaming, OwnKey, refused_at and RowOrder::retraction deleted;
 # (b2): FilterAsk and RowMade deleted.
 # (b3): RowOrder deleted; each door hands DeclareOrder and RowAsk.
+# (b4): RowAsk's routed and named and entity_table deleted; Made answers the name.
 # Its deltas are recorded here once measured.
