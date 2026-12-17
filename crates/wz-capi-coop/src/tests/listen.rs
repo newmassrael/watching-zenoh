@@ -419,6 +419,63 @@ fn a_connection_past_max_faces_is_closed_unread() {
     });
 }
 
+/// A face that goes while a history of the faces holds the hand-out keeps its place until its
+/// departure is told, so a connection that arrives when that place alone fills the table is
+/// refused and no face takes the place; once the history ends the departure is told, the place is
+/// let go of and the next connection is taken. Turned red by a place given to a face while its
+/// departure is untold (the connection kept), or one kept after its departure was told (the next
+/// client never comes up). The CONTROL is that the departure was held untold.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::policy::LinkRefusal;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (full, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 1,
+            |config| refusing(config, LinkRefusal::Fin),
+        );
+        let full = sim.hand(full);
+        let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
+        let into = told.clone();
+        let end: &IpEngine = &full;
+        SessionApi::watch_faces(
+            end,
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                into.lock().unwrap().push(kind);
+            })),
+        )
+        .expect("an open session watches its faces");
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the one face to be up", || full.faces_up() == 1);
+        let _ = full.begin_face_history();
+        drop(first);
+        sim.turns_until("the face to go", || full.faces_up() == 0);
+        let over = raw_dial(&endpoint, 4);
+        sim.turns_until(
+            "the listener, its place owing a departure, to refuse",
+            || closed_by_peer(&over),
+        );
+        assert_eq!(full.faces_up(), 0, "no face took the place");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [FaceEventKind::Up],
+            "CONTROL: the history held the departure untold"
+        );
+        full.end_face_history();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [FaceEventKind::Up, FaceEventKind::Down],
+            "the departure told as the history ended"
+        );
+        let _next = world_client(&sim, &endpoint, 5, 0xc3);
+        sim.turns_until("the next client's face to be up", || full.faces_up() == 1);
+    });
+}
+
 /// The session's policies, with `link-refusal` at `value`.
 fn refusing(
     config: &CoopConfig,
@@ -1752,6 +1809,68 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
     });
 }
 
+/// A listener's reads of a client's puts, each found by the read's wait and read by the face's
+/// step with no look, run no turn of the session's own for the wait in a build where a wait has
+/// nothing to tell under the session's lock (`Session::TELLS_WAITS`): the session's entry is
+/// served where it came alone, and the session's clock stands. CONTROL: every put heard. Turned red
+/// by a pass that runs the session's turn for a wait no look told (`Session::end_pass`), which takes
+/// the session's lock once a read. Run under each seed of `SEEDS`.
+#[cfg(all(feature = "threads", feature = "push", not(feature = "scout-answer")))]
+#[test]
+fn a_read_whose_wait_no_look_told_runs_no_session_turn_for_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        let heard = hearing(&listener, "demo/quiet/**");
+        sim.turns_to_rest();
+        let turns = listener.takes.session_turns.load(Ordering::SeqCst);
+        for n in 1..=4 {
+            put(&client, "demo/quiet/put", b"quiet");
+            sim.turns_until("the put heard", || heard.lock().unwrap().len() == n);
+        }
+        assert_eq!(heard.lock().unwrap().len(), 4, "CONTROL: every put heard");
+        assert_eq!(
+            listener.takes.session_turns.load(Ordering::SeqCst) - turns,
+            0,
+            "no turn of the session's for a wait no look told (seed {seed:#x})"
+        );
+    });
+}
+
+/// A listener that dials nothing has its open over before any look, its dial role's life never
+/// opened: a look at that life after the open reads no open, and the life stays where the open
+/// left it. CONTROL: the life stood at `Idle` before the look, and the read looked at the face.
+/// Turned red by a look that reads a life at `Idle` as the open whatever the open came to
+/// (`Session::look_input`), which walks the dial role's endpoints and moves its life on. Run under
+/// each seed of `SEEDS`.
+#[test]
+fn a_look_after_the_open_opens_no_life_the_open_left_idle() {
+    use wz_session_core::link_life::LinkPhase;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = world_reader(&sim, |_| {});
+        assert_eq!(
+            listener.dial_role_phase(),
+            Some(LinkPhase::Idle),
+            "CONTROL: the open left the dial role's life at Idle (seed {seed:#x})"
+        );
+        listener.look_at_the_dial_role_next();
+        let turns = listener.takes.face_turns.load(Ordering::SeqCst);
+        let _ = SessionDrive::read(&*listener, false);
+        assert!(
+            listener.takes.face_turns.load(Ordering::SeqCst) > turns,
+            "CONTROL: the read looked at the dial role's face (seed {seed:#x})"
+        );
+        assert_eq!(
+            listener.dial_role_phase(),
+            Some(LinkPhase::Idle),
+            "a look after the open told the life no open (seed {seed:#x})"
+        );
+    });
+}
+
 /// A listener's read walks its face table up to the last row that holds a face and no further:
 /// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
 /// to come. A second client moves the bound to its row, and the bound comes back as each client's
@@ -2236,6 +2355,110 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
         });
         sim.turns_to_rest();
         assert_eq!(heard_each(), [0, 1], "the held face was sent nothing");
+    });
+}
+
+/// A put of a listener that states an admission retry and is, on each client's link, a chain
+/// longer than that link's queue, which every link is refused (`FanoutError::RetriedChain`): no
+/// link took it, so under `send-without-link = refuse` it is told refused and heard by nobody, and
+/// under `accept` the session's own subscriber hears it, its caller told the refusal only where
+/// the put keeps off the session's own subscribers. The CONTROL is a put that is one frame, which
+/// every link takes. A link's queue counts in the session's own batch, whatever the batch its peer
+/// asked for, so two links of one listener refuse one chain alike: a link's refusal past another
+/// link that took the put is `SendWait::answer`'s, held by its own test. Turned red by a put no
+/// link took that is handed on, or held back, under the other value (`Session::put_on_links`).
+#[cfg(all(
+    feature = "push",
+    feature = "admission-retry",
+    feature = "local-subscriber"
+))]
+#[test]
+fn a_retried_put_every_link_refuses_is_handed_on_only_under_accept() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::{LocalSubscriber, PublisherAdmissionRetry, SendWithoutLink};
+    use wz_session_core::qos::Priority;
+
+    /// Some batches of the listener's, a chain longer than a queue of two.
+    const CHAIN: [u8; 6_000] = [b'c'; 6_000];
+
+    each_seed(|seed| {
+        for answer in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| {
+                    config.max_faces = 2;
+                    config.tx_queue.sizes = [2; Priority::NUM];
+                },
+                |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                        .expect("the test build's domain holds every value");
+                    policy
+                        .select_local_subscriber(LocalSubscriber::On)
+                        .expect("the test build's domain holds every value");
+                    policy
+                        .select_send_without_link(answer)
+                        .expect("the test build's domain holds every value");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let own = counting(&listener, "demo/chain/**");
+            let put = |payload: &[u8], locality| {
+                let before = own.load(Ordering::SeqCst);
+                let answered = listener.publish_on_wire_all(
+                    "demo/chain/x",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put()
+                        .with_locality(locality)
+                        .with_congestion_control(CongestionControl::Block)
+                        .with_admission_retry(
+                            AdmissionRetry::new(3, 1_000).expect("a further pass"),
+                        ),
+                );
+                (answered, own.load(Ordering::SeqCst) - before)
+            };
+            let clients = [
+                world_client(&sim, &endpoint, 3, 0xc1),
+                world_client(&sim, &endpoint, 4, 0xc2),
+            ];
+            let heard = clients
+                .each_ref()
+                .map(|client| counting(client, "demo/chain/**"));
+            let heard_each = || heard.each_ref().map(|n| n.load(Ordering::SeqCst));
+            sim.turns_until("both faces", || listener.faces_up() == 2);
+            sim.turns_to_rest();
+            assert_eq!(
+                put(b"one frame", Locality::Remote),
+                (Ok(0), 0),
+                "CONTROL: {answer:?}: every link took it"
+            );
+            sim.turns_until("both clients to hear it", || heard_each() == [1, 1]);
+            assert_eq!(
+                put(&CHAIN, Locality::Remote),
+                (Err(FanoutError::RetriedChain), 0),
+                "{answer:?}: no link took it, and none else may"
+            );
+            assert_eq!(
+                put(&CHAIN, Locality::Any),
+                match answer {
+                    SendWithoutLink::Refuse => (Err(FanoutError::RetriedChain), 0),
+                    SendWithoutLink::Accept => (Ok(1), 1),
+                },
+                "{answer:?}: no link took it"
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                heard_each(),
+                [1, 1],
+                "{answer:?}: no link was sent the chain"
+            );
+        }
     });
 }
 

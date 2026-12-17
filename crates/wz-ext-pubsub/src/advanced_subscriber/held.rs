@@ -295,13 +295,6 @@ impl Held {
         *chain = Chain::default();
     }
 
-    /// Keep `sample` apart from every chain, held by the token answered: `None` when the table
-    /// has too few chunks free.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn keep(&mut self, sample: &WalkedSample<'_>) -> Option<Kept> {
-        self.place(sample).map(Kept)
-    }
-
     /// Let the record `kept` holds go.
     pub(crate) fn let_go(&mut self, kept: Kept) {
         self.give(kept.0);
@@ -372,33 +365,11 @@ impl HeldRuns<'_> {
     }
 }
 
-/// A record kept apart from every source's chain, held by this token alone: what an entry walked
-/// from inside a walk, a recovered reply or a token's key is kept as until its holder is done with
-/// it. Read only through it ([`Held::read`]) and let go of by giving it up ([`Held::let_go`]).
+/// A record kept apart from every source's chain, held by this token alone: what a drain took out
+/// of its source's chain, until its host handed it on. Read only through it ([`Held::read`]) and
+/// let go of by giving it up ([`Held::let_go`]).
 #[must_use = "a kept record is let go of, or its chunks stay taken"]
 pub(crate) struct Kept(ChunkId);
-
-impl Kept {
-    /// The token as the word a get's ask carries it in ([`wz_capi_port::column::AskOn::Key`]).
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn into_word(self) -> usize {
-        ChunkId::word_of(Some(self.0)) as usize
-    }
-
-    /// The token [`Self::into_word`] made `word` of.
-    ///
-    /// # Safety
-    /// `word` was made of a token by [`Self::into_word`], and is made a token again once.
-    #[cfg(feature = "engine-host")]
-    pub(crate) unsafe fn of_word(word: usize) -> Self {
-        // The word is a `u32`, as `Self::into_word` made it.
-        match ChunkId::of_word(word as u32) {
-            Some(id) => Self(id),
-            // SAFETY: the caller's: the word was made of a chunk, so it is not none's.
-            None => unsafe { core::hint::unreachable_unchecked() },
-        }
-    }
-}
 
 /// Which number of its records orders what one source holds: a sample's sequence number, or its
 /// timestamp's time.
@@ -703,7 +674,7 @@ mod tests {
         let mut span = Span::of(4);
         let mut held = span.held();
         let sample = WalkedSample::of_reply(&reply).expect("a Put reply");
-        let kept = held.keep(&sample).expect("room for the record");
+        let kept = held.place(&sample).map(Kept).expect("room for the record");
         let (key, payload, attachment, schema) =
             parts_of(&held.read(&kept).expect("the record reads back"));
         assert_eq!(key, b"demo/k");
@@ -715,32 +686,5 @@ mod tests {
             WalkedSample::of_reply(&ReplyRef::new(1, "demo/k", ReplyKind::Err, &[])).is_none(),
             "an error reply holds no sample"
         );
-    }
-
-    /// A token made a word and back holds the same record, read through it. Turned red by a word
-    /// that names another chunk than the token's.
-    #[cfg(feature = "engine-host")]
-    #[test]
-    fn a_token_made_a_word_and_back_holds_its_record() {
-        let mut span = Span::of(4);
-        let mut held = span.held();
-        // The first chunk is taken and given back, so the token below names another than the first.
-        let first = held
-            .keep(&WalkedSample::of(&numbered(2).record()))
-            .expect("room for the record");
-        let other = held
-            .keep(&WalkedSample::of(&numbered(4).record()))
-            .expect("room for the record");
-        held.let_go(first);
-        let kept = held
-            .keep(&WalkedSample::of(&numbered(3).record()))
-            .expect("room for the record");
-        // SAFETY: the word was made of the token just above, and is made a token again once.
-        let back = unsafe { Kept::of_word(kept.into_word()) };
-        let (_, payload, _, _) = parts_of(&held.read(&back).expect("the record"));
-        assert_eq!(payload, [3]);
-        held.let_go(back);
-        held.let_go(other);
-        assert_eq!(held.free(), 4);
     }
 }

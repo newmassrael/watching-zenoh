@@ -107,8 +107,9 @@ Eight states, plus `Closed` as the terminal.
 
 A link that fails under the session (its own lease run out, a send that failed, the peer's
 end of stream) is told once, and the session's `loss-close` policy decides what goes on the
-wire. Where it tells the peer (a client session under `client-sessions`, as a zenoh-pico
-client closes its transport with EXPIRED on every failure) the host raises `link.failing`,
+wire. Where it tells the peer (every session under `every-session`, and a client session under
+`client-sessions`, as a zenoh-pico client closes its transport with EXPIRED on every
+failure) the host raises `link.failing`,
 which leads to `Closing` and a Close carrying EXPIRED in a build with `lease-expiry-close`;
 otherwise, and for a link that was reset, it raises `link.lost`, the lease's end included, and
 the session ends with nothing on the wire, as zenoh's reader ends an expired or broken link.

@@ -166,12 +166,15 @@ fn relay_answer_for_client(
 ) -> Option<DeclareOwned> {
     let rebuilt = match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclToken(t) => {
-            wz_session_core::declare_build::build_declare_token_reply_with_id(
-                form,
-                client_interest_id,
-                t.id,
-                &resolve_wireexpr_in(&t.keyexpr.body, upstream)?,
-            )
+            let keyexpr = resolve_wireexpr_in(&t.keyexpr.body, upstream)?;
+            LentDeclaration::Token {
+                id: t.id,
+                mapping_id: 0,
+                suffix: Some(&keyexpr),
+            }
+            .written_as(form)
+            .in_interest(Some(client_interest_id))
+            .read_back()
         }
         _ => {
             let mut relayed = declare.clone();
@@ -653,13 +656,12 @@ impl<
     /// `DeclareFinal` it has been waiting for (`dispatcher/interests.rs`
     /// `finalize_pending_interest`).
     fn finish_brokered_interest(&self, interest: &CurrentInterest) {
-        self.send_one_to_face(
-            interest.src_face,
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(
-                self.declare_form(),
-                interest.src_interest_id,
-            ))),
-        );
+        let close = LentDeclaration::FinalReply {
+            interest_id: interest.src_interest_id,
+        };
+        if let Some(message) = keyless_declaration(self.declare_form(), &close) {
+            self.send_one_to_face(interest.src_face, message);
+        }
     }
 
     /// THE GC, driven from the tick: abandon every brokered interest past its deadline and
