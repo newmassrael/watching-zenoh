@@ -1757,6 +1757,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 self.takes.namings.fetch_add(1, Ordering::Relaxed);
             }
+            // What the link is owed of the declarations leaves before the put, written before the
+            // key is named so the put names what the link was told (`Self::leg_of`); a build that
+            // tells each change as it is made owes it nothing.
+            #[cfg(not(wz_told_at_once))]
+            let core = {
+                let mut core = core;
+                self.write_told_under(&mut core.0, tx);
+                core
+            };
             // The plan's own leg while the plan stands, else the key named now; an empty key names
             // nothing a link carries.
             let leg = match planned {
@@ -1771,14 +1780,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(leg) => leg,
                     None => return (answer, Err(FanoutError::ExceedsCapacity)),
                 },
-            };
-            // What the link is owed of the declarations leaves before the put; a build that tells
-            // each change as it is made owes it nothing.
-            #[cfg(not(wz_told_at_once))]
-            let core = {
-                let mut core = core;
-                self.write_told_under(&mut core.0, tx);
-                core
             };
             // A bare put that found no plan plans its way.
             if *plans {
@@ -2062,6 +2063,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else if plain_named {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
+        // What the faces are owed of the declarations leaves before the put, written before the
+        // key is named so the put names what every face was told (`Self::leg_of`); a build that
+        // tells each change as it is made owes them nothing.
+        #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+        let core = {
+            let mut core = core;
+            self.write_told_under(&mut core.0, tx);
+            core
+        };
         // One leg whichever way the put was named, and one send of it: the plan's own leg while the
         // plan stands, else the key named now, whose first bare put with no plan plans its way
         // as it is sent. The plan is what this path reads, never a second path beside it. An
@@ -2116,20 +2126,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // which names how the link is asked for room.
         #[cfg(wz_dial_alone)]
         {
-            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-            let mut core = core;
             // Marked as the holder for as long as it holds the session: a droppable publish
             // that finds it held between this one's sends tries the session again, where one
             // behind what is not a publish waits for it.
             let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
             let outcome = match &leg {
-                Some(leg) => {
-                    // What the link is owed of the declarations leaves before the put; a build
-                    // that tells each change as it is made owes it nothing.
-                    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-                    self.write_told_under(&mut core.0, tx);
-                    self.send_on_dial(&core.0, leg, tx)
-                }
+                Some(leg) => self.send_on_dial(&core.0, leg, tx),
                 None => Err(FanoutError::ExceedsCapacity),
             };
             if let (Some(filtered), Some(leg)) = (plan, &leg) {
@@ -4401,6 +4403,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // handed while it held the session leaves after it.
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 self.send_handed(&mut core.0);
+                // What the faces are owed leaves first, so a key named afresh names what each face
+                // was told (`Self::leg_of`).
+                #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+                self.write_told_under(&mut core.0, tx);
                 // The take's own leg, or the key named afresh, which borrows the put no longer than
                 // this pass.
                 let leg = match first.take() {
