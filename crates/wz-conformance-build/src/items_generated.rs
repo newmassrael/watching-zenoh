@@ -102,6 +102,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
     ("link-tls-psk", &["core", "pico"]),
+    ("link-tls-psk-legacy-suite", &["core", "pico"]),
     ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),

@@ -174,7 +174,7 @@ What is per target is only the library build: the host builds the pinned Mbed TL
 
 - Mbed TLS 4.1 carries no DTLS 1.3 (`docs/design/link-tls-psk-and-dtls.md` 2.1); the seat is a
   version the session is opened with: `Session::dial_dtls_psk` / `accept_dtls_psk` take a
-  `DtlsVersion` the profile names (one variant today), and `wz_tls_dtls_open_psk` sets min and
+  `DtlsVersion` the profile names (one variant today), and `wz_tls_session_open` sets min and
   max to it.
 - Nothing above the session reads 1.2's record: the link's MTU is `Session::payload_max`
   (`DTLS_PAYLOAD_MAX`, `datagram.rs:229`, becomes the 1.2 value of a per-version bound).

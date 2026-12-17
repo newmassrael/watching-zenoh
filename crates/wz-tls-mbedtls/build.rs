@@ -97,12 +97,18 @@ fn main() {
     // QUIC's packet protection (feature `quic`): the C side's calls and the cipher mode of a
     // header mask, which only an image with a QUIC link pays for.
     let quic = env::var_os("CARGO_FEATURE_QUIC").is_some();
-    // Pre-shared keys over TLS 1.2 (feature `psk`): the protocol version, its key exchange and the
-    // one suite, which only an image whose links take a pre-shared key pays for.
+    // Pre-shared keys over TLS 1.3 (feature `psk`): the mode of a key with the ephemeral exchange
+    // beside it, which only an image whose links take a pre-shared key pays for.
     let psk = env::var_os("CARGO_FEATURE_PSK").is_some();
-    // Datagram sessions (feature `dtls`, which takes `psk`): DTLS 1.2, its cookies and its replay
-    // window, which only an image with a `dtls/` link pays for.
+    // Datagram sessions (feature `dtls`, which takes `psk`): DTLS 1.2 with TLS 1.2's key exchange
+    // of a key and its suite, its cookies and its replay window, which only an image with a
+    // `dtls/` link pays for.
     let dtls = env::var_os("CARGO_FEATURE_DTLS").is_some();
+    // A stream's key on TLS 1.2 and its one suite (feature `psk-legacy-suite`, which takes `psk`):
+    // TLS 1.2's exchange of a key in place of TLS 1.3's, which only an image whose peers speak no
+    // other pays for. TLS 1.2's exchange of a key is built for it and for datagrams alike.
+    let legacy = env::var_os("CARGO_FEATURE_PSK_LEGACY_SUITE").is_some();
+    let tls12_psk = dtls || legacy;
 
     let mut cmake_config = cmake::Config::new(&mbedtls);
     if rsa {
@@ -116,6 +122,12 @@ fn main() {
     }
     if dtls {
         cmake_config.cflag("-DWZ_TLS_DTLS=1");
+    }
+    if legacy {
+        cmake_config.cflag("-DWZ_TLS_PSK_LEGACY=1");
+    }
+    if tls12_psk {
+        cmake_config.cflag("-DWZ_TLS_TLS12_PSK=1");
     }
     // The cmake crate writes a Visual Studio build's Release flags itself, as the C compiler's flags
     // less every optimisation flag (cmake 0.1, `set_compiler`: "this *overrides* things like the
@@ -196,6 +208,12 @@ fn main() {
     if dtls {
         channel.define("WZ_TLS_DTLS", Some("1"));
     }
+    if legacy {
+        channel.define("WZ_TLS_PSK_LEGACY", Some("1"));
+    }
+    if tls12_psk {
+        channel.define("WZ_TLS_TLS12_PSK", Some("1"));
+    }
     // The cc crate gives the channel the profile's debug information itself.
     if no_unwind {
         for flag in wz_cdylib_build::no_unwind_c_flags() {
@@ -221,6 +239,13 @@ fn main() {
     for library in LIBRARIES {
         println!("cargo:rustc-link-lib=static={library}");
     }
+    // Where the TLS library was installed, for the tests that read what it defines.
+    let installed = ["lib", "lib64"]
+        .iter()
+        .map(|dir| dst.join(dir))
+        .find(|dir| dir.join("libmbedtls.a").is_file() || dir.join("mbedtls.lib").is_file())
+        .unwrap_or_else(|| panic!("no TLS library installed in {}", dst.display()));
+    println!("cargo:rustc-env=WZ_TLS_LIBRARY_DIR={}", installed.display());
     // The headers and configuration an image compiling against this build would need.
     println!("cargo:include={}", include.display());
     println!("cargo:config={}", config.display());

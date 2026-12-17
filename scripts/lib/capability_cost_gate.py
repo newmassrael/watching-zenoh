@@ -531,12 +531,16 @@ ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # message through links it, and one that ends the link on it, as zenoh-pico's does, calls it from
 # nowhere.
 HANDSHAKE_SIEVE = r"wz_session_core::handshake_sieve::HandshakeSieve>::take"
-# The two links of wz's own over Mbed TLS that zenoh-pico has no switch of, each by the C entry the
-# channel library compiles only where its link is built (`WZ_TLS_PSK` and `WZ_TLS_DTLS`, which
-# crates/wz-tls-mbedtls/build.rs defines from the crate's `psk` and `dtls`): the TLS session of a
-# pre-shared key (`link-tls-psk`) and the DTLS session of one (`link-dtls`).
-PSK_LINK = r"^wz_tls_session_open_psk$"
-DTLS_LINK = r"^wz_tls_dtls_open_psk$"
+# The two links of wz's own over Mbed TLS that zenoh-pico has no switch of, each by a C body the
+# channel library links only where its link is built (`WZ_TLS_PSK` and `WZ_TLS_DTLS`, which
+# crates/wz-tls-mbedtls/build.rs defines from the crate's `psk` and `dtls`), each called across
+# an archive's edge where no optimiser folds it: the TLS session of a pre-shared key
+# (`link-tls-psk`) by the library's setter of the key (`mbedtls_ssl_conf_psk`, which Mbed TLS compiles only where its
+# configuration has an exchange of a key, `config/wz_tls_mbedtls_config.h` only under
+# `WZ_TLS_PSK`), and the DTLS session of one (`link-dtls`) by the maker of a listener's cookie
+# key (`wz_tls_cookies_new`). One opener opens every session, so neither is named by its opener.
+PSK_LINK = r"^mbedtls_ssl_conf_psk$"
+DTLS_LINK = r"^wz_tls_cookies_new$"
 # The count of the process pools' takes by size class, kept only where the doors that report the
 # pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
@@ -5037,8 +5041,8 @@ def cmd_selftest() -> int:
         (REASSEMBLY_ROUTER, "<wz_session_core::unicast_rx::RouterLend<R, P>>::lend_alone_for"),
         (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"),
         (PORT_SINKS, "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop"),
-        (PSK_LINK, "wz_tls_session_open_psk"),
-        (DTLS_LINK, "wz_tls_dtls_open_psk"),
+        (PSK_LINK, "mbedtls_ssl_conf_psk"),
+        (DTLS_LINK, "wz_tls_cookies_new"),
     )
     # Red if an example is not v0-shaped (a legacy `<impl ..>` segment or hash), a pattern misses
     # its own example, or a pattern a case, a removal or a pending control names has no example.
