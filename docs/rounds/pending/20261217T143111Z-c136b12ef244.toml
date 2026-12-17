@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement AC step 3 of 4: a listener takes an accepted link into its face under one session hold, so no linkless face is left and no third hold drops it.
+'''
+changes = '''
+- accept_links picks a place and makes its row at the first hold; take_link places, decides fullness, pushes the face and arms its life in one hold and takes the next free place when another face took the picked one.
+- Deleted old bodies: DirectFace::drop_taken, faces_added::Untaken and its refusal match, take_face's make_row closure and place_for call.
+'''
+verification = '''
+- capi-coop listen tests 15 and the place race test passed; runtime-coop ports 4 and serial 1 passed (Ask adds no bytes); clippy runtime-coop three forms rc0; static gates rc0.
+- Kind: structural replacement AC, step AC-3.
+'''
+carry = '''
+- AC-4; capi-coop clippy after the drop(sink) fix (item 2616) lands.
+'''
