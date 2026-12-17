@@ -408,9 +408,15 @@ impl NetworkMessage {
                     B::CodecZenohMsgPut(put) => RequestBodyChain::Put(judge_put_chain(rules, put)),
                     #[cfg(feature = "request-put-del")]
                     B::CodecZenohMsgDel(del) => RequestBodyChain::Del(del.extensions.entries()),
+                    #[cfg(feature = "request-query")]
                     B::CodecZenohQuery(query) | B::Default { body: query, .. } => {
-                        RequestBodyChain::Query(query.extensions.entries())
+                        RequestBodyChain::Query(crate::ext_admit::judge_chain(
+                            rules,
+                            C::Zenoh(Z::Query),
+                            query.extensions.entries(),
+                        ))
                     }
+                    B::Crossed(_) => RequestBodyChain::Crossed(core::marker::PhantomData),
                     // This build does not name a Put or a Del body, so it has no space to judge
                     // one against. The codec may still build the arms (another crate of the
                     // graph asked for `wz-codecs/request-put-del`); without them this is
@@ -586,39 +592,38 @@ fn judge_put_view(
     )
 }
 
-/// The chain a Request's body carries, for [`judge_request_chains`]: a Put's, already judged
-/// ([`judge_put_chain`], which reads its shared-memory marker at its place), a Del's (generic
-/// entries, `E`) or a Query's (the Query's own entries, `Q`). The owned message's; the Request
-/// read where its frame lies judges its chains as it reads them (`request_read`).
+/// The chain a Request's body carries, for [`judge_request_chains`]: a Put's or a Query's, already
+/// judged ([`judge_put_chain`] reads a Put's shared-memory marker at its place), or a Del's
+/// (generic entries, `E`). The owned message's; the Request read where its frame lies judges its
+/// chains as it reads them (`request_read`).
 ///
 /// The Put and Del are the arms of the `request-put-del` feature (zenoh takes only a Query as a
-/// request body, zenoh-pico all three). Without it the generic `E` would name no field, so
-/// `Never` holds it; it cannot be built, because it holds an `Infallible`.
+/// request body, zenoh-pico all three), the Query the arm of `request-query`. A build without the
+/// Query's arm reads a Query body past by its framing (`Crossed`), so its chain is read by no
+/// one and judged by no rule, as the generated crossing judges nothing it reads past.
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
-enum RequestBodyChain<'c, E, Q> {
+enum RequestBodyChain<'c, E> {
     #[cfg(feature = "request-put-del")]
     Put(crate::ext_admit::ExtAdmission),
     #[cfg(feature = "request-put-del")]
     Del(Option<&'c [E]>),
-    Query(Option<&'c [Q]>),
-    #[cfg(not(feature = "request-put-del"))]
-    #[allow(dead_code)]
-    Never(
-        core::marker::PhantomData<&'c [E]>,
-        core::convert::Infallible,
-    ),
+    #[cfg(feature = "request-query")]
+    Query(crate::ext_admit::ExtAdmission),
+    Crossed(core::marker::PhantomData<&'c [E]>),
 }
 
 /// The verdict on a Request: its own chain, then its body's. The same order
 /// the reader of a Request read where its frame lies (`request_read`) judges it in, over chains
 /// it reads and does not hold.
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
-fn judge_request_chains<E: crate::ext_view::ExtEntryView, Q: crate::ext_view::ExtEntryView>(
+fn judge_request_chains<E: crate::ext_view::ExtEntryView>(
     rules: crate::ext_admit::ChainRules,
     outer: Option<&[E]>,
-    body: RequestBodyChain<'_, E, Q>,
+    body: RequestBodyChain<'_, E>,
 ) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    #[cfg(feature = "request-put-del")]
+    use crate::ext_admit::ZenohBody as Z;
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
     crate::ext_admit::then_judge(
         crate::ext_admit::judge_chain(rules, C::Network(N::Request), outer),
         || match body {
@@ -628,11 +633,9 @@ fn judge_request_chains<E: crate::ext_view::ExtEntryView, Q: crate::ext_view::Ex
             RequestBodyChain::Del(chain) => {
                 crate::ext_admit::judge_chain(rules, C::Zenoh(Z::Del), chain)
             }
-            RequestBodyChain::Query(chain) => {
-                crate::ext_admit::judge_chain(rules, C::Zenoh(Z::Query), chain)
-            }
-            #[cfg(not(feature = "request-put-del"))]
-            RequestBodyChain::Never(_, never) => match never {},
+            #[cfg(feature = "request-query")]
+            RequestBodyChain::Query(verdict) => verdict,
+            RequestBodyChain::Crossed(_) => crate::ext_admit::ExtAdmission::Unjudged,
         },
     )
 }
@@ -691,7 +694,9 @@ fn request_view_admission(
     rules: crate::ext_admit::ChainRules,
     request: &wz_codecs::request::RequestView<'_>,
 ) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    #[cfg(any(feature = "request-query", feature = "request-put-del"))]
+    use crate::ext_admit::ZenohBody as Z;
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
     use crate::ext_view::walked;
     use wz_codecs::request::RequestViewVariant as B;
     // The rule of [`judge_request_chains`] -- the envelope's chain, then the body's -- over chains
@@ -714,6 +719,7 @@ fn request_view_admission(
                 C::Zenoh(Z::Del),
                 del.extensions.as_option().map(|chain| walked(Some(chain))),
             ),
+            #[cfg(feature = "request-query")]
             B::CodecZenohQuery(query) | B::Default { body: query, .. } => {
                 crate::ext_admit::judge_entries(
                     rules,
@@ -724,6 +730,8 @@ fn request_view_admission(
                         .map(|chain| walked(Some(chain))),
                 )
             }
+            // A body read past by its framing: its chain is not read.
+            B::Crossed(_) => crate::ext_admit::ExtAdmission::Unjudged,
             // As in `ext_admission`: a Put or Del body this build does not name is not judged.
             #[cfg(not(feature = "request-put-del"))]
             #[allow(unreachable_patterns)]
@@ -1048,7 +1056,9 @@ pub fn as_routed(message: &NetworkMessage) -> Option<NetworkMessage> {
 /// which is handed a Request and not a [`NetworkMessage`].
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
 pub fn request_as_routed(request: &RequestOwned<WireStorage>) -> Option<RequestOwned<WireStorage>> {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    #[cfg(any(feature = "request-query", feature = "request-put-del"))]
+    use crate::ext_admit::ZenohBody as Z;
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
     use crate::held_list::HeldList;
     use wz_codecs::request::RequestOwnedVariant as B;
     let body = match &request.body {
@@ -1056,9 +1066,12 @@ pub fn request_as_routed(request: &RequestOwned<WireStorage>) -> Option<RequestO
         B::CodecZenohMsgPut(put) => put_routing_drops(put),
         #[cfg(feature = "request-put-del")]
         B::CodecZenohMsgDel(del) => routing_drops(C::Zenoh(Z::Del), del.extensions.entries()),
+        #[cfg(feature = "request-query")]
         B::CodecZenohQuery(query) | B::Default { body: query, .. } => {
             routing_drops(C::Zenoh(Z::Query), query.extensions.entries())
         }
+        // A body read past by its framing is held as its bytes: nothing of it is read to drop.
+        B::Crossed(_) => false,
         #[cfg(not(feature = "request-put-del"))]
         #[allow(unreachable_patterns)]
         _ => false,
@@ -1080,9 +1093,11 @@ pub fn request_as_routed(request: &RequestOwned<WireStorage>) -> Option<RequestO
         B::CodecZenohMsgDel(del) => {
             drop_for_routing(C::Zenoh(Z::Del), &mut del.header, &mut del.extensions).ok()?
         }
+        #[cfg(feature = "request-query")]
         B::CodecZenohQuery(query) | B::Default { body: query, .. } => {
             drop_for_routing_query(query).ok()?
         }
+        B::Crossed(_) => {}
         #[cfg(not(feature = "request-put-del"))]
         #[allow(unreachable_patterns)]
         _ => {}
@@ -1338,7 +1353,7 @@ fn drop_for_routing_put<S: wz_codecs::msg_put::MsgPutStorage>(
 }
 
 /// [`drop_for_routing`] for a Query's chain, whose value is the marker and the entry after it.
-#[cfg(all(feature = "alloc", feature = "codec-request"))]
+#[cfg(all(feature = "alloc", feature = "request-query"))]
 fn drop_for_routing_query(
     query: &mut crate::wire::parts::QueryOwned,
 ) -> Result<(), sce_forge_runtime::codec::CodecError> {
@@ -1931,22 +1946,20 @@ pub(crate) struct RequestExts<'f> {
     #[cfg(feature = "pubsub-ts-stack")]
     pub(crate) ts_stack: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
     /// The attachment entry of the Query's chain.
-    #[cfg(feature = "query-attachment")]
+    #[cfg(all(feature = "request-query", feature = "query-attachment"))]
     pub(crate) attachment: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
     /// The source-info entry of the Query's chain.
-    #[cfg(feature = "query-source-info")]
+    #[cfg(all(feature = "request-query", feature = "query-source-info"))]
     pub(crate) source_info: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
     /// The value's entry of the Query's chain, read for its shape (a value of slices takes the
     /// owned path) whatever the build delivers of it.
+    #[cfg(feature = "request-query")]
     pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
     /// The entries of the chain of the Put or the Del the Request carries, kept by the Push's own
     /// keeper as a Push's body's are (`PushExts::keep_body_entry`): what the Push of that body,
-    /// handed to the subscribers, reads (`request_publication`).
-    #[cfg(all(
-        feature = "request-put-del",
-        feature = "codec-push",
-        feature = "rx-push"
-    ))]
+    /// handed to the subscribers, reads (`request_publication`). Kept where that Push is read
+    /// (`Publication::Request`), so no build keeps entries nothing reads.
+    #[cfg(wz_request_publication)]
     pub(crate) publication: PushExts<'f>,
 }
 
@@ -1973,13 +1986,17 @@ impl<'f> RequestExts<'f> {
     /// identity: what the reader keeps, for a test that holds the reader to it or that decodes a
     /// Request with the codec alone.
     pub(crate) fn walked(view: &wz_codecs::request::RequestView<'f>) -> Self {
-        use crate::ext_header::{body_eid, ext_eid};
+        #[cfg(feature = "request-query")]
+        use crate::ext_header::body_eid;
+        use crate::ext_header::ext_eid;
         use crate::ext_view::{last_by_eid_in, walked};
         let own = || walked(view.extensions.as_option());
+        #[cfg(feature = "request-query")]
         let query = match &view.body {
             wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => Some(query),
             _ => None,
         };
+        #[cfg(feature = "request-query")]
         let body = || {
             walked(
                 query.and_then(|query| query.extensions.as_option().map(core::ops::Deref::deref)),
@@ -1990,17 +2007,55 @@ impl<'f> RequestExts<'f> {
             qos: last_by_eid_in(own(), ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: last_by_eid_in(own(), ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER)),
-            #[cfg(feature = "query-attachment")]
+            #[cfg(all(feature = "request-query", feature = "query-attachment"))]
             attachment: last_by_eid_in(body(), body_eid::QUERY_ATTACHMENT),
-            #[cfg(feature = "query-source-info")]
+            #[cfg(all(feature = "request-query", feature = "query-source-info"))]
             source_info: last_by_eid_in(body(), body_eid::SOURCE_INFO),
+            #[cfg(feature = "request-query")]
             value: last_by_eid_in(body(), body_eid::QUERY_VALUE),
-            #[cfg(all(
-                feature = "request-put-del",
-                feature = "codec-push",
-                feature = "rx-push"
-            ))]
-            publication: request_publication::walked_publication(view),
+            #[cfg(wz_request_publication)]
+            publication: Self::walked_publication(view),
+        }
+    }
+
+    /// The entries of the chain of the Put or the Del `view` carries that a Push's delivery reads,
+    /// found by walks of the chain, the shared-memory marker of a Put not among them: what the
+    /// reader keeps of the publication (`Self::publication`).
+    #[cfg(wz_request_publication)]
+    fn walked_publication(view: &wz_codecs::request::RequestView<'f>) -> PushExts<'f> {
+        use crate::ext_header::body_eid;
+        use crate::ext_view::{last_of_each_in, walked, walked_from};
+        use wz_codecs::request::RequestViewVariant;
+        // A function of its own, as the trait's method handed to `Option::map` by path is asked
+        // for every borrow of the list at once.
+        fn entries_of<'f>(
+            rest: &sce_forge_runtime::codec::Without<
+                sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,
+            >,
+        ) -> impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'f>> {
+            sce_forge_runtime::codec::Entries::entries(rest)
+        }
+        let [attachment, source_info] = match &view.body {
+            RequestViewVariant::CodecZenohMsgPut(put) => last_of_each_in(
+                walked_from(crate::put_payload::view_chain(put).map(|(rest, _)| entries_of(rest))),
+                [body_eid::PUT_ATTACHMENT, body_eid::SOURCE_INFO],
+            ),
+            RequestViewVariant::CodecZenohMsgDel(del) => last_of_each_in(
+                walked(del.extensions.as_option()),
+                [body_eid::DEL_ATTACHMENT, body_eid::SOURCE_INFO],
+            ),
+            _ => [None, None],
+        };
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let _ = attachment;
+        #[cfg(not(feature = "pubsub-source-info"))]
+        let _ = source_info;
+        PushExts {
+            #[cfg(feature = "pubsub-attachment")]
+            attachment,
+            #[cfg(feature = "pubsub-source-info")]
+            source_info,
+            ..PushExts::default()
         }
     }
 }
@@ -4089,7 +4144,7 @@ where
 /// query's value and its attachment. A key named by a declaration is in the space
 /// `space_of_alias` reads off that declaration, as `stats_space_of_key_by` reads it, so a get is
 /// classified with no string made of its key.
-#[cfg(all(feature = "transport-stats", feature = "codec-request"))]
+#[cfg(all(feature = "transport-stats", feature = "request-query"))]
 pub fn get_stats_class<F>(
     writer: &crate::lent_request::RequestWriter<'_>,
     space_of_alias: F,
@@ -4359,43 +4414,39 @@ where
     // Every Request is a `query` to the registry whatever its body: upstream
     // labels by the network message, and its `Request` arm names one kind
     // (`commons/zenoh-stats/src/labels.rs` @ `NetworkBodyRef::Request(_) => MessageLabel::Query,`).
-    let query = match &request.body {
+    match &request.body {
         #[cfg(feature = "request-put-del")]
-        V::CodecZenohMsgPut(b) => {
-            return put_stats_class(MessageLabel::Query, StatMessage::Put, space, b);
-        }
+        V::CodecZenohMsgPut(b) => put_stats_class(MessageLabel::Query, StatMessage::Put, space, b),
         #[cfg(feature = "request-put-del")]
-        V::CodecZenohMsgDel(b) => {
-            return stats_data_class(
-                MessageLabel::Query,
-                StatMessage::Del,
-                space,
-                del_payload_size(b.extensions.entries()),
-                b.extensions.entries(),
-            );
+        V::CodecZenohMsgDel(b) => stats_data_class(
+            MessageLabel::Query,
+            StatMessage::Del,
+            space,
+            del_payload_size(b.extensions.entries()),
+            b.extensions.entries(),
+        ),
+        // An unknown tag carries a Query's body. The marker that precedes a Query's value is its
+        // own extension, not a Put's (`ext_header::body_ext_id::QUERY_SHM`), and upstream's
+        // `is_shm` for a Request reads it off the Query's value body.
+        #[cfg(feature = "request-query")]
+        V::CodecZenohQuery(query) | V::Default { body: query, .. } => stats_class_marked(
+            MessageLabel::Query,
+            StatMessage::Query,
+            space,
+            query_payload_size(query.extensions.entries()),
+            query.extensions.entries(),
+            crate::ext_header::body_ext_id::QUERY_SHM,
+        ),
+        // A body read past by its framing has nothing read of it to class.
+        V::Crossed(_) => {
+            let _ = space;
+            crate::stats::NetworkStatsClass::undecoded()
         }
-        V::CodecZenohQuery(b) => b,
-        // An unknown tag carries a Query's body. Anything else is a Put or a Del arm the codec
-        // builds for another crate of the graph where this build names neither, so it has no
-        // class here; the binding keeps the match exhaustive whichever arms the codec has.
-        other => {
-            let V::Default { body, .. } = other else {
-                return crate::stats::NetworkStatsClass::undecoded();
-            };
-            body
-        }
-    };
-    // The marker that precedes a Query's value is its own extension, not a
-    // Put's (`ext_header::body_ext_id::QUERY_SHM`), and upstream's `is_shm`
-    // for a Request reads it off the Query's value body.
-    stats_class_marked(
-        MessageLabel::Query,
-        StatMessage::Query,
-        space,
-        query_payload_size(query.extensions.entries()),
-        query.extensions.entries(),
-        crate::ext_header::body_ext_id::QUERY_SHM,
-    )
+        // A Put or a Del arm the codec builds for another crate of the graph where this build
+        // names neither has no class here.
+        #[allow(unreachable_patterns)]
+        _ => crate::stats::NetworkStatsClass::undecoded(),
+    }
 }
 
 /// R2825 (open-debt item 820) — a Query's payload SIZE as upstream counts it:
@@ -4405,7 +4456,7 @@ where
 /// Before R2825 this counted the selector PARAMETERS, which upstream never
 /// counts: a `get` with parameters and no value reported bytes where upstream
 /// reports none.
-#[cfg(all(feature = "transport-stats", feature = "codec-request"))]
+#[cfg(all(feature = "transport-stats", feature = "request-query"))]
 fn query_payload_size(extensions: Option<&[crate::wire::parts::QueryExtEntryOwned]>) -> usize {
     crate::ext_view::query_value_payload_len(extensions.unwrap_or_default()).saturating_add(
         zbuf_ext_len(extensions, crate::ext_header::body_eid::QUERY_ATTACHMENT),
@@ -5084,26 +5135,29 @@ fn request_body_class(
     #[cfg(feature = "request-put-del")]
     use crate::stats::{MessageLabel, StatMessage};
     use wz_codecs::request::RequestViewVariant as V;
-    let query = match body {
+    // As in `request_stats_class`: an unknown tag carries a Query's body, a body read past by its
+    // framing has nothing read of it to class, and a Put or a Del arm this build does not name
+    // has no class.
+    match body {
         #[cfg(feature = "request-put-del")]
         V::CodecZenohMsgPut(put) => {
-            return put_view_class(MessageLabel::Query, StatMessage::Put, space, put);
+            put_view_class(MessageLabel::Query, StatMessage::Put, space, put)
         }
         #[cfg(feature = "request-put-del")]
         V::CodecZenohMsgDel(del) => {
-            return del_view_class(MessageLabel::Query, StatMessage::Del, space, del);
+            del_view_class(MessageLabel::Query, StatMessage::Del, space, del)
         }
-        V::CodecZenohQuery(query) => query,
-        // As in `request_stats_class`: an unknown tag carries a Query's body, and a Put or a Del
-        // arm this build does not name has no class.
-        other => {
-            let V::Default { body: query, .. } = other else {
-                return crate::stats::NetworkStatsClass::undecoded();
-            };
-            query
+        #[cfg(feature = "request-query")]
+        V::CodecZenohQuery(query) | V::Default { body: query, .. } => {
+            query_view_class(space, query)
         }
-    };
-    query_view_class(space, query)
+        V::Crossed(_) => {
+            let _ = space;
+            crate::stats::NetworkStatsClass::undecoded()
+        }
+        #[allow(unreachable_patterns)]
+        _ => crate::stats::NetworkStatsClass::undecoded(),
+    }
 }
 
 /// The class of a Query read as its view: its value without the encoding in front of it, inline
@@ -5123,7 +5177,7 @@ fn request_body_class(
         feature = "session-unicast",
         wz_group_frames
     ),
-    feature = "codec-request"
+    feature = "request-query"
 ))]
 fn query_view_class(
     space: crate::stats::StatSpace,
@@ -5463,7 +5517,7 @@ mod record_walk_tests {
         // the three it always has, and no binding is mutated to add them.
         let records: [Vec<Vec<u8>>; 3] = [
             vec![push_record("a/1"), oam_record(2), push_record("a/3")],
-            #[cfg(feature = "codec-request")]
+            #[cfg(feature = "request-query")]
             vec![crate::request_build::RequestQueryBuilder::new(
                 12,
                 crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
@@ -5474,7 +5528,7 @@ mod record_walk_tests {
             .try_as_borrowed()
             .expect("a view")
             .encode_to_vec()],
-            #[cfg(not(feature = "codec-request"))]
+            #[cfg(not(feature = "request-query"))]
             Vec::new(),
             #[cfg(feature = "codec-response")]
             vec![
@@ -5750,7 +5804,7 @@ mod record_walk_tests {
         /// hands the publication one carries: `codec-request` without `rx-request`) is refused by
         /// name, the walk ending at it after the records before it. Turned red by a pull that reads
         /// the Request, or one that skips it unread.
-        #[cfg(all(feature = "codec-request", not(feature = "rx-request")))]
+        #[cfg(all(feature = "request-query", not(feature = "rx-request")))]
         #[test]
         fn a_request_is_refused_by_name_where_the_build_reads_none() {
             let request = crate::request_build::RequestQueryBuilder::new(
@@ -5957,7 +6011,7 @@ mod record_walk_tests {
     /// Request or a Response a participant must refuse ends the walk at its record, after the
     /// records before it.
     #[cfg(all(
-        all(feature = "codec-request", feature = "rx-request"),
+        all(feature = "request-query", feature = "rx-request"),
         feature = "codec-response",
         feature = "rx-response"
     ))]
@@ -6622,6 +6676,7 @@ mod payload_size_tests {
     /// A Query's size is its VALUE's payload — the encoding in front of it is
     /// not counted — plus its attachment. Parameters are not an extension and
     /// cannot reach this function at all, which is the point.
+    #[cfg(feature = "request-query")]
     #[test]
     fn a_query_counts_its_value_payload_and_attachment_not_its_encoding() {
         let encoding = crate::encoding::encoding_from_mime("text/plain;utf-8");
@@ -6964,7 +7019,7 @@ mod attachment_identity_tests {
     test,
     feature = "alloc",
     feature = "codec-push",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "codec-response",
     feature = "codec-response-final",
     feature = "codec-declare",
@@ -7380,7 +7435,7 @@ mod alias_space_tests {
     feature = "alloc",
     feature = "storage-profile",
     feature = "codec-push",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "codec-response",
     feature = "codec-declare"
 ))]

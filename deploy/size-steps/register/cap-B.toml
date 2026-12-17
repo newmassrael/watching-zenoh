@@ -1,0 +1,10 @@
+title = "the faces a put goes to picked in one place, its gates asked there: 3,458 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-b-1217"
+change = "I724c6320c21784750df39c5eda8033cbdb82cff4"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+families = ["publish-tx", "peers"]
+cases = ["*"]
+owner = "ship-caps-1216"

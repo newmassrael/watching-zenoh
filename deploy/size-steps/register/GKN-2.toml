@@ -1,0 +1,8 @@
+title = "the group step read against zenoh-pico's receive and lease by line"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.2"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [1600, 2100]

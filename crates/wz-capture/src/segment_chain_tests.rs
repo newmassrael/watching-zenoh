@@ -180,6 +180,29 @@ fn a_piece_that_cannot_be_placed_or_disagrees_on_the_total_joins_nothing() {
     assert_eq!(v.unjoined, Some(Unjoined::TotalDisagrees));
 }
 
+/// Which part began a transfer is the same on every piece of it, and tells two
+/// of one number apart; a piece that joins none has none.
+#[test]
+fn every_piece_names_the_part_its_transfer_began_with() {
+    let (p, mut l) = (demo_profile(), SegmentLedger::new());
+    let first = feed(&mut l, &p, 1, 0..4).begun;
+    assert!(first.is_some());
+    assert_eq!(feed(&mut l, &p, 1, 4..8).begun, first);
+    let bytes = demo_piece(1, 1, 20, 4, b"abcd");
+    let piece = recognise(&p, &bytes).expect("a piece");
+    let stray = l.receive(&p, &piece, 0, Some(true), key(), Carrier::Push);
+    assert_eq!(
+        (stray.unjoined, stray.begun),
+        (Some(Unjoined::TotalDisagrees), None)
+    );
+    assert_eq!(feed(&mut l, &p, 1, 8..12).begun, first, "the closing one");
+    assert_eq!(feed(&mut l, &p, 1, 0..4).begun, first, "one sent again");
+    let between = feed(&mut l, &p, 2, 0..4).begun;
+    let again = feed(&mut l, &p, 1, 0..4).begun;
+    assert!(again.is_some() && again != first && again != between);
+    assert_eq!(l.begun().collect::<Vec<_>>(), [again.expect("a transfer")]);
+}
+
 #[test]
 fn a_piece_after_its_transfer_completed_is_after_closing() {
     let (p, mut l) = (demo_profile(), SegmentLedger::new());
@@ -438,11 +461,38 @@ fn a_growing_transfer_ends_another_and_not_itself() {
 fn a_kept_verdict_is_recalled_by_its_row_and_forgotten_with_it() {
     let (p, mut l) = (demo_profile(), crate::segment_chain::JudgedSegments::new());
     let v = feed(&mut l, &p, 1, 0..12);
-    l.remember(0, 5, 0, &v);
-    l.remember(0, 9, 0, &v);
-    assert_eq!(l.recall(0, 5, 0), Some(v.clone()));
+    let judged = (v, None);
+    l.remember(0, 5, 0, &judged);
+    l.remember(0, 9, 0, &judged);
+    assert_eq!(l.recall(0, 5, 0), Some(judged.clone()));
     assert_eq!(l.recall(0, 5, 1), None);
     l.forget_before(0, 6);
     assert_eq!(l.recall(0, 5, 0), None);
-    assert_eq!(l.recall(0, 9, 0), Some(v));
+    assert_eq!(l.recall(0, 9, 0), Some(judged));
+}
+
+/// Where a transfer began is kept for as long as a piece can join it, however
+/// many began and ended beside it.
+#[cfg(feature = "dissect")]
+#[test]
+fn where_an_open_transfer_began_outlasts_the_ones_that_ended() {
+    use crate::transfer_ledger::{At, Begun};
+    let (p, mut l) = (demo_profile(), crate::segment_chain::JudgedSegments::new());
+    let here = |produced| Begun {
+        at: Some(At {
+            produced,
+            record: 0,
+            packet: None,
+            observed_at_ns: None,
+        }),
+        seq: None,
+    };
+    let open = feed_on(&mut l, &p, key(), 2, 1, 0..4);
+    assert_eq!(l.began(&open, || here(0)), Some(here(0)));
+    for n in 1..=200u8 {
+        let v = feed(&mut l, &p, n, 0..4);
+        assert_eq!(l.began(&v, || here(n.into())), Some(here(n.into())));
+    }
+    let last = feed_on(&mut l, &p, key(), 2, 1, 4..8);
+    assert_eq!(l.began(&last, || here(999)), Some(here(0)));
 }

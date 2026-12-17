@@ -1,0 +1,8 @@
+title = "the leaves: links, text, scout"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["edge-LK1", "edge-LK3", "edge-SW2", "B1b2"]
+families = ["links", "scouting", "text"]
+cases = ["*"]
+owner = "size"

@@ -1,0 +1,8 @@
+title = "multicast the session's one transport"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D2-left"]
+families = ["multicast"]
+cases = ["*"]
+owner = "size"

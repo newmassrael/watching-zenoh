@@ -1,0 +1,15 @@
+title = "the end of a get one step of L3 and one loop of the engine"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "I3156fb7d1ffca57540e8fb542b8a3fcd87ac016d"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [700, 1500]
+# Its bodies on 784bd28b9a against 01397011e9, the four steps by one verdict (api -696):
+# get_end_step +1,227, next_to_end +463, retire_gets_by -1,183, next_get -195,
+# next_get_to_end -150, next_claimed -141, cancel_get's mark -71.
+measured = ["pico-api-coop-nostd=-50"]
+after = ["get-G3"]

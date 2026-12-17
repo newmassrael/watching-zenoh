@@ -920,6 +920,14 @@ mod world_tests {
         ZEXT_ERR_UNSUPPORTED
     };
 
+    /// What a session of this build answers of its paths' dispatch losses: none lost where its
+    /// engine runs a dispatch task, and the unread mark where it runs none.
+    const DISPATCH_LOST: u64 = if cfg!(feature = "link-dispatch") {
+        0
+    } else {
+        ZEXT_DISPATCH_LOST_UNREAD
+    };
+
     /// What one walk of a session's links read: each link's answer and facts.
     struct Read {
         session: *const z_owned_session_t,
@@ -935,6 +943,7 @@ mod world_tests {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            messages_lost_every_life: None,
             dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
@@ -1037,6 +1046,7 @@ mod world_tests {
                     accepted: 1,
                     accepted_synced: 1,
                     loss_detail_result: DETAIL_READ,
+                    dispatch_lost: DISPATCH_LOST,
                     ..zext_session_links_t::default()
                 }
             )
@@ -1049,6 +1059,7 @@ mod world_tests {
                     dialled: 1,
                     dialled_synced: 1,
                     loss_detail_result: DETAIL_READ,
+                    dispatch_lost: DISPATCH_LOST,
                     ..zext_session_links_t::default()
                 }
             )
@@ -1060,6 +1071,7 @@ mod world_tests {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            messages_lost_every_life: None,
             dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,

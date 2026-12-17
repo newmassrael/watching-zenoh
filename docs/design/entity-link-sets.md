@@ -54,11 +54,20 @@ A set names unicast links and multicast groups together, so both are `LinkSlot`s
 The groups get slots: the rule "a multicast group is a link no slot names" goes, in both engines,
 so that a set means the same on either.
 
-- **Unicast.** The dialling role and each listener keep the tokio numbering: slot 0 and slot n+1.
-  The listener's slot is fixed when the listener is configured (its row in the listen list), not
-  by its index among the ports open now, which shifts when a port breaks.
-- **Groups.** Slots 32 to 63 are the groups': the group in row `k` of the session's configured
-  list of groups is slot `32 + k`, and a group past row 31 names no slot, so only an entity that
+- **The ranges.** The slots are numbered by the row a link came from, one range per kind, each
+  as wide as the build's limit on its rows (`DIAL_SLOTS`, `LISTENER_SLOTS`, `GROUP_SLOTS` in
+  `link_restriction.rs`): connect row `r` is slot `r`, listen row `n` slot
+  `MAX_STATIC_CONNECT + n`, group `k` slot `MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`. A build
+  whose three limits sum past 64 does not compile. `zext/links.h` states the slots as
+  `ZEXT_LINK_SLOT_DIAL(r)`, `ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)` over the
+  build's `ZEXT_LIMIT_*`, so a program names a slot by its row and kind, never by its number.
+  The slots past the three ranges name no link of the session's and are free for a table of peers.
+- **Unicast.** Each connect row is a slot of its own: a link that walked the connect list is the
+  slot of the row it reached, named as the link comes up, so an entity can pick one of two
+  endpoints of one list. A listener's slot is fixed when the listener is configured (its row in
+  the listen list), not by its index among the ports open now, which shifts when a port breaks.
+- **Groups.** The group in row `k` of the session's configured list of groups is the `k`-th group
+  slot, and a group past the build's `MAX_SESSION_GROUPS` names no slot, so only an entity that
   states no set reaches it. The cooperative engine keeps it in the group face's link
   (`link_sets::group`), which a fan-out's `Reach` tests a group by as it tests a face, before
   the write filter's match of that group under `write-filter-scope = link`. The name of a group in the configuration,
@@ -78,7 +87,7 @@ The links one port accepts share the port's slot, so a set can name "every peer 
 cannot name one of them. A deployment that knows its peers by zid names each in a table of the
 config, a row a zid and the slot the program gives it: `zext_config_set_peer_slots(config, rows,
 count)`, rows of `zext_peer_slot_row_t { zid, zid_len, slot }`, lent as
-`zext_config_set_entity_links` lends its rows (kept by pointer and count, readable and unchanged
+`zext_config_set_link_sets` lends its sets (kept by pointer and count, readable and unchanged
 while the config or a session opened from it stands). The table has no document form: a zid is
 known to the program that holds the rows, and a lent table costs no copy, no heap and no limit,
 as the closed key set the program lends does. Several zids may share a slot: the slot is then
@@ -166,11 +175,21 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   `SessionEngine::limit_write_filter_links`), and every put and delete of it that states no set
   of its own goes by that set into its `Reach`. Such a publisher is not planned: a plan sends to
   every face.
-- **Configuration document.** A deployment that fixes its sets at design time states them by key
-  expression: rows of `{ key, links }` under `zext/entity-links`, beside `zext/key-ids`, read when an entity is declared without a set. The
-  first row whose key expression includes the entity's key gives its set; an entity no row names
-  keeps `Any`. This is how a program written against the upstream API gets the split without a
-  code change.
+- **Configuration document.** A deployment that fixes its sets at design time numbers them
+  (`zext_config_set_link_sets`, or `{ links }` under `zext/link-sets`, beside `zext/key-ids`)
+  and names each entity's set by number in the entity's own row of the closed key set
+  (`zext_key_set_entity_t::link_set`). The set is the entity's, not its key's: an entity declared
+  without a set takes the one its row names, the row of its kind on exactly its key, with no
+  search by key expression, so two entities whose keys overlap keep sets of their own; a row
+  that names none, and an entity the key set does not declare, keep `Any`. This is how a program
+  written against the upstream API gets the split without a code change.
+- **Named sets** (`named-link-sets`). A set of the document may name group rows by their ids
+  (`{ groups: ["cell", "site"] }`) beside its slots, and bear a name of its own (`name`). Names
+  are the document's and the composer's: the composer turns an entity's set name into the number
+  its key set row carries, and the open turns each group id into the slot of the group its row
+  joins (`session_groups::slot_of_id`, the order `session_groups::admit_at_open` joins them in),
+  so a session keeps a table of slots and reads it by number, never by name. Two sets may name
+  one row; an id no row has refuses the open.
 - The policy's help text loses "Only the tokio engine reads this policy".
 
 ### 4.5 How a set is read

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The bytes of one conduit's batch where a link's ring holds one record (`wz_ring_place`): that
-//! record, reserved of the binding's link with the room of the batch's frame
+//! The bytes of one conduit's batch where each link lends its session one ring (`wz_ring_place`): a
+//! record of it, reserved of the binding's link with the room of the batch's frame
 //! ([`BoxedLinkDriver::ring_reserve`]), written where it lies ([`RingRecord::bytes_mut`]) and
 //! handed over from there ([`BoxedLinkDriver::ring_commit`]). The build routes every conduit to its binding's one link,
 //! so the record is always that link's. The link records it at the conduit's index, as it records
@@ -160,6 +160,53 @@ impl RingLend {
         }
     }
 
+    /// The claimed record committed to the link that holds it, through the emit seam every frame
+    /// leaves by, to wait behind what the link is writing, or, where `parks`, left in its ring for
+    /// the batches behind it; a link that no longer holds it went with it, and the batch is lost.
+    fn hand_on<R: SessionRuntime>(
+        &mut self,
+        wire: &LinkWire<'_, '_, R>,
+        len: usize,
+        priority: Priority,
+        reliable: bool,
+        parks: bool,
+    ) -> PlaceOffer {
+        let Some((what, record)) = self.claim.take() else {
+            return PlaceOffer::Failed;
+        };
+        let link = wire.route.own;
+        let held = link.batch_slots.get(conduit_of::<R>(what.priority));
+        if !held.is_some_and(|held| held.holds(record.slot())) {
+            self.count_lost();
+            return PlaceOffer::Failed;
+        }
+        let _ = held.and_then(super::LentRecord::take);
+        let Some(driver) = link.hold() else {
+            self.count_lost();
+            return PlaceOffer::Failed;
+        };
+        let mut frame = RingFrame::new(&*driver, record, len);
+        #[cfg(wz_link_parks)]
+        {
+            frame.parks = parks;
+        }
+        #[cfg(not(wz_link_parks))]
+        let _ = parks;
+        let sent = wire.route.tx.emit_on_link(
+            link,
+            &[],
+            Some(&mut frame as &mut dyn LentFrame),
+            Reliability::from_reliable_bool(reliable),
+            priority,
+            Handover::Queued,
+        );
+        if sent == Some(true) {
+            PlaceOffer::Sent
+        } else {
+            PlaceOffer::Failed
+        }
+    }
+
     /// Reserve the record of the binding's link for a batch of up to `want` bytes opened as
     /// `what` says, with that link's room for the batch's frame waited for within `room` where it
     /// holds a deadline, which the wait spends; recorded on the link at the conduit's index. A
@@ -252,6 +299,10 @@ pub(super) struct RingFrame<'d, D: BoxedLinkDriver + ?Sized> {
     driver: &'d D,
     record: Option<RingRecord>,
     len: usize,
+    /// A batch a window filled, which may wait in the ring for the batches behind it
+    /// ([`BoxedLinkDriver::ring_park`]).
+    #[cfg(wz_link_parks)]
+    parks: bool,
 }
 
 impl<'d, D: BoxedLinkDriver + ?Sized> RingFrame<'d, D> {
@@ -261,6 +312,8 @@ impl<'d, D: BoxedLinkDriver + ?Sized> RingFrame<'d, D> {
             driver,
             record: Some(record),
             len,
+            #[cfg(wz_link_parks)]
+            parks: false,
         }
     }
 }
@@ -271,12 +324,17 @@ impl<D: BoxedLinkDriver + ?Sized> LentFrame for RingFrame<'_, D> {
     }
 
     fn hand_over(&mut self, reliability: Reliability, priority: Priority) -> LinkSendOutcome {
-        match self.record.take() {
-            Some(record) => self
+        let Some(record) = self.record.take() else {
+            return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+        };
+        #[cfg(wz_link_parks)]
+        if self.parks {
+            return self
                 .driver
-                .ring_commit(record, self.len, reliability, priority),
-            None => LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot),
+                .ring_park(record, self.len, reliability, priority);
         }
+        self.driver
+            .ring_commit(record, self.len, reliability, priority)
     }
 }
 
@@ -349,9 +407,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         self.lend(wire, want, what, Some(deadline))
     }
 
-    /// The record committed to the link that holds it, through the emit seam every frame leaves
-    /// by, to wait behind what the link is writing; a link that no longer holds it went with it,
-    /// and the batch is lost.
+    /// The record committed to the link that holds it (`RingLend::hand_on`).
     fn offer(
         &mut self,
         wire: &LinkWire<'r, 'a, R>,
@@ -359,34 +415,20 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        let Some((what, record)) = self.claim.take() else {
-            return PlaceOffer::Failed;
-        };
-        let link = wire.route.own;
-        let held = link.batch_slots.get(conduit_of::<R>(what.priority));
-        if !held.is_some_and(|held| held.holds(record.slot())) {
-            self.count_lost();
-            return PlaceOffer::Failed;
-        }
-        let _ = held.and_then(super::LentRecord::take);
-        let Some(driver) = link.hold() else {
-            self.count_lost();
-            return PlaceOffer::Failed;
-        };
-        let mut frame = RingFrame::new(&*driver, record, len);
-        let sent = wire.route.tx.emit_on_link(
-            link,
-            &[],
-            Some(&mut frame as &mut dyn LentFrame),
-            Reliability::from_reliable_bool(reliable),
-            priority,
-            Handover::Queued,
-        );
-        if sent == Some(true) {
-            PlaceOffer::Sent
-        } else {
-            PlaceOffer::Failed
-        }
+        self.hand_on(wire, len, priority, reliable, false)
+    }
+
+    /// As [`Self::offer`], the record left in the link's ring for the batches behind it while the
+    /// ring has room for another ([`BoxedLinkDriver::ring_park`]).
+    #[cfg(wz_link_parks)]
+    fn offer_parked(
+        &mut self,
+        wire: &LinkWire<'r, 'a, R>,
+        len: usize,
+        priority: Priority,
+        reliable: bool,
+    ) -> PlaceOffer {
+        self.hand_on(wire, len, priority, reliable, true)
     }
 
     fn release(&mut self, wire: &LinkWire<'r, 'a, R>) {

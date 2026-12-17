@@ -1,0 +1,8 @@
+title = "the open's four small blocks in the image (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "folded"
+into = ["D5-left"]
+families = []
+cases = ["*"]
+owner = "d5"

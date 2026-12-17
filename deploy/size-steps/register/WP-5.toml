@@ -1,0 +1,9 @@
+title = "a new face told by the one writer of what a face is owed"
+design = "docs/size/win-design/win-peer.md"
+section = "5.5"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["pico-peer-coop"]
+owner = "l3-sessions-1215"
+estimate = [400, 900]
+deletes = ["at_once::tell_rows"]

@@ -1,0 +1,10 @@
+title = "the write doors' options read by one body: 6,052 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-1216"
+change = "I68ee0cff889988100da254d1bfcb443a451f717c"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-16"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "ship-caps-1216"

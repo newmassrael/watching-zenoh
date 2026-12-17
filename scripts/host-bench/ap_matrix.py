@@ -102,6 +102,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(LIB))
 
 import cpu_layout  # noqa: E402  -- the one rule of the CPUs a measurement runs on
+import pinned_cc  # noqa: E402  -- the C compiler a measured build is made with
 import perf_matrix as pm  # noqa: E402  -- D10's reading, verdict and ratchet
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, foreign_tasks, task_seconds  # noqa: E402
 from parity import BARE_NUMBER, MIN_REPORTS, RTT_TAGGED, Lost, Process  # noqa: E402
@@ -2516,6 +2517,15 @@ def main(argv: list[str]) -> int:
         return cmd_gate(pathlib.Path(args.reading), pathlib.Path(args.table))
     if len(argv) in (2, 3) and argv[1] == "cells":
         return cmd_cells(argv[2] if len(argv) == 3 else "all")
+    if len(argv) >= 2 and argv[1] in ("build", "run"):
+        # Every program of a run and its probes is built with the pinned C compiler, given to this
+        # process and so to cargo's link and each `cc` (pinned_cc.py); a machine without it is not
+        # measured with its own. Readings made before the pin were made with the machine's cc.
+        try:
+            pinned_cc.use()
+        except pinned_cc.Refused as why:
+            print(f"ap-matrix: NOT-MEASURED, {why}", flush=True)
+            return 2
     if len(argv) >= 2 and argv[1] == "build":
         return build_door(argv[2:], build)
     if len(argv) < 2 or argv[1] not in ("run", "plan"):

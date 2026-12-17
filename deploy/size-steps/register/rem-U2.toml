@@ -1,0 +1,9 @@
+title = "a row's calls counted on one latch the row keeps, its kind a value"
+design = "docs/size/steps/row-latch.md"
+section = "2"
+branch = "sessionsback-u2-1210"
+families = ["declare", "inbound"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [600, 1200]
+after = ["rem-U1"]

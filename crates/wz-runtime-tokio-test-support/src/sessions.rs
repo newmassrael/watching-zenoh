@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use wz_runtime_tokio::policy::EstablishmentFailure;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastMachine,
+    SessionFsmUnicastActions, SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastMachine,
+    SessionFsmUnicastState,
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
@@ -574,6 +575,49 @@ pub async fn establish_capability_pair_between(
 
 /// The state machine of a session of the tokio engine, as `new_session_engine` makes it.
 pub type SessionFsmEngine = SessionFsmUnicastMachine<SessionActionsBinding>;
+
+/// Walk `engine`, initialised and given no role, through a dialled session's handshake to
+/// `Established` by the machine's events alone, nothing read off a link: a link reads data by the
+/// step its session stands in, and takes none before the session is open, so a test of what an
+/// open session reads stands its machine here first. Generic over the machine's actions so that a
+/// test inside `wz-runtime-tokio` itself, whose actions are that crate's other copy in this
+/// crate's graph, takes the same walk.
+pub fn drive_to_established<A: SessionFsmUnicastActions + 'static>(
+    engine: &mut SessionFsmUnicastMachine<A>,
+) {
+    for event in [
+        FsmEvent::OutboundStart,
+        FsmEvent::LinkOpened,
+        FsmEvent::InitAckReceived,
+        FsmEvent::OpenAckReceived,
+    ] {
+        engine.process_event(event);
+    }
+    assert_eq!(
+        engine.get_current_state(),
+        SessionFsmUnicastState::Established
+    );
+}
+
+/// [`establish_capability_pair`] with the responding session's engine, standing in
+/// `Established`: for a test that reads what the responding session receives through the engine
+/// that took its handshake.
+pub async fn establish_capability_pair_with_responder_engine(
+    init_offer: bool,
+    resp_offer: bool,
+    apply_offer: impl Fn(&Arc<SessionLinkActions>),
+) -> (EstablishedPair, SessionFsmEngine) {
+    establish_pair(
+        0x01,
+        0x02,
+        init_offer,
+        resp_offer,
+        apply_offer,
+        |_| {},
+        |recorder| -> Arc<dyn BoxedLinkDriver + Send + Sync> { recorder },
+    )
+    .await
+}
 
 /// [`establish_capability_pair_between`], offering nothing, with the responding session's engine,
 /// standing in `Established`: for a test that drives that session's own loop, over a link it
