@@ -1,0 +1,10 @@
+title = "every undeclaration told through the sink, nothing carried back"
+design = "docs/size/steps/one-declaration-table.md"
+section = "6"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [800, 1700]
+deletes = ["Declarations::tell_gone", "Declarations::tell_key_gone", "SessionTables::settle"]
+after = ["DT-2"]
