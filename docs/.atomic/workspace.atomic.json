@@ -5356,6 +5356,21 @@
       "carry_forward_bullets": [
         "The check runs only after landing (C1bn); a preflight gate for it is the next item."
       ]
+    },
+    "Round 6048": {
+      "decision_summary": "The pre-push hook and the landing preflight read the feature-gate tables (gate 1k), so a commit that adds a feature without its row is refused before it lands.",
+      "changes_bullets": [
+        ".githooks/pre-push gate 1k; scripts/lib/land_preflight.py TIP_GATES 1k; tools/wz-verify hook_default_region_gate Required row; docs lists."
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest OK; feature_gate_diagnostic --check rc0; wz-verify hook_default_region 12 passed; bash -n on the hook rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
