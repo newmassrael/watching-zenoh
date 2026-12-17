@@ -1683,14 +1683,18 @@ mod tests {
     #[test]
     fn a_static_table_of_free_cells_is_zero_bytes() {
         let cells = ByteCells::<8, 4>::new();
-        // SAFETY: the table's own bytes, read while nothing claims from it.
-        let bytes = unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::from_ref(&cells).cast::<u8>(),
-                core::mem::size_of_val(&cells),
-            )
+        // SAFETY: the table's own fields, read while nothing claims from it; the bytes between
+        // them are padding no value holds.
+        let fields = unsafe {
+            [
+                core::slice::from_raw_parts(cells.record.get().cast::<u8>(), CLASS_RECORD),
+                core::slice::from_raw_parts(cells.links.get().cast::<u8>(), 4),
+                core::slice::from_raw_parts(cells.cells.0.get().cast::<u8>(), 4 * 8),
+            ]
         };
-        assert!(bytes.iter().all(|&byte| byte == 0));
+        assert!(fields
+            .iter()
+            .all(|bytes| bytes.iter().all(|&byte| byte == 0)));
         assert_eq!((cells.capacity(), cells.in_use()), (4, 0));
     }
 
