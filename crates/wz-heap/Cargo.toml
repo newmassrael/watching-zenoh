@@ -5,7 +5,8 @@
 # session core's on-use tables, the cooperative runtime's own places and the engine's. It is the
 # first implementation of `wz_runtime_core::Allocator` (`GlobalHeap`), which keeps no
 # implementation of its own. A refusal of the heap is answered as a value, never the end of the
-# process. No `std`; one feature, `block-pool`, answers every block from a pool of fixed blocks.
+# process. No `std`. Beside it, the one form every pool of fixed blocks takes (`chunks`), which
+# allocates nothing, and the account of a block whose pages are committed late (`late_commit`).
 
 [package]
 name = "wz-heap"
@@ -24,9 +25,21 @@ name = "wz_heap"
 path = "src/lib.rs"
 
 [features]
+default = ["heap"]
+# Take every block of the global heap (`alloc`). Off, and `block-pool` off, the build holds no heap
+# and every take is refused; the tables of chunks need neither.
+heap = []
 # Take every block of a pool of fixed blocks the program lays out (`wz_heap::pool::POOL`) and
 # none of a heap: a build that holds no heap, its blocks of the classes its plan states.
 block-pool = []
+# A block reserved whole whose pages are committed as its tables first reach them
+# (`late_commit`), and a table of chunks committed so (`ChunkTable::commit`). Off, nothing of it
+# is built and a take asks nothing.
+commit-rows = []
+# The door a test's memory commits through, which records what it was asked
+# (`late_commit::recorded`), for the tests of the crates over this one. No build that ships names
+# it.
+test-doors = []
 
 [dependencies]
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false }

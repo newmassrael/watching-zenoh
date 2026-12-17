@@ -157,7 +157,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Block<T> {
     }
 }
 
-#[cfg(all(test, not(feature = "block-pool")))]
+#[cfg(all(test, feature = "heap", not(feature = "block-pool")))]
 mod tests {
     use super::*;
     use core::cell::Cell;

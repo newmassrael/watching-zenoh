@@ -15,16 +15,24 @@
 //! A block is the global allocator's, so a caller may hand a block taken for a type's layout to a
 //! `Box` of that type, whose drop gives it back to the same heap. In a build of `block-pool` it is
 //! not: the pair answers from the pool of fixed blocks the program laid out (`pool::POOL`) and
-//! never from a heap, so a block goes back through [`give_block`] alone.
+//! never from a heap, so a block goes back through [`give_block`] alone. A build of neither
+//! (`heap` off, `block-pool` off) holds no heap and answers no block.
+//!
+//! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), the pool's
+//! among them, and the account of a block whose pages are committed as its tables first reach
+//! them ([`late_commit`], `commit-rows`), which a table of chunks commits by.
 
 #![no_std]
 
-#[cfg(not(feature = "block-pool"))]
+#[cfg(all(feature = "heap", not(feature = "block-pool")))]
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-doors"))]
 extern crate std;
 
 mod block;
+pub mod chunks;
+#[cfg(feature = "commit-rows")]
+pub mod late_commit;
 pub mod pool;
 
 pub use block::Block;
@@ -89,7 +97,7 @@ unsafe fn take_from_source(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> 
 ///
 /// # Safety
 /// `layout` has bytes.
-#[cfg(not(feature = "block-pool"))]
+#[cfg(all(feature = "heap", not(feature = "block-pool")))]
 #[inline(always)]
 unsafe fn take_from_source(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
     // SAFETY: the caller's contract: the layout has bytes.
@@ -113,12 +121,28 @@ unsafe fn give_to_source(at: NonNull<u8>, layout: Layout) {
 
 /// # Safety
 /// `at` is a block `take_from_source` answered for `layout`, given back once.
-#[cfg(not(feature = "block-pool"))]
+#[cfg(all(feature = "heap", not(feature = "block-pool")))]
 #[inline(always)]
 unsafe fn give_to_source(at: NonNull<u8>, layout: Layout) {
     // SAFETY: the caller's contract: the heap gave `at` for this layout, which has bytes.
     unsafe { alloc::alloc::dealloc(at.as_ptr(), layout) }
 }
+
+/// No block: a build of neither the heap nor the pool holds none to give.
+///
+/// # Safety
+/// None: nothing is read or written.
+#[cfg(not(any(feature = "heap", feature = "block-pool")))]
+#[inline(always)]
+unsafe fn take_from_source(_layout: Layout, _zeroed: bool) -> Option<NonNull<u8>> {
+    None
+}
+
+/// # Safety
+/// None: `take_from_source` answers no block, so no block comes back.
+#[cfg(not(any(feature = "heap", feature = "block-pool")))]
+#[inline(always)]
+unsafe fn give_to_source(_at: NonNull<u8>, _layout: Layout) {}
 
 #[cfg(all(test, feature = "block-pool"))]
 mod pool_tests {
@@ -166,7 +190,7 @@ mod pool_tests {
             give_block(first, layout);
             give_block(second, layout);
         }
-        assert_eq!(pool::POOL.out(0), 0, "both back in the pool");
+        assert_eq!(pool::POOL.out(layout), 0, "both back in the pool");
         let again = GlobalHeap
             .alloc(layout)
             .expect("the allocator's entry is the same body");
@@ -174,15 +198,42 @@ mod pool_tests {
         let Ok(owned) = Block::try_new([7u8; 64]) else {
             panic!("the class has its other block");
         };
-        assert_eq!(pool::POOL.out(0), 2, "a value's block is the pool's too");
+        assert_eq!(
+            pool::POOL.out(layout),
+            2,
+            "a value's block is the pool's too"
+        );
         drop(owned);
-        assert_eq!(pool::POOL.out(0), 1, "and goes back to it with the value");
+        assert_eq!(
+            pool::POOL.out(layout),
+            1,
+            "and goes back to it with the value"
+        );
         // SAFETY: taken above for `layout`, given back once.
         unsafe { GlobalHeap.dealloc(again, layout) };
     }
 }
 
-#[cfg(all(test, not(feature = "block-pool")))]
+/// A build of neither the heap nor the pool answers no block, whatever the layout, and a value
+/// asked of it is handed back. Turned red by a source that answers from a heap in this build.
+#[cfg(all(test, not(any(feature = "heap", feature = "block-pool"))))]
+mod no_source_tests {
+    use super::*;
+
+    #[test]
+    fn a_build_of_no_heap_and_no_pool_takes_no_block() {
+        let layout = Layout::from_size_align(64, 16).expect("a layout");
+        assert!(take_block(layout, false).is_none());
+        assert!(take_block(layout, true).is_none());
+        assert!(GlobalHeap.alloc(layout).is_none());
+        assert!(
+            Block::try_new([7u8; 4]).is_err(),
+            "the value is handed back"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "heap", not(feature = "block-pool")))]
 mod tests {
     use super::*;
     use core::cell::Cell;

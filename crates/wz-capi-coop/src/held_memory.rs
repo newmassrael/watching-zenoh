@@ -142,7 +142,7 @@ mod placed {
         queues_apart: Option<(usize, usize)>,
         /// The account of the block's pages, where its memory commits them in parts.
         #[cfg(wz_rows_late)]
-        late: Option<wz_session_core::late_commit::LateRef>,
+        late: Option<wz_heap::late_commit::LateRef>,
     }
 
     impl HeldMemory {
@@ -158,7 +158,7 @@ mod placed {
             block: usize,
             plan: &RegionPlan,
             #[cfg(feature = "app-transport")] per_link: bool,
-            #[cfg(wz_rows_late)] late: Option<wz_session_core::late_commit::LateRef>,
+            #[cfg(wz_rows_late)] late: Option<wz_heap::late_commit::LateRef>,
         ) {
             #[cfg(feature = "app-transport")]
             let apart = per_link.then(|| plan.transport().queues_apart()).flatten();

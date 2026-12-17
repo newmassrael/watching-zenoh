@@ -67,10 +67,10 @@ use crate::bounded::{
     BoundedVec, CapacityFull, Described, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow,
     SeqPlace, SeqsGrow, SetHandle, Span, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
-#[cfg(feature = "commit-rows")]
-use crate::late_commit::LateRows;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
+#[cfg(feature = "commit-rows")]
+use wz_heap::late_commit::LateRows;
 
 /// The most rows a slot map holds: a slot's index is a `u16` counted from one.
 pub const MAX_SLOTS: usize = u16::MAX as usize;
