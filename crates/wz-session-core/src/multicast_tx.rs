@@ -1049,7 +1049,10 @@ mod push_tests {
                 (framed.conduit, framed.qos),
                 (Conduit::new(Priority::DataHigh, true), qos)
             );
-            assert!(framed.droppable(), "dropped as its congestion control says");
+            assert!(
+                framed.droppable(&crate::session_init_params::TxQueueConf::upstream()),
+                "dropped as its congestion control says"
+            );
             assert!(framed.express(), "an express final leaves at once");
         }
         #[cfg(feature = "codec-declare")]

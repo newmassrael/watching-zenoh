@@ -23,7 +23,8 @@
 //!     (wz-session-core/src/lease.rs) — so roughly every 3.3s.
 //!   * pico expires a line silent for the adopted lease. wz's factor of 3 is
 //!     itself transcribed from pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`
-//!     (lease.rs:15 cites pico's CMakeLists), so the two agree on the shape.
+//!     (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+//!     `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3`), so the two agree on the shape.
 //!   * The demo therefore holds its Put burst for [`IDLE_MS`] after Established
 //!     via `--publish-after-ms`. That window is WIDER than the 10s lease and
 //!     spans ~4 KeepAlive emissions.

@@ -132,8 +132,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
+    EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, KeyHolds, RedeclareRefusal, Retraction,
+    SessionApi, Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -2007,34 +2007,6 @@ impl KeyHold {
         self.row
     }
 
-    /// One more hold on the same declaration, taken at its row's count with no lock of the
-    /// session; `session`, the session this one is on, stands for the call, which is what keeps
-    /// the row where it is, and is told of the hold ([`KeyHolds::counted_at_row`]). `None`,
-    /// taking nothing, when the count holds as many holders as it can: a copy that held nothing
-    /// would name a declaration the last counted holder's going retracts. A copy of a declaration
-    /// no longer held (its last holder let it go, a retraction or the session's close took it), or
-    /// of a hold that names no count, holds nothing, so that giving it back lets go of no hold
-    /// another holder took.
-    pub fn share<H: KeyHolds + ?Sized>(&self, session: &H) -> Option<Self> {
-        // SAFETY: `session` is the session this hold was taken of, standing for the call.
-        let held = match self.row.zip(unsafe { self.head() }) {
-            Some((row, head)) => match head.retain(row) {
-                Ok(()) => {
-                    session.counted_at_row(1);
-                    Some(row)
-                }
-                Err(wz_session_core::session_tables::RowHoldRefused::Full) => return None,
-                Err(wz_session_core::session_tables::RowHoldRefused::Released) => None,
-            },
-            None => None,
-        };
-        Some(Self {
-            mapping_id: self.mapping_id,
-            row: held,
-            head: if held.is_some() { self.head } else { 0 },
-        })
-    }
-
     /// A copy of a hold whose session is gone, which holds nothing.
     pub fn unheld(&self) -> Self {
         Self {
@@ -2053,7 +2025,6 @@ impl KeyHold {
         };
         // SAFETY: `session` is the session this hold was taken of, standing for the call.
         if unsafe { self.head() }.is_some_and(|head| head.release_shared(row)) {
-            session.counted_at_row(-1);
             return;
         }
         session.release_keyexpr(row);
@@ -2069,18 +2040,15 @@ impl KeyHold {
         } = self;
     }
 
-    /// Let go of a hold `session`'s record of an entity took over: the key the entity was declared
-    /// with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so the record
-    /// gives it back with its row, and this holder gives it back to no one. A session that tallies
-    /// the holds it handed out is told this one left its holders
-    /// ([`KeyHolds::counted_at_row`]).
-    pub fn handed_over<H: KeyHolds + ?Sized>(self, session: &H) {
+    /// Let go of a hold the session's record of an entity took over: the key the entity was
+    /// declared with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so
+    /// the record gives it back with its row, and this holder gives it back to no one.
+    pub fn handed_over(self) {
         let Self {
             mapping_id: _,
             row: _,
             head: _,
         } = self;
-        session.counted_at_row(-1);
     }
 }
 
@@ -2341,9 +2309,10 @@ impl OwnKey {
         self.count
     }
 
-    /// The record's hold of the declaration, as a holder names it: a share of it
-    /// ([`KeyHold::share`]) takes one more at the row. It is the record's hold, given back by the
-    /// record alone, so a holder that names it gives it back to no one
+    /// The record's hold of the declaration, as a holder names it: one more is taken at the row's
+    /// count ([`KeyexprCount::retain`](wz_session_core::session_tables::KeyexprCount::retain)). It
+    /// is the record's hold, given back by the record alone, so a holder that names it gives it
+    /// back to no one
     /// ([`KeyHold::outlived_its_session`]).
     pub fn named_hold(&self) -> KeyHold {
         KeyHold {
@@ -4195,19 +4164,16 @@ mod tests {
             .expect("an index half that is not zero")
     }
 
-    /// A hold that names no count of its row, as a record's named with none does, holds nothing in
-    /// a copy and asks its session for none, and a copy of it gives nothing back; the hold itself
-    /// goes back to its session by its row, and naming a record's hold of the declaration gives
-    /// nothing back.
+    /// A hold that names no count of its row, as a record's named with none does, reaches none; the
+    /// hold itself goes back to its session by its row, and naming a record's hold of the
+    /// declaration gives nothing back.
     ///
     /// # Control
     ///
-    /// A `KeyHold::share` that asks the session for a hold when the count is not named, or keeps
-    /// the row in the copy, reds the copy's row; a `named_hold` that names another declaration,
-    /// row or address reds the first assertion; one whose naming gives a hold back reds
-    /// `released` before the last.
+    /// A `named_hold` that names another declaration, row or address reds the first assertion; one
+    /// whose naming gives a hold back reds `released` before the last.
     #[test]
-    fn a_hold_that_names_no_count_copies_as_nothing_and_goes_back_to_its_session() {
+    fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
         let own = OwnKey {
             row: row(),
@@ -4220,17 +4186,15 @@ mod tests {
             (named.mapping_id(), named.row(), named.row_address()),
             (4, Some(row()), own.row_address())
         );
-        let copy = named.share(&session).expect("no count is not a full one");
-        assert_eq!(
-            (copy.mapping_id(), copy.row()),
-            (4, None),
-            "the copy names the declaration and holds nothing"
+        // SAFETY: the hold names no count, so no row is reached.
+        assert!(
+            unsafe { named.head() }.is_none(),
+            "a hold that names no count reaches none"
         );
-        copy.release(&session);
         own.named_hold().outlived_its_session();
         assert!(
             session.released.read().is_empty(),
-            "neither the copy nor the naming gave a hold back"
+            "the naming gave no hold back"
         );
         named.release(&session);
         assert_eq!(

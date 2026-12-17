@@ -32,6 +32,7 @@ use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::member_row::MemberColumn;
 use crate::qos::Priority;
+use crate::reassembly_dispatch::FirstAfterGap;
 
 /// One fragment as its face's buffers read it, its head admitted by its channel's gates.
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +52,9 @@ pub struct FaceFragment<'a> {
     /// Its chain markers where the handshake settled the peer marks its chains, `None` where it
     /// does not, so none is read.
     pub markers: Option<FragmentMarkers>,
+    /// What a start marker on a fragment that does not follow does to the message under way: the
+    /// session's `fragment-first-after-gap`.
+    pub first_after_gap: FirstAfterGap,
     /// The bytes it carries of its message.
     pub payload: &'a [u8],
 }
@@ -213,7 +217,11 @@ impl<C> RejoinPair<C> {
             .chain
             .as_ref()
             .is_some_and(|chain| staging.staged_len(chain) > 0);
-        if holds && (frag.priority != buf.priority || !frag.follows) {
+        // Under `restart` a start marker past a gap is read as the start it is, as zenoh reads the
+        // markers before the sequence number; the message under way is superseded below.
+        let restarts = frag.first_after_gap == FirstAfterGap::Restart
+            && frag.markers.is_some_and(|markers| markers.first);
+        if holds && (frag.priority != buf.priority || (!frag.follows && !restarts)) {
             buf.clear(staging);
             return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
         }
@@ -530,6 +538,7 @@ mod tests {
             more,
             priority: Priority::DEFAULT,
             markers: None,
+            first_after_gap: FirstAfterGap::Drop,
             payload,
         }
     }
@@ -770,6 +779,63 @@ mod tests {
             (HANDED, true),
             "the next message is rejoined"
         );
+    }
+
+    /// A start marker on a fragment that does not follow the message under way, under each
+    /// `fragment-first-after-gap` value: `drop` drops the message and the fragment, so the
+    /// fragment after it finds no start and is dropped too; `restart` supersedes the message and
+    /// starts one with the fragment, which the next completes. Turned red by a gap judged before
+    /// the start marker under `restart`, or after it under `drop` (`FaceRejoin::fragment`).
+    #[test]
+    fn a_start_marker_past_a_gap_drops_or_restarts_as_the_policy_says() {
+        for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            let mut table = Table::<3>::new();
+            let cells = table.cells();
+            let mut face = Face::new(LentStaging::over(&cells, 2));
+            let marked =
+                |follows: bool, more: bool, first: bool, payload: &'static [u8]| FaceFragment {
+                    follows,
+                    markers: Some(FragmentMarkers {
+                        first,
+                        dropped: false,
+                    }),
+                    first_after_gap: policy,
+                    ..frag(true, more, payload)
+                };
+            assert_eq!(
+                read(&mut face, marked(true, true, true, b"ab")),
+                (STAGED, None),
+                "{policy:?}"
+            );
+            let past_a_gap = read(&mut face, marked(false, true, true, b"cd"));
+            let last = read(&mut face, marked(true, false, false, b"ef"));
+            match policy {
+                FirstAfterGap::Drop => {
+                    assert_eq!(
+                        past_a_gap,
+                        (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
+                    );
+                    assert_eq!(
+                        last,
+                        (
+                            Rejoined::dropped(ReassemblyDropReason::MissingStartMarker),
+                            None
+                        )
+                    );
+                }
+                FirstAfterGap::Restart => {
+                    assert_eq!(
+                        past_a_gap,
+                        (
+                            Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
+                            None
+                        )
+                    );
+                    assert_eq!(last, (HANDED, Some(b"cdef".to_vec())));
+                }
+            }
+            assert_eq!(cells.in_use(), 0, "{policy:?}: no buffer is kept");
+        }
     }
 
     /// With the markers negotiated, a fragment with no start marker on an empty buffer is dropped

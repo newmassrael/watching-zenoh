@@ -108,10 +108,9 @@ struct Subscribed {
     held: Held,
     key: Box<str>,
     /// The words the ABI keeps beside the subscription
-    /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), with its id, in a box of their own
-    /// so they stay where they are while the map's entries move, and the entry is found by the id
-    /// read back from their address ([`wz_capi_port::IdentifiedLoan`]).
-    loan: Box<wz_capi_port::IdentifiedLoan>,
+    /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), in a box of their own so they stay
+    /// where they are while the map's entries move.
+    loan: Box<wz_session_core::session_tables::KeyLoan>,
 }
 
 /// A queryable of the program's, which the node's data plane holds under its own id: the key it
@@ -121,7 +120,7 @@ struct Subscribed {
 struct Hosted {
     key: Box<str>,
     /// See [`Subscribed::loan`].
-    loan: Box<wz_capi_port::IdentifiedLoan>,
+    loan: Box<wz_session_core::session_tables::KeyLoan>,
 }
 
 /// What the node keeps to be an engine: the clock, the ids, the subscriptions and the periodic
@@ -252,7 +251,7 @@ impl EngineState {
                 plane,
                 counted,
                 listeners: Vec::new(),
-                words: Box::new(wz_capi_port::FilterWords::new(id)),
+                words: Box::new(wz_capi_port::FilterWords::new()),
                 schema: schema.map(Box::from),
             },
         );
@@ -1033,22 +1032,6 @@ impl wz_capi_port::SessionApi for RouterState {
         Ok(())
     }
 
-    // The entry is the one the id its box keeps names, found by it as every other look does: an
-    // entity's, or a filter's, whose key its record keeps whole.
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's: the words are a standing entry's box's.
-        match unsafe { wz_capi_port::IdentifiedLoan::owner_of(words) } {
-            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
-            wz_capi_port::LoanOwner::Filter(id) => self
-                .engine
-                .filter_record(id, |record| wz_capi_port::KeyView::literal(&record.key))
-                .unwrap_or(wz_capi_port::KeyView::ABSENT),
-        }
-    }
-
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.session_limits().max_keyexpr_bytes()
     }
@@ -1276,7 +1259,7 @@ impl RouterState {
                 Subscribed {
                     held: Held::Plain(release),
                     key,
-                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+                    loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
@@ -1311,7 +1294,7 @@ impl RouterState {
                 id,
                 Hosted {
                     key,
-                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+                    loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
@@ -1422,7 +1405,7 @@ impl RouterState {
                 Subscribed {
                     held: Held::Liveliness(face, release),
                     key,
-                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+                    loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())

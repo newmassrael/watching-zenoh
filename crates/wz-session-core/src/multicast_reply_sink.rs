@@ -233,8 +233,8 @@ pub struct MulticastReplySink<Q> {
     queue: Q,
     /// The form the group's session writes its Declares in: no byte in a build of one form.
     form: crate::declare_ext_qos::DeclareForm,
-    /// The key the group's session names on an Err (`reply-err-key`).
-    err_key: crate::policy::ReplyErrKey,
+    /// The form the group's session writes an Err in (`reply-err-key`, `reply-err-qos`).
+    err_form: crate::policy::ErrForm,
 }
 
 impl<Q: Clone> Clone for MulticastReplySink<Q> {
@@ -242,24 +242,25 @@ impl<Q: Clone> Clone for MulticastReplySink<Q> {
         Self {
             queue: self.queue.clone(),
             form: self.form,
-            err_key: self.err_key,
+            err_form: self.err_form,
         }
     }
 }
 
 impl<Q> MulticastReplySink<Q> {
     /// Wrap an enqueue backing as the reply sink of a group session whose Declares are written in
-    /// `form` (its `declare-qos-ext`) and whose Errs name the key `err_key` says (its
-    /// `reply-err-key`), both read off the snapshot the session's creator handed it.
+    /// `form` (its `declare-qos-ext`) and whose Errs are written in `err_form` (its
+    /// `reply-err-key` and `reply-err-qos`), both read off the snapshot the session's creator
+    /// handed it.
     pub fn new(
         queue: Q,
         form: crate::policy::DeclareQosExt,
-        err_key: crate::policy::ReplyErrKey,
+        err_form: crate::policy::ErrForm,
     ) -> Self {
         Self {
             queue,
             form: crate::declare_ext_qos::DeclareForm::of(form),
-            err_key,
+            err_form,
         }
     }
 
@@ -293,15 +294,17 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // in its place.
     #[cfg(feature = "codec-response")]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        let reply = MulticastReply::Parts(parts.with_err_key(self.err_key));
-        if self.queue.enqueue_reply(reply) == Enqueued::Taken {
-            return;
-        }
-        self.queue.count_unwritable_reply();
-        if let Some(err) = parts.err_in_place() {
-            let _ = self
-                .queue
-                .enqueue_reply(MulticastReply::Parts(err.with_err_key(self.err_key)));
+        // One call to the backing for both, so its writer is compiled in here once.
+        let (mut next, mut own) = (Some(parts), true);
+        while let Some(parts) = next {
+            let reply = MulticastReply::Parts(parts.with_err_form(self.err_form));
+            if self.queue.enqueue_reply(reply) == Enqueued::Taken {
+                return;
+            }
+            if core::mem::take(&mut own) {
+                self.queue.count_unwritable_reply();
+            }
+            next = parts.err_in_place();
         }
     }
     #[cfg(feature = "codec-response-final")]
@@ -767,7 +770,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             &doors,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::default(),
+            crate::policy::ErrForm::default(),
         );
         let response = crate::response_build::build_response_reply(
             42,
@@ -790,7 +793,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             &recorded,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::default(),
+            crate::policy::ErrForm::default(),
         );
         drains_a_whole_observer(&sink);
         #[cfg(feature = "liveliness-get")]
@@ -894,7 +897,10 @@ mod tests {
         let sink = MulticastReplySink::new(
             &refusing,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::QueryKey,
+            crate::policy::ErrForm {
+                key: crate::policy::ReplyErrKey::QueryKey,
+                qos: crate::policy::ReplyErrQos::Query,
+            },
         );
         sink.send_reply_parts(reply("demo/taken"));
         assert_eq!(
@@ -947,11 +953,16 @@ mod tests {
     #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
     #[test]
     fn the_group_sink_names_an_errs_key_as_its_creator_says() {
-        use crate::policy::ReplyErrKey;
+        use crate::policy::ErrForm;
+        use crate::policy::{ReplyErrKey, ReplyErrQos};
         use crate::reply_stage::{PartsKind, ReplyParts};
         for (key, named) in [(ReplyErrKey::Empty, ""), (ReplyErrKey::QueryKey, "demo/q")] {
             let keys = Keys::default();
-            let sink = MulticastReplySink::new(&keys, crate::policy::DeclareQosExt::Stamped, key);
+            let form = ErrForm {
+                key,
+                qos: ReplyErrQos::Query,
+            };
+            let sink = MulticastReplySink::new(&keys, crate::policy::DeclareQosExt::Stamped, form);
             sink.send_reply_parts(ReplyParts::new(
                 7,
                 "demo/q",
@@ -1014,7 +1025,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             &parts,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::default(),
+            crate::policy::ErrForm::default(),
         );
         let _ = sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
@@ -1070,7 +1081,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             &recorded,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::default(),
+            crate::policy::ErrForm::default(),
         );
         let _ = sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
@@ -1224,7 +1235,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             &recorded,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::default(),
+            crate::policy::ErrForm::default(),
         );
         let _ = sink.send_declare_token_reply(9, "demo/token", 42);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
@@ -1494,7 +1505,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             &recorded,
             crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ReplyErrKey::default(),
+            crate::policy::ErrForm::default(),
         );
         let mut asks = 0usize;
         crate::driver_loop::deliver_frame(&frame, |event| {
