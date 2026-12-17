@@ -3,6 +3,7 @@ design = "docs/size/steps/peers-one-row.md"
 section = "6.1"
 status = "branch"
 branch = "sz-peers-pr1"
+change = "Ie6fd8edc76e85cea9d06a27fbc6965eb27840e26"
 families = ["peers"]
 cases = ["*"]
 owner = "sz-get-1215"
