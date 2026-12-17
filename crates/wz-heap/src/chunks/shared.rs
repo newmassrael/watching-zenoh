@@ -680,7 +680,6 @@ impl<H: HeadWord> SharedChunks<H> {
     }
 
     /// A free chunk, held until it is given back ([`Self::give`]); `None` when none is free.
-    #[inline(never)]
     pub fn take(&self) -> Option<ChunkId> {
         let record = self.laid();
         // SAFETY: the class's links, laid with its list (`Self::lay`).
@@ -699,8 +698,9 @@ impl<H: HeadWord> SharedChunks<H> {
     }
 
     /// Give back `id`, a chunk this class handed out and its holder gives up with this call:
-    /// `false`, changing nothing, for an index of no chunk or a chunk not held.
-    #[inline(never)]
+    /// `false`, changing nothing, for an index of no chunk or a chunk not held. Folded into
+    /// [`Self::give_place`], whose one body every drop of a lent byte cell calls.
+    #[inline]
     pub fn give(&self, id: ChunkId) -> bool {
         let record = self.laid();
         // SAFETY: as `Self::take`; the holder gives the chunk up (this call's contract).
