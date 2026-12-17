@@ -3661,6 +3661,13 @@ name = "wz-codegen-build"
 version = "0.1.0"
 
 [[package]]
+name = "wz-decl-build"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "wz-dgram-dest"
 version = "0.1.0"
 dependencies = [
@@ -3929,6 +3936,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-decl-build",
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
