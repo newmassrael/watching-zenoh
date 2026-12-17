@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The landing derives the generated files from their sources: a merge never resolves a generated file by text, and the integrator writes them with wz-config-write on the merged tree.
+'''
+changes = '''
+bx.toml wz-config-write action inputs/outputs and [land.merge.derived]; .gitattributes merge=wz-derived; scripts derived_merge and derive_outputs_gate; design note docs/design/merge-conflict-structure.md.
+'''
+verification = '''
+bx --action wz-config-write --learn at 572f3df3eb: the action looked at 355 files, its inputs cover all of them, exit 0; derived_merge --selftest/--check, derive_outputs_gate --selftest/--check, wz_config --check PASS.
+'''
+carry = '''
+S1b (sources/features/*.scxml derived at landing) follows on this.
+'''
