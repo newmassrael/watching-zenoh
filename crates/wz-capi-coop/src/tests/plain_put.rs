@@ -1200,9 +1200,26 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it()
 /// a put at rest sent as any send is (`LinkLeg::in_one_step`), by one of a window sent beside
 /// the window's frame, by one whose number is not the next of its channel, which the router's
 /// order of numbers then drops, or by one the counters miss.
-#[cfg(wz_prepared_puts)]
+#[cfg(wz_rest_puts)]
 #[test]
 fn a_put_on_a_link_at_rest_is_sent_in_one_step() {
+    puts_at_rest(wz_session_core::session_actions::PUSHES_AT_REST);
+}
+
+/// Where the build sends no put in one step (`wz_rest_puts` left out), a publisher's puts on a
+/// link at rest are each sent as any send is and reach the router in the order they were made.
+/// CONTROL: every put is written from its publisher's head. Turned red by a step taken in a build
+/// that leaves it out.
+#[cfg(all(wz_prepared_puts, not(wz_rest_puts)))]
+#[test]
+fn a_put_on_a_link_at_rest_takes_no_step_the_build_leaves_out() {
+    puts_at_rest(false);
+}
+
+/// The puts of the two tests above, `takes` saying whether a put at rest outside a window is sent
+/// in one step.
+#[cfg(wz_prepared_puts)]
+fn puts_at_rest(takes: bool) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1221,7 +1238,6 @@ fn a_put_on_a_link_at_rest_is_sent_in_one_step() {
                     FilteredPut::Sent(Ok(0))
                 );
             }
-            let takes = cfg!(wz_rest_puts) && wz_session_core::session_actions::PUSHES_AT_REST;
             let one_step = if takes { one_step } else { 0 };
             assert_eq!(at_rest() - before, one_step, "of {count} puts");
             sent += count;

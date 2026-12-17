@@ -144,9 +144,10 @@ fn a_capture_says_what_became_of_its_transfers() {
         "{doc}"
     );
     for said in [
-        "\"sender_end\":\"a\",\"protocol\":\"moved\",\"id\":1,\"state\":\"ended\"",
+        "\"sender_end\":\"a\",\"protocol\":\"moved\",\"id\":1,\"transfer_row\":1,\
+         \"state\":\"ended\",\"begun\":{\"at\":{\"packet\":",
         "\"whole_bytes\":8,\"target\":5,\"target_keyexpr\":\"demo/pose\",\"target_cause\":null",
-        "\"id\":2,\"state\":\"aborted\"",
+        "\"id\":2,\"transfer_row\":3,\"state\":\"aborted\"",
         "\"abort\":{\"given_up_by\":\"sender\"",
         "\"past_lease\":false",
     ] {

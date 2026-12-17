@@ -137,9 +137,10 @@ fn refused(why: OpenRefused) -> Refused {
              entity-link-restriction is off"
         }
         #[cfg(feature = "entity-link-table")]
-        OpenRefused::EntityLinks => {
-            "it gives entities sets of links and its session's \
-             entity-link-restriction is off"
+        OpenRefused::LinkSets => {
+            "its entities name sets of links it cannot give: under \
+             entity-link-restriction off, past its table, or with no \
+             closed key set"
         }
         OpenRefused::UnpinnedGroup => "a group to listen on names no interface (#iface=)",
         #[cfg(feature = "gossip")]
@@ -275,6 +276,9 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
         LocatorKind::Ip(LinkProto::Tls) => Proto::Tls,
         LocatorKind::Ws => Proto::Ws,
         LocatorKind::Quic => Proto::Quic,
+        // A DTLS session is the host's UDP socket, its records sealed under a pre-shared key: it
+        // asks what a `udp/` link asks, and no wall clock, as no certificate is checked.
+        LocatorKind::Dtls => Proto::Udp,
         LocatorKind::Unixpipe => return Ok(Ok(Endpoint::UnixPipe)),
         LocatorKind::UnixsockStream => return Ok(Ok(Endpoint::UnixSocket)),
         LocatorKind::Vsock => return Ok(wz_session_core::facilities::vsock_reading(endpoint)),

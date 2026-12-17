@@ -107,9 +107,9 @@ pub(crate) enum RowsForm {
     KeyIds,
     /// `zext/owned-address`.
     OwnedAddress,
-    /// `zext/entity-links`.
+    /// `zext/link-sets`.
     #[cfg(feature = "entity-link-table")]
-    EntityLinks,
+    LinkSets,
     /// `zext/groups`.
     #[cfg(feature = "session-groups")]
     Groups,
@@ -175,7 +175,7 @@ const ZEXT: &[Member] = &[
     member("key-ids", Node::Rows(RowsForm::KeyIds)),
     member("owned-address", Node::Rows(RowsForm::OwnedAddress)),
     #[cfg(feature = "entity-link-table")]
-    member("entity-links", Node::Rows(RowsForm::EntityLinks)),
+    member("link-sets", Node::Rows(RowsForm::LinkSets)),
     #[cfg(feature = "session-groups")]
     member("groups", Node::Rows(RowsForm::Groups)),
     #[cfg(feature = "config-e2e")]
@@ -1049,8 +1049,9 @@ mod tests {
         #[cfg(not(feature = "key-wire-forms"))]
         assert_eq!(form("key-ids"), None);
         #[cfg(feature = "entity-link-table")]
-        assert_eq!(form("entity-links"), Some(RowsForm::EntityLinks));
+        assert_eq!(form("link-sets"), Some(RowsForm::LinkSets));
         #[cfg(not(feature = "entity-link-table"))]
+        assert_eq!(form("link-sets"), None);
         assert_eq!(form("entity-links"), None);
         #[cfg(feature = "session-groups")]
         assert_eq!(form("groups"), Some(RowsForm::Groups));

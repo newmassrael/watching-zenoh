@@ -673,6 +673,7 @@ switch-doors = [
     "queryable",
     "liveliness",
     "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
     "wz-capi-coop?/link-sets",
     "wz-capi-coop?/admission-retry",
     "wz-capi-coop?/publish-target",

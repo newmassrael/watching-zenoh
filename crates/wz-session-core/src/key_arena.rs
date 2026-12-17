@@ -606,6 +606,22 @@ impl KeySpace {
         Some(read(unsafe { rows.as_ref() }))
     }
 
+    /// A hold of the session's room to compose a key in, kept with the directory of its pools
+    /// ([`SessionRoom`](crate::wireexpr_resolve::SessionRoom)), for one call: taken, as a key is
+    /// made, by the thread that holds the arena's owner's lock. None where the session lent no
+    /// pools, which refuses every key it would compose.
+    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+    pub fn compose_room(&self) -> crate::wireexpr_resolve::ComposeHold {
+        self.store().assert_owner_lock();
+        match self.peer_rows(|spaces| NonNull::from(spaces.room())) {
+            // SAFETY: the room lies in the directory, which lives as long as any copy of this
+            // space (`keep_peer_rows`'s contract), and the arena is reached by one thread at a
+            // time.
+            Some(room) => unsafe { crate::wireexpr_resolve::ComposeHold::take(room) },
+            None => crate::wireexpr_resolve::ComposeHold::default(),
+        }
+    }
+
     /// What the arena holds now.
     pub fn counts(&self) -> KeyCounts {
         let store = self.store();
@@ -635,6 +651,17 @@ impl LentKeys {
     /// The key arena the table keeps its keys in, if it was handed one.
     pub fn space(&self) -> Option<KeySpace> {
         self.0
+    }
+}
+
+/// Make `room` the hold of the room the session `keys` names composes a key in
+/// ([`KeySpace::compose_room`]), letting go first of what it held: none for a table handed no key
+/// arena, which refuses every key it would compose.
+#[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+pub(crate) fn take_room(keys: &LentKeys, room: &mut crate::wireexpr_resolve::ComposeHold) {
+    *room = crate::wireexpr_resolve::ComposeHold::default();
+    if let Some(space) = keys.0 {
+        *room = space.compose_room();
     }
 }
 
@@ -1339,6 +1366,92 @@ mod tests {
             at = store.word(at, LINK);
         }
         out
+    }
+
+    /// A key arena of `bytes` bytes of blocks naming pools of a few rows of every kind, lent from
+    /// an arena of their own: the session's room lies with the pools' directory.
+    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+    fn keys_with_pools(bytes: usize) -> KeySpace {
+        let keys = keys_of(bytes);
+        let rows = crate::peer_tables::PeerPoolRows {
+            aliases: 4,
+            remote_decls: 4,
+            interests: 4,
+        };
+        crate::peer_tables::lend_peer_pools(
+            &mut arena_of(rows.arena_bytes().expect("small pools")),
+            keys,
+            rows,
+        )
+        .expect("the arena is the pools' span");
+        keys
+    }
+
+    /// A session's room holds what one hold composes in it, and a hold taken after the last was let
+    /// go of finds the room free again; taking it through a hold that has it lets that hold's go
+    /// first, and a table handed no key arena has none. Turned red by a hold that keeps the room
+    /// taken past its drop, which refuses the next key.
+    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+    #[test]
+    fn a_sessions_room_is_taken_by_one_hold_after_another() {
+        use crate::wireexpr_resolve::{ComposeHold, KeyexprOut};
+        let keys = keys_with_pools(256);
+        {
+            let mut hold = keys.compose_room();
+            assert!(hold.push_str("demo/first").is_ok());
+            assert_eq!(hold.as_str(), "demo/first");
+        }
+        let mut room = ComposeHold::default();
+        assert!(
+            room.push_str("x").is_err(),
+            "CONTROL: a hold of no room refuses"
+        );
+        take_room(&LentKeys::from(keys), &mut room);
+        room.clear();
+        assert!(
+            room.push_str("demo/second").is_ok(),
+            "the room was let go of"
+        );
+        assert_eq!(room.as_str(), "demo/second");
+        take_room(&LentKeys::from(keys), &mut room);
+        assert!(
+            room.push_str("/more").is_ok(),
+            "taken again through its own hold"
+        );
+        assert_eq!(room.as_str(), "demo/second/more");
+        take_room(&LentKeys::default(), &mut room);
+        assert!(
+            room.push_str("x").is_err(),
+            "a table handed no key arena has no room"
+        );
+        assert_eq!(room.as_str(), "");
+    }
+
+    /// The room is the session's one: a second hold while the first has it is stopped in a build
+    /// with debug assertions, as two keys composed at once in one row would write over each other.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "peer-row-pools",
+        debug_assertions
+    ))]
+    #[test]
+    #[should_panic(expected = "a session's room composes one key at a time")]
+    fn a_second_hold_of_a_sessions_room_is_stopped() {
+        let keys = keys_with_pools(256);
+        let _first = keys.compose_room();
+        let _second = keys.compose_room();
+    }
+
+    /// A session that lent no pools has no room: the hold of it refuses every key, as a table of
+    /// it refuses every row the pools would keep. Turned red by a room that does not lie with the
+    /// pools' directory.
+    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+    #[test]
+    fn a_session_that_lent_no_pools_has_no_room() {
+        use crate::wireexpr_resolve::KeyexprOut;
+        let mut hold = keys_of(256).compose_room();
+        assert!(hold.push_str("demo").is_err());
+        assert_eq!(hold.as_str(), "");
     }
 
     /// A key reads back as written, compares equal to its text and to an equal key held apart, and
