@@ -599,5 +599,9 @@ path = "docs/size/steps/one-declaration-table.md"
 about = "One declaration table: a declaration made once, in the tables, on one row (replacement DT)"
 
 [[document]]
+path = "docs/size/steps/one-session-layer.md"
+about = "The sessions area as one layer, measured: each op's engine half, its bars and its steps"
+
+[[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"

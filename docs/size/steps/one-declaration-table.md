@@ -8,37 +8,36 @@ experiment that measures the new body before any step lands.
 
 Readings used:
 
-- the size ledger's explain of 2026-12-17 (schema 6, measured commit `abd85582c6`) for the cases
+- the size ledger's explain of main at `e54abad383` (schema 6, run by the coordinator) for the cases
   `pico-peer-coop`, `pico-api-coop-nostd` and `pico-client-coop-nostd`, by the register's
   families (`deploy/size_register.toml`, `declare` and `interest-replay`);
-- the size verdict's receipts of `694b98496f` for the four images (nostd, pdef, api, ship), by
-  symbol: the column "nostd/pdef/api/ship" of every table below;
+- the size verdict's receipts of main at `e54abad383` (this note's tip) for nostd, pdef and api, by
+  symbol: the column "nostd / pdef / api" of the tables of sections 3 and 4;
 - zenoh-pico at the pinned `6a881c21` (1.10.2), its bodies' bytes off the same explain.
 
-Main moved after both readings: L3-1's steps (b2) to (b5) landed (`a4762dbb9c`, `6df4e15056`,
-`09ad768458`, `77cb2e499e`) and the tables give a refused declaration back themselves
-(`31938c9c48`, `give_back_named` deleted). The code cited by line is main's at `e54abad383`. The
-bytes are re-read on this note's tip (section 4.4) before the first step.
+Both readings are main's after L3-1's steps (b2) to (b5) (`a4762dbb9c`, `6df4e15056`, `09ad768458`,
+`77cb2e499e`) and the tables' own give-back (`31938c9c48`). The code cited by line is main's at
+`e54abad383`.
 
 ## 1. The cell
 
-The register's `declare` family in the areas sessions, driver and transport, parted by job. "own"
-is the session's own declarations and undeclarations of every kind (the job this replacement
-takes); the rest are bodies the family's patterns match that do other jobs, each owned elsewhere.
+The register's `declare` family in the areas sessions, driver and transport, read on the explain
+of main at `e54abad383` (2026-12-18) and parted by job. "own" is the session's own declarations
+and undeclarations of every kind (the job this replacement takes); the rest are bodies the
+family's patterns match that do other jobs, each owned elsewhere.
 
 | case | family wz | own wz | zenoh-pico own | own over | other jobs in the family |
 |---|---:|---:|---:|---:|---|
-| peer | 16,077 | 14,244 | 4,561 | 3.12 | 1,833 a peer's declarations (`PinReach::reaches`, `registry::FaceSets`) |
-| api | 31,883 | 20,189 | 4,974 | 4.06 | 6,800 a get's replies and an entity's calls (`registry::admit_to` 2,295, `Dispatch::pin_request` 1,354, `take_get` 921, `settle_leg` 589, `entity_call_ended` 554, `entity_as` 478); 2,465 the connectivity listener's door (zenoh-pico 731); 2,429 a peer's declarations |
-| client | 15,705 | 14,279 | 4,561 | 3.13 | 1,426 a peer's declarations |
+| peer | 17,580 | 15,757 | 4,561 | 3.45 | 1,823 a peer's declarations (`PinReach::reaches`, `registry::FaceSets`) |
+| api | 32,352 | 21,366 | 4,974 | 4.30 | 6,621 a get's replies and an entity's calls (`registry::admit_to` 2,295, `Dispatch::pin_request` 1,186, `take_get` 871, `settle_leg` 589, `entity_call_ended` 554, `entity_as` 478); 1,975 the connectivity listener's door (zenoh-pico 500); 2,390 a peer's declarations |
+| client | 17,140 | 15,724 | 4,561 | 3.45 | 1,416 a peer's declarations |
 
 The family's `registry::` pattern takes in the get's reply admission, which is the query job's
 (OL-8e) and no declaration: OL-8a's `deletes` named `registry::admit_to` for that reason. It
 leaves this replacement and goes to its job's row (section 6).
 
-Own, by layer (peer / api / client): the session core's tables 8,980 / 10,739 / 8,967; the
-engine's declaration 4,336 / 7,921 / 4,384; the doors' share in these areas 928 / 1,088 / 928;
-the api's group send of a declaration (`SessionLinkActions::send_declare_entity_in`) 441.
+Own, by the layer that owns each body's lines (peer / api / client): the session core 11,235 /
+13,017 / 11,225; the engine 4,522 / 8,349 / 4,499.
 
 ## 2. zenoh-pico's declaration, line by line
 
@@ -83,31 +82,36 @@ The family, not one kind's path, is the bar (section 4.3).
 
 ## 3. wz's same declaration, body by body
 
-Bytes nostd / pdef / api / ship, receipts of `694b98496f`.
+Bytes nostd / pdef / api, receipts of main at `e54abad383` (this note's size verdict; the
+release DLL was not measured, its build failing on an input defect owned elsewhere).
 
 | step | layer | body | where | bytes |
 |---|---|---|---|---:|
-| door | doors | `door::declare_entity` / `door::declare` / `declare_by` | `crates/wz-capi-pico/src/door.rs:390-513` | 876 / 1,087 / 1,093 / 686 |
-| door | doors | `session::declaration_prologue` | session read, key canonized, closed refused (`door.rs:408-411`) | 148 / 149 / 149 / 497 |
-| order | engine | `Session::declare_entity`, `declare_filtered` | `crates/wz-capi-coop/src/engine.rs:23000-23060` | 888 / 2,027 / 2,087 / 2,622 |
-| take | engine | `Session::declare_row` | `engine.rs:19691-20004` | 2,437 / 3,274 / 3,241 / 3,779 |
-| key | core | `SessionTables::name_key` | `crates/wz-session-core/src/session_tables/own_key.rs:685-737` | 215 / 215 / 215 / 979 |
-| key | core | `SessionTables::declare_own` | `own_key.rs:645-676` | 701 / 745 / 707 / 935 |
-| key | core | `SessionTables::declare_keyexpr_on` | `crates/wz-session-core/src/session_tables.rs:5212-5289` | 1,160 / 1,184 / 1,175 / 1,639 |
-| row | core | `SessionTables::declare` | `own_key.rs:757-855` | 3,667 / 4,255 / 4,367 / 4,293 |
-| row | core | `SessionTables::admit_listener` | `session_tables.rs:5657-5681` | 876 / 1,374 / 1,252 / 1,129 |
-| row | core | `admit_key` | `session_tables.rs:4491-4548` | 703 / 912 / 703 / 769 |
-| row | core | `number_and_hold` | `session_tables.rs:4576-4594` | 306 / 306 / 306 / 321 |
-| row | core | `SubscriberPlace::write_listener` | `session_tables.rs:4734-4780` | 480 / 451 / 518 / 652 |
-| tell | core | `SessionTables::tell_keyexpr` | `session_tables.rs:5346` | 116 / 141 / 119 / 124 |
-| tell | engine | `Declarations::tell_keys` | `engine.rs:13301-13317` | 361 / 221 / 221 / 175 |
-| undeclare | engine | `Session::undeclare_row_as`, `undeclare_entity_as` | `engine.rs:20042` | 460 / 1,164 / 1,078 / 2,758 |
-| undeclare | engine | `Declarations::undo`, `tell_gone`, `tell_key_gone` | `engine.rs:13161-13249` | 661 / 1,324 / 1,339 / 1,998 |
-| undeclare | core | `SessionTables::undeclare` (with `end_entity`, `settle` inlined) | `session_tables.rs:6039-6168` | 2,154 / 2,508 / 2,560 / 2,998 |
-| key's end | engine, core | `Session::release_keyexpr`, `release_keyexpr`, `let_go_of_keyexpr` | `engine.rs:22949`, `session_tables.rs:4295`, `:5299` | 609 / 728 / 640 / 876 |
+| door | doors | `door::declare_entity` / `door::declare` / `declare_by` | `crates/wz-capi-pico/src/door.rs:390-513` | 861 / 1,118 / 1,155 |
+| door | doors | `session::declaration_prologue` | session read, key canonized, closed refused (`door.rs:408-411`) | 347 / 557 / 545 |
+| order | engine | `Session::declare_entity`, `declare_filtered` | `crates/wz-capi-coop/src/engine.rs:23000-23060` | 1,301 / 1,485 / 1,539 |
+| take | engine | `Session::declare_row` | `engine.rs:19691-20004` | 2,357 / 4,367 / 4,350 |
+| key | core | `SessionTables::name_key` | `crates/wz-session-core/src/session_tables/own_key.rs:685-737` | 423 / 423 / 423 |
+| key | core | `SessionTables::declare_own` | `own_key.rs:645-676` | 730 / 749 / 739 |
+| key | core | `SessionTables::declare_keyexpr_on` | `crates/wz-session-core/src/session_tables.rs:5212-5289` | 1,154 / 1,171 / 1,166 |
+| row | core | `SessionTables::declare` | `own_key.rs:757-855` | 4,656 / 5,231 / 5,307 |
+| row | core | `SessionTables::admit_listener` | `session_tables.rs:5657-5681` | 884 / 1,351 / 1,271 |
+| row | core | `admit_key` | `session_tables.rs:4491-4548` | 703 / 912 / 703 |
+| row | core | `number_and_hold` | `session_tables.rs:4576-4594` | 306 / 306 / 306 |
+| row | core | `SubscriberPlace::write_listener` | `session_tables.rs:4734-4780` | 480 / 451 / 518 |
+| tell | core | `SessionTables::tell_keyexpr` | `session_tables.rs:5346` | 119 / 141 / 119 |
+| tell | engine | `Declarations::tell_keys` | `engine.rs:13301-13317` | 383 / 221 / 221 |
+| undeclare | engine | `Session::undeclare_row_as`, `undeclare_entity_as` | `engine.rs:20042` | 582 / 1,336 / 1,200 |
+| undeclare | engine | `Declarations::undo`, `tell_gone`, `tell_key_gone` | `engine.rs:13161-13249` | 657 / 1,324 / 1,341 |
+| undeclare | core | `SessionTables::undeclare` (with `end_entity`, `settle` inlined) | `session_tables.rs:6039-6168` | 2,132 / 2,505 / 2,522 |
+| key's end | engine, core | `Session::release_keyexpr`, `release_keyexpr`, `let_go_of_keyexpr` | `engine.rs:22949`, `session_tables.rs:4295`, `:5299` | 594 / 719 / 630 |
 
-The engine and core bodies of the declaration sum 11,910 / 15,105 / 14,911 / 17,417 B, those of
-the undeclaration 3,884 / 5,724 / 5,617 / 8,630 B.
+The engine and core bodies of the declaration sum 13,496 / 16,808 / 16,662 B, those of the
+undeclaration 3,965 / 5,884 / 5,693 B. Against the receipts of `694b98496f` (2026-12-17), L3-1's
+(b2) to (b5) grew the declaration: `SessionTables::declare` 3,667 to 4,656 on nostd, `name_key`
+215 to 423, `declare_filtered` 502 to 863, the prologue 148 to 347; the declaration's bodies
+11,910 to 13,496 (+1,586) on nostd. Moving the engine's branches into the tables' body without
+deleting their copies is what this replacement does not repeat (section 5).
 
 The data is one row already: every kind's row is a row of the one table of entities, holding the
 engine's callback (`SubscriberRow`, `session_tables.rs:4758-4770`). What is done twice is the
@@ -170,16 +174,16 @@ as records (`DeclareOrder`, `Step`, `KeyTold`, `Made`, `NotDeclared`, `RowGone`)
 
 ### 4.2 What goes
 
-Whole, with their bytes (nostd / pdef / api / ship):
+Whole, with their bytes (nostd / pdef / api):
 
 | body | step | bytes |
 |---|---|---:|
-| `SessionTables::name_key` | DT-2 | 215 / 215 / 215 / 979 |
-| `SessionTables::tell_keyexpr`, `untell`, `untell_keyexpr` as entries | DT-2 | 116 / 141 / 119 / 124 |
-| `Declarations::tell_keys` | DT-2 | 361 / 221 / 221 / 175 |
-| `Declarations::tell_gone`, `tell_key_gone` | DT-3 | 382 / 904 / 920 / 800 |
-| `number_and_hold` | DT-4 | 306 / 306 / 306 / 321 |
-| `Session::declare_entity`, `declare_filtered` as bodies apart | DT-5 | 888 / 2,027 / 2,087 / 2,622 |
+| `SessionTables::name_key` | DT-2 | 423 / 423 / 423 |
+| `SessionTables::tell_keyexpr`, `untell`, `untell_keyexpr` as entries | DT-2 | 119 / 141 / 119 |
+| `Declarations::tell_keys` | DT-2 | 383 / 221 / 221 |
+| `Declarations::tell_gone`, `tell_key_gone` | DT-3 | 382 / 904 / 920 |
+| `number_and_hold` | DT-4 | 306 / 306 / 306 |
+| `Session::declare_entity`, `declare_filtered` as bodies apart | DT-5 | 1,301 / 1,485 / 1,539 |
 
 The records `Step`, `KeyTold`, `NotDeclared`, `RowGone` and `Made`'s `own`, `made`, `id` and
 `told`, the key form's handed hold (`KeyForm::handed`, `own_at`, `owning`) and `take_holds` go with
@@ -192,31 +196,25 @@ step), `Declarations::undo` (the join and the features' tails), `undeclare_row_a
 ### 4.3 The bar, per case
 
 The cell's bar is zenoh-pico's own declarations at 1.0: peer 4,561, api 4,974, client 4,561 B in
-sessions, driver and transport, against 14,244, 20,189 and 14,279 now. The structure's estimate,
-by the bodies of section 3: the declaration's engine and core bodies from 11,910 B on nostd to
+sessions, driver and transport, against 15,757, 21,366 and 15,724 now. The structure's estimate,
+by the bodies of section 3: the declaration's engine and core bodies from 13,496 B on nostd to
 about 5,200 (one table body of about 4,000, an engine door of about 1,200), the undeclaration's
-from 3,884 to about 2,200; about -8,400 on nostd, and in proportion about -11,000 on pdef and api. Read by
+from 3,965 to about 2,200; about -10,000 on nostd, and in proportion about -13,000 on pdef and api. Read by
 family (an estimate: the family counts three areas of each body, the receipts the whole) that
-lands peer and client near 6,000 (1.3) and api near 9,300 (1.9). The rest to 1.0
+lands peer and client near 6,000 (1.3) and api near 8,500 (1.7). The rest to 1.0
 is the kinds' branches inside the one body (a write filter's, a queryable's, a token's, a
 liveliness subscriber's, each a match arm where zenoh-pico links one copy per kind it uses), which
 the experiment of section 5 reads by line; a kind's facts as data (`docs/size/win-design/sessions-one-layer.md`
 S1) is the next step of this replacement if it does.
-
-### 4.4 Re-read on this note's tip
-
-The receipts of section 3 predate L3-1's (b2) to (b5) on main. The size verdict of this note's tip
-measures main's code as it is (the note changes no code), and the table of section 3 is read again
-from its receipts before DT-1.
 
 ## 5. The completion proof: one monomorphic experiment
 
 Before DT-2, DT-1 routes the subscriber's declaration and undeclaration alone through the new
 bodies: `SessionTables::declare` and `undeclare` with the sink, instantiated once, with the engine's
 legs as the one sink type, every other kind on the old path. Its receipts are read by symbol on
-the four images: the new bodies' bytes against the bytes of the old bodies section 4.2 deletes
+the images: the new bodies' bytes against the bytes of the old bodies section 4.2 deletes
 whole and of the parts section 4.2 shrinks, as each is in the base. It passes when, on each of
-nostd, pdef, api and ship, new minus deleted is at or below 0 for the whole path (declaration,
+nostd, pdef and api (and ship once its build is repaired), new minus deleted is at or below 0 for the whole path (declaration,
 undeclaration, the engine's door). It fails when any image reads above 0; then the structure is
 read by line and drawn again before DT-2, as L3-1's (b) was on 2026-12-16 when its bodies took the
 engine's branches in and deleted none of the same size.
