@@ -883,16 +883,16 @@ unsafe fn key_from(
         // to the bound and stored by the body the joins use, as a literal. pico copies the text
         // and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
         // `z_keyexpr_canonize((char *)_z_string_data(&key->_val._inner._keyexpr),`), answering
-        // its canonize status.
-        return match key_make(out.cast(), core::ptr::null(), KeyParts::Whole(read)) {
-            Ok(written) => {
-                if has(how::LEN_AT) {
-                    *len_at = written;
-                }
-                Z_OK
-            }
-            Err(code) => code,
-        };
+        // its canonize status, and the form's length is written back where the door asks for it
+        // (`len_at` is null where it does not).
+        return key_make(
+            out.cast(),
+            core::ptr::null(),
+            text.cast(),
+            len,
+            KeyParts::Whole,
+            len_at,
+        );
     } else {
         // Over the caller's own bytes, as pico canonizes them, of any length: the form never
         // grows, so it takes no buffer and no bound. `read` is not read again.
@@ -1486,19 +1486,26 @@ pub unsafe extern "C" fn z_keyexpr_concat(
     right: *const c_char,
     len: usize,
 ) -> ZResult {
-    key_make(key, left, KeyParts::Appended(right.cast(), len))
-        .err()
-        .unwrap_or(Z_OK)
+    key_make(
+        key,
+        left,
+        right.cast(),
+        len,
+        KeyParts::Appended,
+        core::ptr::null_mut(),
+    )
 }
 
-/// What an owned key is made of ([`key_make`]).
-enum KeyParts<'a> {
+/// What an owned key is made of ([`key_make`]), as data, so every door hands its parts in the
+/// registers of one call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyParts {
     /// A whole text, canonized: the owned canonizing constructors.
-    Whole(&'a str),
+    Whole,
     /// The left key and `len` bytes appended as given: `z_keyexpr_concat`.
-    Appended(*const u8, usize),
+    Appended,
     /// The left key, a `/` and a loaned key, canonized: `z_keyexpr_join`.
-    Joined(*const z_loaned_keyexpr_t),
+    Joined,
 }
 
 /// The one body that makes an owned key of text, every door that makes one of more than a copy
@@ -1508,7 +1515,7 @@ enum KeyParts<'a> {
 /// declaration while it still begins with the bytes that declaration covers
 /// ([`DeclaredKeyexpr::made_of`]). Appended bytes are taken only as they are: a `*` meeting a
 /// `*` at the seam is refused with `Z_EINVAL` before the result is judged, and then a result not
-/// in canon form.
+/// in canon form. A whole text is the appended bytes of an empty left, so it meets no seam.
 ///
 /// The bound is held to the form and not to the text, as pico keeps only the form: a form past the
 /// bound is refused as a key past pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text
@@ -1519,70 +1526,84 @@ enum KeyParts<'a> {
 /// and every refusal of parts taken as given with pico's `_Z_ERR_INVALID` (`Z_EINVAL`), the one
 /// refusal its concatenation has (`vendor/zenoh-pico/src/session/keyexpr.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). `Z_ERR_NULL` for no object, and for a key on either side
-/// that cannot be read; `Z_EINVAL` for appended bytes that are not UTF-8. `out` is null before
-/// anything is read, so a refusal leaves it so. The form's length on success.
+/// that cannot be read; `Z_EINVAL` for bytes that are not UTF-8. `out` is null before anything is
+/// read, so a refusal leaves it so. The form's length is written at `len_at` on success where it
+/// is not null.
 ///
 /// # Safety
-/// `out` is null or valid and writable; `left` is null or a live loaned keyexpr, and null only
-/// for a whole text; an appended part points at `len` readable bytes or is null, and a joined
-/// one is null or a live loaned keyexpr.
+/// `out` is null or valid and writable; `left` is null or a live loaned keyexpr, and is not read
+/// for a whole text; for a joined key `right` is null or a live loaned keyexpr, and otherwise null
+/// or pointing at `len` readable bytes; `len_at` is null or valid and writable.
 #[inline(never)]
 unsafe fn key_make(
     out: *mut z_owned_keyexpr_t,
     left: *const z_loaned_keyexpr_t,
-    parts: KeyParts<'_>,
-) -> Result<usize, ZResult> {
+    right: *const u8,
+    len: usize,
+    parts: KeyParts,
+    len_at: *mut usize,
+) -> ZResult {
     if out.is_null() {
-        return Err(Z_ERR_NULL);
+        return Z_ERR_NULL;
     }
     *out = z_owned_keyexpr_t::null_value();
-    let (head, seam, tail, form): (&str, &[u8], &str, PartsForm) = match parts {
-        KeyParts::Whole(text) => ("", b"".as_slice(), text, PartsForm::Canonized),
-        KeyParts::Joined(right) => match (keyexpr_str(left), keyexpr_str(right)) {
-            (Some(head), Some(tail)) => (head, b"/".as_slice(), tail, PartsForm::Canonized),
-            _ => return Err(Z_ERR_NULL),
-        },
-        KeyParts::Appended(right, len) => {
-            let Some(head) = keyexpr_str(left) else {
-                return Err(Z_ERR_NULL);
-            };
-            let tail = if right.is_null() || len == 0 {
-                ""
-            } else {
-                match crate::abi::text_of(core::slice::from_raw_parts(right, len)) {
-                    Some(tail) if head.ends_with('*') && tail.starts_with('*') => {
-                        return Err(Z_EINVAL)
-                    }
-                    Some(tail) => tail,
-                    None => return Err(Z_EINVAL),
-                }
-            };
-            (head, b"".as_slice(), tail, PartsForm::AsGiven)
+    let head = if parts == KeyParts::Whole {
+        ""
+    } else {
+        match keyexpr_str(left) {
+            Some(head) => head,
+            None => return Z_ERR_NULL,
         }
+    };
+    let (seam, tail, form): (&[u8], &str, PartsForm) = if parts == KeyParts::Joined {
+        match keyexpr_str(right.cast()) {
+            Some(tail) => (b"/".as_slice(), tail, PartsForm::Canonized),
+            None => return Z_ERR_NULL,
+        }
+    } else {
+        let tail = if right.is_null() || len == 0 {
+            ""
+        } else {
+            match crate::abi::text_of(core::slice::from_raw_parts(right, len)) {
+                Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
+                Some(tail) => tail,
+                None => return Z_EINVAL,
+            }
+        };
+        let form = if parts == KeyParts::Whole {
+            PartsForm::Canonized
+        } else {
+            PartsForm::AsGiven
+        };
+        (b"".as_slice(), tail, form)
     };
     // Left unfilled: the walk writes the form from the room's first byte and reads no further than
     // it wrote, and a room of the bound filled first is a write of the whole bound at every call.
     let mut room =
         [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
-    let canon = canonize_parts_as(
+    let canon = match canonize_parts_as(
         &[head.as_bytes(), seam, tail.as_bytes()],
         &mut room,
         KeyexprDialect::Pico,
         form,
-    )
-    .map_err(|refusal| match (refusal, form) {
-        (PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity), _) => {
-            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+    ) {
+        Ok(canon) => canon,
+        Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity)) => {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
         }
-        (PartsRefusal::Canon(err), PartsForm::Canonized) => pico_canon_status(&err),
-        _ => Z_EINVAL,
-    })?;
-    owned_keyexpr_at(
-        out,
-        DeclaredKeyexpr::made_of(declared_of(left), canon)?,
-        proof_of_canon(canon),
-    );
-    Ok(canon.len())
+        Err(PartsRefusal::Canon(err)) if form == PartsForm::Canonized => {
+            return pico_canon_status(&err)
+        }
+        Err(_) => return Z_EINVAL,
+    };
+    match DeclaredKeyexpr::made_of(declared_of(left), canon) {
+        Ok(key) => owned_keyexpr_at(out, key, proof_of_canon(canon)),
+        Err(code) => return code,
+    }
+    if !len_at.is_null() {
+        *len_at = canon.len();
+    }
+    Z_OK
 }
 
 /// Join two keyexprs with a `/` and canonize (pico `z_keyexpr_join`).
@@ -1596,9 +1617,14 @@ pub unsafe extern "C" fn z_keyexpr_join(
     left: *const z_loaned_keyexpr_t,
     right: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    key_make(key, left, KeyParts::Joined(right))
-        .err()
-        .unwrap_or(Z_OK)
+    key_make(
+        key,
+        left,
+        right.cast(),
+        0,
+        KeyParts::Joined,
+        core::ptr::null_mut(),
+    )
 }
 
 /// Whether two keyexprs denote the same set (pico `z_keyexpr_equals`).
