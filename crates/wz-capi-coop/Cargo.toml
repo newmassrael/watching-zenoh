@@ -892,6 +892,7 @@ fragment-pacing = [
     "wz-runtime-coop/fragment-pacing",
     "wz-session-mcu/fragment-pacing",
     "wz-runtime-posix?/fragment-pacing",
+    "wz-tls-mbedtls?/fragment-pacing",
 ]
 # `close-tells-peers`: sessions that tell each link's peer their end
 # (`TxQueueConf::tells_its_end`, as zenoh's dialect does) in a build whose links hold one record
@@ -1186,6 +1187,18 @@ tls-mbedtls = [
     "wz-tls-mbedtls/rsa",
     "wz-open-plan?/transport-link-tls",
 ]
+# A `tls/` link whose two ends prove one pre-shared key in place of certificates (RFC 4279): the
+# material's `psk` (`wz-platform`'s `tls-psk`) made into Mbed TLS's session of such a key
+# (`wz-tls-mbedtls`'s `psk`: TLS 1.2, the one suite TLS_PSK_WITH_AES_128_GCM_SHA256), for the dial
+# and the listen (`tls::HostChannel::psk`). Over Mbed TLS alone, as rustls has no such key
+# exchange. Off, material that names such a key is no material of this crate's.
+link-tls-psk = ["tls-mbedtls", "wz-tls-mbedtls/psk", "wz-platform/tls-psk"]
+# A `dtls/` link: datagrams sealed by DTLS 1.2 (RFC 6347) with the pre-shared key its endpoint
+# states (`tls::dtls::HostDtls`), dialled and listened on beside the host's links
+# (`wz-runtime-coop`'s `dtls`): Mbed TLS's datagram sessions of such a key (`wz-tls-mbedtls`'s
+# `dtls`) over the host's UDP sockets, a port's peers each sealed by a session of its own. Off, a
+# `dtls/` endpoint is a scheme no link of the build opens.
+link-dtls = ["link-tls-psk", "udp-listen", "wz-tls-mbedtls/dtls", "wz-runtime-coop/dtls"]
 # The `tls/` link on a host (`tls::HostTls`) sealed by rustls (`wz-tls-rustls`): zenoh's own TLS
 # library and provider, verifying as zenoh's TLS link does, its dial trusting the public
 # authorities beside the roots a config names. A host's link like `tls-mbedtls`, it links no

@@ -516,7 +516,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 MatchingScope::RemoteQueryables => InterestKinds::QUERYABLES,
             };
             self.actions()
-                .declare_matching_interest_recorded(
+                .declare_interest_recorded(
                     interest_id,
                     wz_session_core::session_actions::InterestAsk {
                         kinds,

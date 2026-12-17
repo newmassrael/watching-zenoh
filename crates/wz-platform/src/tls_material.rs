@@ -73,6 +73,78 @@ pub struct CapiTlsConfig {
     /// expires (zenoh's `transport/link/tls/close_link_on_expiration`, off unless stated). Read
     /// only by an engine that closes such a link; zenoh-pico states no such key.
     pub close_link_on_expiration: bool,
+    /// The pre-shared key a link's two ends prove in place of certificates (RFC 4279), stated on
+    /// its endpoint alone and never beside a certificate, a key or mutual TLS: one stated makes
+    /// the link of this key, and every other field is unread for it. Of no bytes without
+    /// `tls-psk`, and named in every build, so a value written out field by field is written the
+    /// same way whichever crate of the build turned the feature on.
+    pub psk: PskMaterial,
+}
+
+/// The pre-shared key of a link's material, when one is stated ([`CapiTlsConfig::psk`]): with
+/// `tls-psk`, the key or none; without it, nothing, and of no bytes.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct PskMaterial(#[cfg(feature = "tls-psk")] Option<TlsPsk>);
+
+impl PskMaterial {
+    /// The material of `psk`.
+    #[cfg(feature = "tls-psk")]
+    pub fn of(psk: TlsPsk) -> Self {
+        Self(Some(psk))
+    }
+
+    /// The key stated, if one is.
+    #[cfg(feature = "tls-psk")]
+    pub fn get(&self) -> Option<&TlsPsk> {
+        self.0.as_ref()
+    }
+}
+
+#[cfg(feature = "tls-psk")]
+impl core::fmt::Debug for PskMaterial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(not(feature = "tls-psk"))]
+impl core::fmt::Debug for PskMaterial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("None")
+    }
+}
+
+/// A pre-shared key and the identity it is named by, as a link's TLS material.
+///
+/// `Debug` shows the length of the key and never its bytes.
+#[cfg(feature = "tls-psk")]
+#[derive(Clone, PartialEq, Eq)]
+pub struct TlsPsk {
+    /// The key's bytes, [`Self::KEY_MIN`] to [`Self::KEY_MAX`] of them.
+    pub key: Vec<u8>,
+    /// The identity a dial names the key by and a listener requires, 1 to
+    /// [`Self::IDENTITY_MAX`] bytes.
+    pub identity: Vec<u8>,
+}
+
+#[cfg(feature = "tls-psk")]
+impl TlsPsk {
+    /// The fewest bytes of a key: 128 bits.
+    pub const KEY_MIN: usize = 16;
+    /// The most bytes of a key, the buffer a secure channel holds it in: 256 bits.
+    pub const KEY_MAX: usize = 32;
+    /// The most bytes of an identity, the buffer a secure channel holds it in.
+    pub const IDENTITY_MAX: usize = 128;
+}
+
+#[cfg(feature = "tls-psk")]
+impl core::fmt::Debug for TlsPsk {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TlsPsk")
+            .field("key", &format_args!("{} bytes", self.key.len()))
+            .field("identity", &String::from_utf8_lossy(&self.identity))
+            .finish()
+    }
 }
 
 /// A PEM field as `None` or `Some(<n> bytes)`: the size says whether material arrived, the
@@ -90,7 +162,8 @@ impl core::fmt::Debug for PemSize<'_> {
 
 impl core::fmt::Debug for CapiTlsConfig {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CapiTlsConfig")
+        let mut shown = f.debug_struct("CapiTlsConfig");
+        shown
             .field("root_ca_pem", &PemSize(&self.root_ca_pem))
             .field("verify_name_on_connect", &self.verify_name_on_connect)
             .field("connect_cert_pem", &PemSize(&self.connect_cert_pem))
@@ -99,8 +172,11 @@ impl core::fmt::Debug for CapiTlsConfig {
             .field("listen_key_pem", &PemSize(&self.listen_key_pem))
             .field("require_client_auth", &self.require_client_auth)
             .field("refuse_empty_roots", &self.refuse_empty_roots)
-            .field("close_link_on_expiration", &self.close_link_on_expiration)
-            .finish()
+            .field("close_link_on_expiration", &self.close_link_on_expiration);
+        // Shown where a key can be stated, so a build without one shows what it always did.
+        #[cfg(feature = "tls-psk")]
+        shown.field("psk", &self.psk);
+        shown.finish()
     }
 }
 
@@ -214,6 +290,24 @@ mod tests {
         assert!(!shown.contains("BEGIN"), "a PEM leaked: {shown}");
         assert!(shown.contains("connect_key_pem: Some(40 bytes)"), "{shown}");
         assert!(shown.contains("root_ca_pem: None"), "{shown}");
+    }
+
+    /// A pre-shared key is shown by its length and identity, never its bytes. Turned red by a
+    /// `Debug` of `TlsPsk` that prints the key.
+    #[cfg(feature = "tls-psk")]
+    #[test]
+    fn debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes() {
+        let config = CapiTlsConfig {
+            psk: PskMaterial::of(TlsPsk {
+                key: b"SECRETSECRETSECR".to_vec(),
+                identity: b"wz-node".to_vec(),
+            }),
+            ..CapiTlsConfig::default()
+        };
+        let shown = format!("{config:?}");
+        assert!(!shown.contains("SECRET"), "a key leaked: {shown}");
+        assert!(shown.contains("16 bytes"), "{shown}");
+        assert!(shown.contains("wz-node"), "{shown}");
     }
 
     #[test]
