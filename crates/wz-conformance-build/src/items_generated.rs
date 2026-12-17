@@ -484,12 +484,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
-        8,
+        0,
     ),
     (
         "DATAGRAM_FRAGMENT_GAP_US",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US",
-        1000,
+        0,
     ),
     (
         "LINK_CLOSE_LINGER_US",

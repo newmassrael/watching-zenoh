@@ -2230,9 +2230,9 @@
             "DATAGRAM_FRAGMENT_BURST": {
               "description": "How many fragments of a message a UDP link's writer writes in a row when the datagram-fragment-pacing policy is on, before the next one waits for DATAGRAM_FRAGMENT_GAP_US.",
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 4294967295,
-              "default": 8,
+              "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "link",
@@ -2243,9 +2243,9 @@
             "DATAGRAM_FRAGMENT_GAP_US": {
               "description": "How long, in microseconds, must pass after the last fragment was written before a UDP link's writer writes another one past the burst, when the datagram-fragment-pacing policy is on.",
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 1000000,
-              "default": 1000,
+              "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "link",

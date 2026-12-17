@@ -233,9 +233,9 @@ const _: () = assert!(
     "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which reads it nowhere"
 );
 pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
-    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 8);
+    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 0);
 pub(super) const DATAGRAM_FRAGMENT_GAP_US: usize =
-    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"), 1000);
+    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"), 0);
 pub(super) const LINK_CLOSE_LINGER_US: usize =
     limit(option_env!("WZ_LIMIT_LINK_CLOSE_LINGER_US"), 10000000);
 pub(super) const QUERY_PARAMETERS_MAX_BYTES: usize =

@@ -528,6 +528,13 @@ where
     // stack may open to an IPv6 end, and the chosen stack refuses a family it does not carry.
     const IPV6: bool = A::IPV6 || B::IPV6;
 
+    // Either stack may be the one chosen, so both must hold.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = A::DATAGRAMS_HOLD && B::DATAGRAMS_HOLD;
+
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = A::GROUPS_HOLD && B::GROUPS_HOLD;
+
     // A plan is laid out before a stack is chosen, so either stack that opens a stream does.
     const STREAMS: bool = A::STREAMS || B::STREAMS;
 

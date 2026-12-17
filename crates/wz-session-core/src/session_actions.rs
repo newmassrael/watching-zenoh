@@ -5735,6 +5735,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             own: &self.link.tx,
             #[cfg(feature = "transport-multilink")]
             links: &self.links,
+            #[cfg(feature = "fragment-pacing")]
+            pacing: self
+                .link
+                .tx
+                .is_paced()
+                .then_some(crate::transport_tx::RoutePacing {
+                    clock: &self.clock,
+                    state: &self.link,
+                }),
         }
     }
 
@@ -6354,6 +6363,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             link.shape_tx_queue(shape);
             link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
             link.set_lease(self.adopted_lease_ms());
+            // The link paces only under the policy, and only a link that paces by the time it is
+            // told says it does.
+            #[cfg(feature = "fragment-pacing")]
+            self.link.tx.set_paced(
+                self.params.policy.datagram_fragment_pacing()
+                    && link.pace_fragments(crate::fragment_pacing::FragmentPacer::of_limits(
+                        &self.params.limits,
+                    )),
+            );
         }
     }
 
@@ -12119,8 +12137,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
     /// so since, and nothing in a build whose links' places keep no batch.
     pub fn offer_kept(&self) {
+        #[cfg(feature = "fragment-pacing")]
+        self.pace_link();
         #[cfg(wz_link_keeps)]
         self.route().offer_kept();
+    }
+
+    /// Tell the link the time, where it paces its fragments
+    /// ([`crate::link::BoxedLinkDriver::pace_to`]): it writes what it keeps that has come due. What
+    /// each turn of the drive does before it offers its kept batches, and the link's timers at its
+    /// due.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn pace_link(&self) {
+        if !self.link.tx.is_paced() {
+            return;
+        }
+        if let Some(link) = self.link.tx.hold() {
+            link.pace_to(self.clock.now_monotonic_us());
+        }
+    }
+
+    /// When the first frame the link keeps for its pacing is due, in the session's milliseconds
+    /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
+    /// link does not pace.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn link_pace_due_ms(&self) -> Option<u64> {
+        if !self.link.tx.is_paced() {
+            return None;
+        }
+        let due_us = self.link.tx.hold()?.paced_due_us()?;
+        Some(due_us.div_ceil(1_000))
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body

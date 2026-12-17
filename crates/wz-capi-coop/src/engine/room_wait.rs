@@ -1012,6 +1012,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn look_for_room(&self, waited: &DroppedOn, owing: Owing, left_us: u64) {
         #[cfg(wz_behind_waiters)]
         let left_us = left_us.min(ROOM_LOOK_MS.saturating_mul(1_000));
+        // A link that paces its fragments frees its room at the due of the frame it keeps first,
+        // which no wait below ends at: under the policy a look is a millisecond at most, as where
+        // other threads send.
+        #[cfg(all(feature = "fragment-pacing", not(wz_behind_waiters)))]
+        let left_us = match self.live() {
+            Some(core) if core.0.engine.policy.datagram_fragment_pacing() => left_us.min(1_000),
+            _ => left_us,
+        };
         #[cfg(all(test, feature = "listen", feature = "push"))]
         self.takes.slot_wait(
             (0..crate::arena::MAX_FACE_SETS)
@@ -1039,7 +1047,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
-        sleep_us(wz_runtime_coop::session_drive::LOOK_US);
+        // The tick is the session's clock, which a link that paces its fragments comes due on.
+        sleep_idle(wz_runtime_coop::session_drive::LOOK_US);
     }
 }
 

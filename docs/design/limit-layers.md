@@ -115,8 +115,8 @@ the statement is the residue of this change.
 | `GROUP_READS_PER_MOVE` | timing | session | 16 |
 | `TX_NO_PROGRESS_WINDOW_US` | timing | session | 5000000 |
 | `TX_EXPIRY_CLOSE_AFTER` | timing | session | 0 |
-| `DATAGRAM_FRAGMENT_BURST` | timing | link | 8 |
-| `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 1000 |
+| `DATAGRAM_FRAGMENT_BURST` | timing | link | 0 (none: the package states it) |
+| `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 0 (none: the package states it) |
 | `PICO_TX_QUEUE_SIZE` | timing | session | 8 |
 | `SNAPSHOT_PERIOD_MS` | timing | runtime | 1000 |
 | `DECLARATION_SYNC_BURST_MESSAGES` | timing | session | 8 |

@@ -4744,8 +4744,10 @@ fn a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent() {
 /// its wait tries the session again, spinning, rather than blocking on its lock, and is sent once
 /// the read lets go: the read holds no send and lets go within its take. The CONTROL is the read
 /// step's hold above, which the same publish waits for blocked, with no spin.
-// Two threads on one session at once, which a build of one thread does not have.
-#[cfg(all(feature = "push", feature = "threads"))]
+// Two threads on one session at once, which a build of one thread does not have. A publish under
+// the session's send lock tries that lock alone, which no read holds, and takes the session as any
+// send does.
+#[cfg(all(feature = "push", feature = "threads", not(wz_send_lock)))]
 #[test]
 fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
     use wz_session_core::qos::CongestionControl;
@@ -8089,6 +8091,9 @@ mod listen_host;
     )
 ))]
 mod gap_after_sync;
+// The pacing of a UDP link's fragments (`datagram-fragment-pacing`) on the simulated network.
+#[cfg(all(feature = "fragment-pacing", feature = "push"))]
+mod fragment_pacing;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(

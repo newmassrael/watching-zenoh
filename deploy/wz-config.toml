@@ -7529,8 +7529,8 @@ reason = "No key of upstream's configuration states it: the count serves the tx-
 id = "DATAGRAM_FRAGMENT_BURST"
 kconfig = "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"
 kind = "parameter"
-range = [1, 4294967295]
-default = 8
+range = [0, 4294967295]
+default = 0
 storage = "quota"
 scope = "link"
 binding_heap = "live"
@@ -7540,7 +7540,10 @@ wire = "timing"
 help = '''
 How many fragments of a message a UDP link's writer writes in a row when the
 datagram-fragment-pacing policy is on, before the next one waits for
-DATAGRAM_FRAGMENT_GAP_US. At least 1. It is read only when that policy is on.
+DATAGRAM_FRAGMENT_GAP_US. It is read only when that policy is on. wz states no
+value of its own: the burst is the deployment's, stated by the package that
+turns the policy on. 0, the default, states none, and an open whose policy is
+on with it at 0 is refused by this name.
 '''
 
 [limit.pico]
@@ -7555,8 +7558,8 @@ reason = "No key of upstream's configuration states it: the datagram-fragment-pa
 id = "DATAGRAM_FRAGMENT_GAP_US"
 kconfig = "WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"
 kind = "parameter"
-range = [1, 1000000]
-default = 1000
+range = [0, 1000000]
+default = 0
 storage = "quota"
 scope = "link"
 binding_heap = "live"
@@ -7566,10 +7569,13 @@ wire = "timing"
 help = '''
 How long, in microseconds, must pass after the last fragment was written
 before a UDP link's writer writes another one past the burst, when the
-datagram-fragment-pacing policy is on. At least 1 and at most 1000000 (one
-second): a longer wait would hold a message's fragments past the time a peer
-keeps a partly received message. The tokio engine rounds it up to its timer's
-millisecond. It is read only when that policy is on.
+datagram-fragment-pacing policy is on. At most 1000000 (one second): a longer
+wait would hold a message's fragments past the time a peer keeps a partly
+received message. The tokio engine rounds it up to its timer's millisecond. It
+is read only when that policy is on. wz states no value of its own: the gap is
+the deployment's, stated by the package that turns the policy on. 0, the
+default, states none, and an open whose policy is on with it at 0 is refused by
+this name.
 '''
 
 [limit.pico]
@@ -9290,7 +9296,13 @@ in the link's writer and not in the sender: a sender is held only as long as
 the link's queue is full, as it is without the policy. QUIC datagrams and
 WebSocket are not paced, since their transport paces itself or is a stream.
 The tokio engine's timer has a resolution of one millisecond, so a gap is
-rounded up to it. Only the tokio engine reads this policy.
+rounded up to it. The cooperative engine paces in a build with its
+fragment-pacing feature, its time told to the link and its gap waited out in
+the socket's own measured hold; an open refuses the policy by name in a build
+without the feature, in one that sends only from lent slots, and over a stack
+whose datagram sockets or groups cannot hold a waiting sender. wz states
+neither number: a package that turns the policy on states both, and an open
+under the policy with either left at 0 is refused by that limit's name.
 '''
 
 [policy.original_default]

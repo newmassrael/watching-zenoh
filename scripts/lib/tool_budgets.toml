@@ -1154,6 +1154,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."package_face_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."package_face_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."package_row_text.py"]
 mem_mb = 512
 where = "local"

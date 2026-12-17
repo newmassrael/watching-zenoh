@@ -2135,6 +2135,14 @@ where
         on_open(Err(&refused));
         return None;
     }
+    // A face whose transmit task would pace its fragments on a number nobody stated never comes
+    // up either.
+    if let Err(refused) = wz_session_core::fragment_pacing::admit(&params.policy, &params.limits) {
+        let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, refused);
+        log::error!("{label}: {refused}; face absent");
+        on_open(Err(&refused));
+        return None;
+    }
     let clock = TokioTime::new();
     let member_keys = match member_keys() {
         Ok(keys) => keys,
@@ -3487,6 +3495,77 @@ mod tests {
                     Some(Err(std::io::ErrorKind::InvalidInput)),
                     "{}: the host hears the refusal",
                     width.id()
+                );
+            }
+        }
+    }
+
+    /// A group face whose `datagram-fragment-pacing` policy is on and whose limits leave the burst
+    /// or the gap at 0, which states none, never comes up: nothing is bound and its host hears the
+    /// refusal as an invalid input. With both stated it goes on to the bind (the CONTROL). Turned
+    /// red by a face that starts without asking `fragment_pacing::admit` (`serve_group_face`),
+    /// whose transmit task would pace on a number nobody stated. A build whose domains leave a
+    /// value out skips it.
+    #[tokio::test]
+    async fn a_group_face_under_pacing_that_states_no_burst_or_gap_is_never_bound() {
+        use wz_session_core::policy::DatagramFragmentPacing;
+
+        for (burst, gap_us, stated) in [(4, 1_000, true), (0, 1_000, false), (4, 0, false)] {
+            let mut group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+            if group
+                .policy
+                .select_datagram_fragment_pacing(DatagramFragmentPacing::On)
+                .is_err()
+                || group.limits.select_datagram_fragment_burst(burst).is_err()
+                || group
+                    .limits
+                    .select_datagram_fragment_gap_us(gap_us)
+                    .is_err()
+            {
+                return;
+            }
+            let mut binds = 0u32;
+            let mut opened = None;
+            let (_signal, mut shutdown) = tokio::sync::watch::channel(false);
+            let outcome = serve_group_face(
+                GroupFaceSpec {
+                    label: "pacing",
+                    params: &group,
+                    tick_ms: 5,
+                    node_stats: None,
+                    membership: None,
+                    scope_members: false,
+                    messages: None,
+                },
+                || {
+                    binds += 1;
+                    async { Err::<FakeDriver, _>(std::io::Error::other("no link in this test")) }
+                },
+                GroupFaceSeams {
+                    on_event: |_: IterationEvent<'_, '_>| {},
+                    on_members: |_: &[Vec<u8>]| {},
+                    on_group_subs: |_: &[String]| {},
+                },
+                &MulticastTxProducer::new(),
+                &mut shutdown,
+                |result: Result<(), &std::io::Error>| {
+                    opened = Some(result.map_err(std::io::Error::kind));
+                },
+            )
+            .await;
+            assert!(outcome.is_none(), "{burst}/{gap_us}: no loop ran");
+            if stated {
+                assert!(binds > 0, "CONTROL: a face that states both is bound");
+                assert!(
+                    matches!(opened, Some(Err(kind)) if kind != std::io::ErrorKind::InvalidInput),
+                    "CONTROL: the host hears the bind's failure"
+                );
+            } else {
+                assert_eq!(binds, 0, "{burst}/{gap_us}: nothing is bound");
+                assert_eq!(
+                    opened,
+                    Some(Err(std::io::ErrorKind::InvalidInput)),
+                    "{burst}/{gap_us}: the host hears the refusal"
                 );
             }
         }

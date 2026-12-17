@@ -1075,6 +1075,8 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-host-sync",
  "wz-node-time",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-posix",
@@ -1216,6 +1218,17 @@ dependencies = [
  "wz-routing-graph",
  "wz-session-core",
  "wz-tls-pem",
+]
+
+[[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
 ]
 
 [[package]]

@@ -13165,6 +13165,66 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6003": {
+      "decision_summary": "The proof steps of the app-transport model that ran out of their budget, or took more than a tenth of it, are split into smaller steps. The budget is not raised.",
+      "changes_bullets": [
+        "Seven proof modules of docs/formal/app-transport/proof, and the README sentence that said they had not been run again with the new link states."
+      ],
+      "verification_bullets": [
+        "tlaps_proofs.py --measure passes five modules at aae5f06b1e (264, 345, 981, 562 and 560 obligations) and RefStepProgramClosed (81) and RefStepRelease (135) at a5c68d6834, unchanged since. The other 45 modules were not run again. Proof text only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6004": {
+      "decision_summary": "A package adds behaviour through one face: a slot crate and the patch of the build that fills it, held to written rules by a gate.",
+      "changes_bullets": [
+        "The package face and its slot, the build patch, the gate that holds both to their rules, and the design document."
+      ],
+      "verification_bullets": [
+        "Size verdict of 7582354029 against 2046ddc676: 0 bytes of flash and RAM on all four images. The gate and its selftest are part of the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6005": {
+      "decision_summary": "The burst and the gap a paced declaration sync keeps are values a package sets, not numbers of the core.",
+      "changes_bullets": [
+        "The configuration rows of the coop pacing and their readers."
+      ],
+      "verification_bullets": [
+        "Size verdict of 4e0a870cb9 against 86cddbd2f3: 0 bytes of flash and RAM on all four images."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6006": {
+      "decision_summary": "A send that was passed over, and did not look at its link, no longer makes its generation the one served. Only a send that looked and found no room, or one its generation counts alone, does.",
+      "changes_bullets": [
+        "RoomTable::stand, Line and FaceLine of the wz-capi-coop engine, with tests of a passed-over send, of three sends by what their form waits on, and of a pipelined stalled link."
+      ],
+      "verification_bullets": [
+        "Size verdict of 7fef7dca79 against 01397011e9: 0 B on the four images, RAM 0. The branch carries the tests that hold it; the lanes of the landing run them again."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

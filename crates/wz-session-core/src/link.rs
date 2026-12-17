@@ -1199,6 +1199,35 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
+    /// Pace the fragments the link writes as `pacer` says, the `datagram-fragment-pacing`
+    /// policy of its established session being on: whether the link does. A link that does keeps
+    /// a fragment that is not due yet in its own queue, behind which every later frame waits, and
+    /// writes it once the session tells it a time at or past its due ([`Self::pace_to`]); a
+    /// sender waits only while that queue is full. The default paces nothing: a link whose writer
+    /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
+    /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_fragments(&self, pacer: crate::fragment_pacing::FragmentPacer) -> bool {
+        let _ = pacer;
+        false
+    }
+
+    /// The session's clock reads `now_us` (microseconds): a link that paces its fragments
+    /// writes what of its queue has come due by then, and judges the frames handed to it and the
+    /// room asked of it after this call at that time.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_to(&self, now_us: u64) {
+        let _ = now_us;
+    }
+
+    /// When the first frame a link that paces its fragments keeps is due, on the session's clock
+    /// in microseconds: `None` where it keeps none, or where what it keeps waits behind a frame
+    /// its session has not handed it yet, whose hand-over tells the link the time.
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        None
+    }
+
     /// Give the link's receive memory the pool its established session keeps
     /// ([`RxPoolShape`]), told beside [`Self::shape_tx_queue`]: upstream makes a link's pool when
     /// its receive task starts on the established transport. A driver whose receive memory is
