@@ -60,6 +60,10 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/wz_node.py --write
       the generated file of each registered node declaration (wz_node.generated_path of each
       deploy/nodes/*.toml of the tree), each whole, one path each.
+  python3 -I scripts/lib/session_slot_bytes.py --write
+      the record of the slot bytes each cross image measures (session_slot_bytes.RECORD), whole.
+  python3 -I scripts/lib/zenoh_stats_golden.py --write
+      the golden the pinned upstream registry writes (zenoh_stats_golden.GOLDEN), whole.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -112,10 +116,12 @@ import gate_provenance_lint  # noqa: E402
 import message_catalog  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
+import session_slot_bytes  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 import wz_key_set  # noqa: E402
 import wz_node  # noqa: E402
+import zenoh_stats_golden  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -138,6 +144,8 @@ MODEL_RUN = sce_feature_model.WRITE_RUN
 KEY_SET_RUN = wz_key_set.WRITE_RUN
 CATALOG_RUN = message_catalog.WRITE_RUN
 NODES_RUN = wz_node.WRITE_RUN
+SLOT_RUN = session_slot_bytes.WRITE_RUN
+GOLDEN_RUN = zenoh_stats_golden.WRITE_RUN
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
@@ -329,6 +337,10 @@ def writes_of(run: str, read: Read, generated: Generated | None = None, nodes: N
         if nodes is None:
             raise Unreadable("the node declarations of the tree were not read, so what their generator writes cannot be")
         return writes([(rel(wz_node.generated_path(name)), WHOLE) for name in nodes()])
+    if run.strip() == SLOT_RUN:
+        return writes([(rel(session_slot_bytes.RECORD), WHOLE)])
+    if run.strip() == GOLDEN_RUN:
+        return writes([(rel(zenoh_stats_golden.GOLDEN), WHOLE)])
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
@@ -649,6 +661,13 @@ def selftest() -> int:
     catalog = writes_of(CATALOG_RUN, read)
     expect("the catalog's derive writes the fixture's tables whole",
            catalog == {"crates/wz-app-frame/catalog/synthetic_tables.rs": WHOLE}, catalog)
+    # Red if the record or the golden is read as written in part, or at another path.
+    slot = writes_of(SLOT_RUN, read)
+    expect("the slot record's derive writes the record whole",
+           slot == {"deploy/session_slot_bytes.json": WHOLE}, slot)
+    golden = writes_of(GOLDEN_RUN, read)
+    expect("the stats golden's derive writes the golden whole",
+           golden == {"crates/wz-session-core/src/stats_registry/zenoh_stats.golden": WHOLE}, golden)
     # Red if a node's file is named by a pattern, or a declaration's file is left out.
     nodes = writes_of(NODES_RUN, read, nodes=lambda: ["slot-a", "slot-b"])
     expect("the nodes' derive writes each declaration's file whole, by its path",

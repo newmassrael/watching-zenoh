@@ -59,6 +59,13 @@ PACKAGE = "wz-oracle-zenoh-stats-golden"
 # versions it was made at, and a name that carried one went stale beside the pin
 # (the golden said 1.10.2 under a 1_10_1 name, and Layer E17 was red for it).
 GOLDEN = REPO / "crates" / "wz-session-core" / "src" / "stats_registry" / "zenoh_stats.golden"
+#: The command of the landing's action that writes the golden (bx.toml), held to GOLDEN by
+#: derive_outputs_gate.py.
+WRITE_RUN = "python3 -I scripts/lib/zenoh_stats_golden.py --write"
+DERIVED_BY = (
+    "the landing derives it ([actions.zenoh-stats-golden-write] of bx.toml); "
+    "--write writes it here to build before then"
+)
 
 
 def locked_version(lock: str, crate: str) -> str | None:
@@ -114,7 +121,8 @@ def generate() -> str:
     header = (
         f"# zenoh-stats {stats_version} with prometheus-client {prometheus_version}: "
         f"the documents oracles/zenoh-stats-golden makes the pinned registry write.\n"
-        "# Regenerate with `python3 scripts/lib/zenoh_stats_golden.py --write`; never edit by hand.\n"
+        "# The landing derives this file ([actions.zenoh-stats-golden-write] of bx.toml); "
+        "never edit by hand.\n"
     )
     return header + normalise(run.stdout)
 
@@ -170,7 +178,7 @@ def header_check() -> int:
     )
     if findings:
         for f in findings:
-            print(f"zenoh-stats-golden: FAIL -- {f}; regenerate with --write", file=sys.stderr)
+            print(f"zenoh-stats-golden: FAIL -- {f}; {DERIVED_BY}", file=sys.stderr)
         return 1
     print("zenoh-stats-golden: OK -- the golden's provenance line matches oracles/Cargo.lock")
     return 0
@@ -205,7 +213,7 @@ def main(argv: list[str]) -> int:
     if committed != text:
         print(
             f"zenoh-stats-golden: FAIL -- {GOLDEN.relative_to(REPO)} differs from what the "
-            "pinned zenoh-stats writes; regenerate with --write and review the diff",
+            f"pinned zenoh-stats writes; {DERIVED_BY}",
             file=sys.stderr,
         )
         # The first lines of the difference, so a red on a machine nobody can reach says WHAT

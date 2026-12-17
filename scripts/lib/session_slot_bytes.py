@@ -39,10 +39,11 @@ slot as `decision_ring_bytes` and held the same way.
 `deploy/session_slot_bytes.json` records the measured number per image. `--check`
 rebuilds, re-reads and fails where the record differs: a type that grew, a toolchain
 whose layout moved, or an image that stopped carrying the probe. The file is
-regenerated with `--write`, in the commit that moves the number, so the change is
-visible in review. `deploy_sessions.py` reads the file for a machine that names its
-image (`session_pool.typed_slot_image`) and reports the bytes and the headroom
-against the ceiling, and refuses a ceiling the measurement exceeds.
+derived by the landing (`[actions.session-slot-bytes-write]` of bx.toml), so a number
+that moves is in the landing's derived commit; `--write` writes it here to build before
+then. `deploy_sessions.py` reads the file for a machine that names its image
+(`session_pool.typed_slot_image`) and reports the bytes and the headroom against the
+ceiling, and refuses a ceiling the measurement exceeds.
 
 The recorded `rustc` is information, not a comparison: a toolchain bump that moves
 the number is reported by `--check` as the number moving, which is the right place
@@ -63,6 +64,13 @@ import no_allocator_link_gate as gate  # noqa: E402
 
 ROOT = gate.REPO_ROOT
 RECORD = ROOT / "deploy" / "session_slot_bytes.json"
+#: The command of the landing's action that writes RECORD (bx.toml), held to it by
+#: derive_outputs_gate.py.
+WRITE_RUN = "python3 -I scripts/lib/session_slot_bytes.py --write"
+DERIVED_BY = (
+    "the landing derives it ([actions.session-slot-bytes-write] of bx.toml); "
+    "--write writes it here to build before then"
+)
 PROBE_FEATURE = "slot-bytes-probe"
 PROBE_SYMBOL = "WZ_SESSION_SLOT_BYTES"
 SCHEMA = 1
@@ -89,8 +97,8 @@ ABOUT = (
     "lifecycle monitor's decisions at the rows the image keeps, as the compiler lays them "
     "out for the target, read from the sizes of the WZ_SESSION_SLOT_BYTES and "
     "WZ_DECISION_RING_BYTES probe symbols (scripts/lib/session_slot_bytes.py; build the "
-    "image with the cargo feature slot-bytes-probe). Regenerate with "
-    "`session_slot_bytes.py --write` in the commit that moves a number. `rustc` is "
+    "image with the cargo feature slot-bytes-probe). The landing derives this file "
+    "([actions.session-slot-bytes-write] of bx.toml). `rustc` is "
     "information, not compared."
 )
 
@@ -240,11 +248,7 @@ def cmd_check(only: str | None) -> int:
         print("session-slot-bytes: FAIL -- the record and the measurement differ:", file=sys.stderr)
         for line in found:
             print(f"  - {line}", file=sys.stderr)
-        print(
-            "  regenerate with `python3 scripts/lib/session_slot_bytes.py --write` in the "
-            "commit that moves the number",
-            file=sys.stderr,
-        )
+        print(f"  {DERIVED_BY}", file=sys.stderr)
         return 1
     for key, (target, sizes) in sorted(measured.items()):
         print(

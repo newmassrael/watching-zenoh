@@ -127,6 +127,10 @@ fn header_selftest() -> Report {
     report
 }
 
+/// What a stale golden is told: the script's `DERIVED_BY`, word for word.
+const DERIVED_BY: &str = "the landing derives it ([actions.zenoh-stats-golden-write] of bx.toml); \
+                          --write writes it here to build before then";
+
 fn header_check(corpus: &Corpus) -> Report {
     let read = |path: &str| corpus.text(path).map_err(|e| format!("{path}: {e}"));
     let lock = match read(LOCK) {
@@ -147,9 +151,7 @@ fn header_check(corpus: &Corpus) -> Report {
     if !findings.is_empty() {
         report.code = 1;
         for f in findings {
-            report.err(format!(
-                "zenoh-stats-golden: FAIL -- {f}; regenerate with --write"
-            ));
+            report.err(format!("zenoh-stats-golden: FAIL -- {f}; {DERIVED_BY}"));
         }
         return report;
     }
@@ -282,13 +284,15 @@ mod tests {
         assert_eq!(
             report.stderr,
             "zenoh-stats-golden: FAIL -- the golden says zenoh-stats 1.10.1, the lock builds \
-             1.10.2; regenerate with --write\n"
+             1.10.2; the landing derives it ([actions.zenoh-stats-golden-write] of bx.toml); \
+             --write writes it here to build before then\n"
         );
         let missing = header_check(&Corpus::in_memory([(LOCK, lock)]));
         assert_eq!(
             missing.stderr,
             "zenoh-stats-golden: FAIL -- the golden's first line is not a provenance line; \
-             regenerate with --write\n"
+             the landing derives it ([actions.zenoh-stats-golden-write] of bx.toml); \
+             --write writes it here to build before then\n"
         );
     }
 

@@ -2513,8 +2513,9 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-node-write", "wz-config-write", "wz-key-set-write", "message-catalog-write",
-                  "sce-model-write", "regen-codegen", "abi-file", "test-sets", "size-file", "size-view",
-                  "opcount-file", "crossimpl-links", "file-round"]
+                  "sce-model-write", "regen-codegen", "zenoh-stats-golden-write", "session-slot-bytes-write",
+                  "abi-file", "test-sets", "size-file", "size-view", "opcount-file", "crossimpl-links",
+                  "file-round"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2696,6 +2697,7 @@ paths  = [
     "crates/wz-session-core/src/policy_generated.rs",
     "crates/wz-session-core/src/static_key_ids/fixture_generated.rs",
     "crates/wz-session-core/src/static_key_ids/none_generated.rs",
+    "crates/wz-session-core/src/stats_registry/zenoh_stats.golden",
     "crates/wz-session-core/tests/key_set_data/corpus.rs",
     "crates/wz-session-core/tests/key_set_data/fixture.rs",
     "deploy/Kconfig",
@@ -2845,6 +2847,7 @@ paths  = [
     "deploy/nodes/generated/slot-reporter.rs",
     "deploy/nodes/generated/slot-server.rs",
     "deploy/nodes/generated/slot-subject.rs",
+    "deploy/session_slot_bytes.json",
     "deploy/wz-config.schema.json",
     "deploy/zephyr-admin-loopback/rust/Cargo.lock",
     "deploy/zephyr-admin-node/Kconfig.axes",

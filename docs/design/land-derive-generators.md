@@ -46,8 +46,8 @@ joins), already derived, person, or not a generator.
 | `wz_node.py --write` | `wz_node.py` `check` and `resolve` (a package build) | `deploy/nodes/*.toml`, the declaration, the target image's cargo configuration and manifest (`cargo metadata --no-deps`) | `deploy/nodes/generated/<id>.rs`, one a declaration | yes: the file carries the declaration's digest | cargo | before `wz-config-write`, the key set and the catalog, which read `deploy/nodes/**` | derive: `wz-node-write` |
 | `wz_config.py --write` | `wz_config.py` `cmd_check` ("is stale: regenerate it with --write") | the declaration, the manifests, the scripts | the generated files and the package fixtures | yes | kconfiglib | after `wz-node-write` | already derived: `wz-config-write` |
 | `wz_package.py --write-fixtures` | `wz_package.py` `fixture_findings` | as `wz_config.py --write`, which runs it | `deploy/fixtures/manifests/synthetic/**`, `index.json` | yes | the host's cc for the measured fixtures | in `wz-config-write` | already derived: `wz-config-write` |
-| `session_slot_bytes.py --write` | `session_slot_bytes.py` `cmd_check` ("in the commit that moves the number") | the sources two cross images compile (`deploy/mcu-admin-node`, `deploy/zephyr-admin-node/rust` and their path dependencies, `out/**`, vendored lwIP and FreeRTOS), the toolchain pin | `deploy/session_slot_bytes.json` | yes: a symbol's size as the pinned compiler lays it out | the thumb targets' standard libraries, the lwIP port's C build, `nm` | after every action that writes under those crates | derive pending: `session-slot-bytes-write`, declared, measured with `bx --action ... --learn` before it joins |
-| `zenoh_stats_golden.py --write` | `zenoh_stats_golden.py` `main` and `header_check` ("regenerate with --write") | `oracles/**` (the oracle workspace and its lock), the toolchain pin | `crates/wz-session-core/src/stats_registry/zenoh_stats.golden` | yes: `normalise` sorts each block's samples, which upstream emits in hash order | cargo, upstream crates fetched by the lock's pins | none before it | derive pending: `zenoh-stats-golden-write`, as the slot record |
+| `session_slot_bytes.py --write` | `session_slot_bytes.py` `cmd_check` ("in the commit that moves the number") | the sources two cross images compile (`deploy/mcu-admin-node`, `deploy/zephyr-admin-node/rust` and their path dependencies, `out/**`, vendored lwIP and FreeRTOS), the toolchain pin | `deploy/session_slot_bytes.json` | yes: a symbol's size as the pinned compiler lays it out | the thumb targets' standard libraries, the lwIP port's C build, `nm` | after every action that writes under those crates | derive: `session-slot-bytes-write`, measured with `bx --action ... --learn` before it joined |
+| `zenoh_stats_golden.py --write` | `zenoh_stats_golden.py` `main` and `header_check` ("regenerate with --write") | `oracles/**` (the oracle workspace and its lock), the toolchain pin | `crates/wz-session-core/src/stats_registry/zenoh_stats.golden` | yes: `normalise` sorts each block's samples, which upstream emits in hash order | cargo, upstream crates fetched by the lock's pins | none before it | derive: `zenoh-stats-golden-write`, as the slot record |
 | `rust_api_surface.py --write` | `rust_api_surface.py` ("emit it with --write"), Layer Z `--upstream` | the upstream checkout at the pin, which `upstream_root()` finds per machine, and the dated nightly of `scripts/rustdoc-json.pin` | `deploy/upstream-api/*.surface` | yes, given both | the upstream tree is no committed file and no tool bx provides | - | not derived: machine-dependent; reclassify when a `[tools]` entry provides the upstream tree (another lane) |
 | `regen-codegen` | Layer B2 (`scripts/run-ci.sh`), `out_source_hash_gate.py` | `sources/**`, `vendor/sce`, the xtask, the switchboards | `out/**` | yes (Layer B2 measures it) | the pinned sce-codegen and codec-gen, built per machine | after `sce-model-write` | already derived: `regen-codegen`, cost aside (owner decision 2026-12-17) |
 | `z8_upstream_suite.py generate` | none: Layer Z8 runs it | the upstream tree | packages under `target/` (`generate`) | - | the upstream tree | - | not a generator of a committed file: a lane's build step |
@@ -66,12 +66,12 @@ Every action below is `cache = true`, has no `deps` and no `needs` beyond `[plat
 | `wz-key-set-write` | `python3 -I scripts/lib/wz_key_set.py --write` | `wz-config-write`'s inputs and the fixture | `fixture.rs`, `corpus.rs` | none |
 | `message-catalog-write` | `python3 -I scripts/lib/message_catalog.py --write` | `wz-config-write`'s inputs, the catalog, the schema, the module | `synthetic_tables.rs` | none |
 | `sce-model-write` | `python3 -I scripts/lib/sce_feature_model.py --write` | measured under strace (bx.toml) | the model | none |
-| `session-slot-bytes-write` | `python3 -I scripts/lib/session_slot_bytes.py --write` | read off the images' manifests, to be measured | `deploy/session_slot_bytes.json` | to be measured |
-| `zenoh-stats-golden-write` | `python3 -I scripts/lib/zenoh_stats_golden.py --write` | `oracles/**`, the toolchain pin, the module | the golden | to be measured |
+| `session-slot-bytes-write` | `python3 -I scripts/lib/session_slot_bytes.py --write` | the toolchain pin, the path-dependency closure of the two images, `out/**`, vendored lwIP and FreeRTOS, the modules (bx.toml) | `deploy/session_slot_bytes.json` | none |
+| `zenoh-stats-golden-write` | `python3 -I scripts/lib/zenoh_stats_golden.py --write` | `oracles/**`, the toolchain pin, the module | the golden | none |
 
 An action that writes the tree states no `network` (bx RFC 0105, 4.2: `network` is said of an
-action that makes products), so how the two cargo actions reach their crates is for the measurement
-to say.
+action that makes products), so the two cargo actions reach their crates as every action does, and
+the measurement found them running so.
 
 The three new python actions take `wz-config-write`'s inputs because each reads the declaration
 through `wz_config.load_decl` and imports `wz_config`, whose module closure is the script list
@@ -81,11 +81,17 @@ safe: a run is refused only for a read outside its inputs.
 The edges, by bx's overlap rule over every action of bx.toml (no cycle):
 `wz-node-write` -> `wz-config-write`, `wz-key-set-write`, `message-catalog-write`, `abi-file`;
 `wz-key-set-write`, `message-catalog-write` -> `abi-file`; `sce-model-write` -> `regen-codegen`;
-`wz-config-write` -> `abi-file`, `file-round`. An action declared in bx.toml joins the chain of
+`wz-config-write` -> `abi-file`, `file-round`; `zenoh-stats-golden-write`, `wz-config-write`,
+`wz-key-set-write` -> `session-slot-bytes-write` (its inputs hold `crates/wz-session-core/**`). An action declared in bx.toml joins the chain of
 every action whose inputs meet its outputs, derived or not: `abi-file` reads `crates/**` and
 `deploy/**`, so a declared cargo action that cannot run on the machine `abi-file` goes to returns
-every candidate with a pending ABI record. The two cargo actions are therefore declared in a commit
-of their own, and measured before the queue reads them.
+every candidate with a pending ABI record. The two cargo actions were therefore declared in a commit
+of their own, and measured before they joined `[land] derive`. The slot record's action is reached by
+every change under the images' crates, so a landing that moves one builds the two images once;
+its key is shared with a preview and with the next landing of the same inputs.
+
+A cached action runs where only its inputs are laid, so a generator makes the directory of an
+output no input lays (`zenoh_stats_golden.py --write` did not, and its chained run failed).
 
 `scripts/lib/derive_outputs_gate.py` holds each new action's outputs to its code (`WRITE_RUN` of
 each module; the nodes' files read off the tree's declarations), and the literal outputs are in
@@ -101,9 +107,10 @@ each module; the nodes' files read off the tree's declarations), and the literal
 | `wz_package.py` `fixture_findings` | regenerate with wz_package.py --write-fixtures | the landing derives it (wz-config-write) |
 | `abi_register.py` `check` | not what `abi_register.py generate` writes | not what the filing writes; the landing writes them (abi-file) and a lane edits none |
 | `out_source_hash_gate.py`, Layer B2 | run scripts/regen-codegen.sh and commit out/ | the landing derives out/ (regen-codegen) |
+| `session_slot_bytes.py`, `zenoh_stats_golden.py` and its port (`DERIVED_BY`) | regenerate with --write | the landing derives it ([actions.<name>] of bx.toml); --write writes it here to build before then |
 
-`session_slot_bytes.py` and `zenoh_stats_golden.py` keep their words until their actions join
-`[land] derive`; a refusal that names a derive that does not run would send no one anywhere.
+`session_slot_bytes.py` and `zenoh_stats_golden.py` changed their words in the commit that put their
+actions into `[land] derive`: a refusal that names a derive that does not run sends no one anywhere.
 
 ## 5. The submission's preflight
 
