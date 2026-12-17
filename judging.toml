@@ -1,0 +1,7 @@
+value = "624236d748b6143cffa250a5417225e34b4c427e"
+at = 1797535987
+
+[[prefixes]]
+items = [2633, 2634, 2683]
+verdict = "derive-failed"
+said = "the derive actions wz-node-write wz-config-write wz-key-set-write message-catalog-write sce-model-write regen-codegen abi-file size-file size-view crossimpl-links file-round: abi-file failed (exit 1)"
