@@ -428,7 +428,7 @@ impl SampleMarshal {
     ///
     /// # Safety
     /// `payload` and what it lends outlive the marshal, and no accessor of the marshal runs.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "advanced"))]
     pub(crate) unsafe fn view_payload(&mut self, payload: &ByteBuf) {
         self.pico_payload = z_owned_bytes_t::borrowed(payload);
     }
@@ -1021,6 +1021,32 @@ pub(crate) fn hand_sample(closure: &CClosure, sample: &SampleRef<'_>) {
         // SAFETY: the closure's own C function, with its own context.
         unsafe { marshal_sample(erase_sample_call(call), closure.context.0, sample, true) }
     }
+}
+
+/// [`hand_sample`] of a sample whose payload the marshal lends as `payload`: a chain of the pieces
+/// it lies in where it is not one piece (a held sample's under `held-payload-pieces`
+/// `fragments`), the sample's own slice otherwise.
+#[cfg(feature = "advanced")]
+pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, payload: &ByteBuf) {
+    let Some(call) = closure.call else {
+        return;
+    };
+    // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` and
+    // `payload` hold.
+    let mut marshal = unsafe { SampleMarshal::lent(sample, true) };
+    if payload.flat().is_none() {
+        // SAFETY: `payload` outlives the marshal, and no accessor of it has run.
+        unsafe { marshal.view_payload(payload) };
+    }
+    // SAFETY: the closure's own C function, with its own context; the marshal outlives the call,
+    // and the borrowed sample is valid only for its length (pico's contract).
+    unsafe {
+        crate::ffi::InCallback::call(
+            erase_sample_call(call),
+            marshal.as_loaned().cast::<c_void>(),
+            closure.context.0,
+        )
+    };
 }
 
 /// A C sample callback as the port holds it ([`wz_capi_port::CCall`]).
@@ -6386,6 +6412,57 @@ mod tests {
         assert_eq!(found.key, view.key.as_ptr() as usize);
         assert_eq!(found.payload, view.payload.as_ptr() as usize);
         assert_eq!(found.attachment, view.attachment.as_ptr() as usize);
+    }
+
+    /// What a C callback found of its sample's payload: its pieces and its bytes.
+    #[cfg(feature = "advanced")]
+    type FoundPayload = (usize, Vec<u8>);
+
+    #[cfg(feature = "advanced")]
+    unsafe extern "C" fn note_payload(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let found = &mut *(context as *mut FoundPayload);
+        let payload = crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload");
+        *found = (
+            payload.pieces(),
+            payload.copied().expect("room").as_slice().to_vec(),
+        );
+    }
+
+    /// A sample handed over a payload of several pieces lends the program that chain of pieces;
+    /// handed over a payload of one piece, the sample's own slice. Turned red by
+    /// `hand_sample_over` viewing the sample's slice for a chain, or a chain for one piece.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_sample_handed_over_a_chain_lends_its_pieces() {
+        use wz_session_core::byte_run::laid_in_chunks;
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::SampleKind;
+        let mut span = [0u8; 128];
+        let chain = laid_in_chunks(&mut span, 4, b"PAYLOAD").expect("a chain");
+        let run = chain.run();
+        // SAFETY: the run outlives the payload lent over it.
+        let lent = unsafe { ByteBuf::lent_run(&run) };
+        assert_eq!(lent.pieces(), 2, "CONTROL: the payload lies in two chunks");
+        let mut found: FoundPayload = (0, Vec::new());
+        let closure = CClosure::uncounted(
+            (&mut found as *mut FoundPayload).cast::<c_void>(),
+            Some(note_payload),
+            None,
+        );
+        let sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
+        hand_sample_over(&closure, &sample, &lent);
+        let one = ByteBuf::copy_of(b"slice").expect("room");
+        let flat = SampleRef::new(
+            "demo/held",
+            b"slice",
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        let chained = core::mem::take(&mut found);
+        hand_sample_over(&closure, &flat, &one);
+        drop(closure);
+        assert_eq!(chained, (2, b"PAYLOAD".to_vec()));
+        assert_eq!(found, (1, b"slice".to_vec()));
     }
 
     /// How often the C callback of the row tests below was called, and its drop run.

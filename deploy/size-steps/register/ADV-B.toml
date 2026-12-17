@@ -6,5 +6,5 @@ families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
 owner = "e2e-core-c-1215"
 estimate = [500, 1200]
-deletes = ["WalkedSample::copy_whole", "WalkedSample::view_over", "WalkedSample::flat"]
+deletes = ["WalkedSample::copy_whole", "WalkedSample::flat", "get::read_part"]
 after = ["TB-2b"]

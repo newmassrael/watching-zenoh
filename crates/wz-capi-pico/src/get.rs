@@ -140,7 +140,7 @@ use wz_capi_port::SessionApi as _;
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::policy::HeldPayloadPieces;
 
-use crate::bytes::{Block, ByteBuf};
+use crate::bytes::ByteBuf;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
@@ -673,14 +673,10 @@ struct ReplyParts<'a> {
     schema: &'a [u8],
 }
 
-/// Lend `then` the byte strings of `view` as its marshal reads them: each where it lies in one
-/// slice; a payload its answerer lent across its memory (a cache of this session answering the
-/// session's own get out of its chunks) as a chain of its pieces where `pieces` is `fragments`;
-/// and every other part lent so laid whole into one block of the payload pools, held for the
-/// call. `false`, and `then` not called, when the pools have no room for the block.
-// Out of line: a reply handed from a get's callback and one handed as a get is made both read
-// their parts through this one body.
-#[inline(never)]
+/// Lend `then` the byte strings of `view` as its marshal reads them (`bytes::lend_runs`): a
+/// payload its answerer lent across its memory (a cache of this session answering the session's
+/// own get out of its chunks) as a chain of its pieces where `pieces` is `fragments`, laid whole
+/// otherwise. `false`, and `then` not called, when the pools have no room for the block.
 fn lend_parts(
     view: &ReplyRef<'_>,
     pieces: HeldPayloadPieces,
@@ -691,61 +687,18 @@ fn lend_parts(
         .encoding
         .and_then(|(_, schema)| schema)
         .unwrap_or(RunRef::EMPTY);
-    // SAFETY: each run is the view's or this frame's, which outlive the payloads lent over them,
-    // let go before this returns.
-    let [payload, attachment, schema] =
-        [&view.payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
-    let parts = [
-        (
-            &payload,
-            payload.flat().is_none() && pieces == HeldPayloadPieces::Whole,
-        ),
-        (&attachment, attachment.flat().is_none()),
-        (&schema, schema.flat().is_none()),
-    ];
-    let unlaid = ByteBuf::new();
-    let laid = parts.map(|(run, lays)| if lays { run } else { &unlaid });
-    let mut starts = [core::ptr::null::<u8>(); 3];
-    let block = if parts.iter().any(|&(_, lays)| lays) {
-        let Some(block) = Block::laid(&laid, &mut starts) else {
-            return false;
-        };
-        Some(block)
-    } else {
-        None
-    };
-    let [(_, lays_payload), (_, lays_attachment), (_, lays_schema)] = parts;
-    let [payload_at, attachment_at, schema_at] = starts;
-    // SAFETY: each part laid was written at its start of `block`, held until `then` returns,
-    // and nothing writes it meanwhile.
-    let (laid_payload, attachment, schema) = unsafe {
-        (
-            lays_payload.then(|| ByteBuf::lent(read_part(&payload, true, payload_at))),
-            read_part(&attachment, lays_attachment, attachment_at),
-            read_part(&schema, lays_schema, schema_at),
-        )
-    };
-    then(&ReplyParts {
-        payload: laid_payload.as_ref().unwrap_or(&payload),
-        attachment,
-        schema,
-    });
-    drop(block);
-    true
-}
-
-/// The bytes of the part `run`: where it `lays`, the `run.len()` bytes at `start` it was laid
-/// at; else the one piece where the view lends it.
-///
-/// # Safety
-/// Where `lays`, `start` holds `run.len()` bytes for as long as the answer is read.
-unsafe fn read_part(run: &ByteBuf, lays: bool, start: *const u8) -> &[u8] {
-    if lays {
-        // SAFETY: the caller's.
-        unsafe { core::slice::from_raw_parts(start, run.len()) }
-    } else {
-        run.flat().unwrap_or_default()
-    }
+    crate::bytes::lend_runs(
+        &view.payload,
+        [&attachment, &schema, &RunRef::EMPTY],
+        pieces == HeldPayloadPieces::Whole,
+        &mut |payload, [attachment, schema, _]| {
+            then(&ReplyParts {
+                payload,
+                attachment,
+                schema,
+            })
+        },
+    )
 }
 
 // --- get options -----------------------------------------------------------
