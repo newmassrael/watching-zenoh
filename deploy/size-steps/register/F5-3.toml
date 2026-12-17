@@ -1,0 +1,14 @@
+title = "a peer's query answered at the place its arrival read, with no second lookup"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "I217e6439449a0fbc8a0f246fea4c7c1c31d4be1b"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [100, 250]
+# The same body as F5-6a: F5-3's look was inlined into run_peer_queryable, which F5-6a also
+# changes, so the two have one reading, carried by both rows and counted once.
+measured = ["pico-api-coop-nostd=-1215"]
+after = ["F5-2"]

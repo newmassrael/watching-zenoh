@@ -1,0 +1,8 @@
+title = "declarations once, replayed on an Interest: the steps its design's state still leaves"
+design = "docs/design/d4-declarations-once.md"
+section = "7"
+status = "withdrawn"
+reason = "none is left: D4.1 to D4.5 are on main, read in its code on 2026-12-13"
+families = ["declare", "interest-replay", "matching"]
+cases = ["*"]
+owner = "perfdecl"

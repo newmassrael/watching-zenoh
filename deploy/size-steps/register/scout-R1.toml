@@ -1,0 +1,9 @@
+title = "a scout's window reads each datagram into its table's bytes, its marks at their head"
+design = "docs/c-abi-no-heap-pools.md"
+section = "4.15"
+status = "branch"
+branch = "dllheap-scout"
+families = ["scouting"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "dllheap-1212"
+measured = ["pico-api-coop-nostd=+15", "pico-client-coop-nostd=+0"]

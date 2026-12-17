@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -416,7 +418,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -565,8 +567,12 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ();
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ();
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `()`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = () where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -821,7 +827,7 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: reassembly_slot.scxml:94 :: _machine"]
 // SCE-MAP: reassembly_slot.scxml:94 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, _state: ::sce_rust_runtime::StateId, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
     }
 
     // §scxml-3.10.2: a <history>'s default transition content, run after its
@@ -829,15 +835,14 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: reassembly_slot.scxml:94 :: _machine"]
 // SCE-MAP: reassembly_slot.scxml:94 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -857,7 +862,7 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
+        sce_event_data: (),
         engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         match transition.0 {
@@ -906,10 +911,12 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
 
 
 
+
+
     // Aborted, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_11(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_11(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:183 :: Aborted :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -924,7 +931,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Complete, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_9(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_9(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:168 :: Complete :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -939,7 +946,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Empty, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_0(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:127 :: Empty :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -954,7 +961,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Empty, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_1(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_1(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:130 :: Empty :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -973,7 +980,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_2(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:142 :: Receiving :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -988,7 +995,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_3(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:145 :: Receiving :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1003,7 +1010,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:148 :: Receiving :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1018,7 +1025,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_5(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_5(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:151 :: Receiving :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1033,7 +1040,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_6(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_6(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:154 :: Receiving :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1048,7 +1055,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_7(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:157 :: Receiving :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1063,7 +1070,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // Receiving, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_8(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_8(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:160 :: Receiving :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1078,7 +1085,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     // TimedOut, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_10(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_10(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: reassembly_slot.scxml:175 :: TimedOut :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1089,6 +1096,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
 
                 }
     }
+
 
 }
 
@@ -1309,7 +1317,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: ReassemblySlotEvent, event_data: <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: ReassemblySlotEvent, event_data: ()) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -1319,7 +1327,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: ReassemblySlotEvent, lent: ::core::option::Option<<ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: ReassemblySlotEvent, lent: ::core::option::Option<()>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -1343,7 +1351,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: ReassemblySlotEvent, sce_event_data: <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: ReassemblySlotEvent, _sce_event_data: (), untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             ReassemblySlotState::Empty => match event {
                 ReassemblySlotEvent::FragmentLast => {

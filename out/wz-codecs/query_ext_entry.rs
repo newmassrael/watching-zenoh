@@ -658,6 +658,21 @@ impl QueryExtEntryEnvelopeParts {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> QueryExtEntryParts<'a> {
+    /// The least value of `QueryExtEntry`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        body: QueryExtEntryPartsBody::Default(QueryExtEntryDefaultArm { tag: match QueryExtEntryUnknownTag::new(0) { Some(_t) => _t, None => panic!("a tag no arm names") }, body: <super::query_ext_body::QueryExtBodyParts<'a>>::VACANT }),
+    };
+}
+
 impl<S: QueryExtEntryWrite> ::sce_forge_runtime::__private::Form for QueryExtEntryOwned<S> {}
 
 impl<S: QueryExtEntryWrite> QueryExtEntryEnvelopeForm for QueryExtEntryOwned<S> {
@@ -1092,7 +1107,6 @@ pub struct QueryExtEntryView<'a> {
     pub header: u8,
     pub body: QueryExtEntryViewVariant<'a>,
 }
-
 #[allow(dead_code)]
 impl<'a> QueryExtEntryView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -1110,54 +1124,24 @@ impl<'a> QueryExtEntryView<'a> {
         cursor.read_frame(|cursor| Self::read(cursor, after_shm))
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self, after_shm: u8) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor, after_shm))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out, after_shm))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
-    ///
-    /// No read of this view reaches a chain, so no hook is shown an entry: the
-    /// body is read here, one function whatever hook [`Self::read_with`] is
-    /// handed (docs/adr/0195), and a view that embeds, dispatches to or lists
-    /// this one reads it through this one function, out of line where the set
-    /// reads it from two sites or more so that no site holds a copy
-    /// (docs/adr/0136, docs/adr/0137).
-    #[inline(never)]
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>, after_shm: u8) -> Self {
-        let _hook = &mut ();
-        // Declared-but-unconsumed flag inputs: defensive suppress per declared
-        // `<sce:flag-input>` so codecs that haven't (yet) consumed an
-        // input via `present-if` compile cleanly. The validator enforces
-        // declaration; consumption is a per-codec design choice.
-        let _ = after_shm;
-        // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
-        // sit before the variant suffix on the wire).
-        let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
-        let header = raw[0];
-        // Dispatch on the tag field; each arm reads its body's view as a value
-        // from the reader and is made of it once, so no arm is installed
-        // holding a default body before its body is read (docs/adr/0128). The
-        // default arm (when declared) carries the runtime tag value so encode
-        // can round-trip it back onto the wire.
-        let body = match header & 0x7F {
-            67u8 => QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(QueryValueZbufView::read_with(cursor, after_shm, _hook)),
-            other => QueryExtEntryViewVariant::Default(QueryExtEntryDefaultArm {
-                tag: QueryExtEntryUnknownTag(other),
-                body: QueryExtBodyView::read_with(cursor, (header >> 5) & 0x3, _hook),
-            }),
-        };
-        Self {
-            header,
-            body,
-        }
-
+        let mut _out = Self::default();
+        Self::read_into(cursor, &mut _out, after_shm);
+        _out
     }
 
     /// [`Self::read`], under the name every view reads with a chain hook
@@ -1169,16 +1153,83 @@ impl<'a> QueryExtEntryView<'a> {
         Self::read(cursor, after_shm)
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: QueryExtEntryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, after_shm: u8, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, after_shm, hook))
+    /// [`Self::read`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`, in place where `_out` holds that arm or a present
+    /// body already, as a destination read into frame after frame does. An arm
+    /// `_out` does not hold, or a gated body it holds none of, is first made
+    /// holding its body's default, so each body is read by one call, and this
+    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
+    ///
+    /// No read of this view reaches a chain, so no hook is shown an entry: the
+    /// body is read here, one function whatever hook
+    /// [`Self::read_into_with`] is handed (docs/adr/0195).
+    #[inline(never)]
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self, after_shm: u8) {
+        let _hook = &mut ();
+        // Declared-but-unconsumed flag inputs: defensive suppress per declared
+        // `<sce:flag-input>` so codecs that haven't (yet) consumed an
+        // input via `present-if` compile cleanly. The validator enforces
+        // declaration; consumption is a per-codec design choice.
+        let _ = after_shm;
+        // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
+        // sit before the variant suffix on the wire).
+        let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+        let header = raw[0];
+        // Dispatch on the tag field; each arm reads its body's view where
+        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
+        // another arm, the arm is first made holding its body's default, as
+        // the eager form installs it, so the body is read in place by its read
+        // into place alone and no value read of it is reached from here
+        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
+        // frame after frame holds the arm already and is read as it is. The
+        // default arm (when declared) carries the runtime tag value so encode
+        // can round-trip it back onto the wire.
+        match header & 0x7F {
+            67u8 => {
+                if !matches!(_out.body, QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_)) {
+                    _out.body = QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(QueryValueZbufView::default());
+                }
+                if let QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_b) = &mut _out.body {
+                    QueryValueZbufView::read_into_with(cursor, _b, after_shm, _hook);
+                }
+            }
+            other => {
+                if let QueryExtEntryViewVariant::Default(QueryExtEntryDefaultArm { tag: _t, .. }) = &mut _out.body {
+                    *_t = QueryExtEntryUnknownTag(other);
+                } else {
+                    _out.body = QueryExtEntryViewVariant::Default(QueryExtEntryDefaultArm {
+                        tag: QueryExtEntryUnknownTag(other),
+                        body: QueryExtBodyView::default(),
+                    });
+                }
+                if let QueryExtEntryViewVariant::Default(QueryExtEntryDefaultArm { body: _b, .. }) = &mut _out.body {
+                    QueryExtBodyView::read_into_with(cursor, _b, (header >> 5) & 0x3, _hook);
+                }
+            }
+        }
+        _out.header = header;
+
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self, after_shm: u8) {
-        *_out = Self::read(cursor, after_shm);
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook: no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195, docs/adr/0227).
+    #[inline(always)]
+    pub fn read_into_with<H: QueryExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, after_shm: u8, _hook: &mut H) {
+        Self::read_into(cursor, _out, after_shm);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: QueryExtEntryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, after_shm: u8, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, after_shm, hook))
     }
 
     /// Fill `_out`, the builder form [`QueryExtEntryIn`] a sender fills and

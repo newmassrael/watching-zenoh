@@ -40,19 +40,19 @@ pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u3
         let mut after: u32 = pe;
         while last && q < pe {
             let mut star: bool = false;
-            if sce_forge_runtime::algorithm::proven::at(&p, q) == 36 {
-                let q1: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(q, 1);
+            if sce_forge_runtime::algorithm::proven::at(&p, q as i128) == 36 {
+                let q1: u32 = sce_forge_runtime::algorithm::proven::u32::add(q, 1);
                 if q1 < pe {
-                    if sce_forge_runtime::algorithm::proven::at(&p, q1) == 42 {
+                    if sce_forge_runtime::algorithm::proven::at(&p, q1 as i128) == 42 {
                         star = true;
-                        after = sce_forge_runtime::algorithm::proven::add::<u32>(q1, 1);
+                        after = sce_forge_runtime::algorithm::proven::u32::add(q1, 1);
                     }
                 }
             }
             if star {
                 last = false;
             } else {
-                q = sce_forge_runtime::algorithm::proven::add::<u32>(q, 1);
+                q = sce_forge_runtime::algorithm::proven::u32::add(q, 1);
             }
         }
         if first {
@@ -62,11 +62,11 @@ pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u3
                 if lx >= te {
                     return false;
                 }
-                if sce_forge_runtime::algorithm::proven::at(&p, lk) != sce_forge_runtime::algorithm::proven::at(&t, lx) {
+                if sce_forge_runtime::algorithm::proven::at(&p, lk as i128) != sce_forge_runtime::algorithm::proven::at(&t, lx as i128) {
                     return false;
                 }
-                lk = sce_forge_runtime::algorithm::proven::add::<u32>(lk, 1);
-                lx = sce_forge_runtime::algorithm::proven::add::<u32>(lx, 1);
+                lk = sce_forge_runtime::algorithm::proven::u32::add(lk, 1);
+                lx = sce_forge_runtime::algorithm::proven::u32::add(lx, 1);
             }
             r = lx;
             first = false;
@@ -87,18 +87,18 @@ pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u3
                         if tx >= te {
                             tsame = false;
                         } else {
-                            if sce_forge_runtime::algorithm::proven::at(&p, tk) != sce_forge_runtime::algorithm::proven::at(&t, tx) {
+                            if sce_forge_runtime::algorithm::proven::at(&p, tk as i128) != sce_forge_runtime::algorithm::proven::at(&t, tx as i128) {
                                 tsame = false;
                             } else {
-                                tk = sce_forge_runtime::algorithm::proven::add::<u32>(tk, 1);
-                                tx = sce_forge_runtime::algorithm::proven::add::<u32>(tx, 1);
+                                tk = sce_forge_runtime::algorithm::proven::u32::add(tk, 1);
+                                tx = sce_forge_runtime::algorithm::proven::u32::add(tx, 1);
                             }
                         }
                     }
                     if tsame && tx == te {
                         return true;
                     }
-                    ts_ = sce_forge_runtime::algorithm::proven::add::<u32>(ts_, 1);
+                    ts_ = sce_forge_runtime::algorithm::proven::u32::add(ts_, 1);
                 }
                 return false;
             } else {
@@ -113,11 +113,11 @@ pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u3
                             if mx >= te {
                                 msame = false;
                             } else {
-                                if sce_forge_runtime::algorithm::proven::at(&p, mk) != sce_forge_runtime::algorithm::proven::at(&t, mx) {
+                                if sce_forge_runtime::algorithm::proven::at(&p, mk as i128) != sce_forge_runtime::algorithm::proven::at(&t, mx as i128) {
                                     msame = false;
                                 } else {
-                                    mk = sce_forge_runtime::algorithm::proven::add::<u32>(mk, 1);
-                                    mx = sce_forge_runtime::algorithm::proven::add::<u32>(mx, 1);
+                                    mk = sce_forge_runtime::algorithm::proven::u32::add(mk, 1);
+                                    mx = sce_forge_runtime::algorithm::proven::u32::add(mx, 1);
                                 }
                             }
                         }
@@ -125,7 +125,7 @@ pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u3
                             r = mx;
                             mfound = true;
                         } else {
-                            ms = sce_forge_runtime::algorithm::proven::add::<u32>(ms, 1);
+                            ms = sce_forge_runtime::algorithm::proven::u32::add(ms, 1);
                         }
                     }
                     if !mfound {

@@ -1,0 +1,9 @@
+title = "the member table as zenoh-pico's peer list, the groups laid by the plan"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1000, 2900]
+after = ["GK3", "D2-left"]

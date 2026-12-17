@@ -1,0 +1,9 @@
+title = "the scout one stepped body over the stack's datagram sockets"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.3"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "ws-text-scout-1216"
+estimate = [1200, 1800]
+deletes = ["LookupPort", "PortPlace", "Taker::take", "HelloRecord::stage", "HelloRecord::commit"]
