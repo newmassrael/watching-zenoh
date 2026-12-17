@@ -520,9 +520,10 @@ pub trait RowCallbacks {
     /// What the tables keep of each face's peer's view of the declarations, and the retractions
     /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
     type Told<K>: told::ToldState<K>;
-    /// The column of a pending get's row naming the faces its legs are owed a Final by
-    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
-    /// word for tables that hold no get's legs.
+    /// The column of a pending get's row keeping what its legs still owe: the count of its Finals
+    /// ([`crate::get_legs::FinalCount`]), or the faces that owe them
+    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table, of no word
+    /// for tables that hold no get's legs).
     type GetLegs: crate::get_legs::LegColumn;
     /// Where the tables tell of each subscriber's row as it is written and before it goes, for a
     /// reader that walks a message's fan while another holds the tables
@@ -3880,8 +3881,12 @@ pub enum LegSettle<'m> {
         at: usize,
         leg: crate::get_legs::LegOwes,
     },
-    /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
-    Unsent { at: usize },
+    /// The leg of the face at `at`, owing what `leg` said, went out to nobody and is taken back
+    /// whole; ends nothing.
+    Unsent {
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    },
     /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
     OweLinks { links: &'m [u64] },
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
@@ -7356,8 +7361,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.owed.owe(at, leg)?;
                 return Some(LegEnded::Owed);
             }
-            LegSettle::Unsent { at } => {
-                return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
+            LegSettle::Unsent { at, leg } => {
+                return row.owed.take_back(at, leg).then_some(LegEnded::Owed);
             }
             LegSettle::OweLinks { links } => {
                 row.owed.owe_links(links);
@@ -7424,13 +7429,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.settle_leg(handle, LegSettle::TakeBack { links })
     }
 
-    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
-    /// went out to nobody: what it owed is taken back, a group's whole count, and nothing is ended
-    /// here: the hold that took it back reads the get's end once ([`Self::settle_get`]). Whether
-    /// a leg was taken: none of a get that no longer stands or holds no leg on that face.
-    /// [`Self::settle_leg`]'s [`LegSettle::Unsent`].
-    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> bool {
-        self.settle_leg(handle, LegSettle::Unsent { at }).is_some()
+    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names,
+    /// owing what `leg` said, went out to nobody: what it owed is taken back, a group's whole
+    /// count, and nothing is ended here: the hold that took it back reads the get's end once
+    /// ([`Self::settle_get`]). Whether a leg was taken: none of a get that no longer stands or
+    /// owes no such leg. [`Self::settle_leg`]'s [`LegSettle::Unsent`].
+    pub fn unsent_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    ) -> bool {
+        self.settle_leg(handle, LegSettle::Unsent { at, leg })
+            .is_some()
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by

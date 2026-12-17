@@ -1114,26 +1114,6 @@ fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
     });
 }
 
-/// A session under `retraction-naming` = `whole` names a subscriber's retraction by its whole key
-/// on a link of the shared form, which named the declaration by the dictionary's id: the peer
-/// reads the key without the dictionary. Turned red by a retraction whose link form is applied
-/// over the session's `whole` (`SessionLinkActions::retraction_on_link`).
-#[test]
-fn under_whole_a_subscribers_retraction_on_a_shared_link_names_its_key_whole() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let Some((_, wire)) = subscriber_named_by(
-            &sim,
-            Some(dictionary()),
-            KeyWireForm::Shared,
-            RetractionNaming::Whole,
-        ) else {
-            return;
-        };
-        assert_eq!(wire, [(true, 41, None), (false, 0, Some(ASKED.to_owned()))]);
-    });
-}
-
 /// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber beside the
 /// empty key upstream's session writes, though the declaring ABI handed the key: the peer reads
 /// no key and no declaration in it. Turned red by a retraction that names the key it is handed

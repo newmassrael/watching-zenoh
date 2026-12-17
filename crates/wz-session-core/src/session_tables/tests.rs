@@ -12884,7 +12884,9 @@ fn begun_get(tables: &mut Tables, kind: GetKind, callback: u32) -> GetBegun {
 
 /// The Finals the row of a get still owes, read off its column: one of each link it owes, a
 /// group's members' count.
-fn owed_finals<L: crate::get_legs::LegColumn>(owed: &L) -> u16 {
+fn owed_finals<const WORDS: usize, const GROUPS: usize>(
+    owed: &crate::get_legs::OwedLegs<WORDS, GROUPS>,
+) -> u16 {
     let mut finals = 0;
     let mut from = 0;
     while let Some(at) = owed.next_owed(from) {
@@ -12911,7 +12913,7 @@ fn a_groups_leg_is_owed_again_the_members_its_write_counts() {
         Some(LegEnded::Owed),
         "the first hold leaves the group's leg owed"
     );
-    assert!(tables.unsent_leg(get.handle, group));
+    assert!(tables.unsent_leg(get.handle, group, LegOwes::Members(3)));
     assert!(tables.owe_leg(get.handle, group, LegOwes::Members(2)));
     assert_eq!(
         tables
@@ -13073,12 +13075,15 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "the other group's count is its own"
     );
     assert!(
-        tables.unsent_leg(get.handle, 11),
+        tables.unsent_leg(get.handle, 11, LegOwes::Members(3)),
         "a group's leg is taken back whole"
     );
     assert_eq!(legs(&tables), Some(1), "the link's leg is left");
-    assert!(tables.unsent_leg(get.handle, 4));
-    assert!(!tables.unsent_leg(get.handle, 4), "taken back once");
+    assert!(tables.unsent_leg(get.handle, 4, LegOwes::Final));
+    assert!(
+        !tables.unsent_leg(get.handle, 4, LegOwes::Final),
+        "taken back once"
+    );
     assert_eq!(
         tables.pending_get(get.request).map(|(_, row)| row.end()),
         Some(GetEnd::Standing),
@@ -13137,6 +13142,76 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     assert!(
         !tables.owe_legs(get.handle, &[1 << 2]),
         "an ended get takes none"
+    );
+}
+
+/// Callbacks the tests can tell apart, of tables whose gets count the Finals they are owed
+/// ([`crate::get_legs::FinalCount`]), as zenoh-pico's pending query does.
+enum FinalsCounted {}
+
+impl RowCallbacks for FinalsCounted {
+    type Subscriber = u32;
+    type Queryable = u32;
+    type LivelinessSubscriber = u32;
+    type Matching = u32;
+    type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
+    type QueryablePresence = Present;
+    type LivelinessPresence = Present;
+    type FilterPresence = Present;
+    type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
+    type GetLegs = crate::get_legs::FinalCount;
+    type Published<Row> = Unpublished;
+}
+
+/// A get whose column counts its Finals ends at the last Final whichever face sends it, a face's
+/// loss and its leaving taking nothing from it, and a group's leg that went out to nobody is taken
+/// back by its members' count. The CONTROL is the get before its last Final, standing. Turned red
+/// by `lose_face_legs` or `forget_face_legs` taking from a count, by `unsent_leg` taking one
+/// Final of a group's members, or by a Final of a face never asked found stray.
+#[test]
+fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
+    use crate::get_legs::LegOwes;
+    let mut tables = of_build::<FinalsCounted>();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
+        .unwrap();
+    assert!(tables.owe_legs(get.handle, &[0b1010]));
+    assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
+    assert!(tables.owe_leg(get.handle, 11, LegOwes::Members(3)));
+    assert!(
+        tables.unsent_leg(get.handle, 11, LegOwes::Members(3)),
+        "the unsent group's members, whole"
+    );
+    assert_eq!(tables.settle_get(get.handle), Some(LegEnded::Owed));
+    tables.lose_face_legs(3);
+    tables.forget_face_legs(1);
+    assert_eq!(
+        tables.answer_leg(get.handle, 5),
+        Some(LegEnded::Owed),
+        "a Final of a face never asked counts"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        Some(GetEnd::Standing),
+        "CONTROL: one Final is still owed"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, 3),
+        Some(LegEnded::Over),
+        "the last, of the face that was lost"
     );
 }
 
