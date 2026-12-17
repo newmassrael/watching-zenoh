@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay a main red: a batch window around a put on a group takes the session for the put alone; batch_written answers a group-only peer without the lock.
+'''
+changes = '''
+- capi-coop Session::batch_written first reads without the lock: joins_groups, groups_joined and, in the multicast-beside-unicast form, no awake face answer !closed, the reading has_transport and puts_to_groups_alone already use.
+- The woken test names each take by its call site.
+'''
+verification = '''
+- capi-coop group,connectivity,app-transport,listen tests::group and short_writes 124 passed; clippy capi-coop two forms rc0; static gates rc0.
+- Kind: defect fix (extra session take from 1f4ec74f8b).
+'''
+carry = '''
+- None.
+'''
