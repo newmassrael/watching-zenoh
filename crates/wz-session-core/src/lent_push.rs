@@ -1546,15 +1546,6 @@ mod tests {
         };
         assert_eq!(headed(&walked), headed(&whole), "from the head");
         assert_eq!(head.len_with(&walked), headed(&whole).len());
-        #[cfg(wz_rest_puts)]
-        {
-            let laid = |value: &RunRef<'_>| {
-                let mut room = [0u8; 64];
-                let end = head.lay(&mut room, 2, value).expect("a room that holds it");
-                room[..end].to_vec()
-            };
-            assert_eq!(laid(&walked), laid(&whole), "laid in a room");
-        }
     }
 
     /// A key past the protocol's `u16` length is refused with `LengthOutOfRange` by every

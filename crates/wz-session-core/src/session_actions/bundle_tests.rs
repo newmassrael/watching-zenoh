@@ -4881,7 +4881,7 @@ mod lent_frame_refusal {
         let laid = |actions: &Actions, reliable: bool, value: &'static [u8]| {
             let parts = super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value,
+                value: crate::byte_run::RunRef::of(value),
                 meta: &meta,
                 head,
             };
@@ -16643,13 +16643,13 @@ mod ring_lend {
             sink: &mut crate::tx_buf::TxSink<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
             if self.from_head {
-                head().write(sink, self.value)
+                head().write(sink, &crate::byte_run::RunRef::of(self.value))
             } else {
                 crate::lent_push::write_plain_put(
                     sink,
                     5,
                     None,
-                    self.value,
+                    &crate::byte_run::RunRef::of(self.value),
                     crate::sample::QosLevel::DEFAULT,
                 )
             }
