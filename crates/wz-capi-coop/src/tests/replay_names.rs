@@ -79,14 +79,14 @@ fn gets_named(client: &IpEngine, id: ExprId, key: &str) {
     );
 }
 
-/// How a write on `key`, declared as `id`, names it to a peer whose replay has not ended: whole
-/// where the session keeps nothing of what its peers were told, and by the declaration, told first,
-/// where it does.
-fn amid_a_replay(id: ExprId, key: &str) -> (ExprId, Option<String>) {
-    if cfg!(wz_told_at_once) {
-        (0, Some(key.to_owned()))
-    } else {
+/// How a write on `key`, declared as `id`, names it to a peer whose replay has not ended: by the
+/// declaration where the session keeps what its peers were told and the peer was `told` it, and
+/// whole otherwise, waiting for no turn of the replay.
+fn amid_a_replay(id: ExprId, key: &str, told: bool) -> (ExprId, Option<String>) {
+    if told && !cfg!(wz_told_at_once) {
         (id, None)
+    } else {
+        (0, Some(key.to_owned()))
     }
 }
 
@@ -161,7 +161,7 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
         sim.rest(&client);
         assert_eq!(
             names_of(&next),
-            [amid_a_replay(id, NAMED[1]), (id, None)],
+            [amid_a_replay(id, NAMED[1], false), (id, None)],
             "read before the replay, by its id after it (seed {seed:#x})"
         );
         for hold in holds {
@@ -170,15 +170,13 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
     });
 }
 
-/// While a paced replay is under way a put and a get name their key so that the peer reads them
-/// ([`amid_a_replay`]), and by the declaration once the replay ended. Where the session keeps
-/// nothing of what its peers were told they are made on the key the replay has reached and on the
-/// one it has not; where it keeps it, on the key the replay has reached alone: a blocking write on
-/// the other waits for the replay's next turn, which the world's clock, moved by this thread only,
-/// never brings, and `replay::a_put_reaches_a_new_link_only_after_the_declaration_it_names` holds
-/// that wait in real time. CONTROL: the peer was told the first key alone when they were made.
-/// Turned red by a naming that asks whether the link is up and not whether its replay ended
-/// (`Replays::told_every_link`, `Replays::names_on`).
+/// While a paced replay is under way a put and a get, made on the key the replay has reached and on
+/// the one it has not, name their key so that the peer reads them ([`amid_a_replay`]) and wait
+/// for no turn of the replay, which the world's clock, moved by this thread only, would never
+/// bring; once the replay ended they name it by the declaration. CONTROL: the peer was told the
+/// first key alone when they were made. Turned red by a naming that asks whether the link is up and
+/// not whether its replay ended (`Replays::told_every_link`, `Replays::names_on`), or by a write
+/// that waits for the declaration it names.
 #[test]
 fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
     if !ReplayPacing::REACHABLE {
@@ -203,11 +201,11 @@ fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
             "CONTROL: the replay told the first key alone (seed {seed:#x})"
         );
         writes_named(&client, first, NAMED[0]);
-        let mut named = vec![amid_a_replay(first, NAMED[0])];
-        if cfg!(wz_told_at_once) {
-            writes_named(&client, second, NAMED[1]);
-            named.push(amid_a_replay(second, NAMED[1]));
-        }
+        writes_named(&client, second, NAMED[1]);
+        let mut named = vec![
+            amid_a_replay(first, NAMED[0], true),
+            amid_a_replay(second, NAMED[1], false),
+        ];
         sim.steps_with_time(&client, 10, "the replay's second turn", || {
             next.seen(|seen| seen.keyexprs.len()) == NAMED.len()
         });

@@ -516,21 +516,18 @@ impl Owing {
     }
 }
 
-/// A put that names a key expression declaration a new link was not told yet waits for it: a
-/// paced replay tells one declaration a turn, and a blocking put on the last one's id, made while
-/// the replay owes it, reaches the router only after that declaration, naming it, so the router
-/// never reads a Push by an id it does not hold. zenoh-pico pushes a new peer every declaration
-/// before anything can name one (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-/// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`)
-/// and names a declared key by its id on every peer
-/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `_z_wireexpr_t _z_declared_keyexpr_alias_to_wire(const _z_declared_keyexpr_t *key, const _z_session_t *session) {`).
-/// CONTROL: the router had not been told the declaration when the put was made. Turned red by a
-/// put sent on a link before the link held the declaration it names (`Replays::names_on` not
-/// asked by a form's put).
+/// A blocking put that names a key expression declaration a new link was not told yet names its
+/// key whole and waits for no turn of the replay: a paced replay tells one declaration a turn, and
+/// the put on the last one's id, made while the replay owes it, reaches the router with the whole
+/// key, so the router never reads a Push by an id it does not hold, as zenoh names a put on each
+/// face by the declaration that face holds (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). A put named by the id there would
+/// show a wait for the declaration. CONTROL: the router had not been told the declaration when the
+/// put was made. Turned red by a put named by a declaration a face was not told
+/// (`Replays::names_everywhere` not asked by a form's put), or by one that waits for it.
 #[cfg(feature = "push")]
 #[test]
-fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
+fn a_put_on_a_new_link_not_told_its_declaration_names_its_key_whole() {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
 
@@ -550,34 +547,27 @@ fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
         [],
         "the put named a declaration the link was not told yet"
     );
-    // A session that keeps nothing of what its peers were told waits for no declaration: it names
-    // the key whole.
-    let named = if cfg!(wz_told_at_once) {
-        (0, Some(owing.key.to_owned()))
-    } else {
-        (owing.id, None)
-    };
     assert_eq!(
         owing.router.seen(|seen| seen.push_keys.clone()),
-        [named],
-        "the put names the declaration once the link holds it"
+        [(0, Some(owing.key.to_owned()))],
+        "the put names its key whole while the link was not told the declaration"
     );
     owing.close();
 }
 
 /// A blocking put sent by each of the ways that pass the faces apart from a plain put's, an
-/// admission retry, the all-or-none form under a retry and a set of nodes, waits on a new link
-/// for the declaration it names as a plain put does
-/// (`a_put_reaches_a_new_link_only_after_the_declaration_it_names`): the router receives it
-/// once, naming a declaration it holds. CONTROL: each way's declaration was owed when its put was
-/// made. Turned red by a way whose faces are offered, promised or sent the put with no ask of
-/// `Replays::names_on` (`Session::retry_on_faces`, `Session::promise_faces`).
+/// admission retry, the all-or-none form under a retry and a set of nodes, names its key whole on
+/// a new link not told the declaration, as a plain put does
+/// (`a_put_on_a_new_link_not_told_its_declaration_names_its_key_whole`): the router receives
+/// it once, with the whole key. CONTROL: each way's declaration was owed when its put was made.
+/// Turned red by a way whose leg names a declaration a face was not told
+/// (`Replays::names_everywhere` not asked as its leg is named, `Session::leg_of`).
 #[cfg(all(
     feature = "push",
     any(feature = "admission-retry", feature = "publish-targets")
 ))]
 #[test]
-fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it_names() {
+fn a_put_by_each_way_of_its_own_names_its_key_whole_on_a_new_link_not_told_it() {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
 
@@ -590,7 +580,6 @@ fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it
             .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
             .expect("a build carrying admission-retry admits it on");
     }
-    // Enough passes to outlast the replay's two turns still owed.
     #[cfg(feature = "admission-retry")]
     let retry = wz_session_core::admission_retry::AdmissionRetry::new(60, 50_000)
         .expect("a retry the build takes");
@@ -646,22 +635,25 @@ fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it
             [],
             "{way}: the put named a declaration the link was not told yet"
         );
+        assert_eq!(
+            owing.router.seen(|seen| seen.push_keys.clone()),
+            [(0, Some(owing.key.to_owned()))],
+            "{way}: the put names its key whole"
+        );
         owing.close();
     }
 }
 
-/// A droppable put made while a new link does not hold the declaration it names yet is not sent
-/// on that link and waits for nothing: zenoh-pico's new peer holds every declaration before any
-/// put can name one, so no put of pico's waits for one, and a link that cannot take the put now is
-/// one the put is not taken on, as a droppable put is dropped on a link with no room. The caller
-/// is answered at once, well inside the interval before the replay's next turn, and the router
-/// receives no Push. Where the session keeps nothing of what its peers were told the link can take
-/// it, its key named whole, and the router receives it. CONTROL: the declaration was owed when the put was made. Turned red by a
-/// droppable put that waits for the declaration as a blocking one does (`Session::legs_unheld`,
-/// `Session::alone_names`), which a replay paced over seconds would hold for each of its turns.
+/// A droppable put made while a new link does not hold the declaration it names yet goes on that
+/// link at once, its key named whole, as a blocking put does
+/// (`a_put_on_a_new_link_not_told_its_declaration_names_its_key_whole`): the caller is answered
+/// well inside the interval before the replay's next turn, and the router receives the put. CONTROL:
+/// the declaration was owed when the put was made. Turned red by a droppable put that waits for the
+/// declaration, which a replay paced over seconds would hold for each of its turns, or by one
+/// dropped for want of it.
 #[cfg(feature = "push")]
 #[test]
-fn a_droppable_put_is_not_taken_on_a_new_link_that_does_not_hold_its_declaration() {
+fn a_droppable_put_on_a_new_link_not_told_its_declaration_goes_whole_at_once() {
     use std::time::{Duration, Instant};
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
@@ -684,14 +676,9 @@ fn a_droppable_put_is_not_taken_on_a_new_link_that_does_not_hold_its_declaration
         "the put waited {took:?} for a declaration it does not wait for"
     );
     step_for(&owing.engine, Duration::from_millis(100));
-    let sent = if cfg!(wz_told_at_once) {
-        vec![(0, Some(owing.key.to_owned()))]
-    } else {
-        vec![]
-    };
     assert_eq!(
         owing.router.seen(|seen| seen.push_keys.clone()),
-        sent,
+        [(0, Some(owing.key.to_owned()))],
         "what the link was sent"
     );
     assert_eq!(
