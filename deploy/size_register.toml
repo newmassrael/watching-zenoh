@@ -74,6 +74,7 @@ areas = ["sessions", "driver", "transport"]
 wz = ["start_ticker", "stop_ticker", "run_due_tickers", "wz_session_core::periodic_jobs::", "jobs_due_at", "wz_session_core::due_word::", "wz_session_core::session_timers::", "::(?:walk_dues|left_dues|quiet_dues|timers_due_us|settle_timers)\\b", "RowsTimers", "SessionDue"]
 pico = ["_z_executor", "background_executor", "_z_runtime", "_z_fut_", "sleeping_fut", "_zp_start_transport_tasks"]
 wz_owners = ["^wz_session_core::periodic_jobs\\b", "::(?:start|stop)_ticker$", "^wz_session_core::(?:due_word|session_timers)\\b"]
+wz_calls = ["^wz_capi_coop::engine::run_due_tickers$"]
 pico_owners = ["runtime/(?:executor|background_executor|runtime)\\.[ch]$"]
 about = "the executor of timed work, read by its sources wherever they were inlined: wz's periodic jobs and the links' dues (their words, the rows' bound and its walk), zenoh-pico's executor, its thread and the start of its transport futures; the lease's and the keep-alive's own work is lease's on both sides"
 
@@ -104,10 +105,40 @@ about = "liveliness tokens and their subscribers"
 [[family]]
 id = "advanced"
 kind = "W"
-areas = ["sessions", "driver", "transport"]
+areas = ["sessions", "driver", "transport", "doors", "language", "codec"]
 wz = ["advanced", "Advanced", "::cache", "Cache", "miss_", "Miss", "heartbeat", "Heartbeat", "history", "History", "ext_listeners"]
-pico = ["advanced", "cache", "miss", "heartbeat"]
-about = "the advanced publisher and subscriber: caches, miss detection, heartbeats"
+pico = ["advanced", "miss", "heartbeat", "_sample_sortedmap_entry_elem_free$"]
+pico_roots = ["src/api/advanced_subscriber.c", "src/api/advanced_publisher.c", "src/collections/advanced_cache.c"]
+about = "the advanced publisher and subscriber: caches, miss detection, heartbeats, read in the doors with the general tools zenoh-pico reaches from them alone"
+
+# The general tools zenoh-pico's advanced entities reach, theirs while nothing else in the image
+# calls them (docs/size/steps/adv-doors.md section 4.5).
+
+[[reached]]
+family = "advanced"
+body = "^_z_time_range_|^_z_time_bound_to_str$"
+callers = ["src/collections/advanced_cache.c", "src/api/advanced_subscriber.c"]
+
+[[reached]]
+family = "advanced"
+body = "^_z_sortedmap_"
+callers = ["include/zenoh-pico/api/advanced_subscriber.h", "src/api/advanced_subscriber.c"]
+through = ["_Z_SORTEDMAP_DEFINE"]
+
+[[reached]]
+family = "advanced"
+body = "^_z_query_params_next$"
+callers = ["src/collections/advanced_cache.c"]
+
+[[reached]]
+family = "advanced"
+body = "^_z_splitstr_(?:next|nextback|split_once|is_empty)$"
+callers = ["src/collections/advanced_cache.c", "src/api/advanced_subscriber.c", "src/utils/query_params.c"]
+
+[[reached]]
+family = "advanced"
+body = "^_z_str_se_atoui$"
+callers = ["src/collections/advanced_cache.c"]
 
 [[family]]
 id = "inbound"
@@ -122,7 +153,7 @@ id = "declare"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
 wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row"]
-pico = ["declare", "_z_register_", "_z_unregister_", "resource", "_z_get_resource", "subscription", "_z_prune_declaration", "_z_subscriber", "z_subscriber_", "z_publisher_id", "z_internal_subscriber_check", "z_internal_publisher_check", "_z_keyexpr_wire_declaration", "_z_filter_target"]
+pico = ["declare", "^_z_cache_declaration$", "_z_register_", "_z_unregister_", "resource", "_z_get_resource", "subscription", "_z_prune_declaration", "_z_subscriber", "z_subscriber_", "z_publisher_id", "z_internal_subscriber_check", "z_internal_publisher_check", "_z_keyexpr_wire_declaration", "_z_filter_target"]
 about = "own declarations, their tables and their keys"
 
 [[family]]
@@ -139,6 +170,7 @@ kind = "P"
 areas = ["sessions", "driver", "transport"]
 wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "::answer_on\\b", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass", "::lose_link\\b", "LinkRooms", "faces::ActOn", "faces::TurnOn", "faces::LendInto", "RejoinBuf", "link_cells::", "PlacedLink", "ports::Ports", "SiteFacts", "TablePlace>::clear\\b", "faces::Dial", "faces::wake_reader", "owe_placing"]
 pico = ["_z_transport_peer", "accept_task", "_z_open_connect_locator", "_z_new_peer", "_z_add_peers", "_zp_add_peers", "_z_pending_peers", "_z_open_bind_listener", "reopen", "has_router_peer"]
+wz_calls = ["^wz_capi_coop::engine::direct::accept_links$", "^wz_runtime_coop::transport::state::next_accepted$", "^wz_runtime_coop::faces::accept_at$"]
 about = "the faces of a session: accept, the second link to a node, the face table and its rows"
 
 [[family]]

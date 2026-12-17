@@ -52,7 +52,22 @@ of work inside one area of one case, read from the explain report the size ledge
   each of their bodies the report lists (`owners[].symbols`) is given to the first family, in the
   file's order, that names that owner, before the names are read, so one mechanism is one family
   wherever its code was inlined. What an owner does not list (`symbols_rest`) stays with the
-  body's name, so the bytes of a row are the report's whatever the patterns. The
+  body's name, so the bytes of a row are the report's whatever the patterns. Before the owners,
+  `wz_calls` name a family's functions as the report names a call inlined into a wz body (`calls`:
+  the owner of the function's file and its name, `wz_capi_coop::engine::direct::accept_links`),
+  and the bytes of such a call, the code inlined under it with them, go to the first family that
+  names it: a mechanism inlined into another's turn is that mechanism's. A report that names no
+  calls moves nothing. A zenoh-pico body of
+  a general tool (a string splitter, a sorted map) is a family's only while that family is what
+  reaches it in the image: `[[reached]]` names such bodies (`body`, a pattern read at the
+  family's place in the order) and the files of the family that call them (`callers`), and the
+  family names the files whose bytes mean the image links it at all (`pico_roots`). In a case
+  whose image holds no byte of a root, or one of whose files calls the body without being one of
+  `callers`, the body goes on to the families after it. The callers are read in the zenoh-pico
+  tree at the report's pin (`git grep -lw` of the body's name and of each name in `through`,
+  a macro that writes calls to it, over `src` and `include`), less the body's own files (its
+  owners and the header of a source's own path), and a caller is in the image when it owns a byte
+  there: a file, as the report places bytes, not a function. The
   family `rest` is last, has no patterns and every area: what no family names. `kind` is the
   structural cause as the work census reads it (P: both do the work, wz in more code; M: the
   no-heap form's work; W: work zenoh-pico does not do; PM: both; unread).
@@ -198,7 +213,8 @@ STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 KEYS = {
     "family": {"id": str, "kind": str, "areas": list, "wz": list, "pico": list, "about": str,
-               "wz_owners": list, "pico_owners": list},
+               "wz_owners": list, "pico_owners": list, "pico_roots": list, "wz_calls": list},
+    "reached": {"family": str, "body": str, "callers": list, "through": list},
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
              "cases": list, "owner": str, "section": str, "branch": str,
              "estimate": list, "measured": list, "deletes": list, "after": list,
@@ -212,6 +228,7 @@ REQUIRED = {
     "family": ("id", "kind", "areas", "wz", "pico", "about"),
     "step": ("id", "title", "design", "families", "cases", "owner"),
     "accept": ("case", "family", "reason"),
+    "reached": ("family", "body", "callers"),
     "document": ("path", "about"),
     "reading": ("case", "commit", "date", "pin"),
     "row": ("case", "area", "family", "wz", "pico"),
@@ -632,8 +649,10 @@ def ledger_keys(root: pathlib.Path) -> tuple[list[str], list[str]]:
     return list(data["cases"]), [area["id"] for area in data["areas"]]
 
 
-def family_of(families: list[dict], side: str, area: str, name: str) -> str:
-    """The family a body of one side in one area is given (the module doc)."""
+def family_of(families: list[dict], side: str, area: str, name: str,
+              reached: Callable[[str, str], bool] | None = None) -> str:
+    """The family a body of one side in one area is given (the module doc); `reached` says whether
+    a family's `[[reached]]` bodies take the name in this case."""
     import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
     if side == "wz":
         name = ledger.generic_key(name)
@@ -642,7 +661,43 @@ def family_of(families: list[dict], side: str, area: str, name: str) -> str:
             continue
         if any(re.search(pattern, name) for pattern in family[side]):
             return family["id"]
+        if reached is not None and reached(family["id"], name):
+            return family["id"]
     return REST
+
+
+PICO_TREE = pathlib.Path("vendor/zenoh-pico")
+_CALLERS: dict[tuple[str, str], frozenset[str]] = {}
+
+
+def pico_callers(pin: str, word: str) -> frozenset[str]:
+    """The files of zenoh-pico at `pin` that name `word`, under `src` and `include`."""
+    if (pin, word) not in _CALLERS:
+        run = subprocess.run(["git", "-C", str(ROOT / PICO_TREE), "grep", "-lw", "-e", word, pin,
+                              "--", "src", "include"], capture_output=True, text=True, check=False)
+        if run.returncode not in (0, 1):
+            raise ValueError(f"{PICO_TREE.as_posix()} at {pin} does not say who names {word}: "
+                             f"{run.stderr.strip()[:160]}")
+        _CALLERS[(pin, word)] = frozenset(line.split(":", 1)[1] for line in run.stdout.splitlines())
+    return _CALLERS[(pin, word)]
+
+
+def own_files(owners: set[str]) -> set[str]:
+    """A zenoh-pico body's own files: its owners and the header of each source's own path."""
+    own = set(owners)
+    for path in owners:
+        if path.startswith("src/") and path.endswith(".c"):
+            own.add("include/zenoh-pico/" + path.removeprefix("src/").removesuffix(".c") + ".h")
+    return own
+
+
+def call_family_of(families: list[dict], side: str, area: str, call: str) -> str | None:
+    """The family that names a call inlined into a body (the report's `calls`) of one side in one
+    area, if any."""
+    for family in families:
+        if area in family["areas"] and any(re.search(p, call) for p in family.get(f"{side}_calls", [])):
+            return family["id"]
+    return None
 
 
 def owner_family_of(families: list[dict], side: str, area: str, owner: str) -> str | None:
@@ -653,9 +708,35 @@ def owner_family_of(families: list[dict], side: str, area: str, owner: str) -> s
     return None
 
 
-def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[int]]:
-    """A case's cells from its explain report: (area, family) to the wz and zenoh-pico bytes."""
+def rows_of(families: list[dict], report: dict, reached: list[dict] | tuple = (),
+            callers: Callable[[str, str], frozenset[str]] = pico_callers,
+            ) -> dict[tuple[str, str], list[int]]:
+    """A case's cells from its explain report: (area, family) to the wz and zenoh-pico bytes.
+    `reached` are the register's `[[reached]]`, `callers` who names a word at a pin."""
     import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
+    # The zenoh-pico files that own a byte of the image, and each body's own.
+    present: set[str] = set()
+    owners_of: dict[str, set[str]] = {}
+    for sides in report["areas"].values():
+        for body in sides["pico"]["symbols"]:
+            files = {o for o in (body.get("owner") or "").split(" + ") if o}
+            present |= files
+            owners_of.setdefault(body["name"], set()).update(files)
+    roots = {family["id"]: set(family.get("pico_roots", [])) for family in families}
+
+    def reached_by(family: str, name: str) -> bool:
+        for entry in reached:
+            if entry["family"] != family or not re.search(entry["body"], name):
+                continue
+            if not roots.get(family, set()) & present:
+                return False
+            # A clone of a body (`.constprop.0`, `.part.0`) is named in the source as the body.
+            named: set[str] = set()
+            for word in (name.split(".")[0], *entry.get("through", [])):
+                named |= callers(report["pin"], word)
+            return (named - own_files(owners_of.get(name, set()))) & present <= set(entry["callers"])
+        return False
+
     cells: dict[tuple[str, str], list[int]] = {}
     for area, sides in report["areas"].items():
         # The report explains the bytes no owner placed as two areas of its own; the ledger holds
@@ -666,6 +747,15 @@ def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[in
             left: dict[str, int] = {}
             for body in sides[side]["symbols"]:
                 left[body["name"]] = left.get(body["name"], 0) + body["bytes"]
+            # A call a family names, inlined into another body, goes to that family first, with
+            # the code inlined under it, whatever source wrote its lines.
+            for body in sides[side]["symbols"]:
+                for call in body.get("calls", []):
+                    family = call_family_of(families, side, area, call["call"])
+                    taken = min(call["bytes"], left.get(body["name"], 0)) if family else 0
+                    if taken:
+                        left[body["name"]] -= taken
+                        cells.setdefault((area, family), [0, 0])[index] += taken
             # A named source's listed part of a body goes to its family first, out of what the
             # body holds, so no byte is counted twice and none is lost.
             for owner in sides[side].get("owners", []):
@@ -679,7 +769,8 @@ def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[in
                         cells.setdefault((area, family), [0, 0])[index] += taken
             for name, size in left.items():
                 if size:
-                    key = (area, family_of(families, side, area, name))
+                    key = (area, family_of(families, side, area, name,
+                                           reached_by if side == "pico" else None))
                     cells.setdefault(key, [0, 0])[index] += size
     return cells
 
@@ -725,7 +816,7 @@ def refresh(text: str, reports: dict[str, dict], commit: str) -> str:
     for case, report in reports.items():
         readings.append({"case": case, "commit": commit, "date": report["date"],
                          "pin": report["pin"]})
-        for (area, family), (wz, pico) in sorted(rows_of(families, report).items()):
+        for (area, family), (wz, pico) in sorted(rows_of(families, report, register.all("reached")).items()):
             rows.append({"case": case, "area": area, "family": family, "wz": wz, "pico": pico})
     head, _ = split_text(text)
     return head.rstrip("\n") + "\n\n" + render_records(readings, rows)
@@ -876,6 +967,7 @@ def check(text: str, root: pathlib.Path, git: Git,
             found.append(f"{kind} `{name}` is there twice")
     if not families or families[-1]["id"] != REST or families[-1]["wz"] or families[-1]["pico"] \
             or families[-1].get("wz_owners") or families[-1].get("pico_owners") \
+            or families[-1].get("pico_roots") or families[-1].get("wz_calls") \
             or sorted(families[-1]["areas"]) != sorted(areas):
         found.append(f"the last family is `{REST}`, with no patterns and every area of the ledger")
     for family in families:
@@ -884,12 +976,26 @@ def check(text: str, root: pathlib.Path, git: Git,
         for area in family["areas"]:
             if area not in areas:
                 found.append(f"family `{family['id']}`: `{area}` is no area of the ledger")
-        for side in (*SIDES, *(f"{s}_owners" for s in SIDES)):
+        for side in (*SIDES, *(f"{s}_owners" for s in SIDES), "wz_calls"):
             for pattern in family.get(side, []):
                 try:
                     re.compile(pattern)
                 except re.error as err:
                     found.append(f"family `{family['id']}`: {side} pattern {pattern!r}: {err}")
+    rooted = {f["id"] for f in families if f.get("pico_roots")}
+    for at, entry in enumerate(register.all("reached")):
+        label = f"reached {at + 1} ({entry['body']!r})"
+        if entry["family"] not in family_ids or entry["family"] == REST:
+            found.append(f"{label}: `{entry['family']}` is no family a body can be reached by")
+        elif entry["family"] not in rooted:
+            found.append(f"{label}: family `{entry['family']}` names no `pico_roots`, so no image "
+                         "can be said to link it")
+        try:
+            re.compile(entry["body"])
+        except re.error as err:
+            found.append(f"{label}: body pattern: {err}")
+        if not entry["callers"]:
+            found.append(f"{label}: names no caller")
 
     head, records = split_text(text)
     if MARK not in text:
@@ -1060,7 +1166,11 @@ def check(text: str, root: pathlib.Path, git: Git,
                 found.append(f"explain report of {case}: schema {report.get('schema')}, the ledger "
                              f"writes {ledger.EXPLAIN_SCHEMA}")
                 continue
-            want = {k: v for k, v in rows_of(families, report).items()}
+            try:
+                want = rows_of(families, report, register.all("reached"))
+            except ValueError as err:
+                found.append(f"rows of {case}: {err}")
+                continue
             have = {(r["area"], r["family"]): [r["wz"], r["pico"]]
                     for r in register.all("row") if r["case"] == case}
             if want != have:
@@ -1386,6 +1496,51 @@ def selftest() -> int:
                [sum(v[0] for v in cells.values()), sum(v[1] for v in cells.values())] == [190, 120],
                cells)
 
+        # A call a family names goes to it, the code under it with it, before the owners; a body
+        # holds no more than it has.
+        called = [dict(sourced[0], wz_calls=[r"^a::accept$"]), *sourced[1:]]
+        with_calls = {"areas": {"sessions": {
+            "wz": {"symbols": [{"name": "a::turn", "bytes": 100,
+                                "calls": [{"call": "a::accept", "bytes": 70},
+                                          {"call": "a::other", "bytes": 20}]},
+                               {"name": "a::declare_row", "bytes": 10,
+                                "calls": [{"call": "a::accept", "bytes": 99}]}],
+                   "owners": [{"owner": "a::jobs", "symbols": [{"symbol": "a::turn", "bytes": 40}]}]},
+            "pico": {"symbols": [], "owners": []}}}}
+        cells = rows_of(called, with_calls)
+        # Red if the calls are not read: jobs would hold 40 by the owner and rest the other 60.
+        expect("a named call inlined into a body is its family's before the owners read the rest",
+               cells == {("sessions", "jobs"): [110, 0]}, cells)
+
+        # A general tool's body is the family's only while the image links a root of it and no
+        # file of the image outside its callers names it; its own file and header are not callers.
+        tools = [{"id": "adv", "kind": "W", "areas": ["sessions"], "wz": [], "pico": ["_ze_adv"],
+                  "pico_roots": ["src/adv.c"], "about": ""},
+                 {"id": REST, "kind": "unread", "areas": ["sessions"], "wz": [], "pico": [],
+                  "about": ""}]
+        reached = [{"family": "adv", "body": "^_z_split$", "callers": ["src/adv.c"]}]
+
+        def image(*files: str) -> dict:
+            symbols = [{"name": "_z_split", "bytes": 50, "owner": "src/utils/string.c"}]
+            symbols += [{"name": f"f{n}", "bytes": 1, "owner": path} for n, path in enumerate(files)]
+            return {"pin": "p1", "areas": {"sessions": {"wz": {"symbols": [], "owners": []},
+                                                        "pico": {"symbols": symbols, "owners": []}}}}
+
+        def named(_pin: str, word: str) -> frozenset[str]:
+            return frozenset({"_z_split": {"src/adv.c", "src/other.c", "src/utils/string.c",
+                                           "include/zenoh-pico/utils/string.h"}}.get(word, set()))
+
+        def split_in(report: dict) -> str:
+            cells_now = rows_of(tools, report, reached, named)
+            return next(f for (_, f), (_, pico) in cells_now.items() if pico >= 50)
+        # Red if the guard is dropped (every case adv) or reads callers outside the image.
+        expect("a tool the root alone calls in the image is the family's",
+               split_in(image("src/adv.c", "include/zenoh-pico/utils/string.h")) == "adv")
+        expect("a tool another file of the image calls is not the family's",
+               split_in(image("src/adv.c", "src/other.c")) == REST)
+        expect("a tool in an image that links no root is not the family's",
+               split_in(image("src/other_unused.c")) == REST)
+
         def refused(name: str, changed: str, needle: str, reports: dict | None = None) -> None:
             found_now, _ = check(changed, root, git, reports)
             expect(name, any(needle in f for f in found_now), found_now)
@@ -1485,6 +1640,12 @@ def selftest() -> int:
         refused("a `rest` that names an owner is refused",
                 text.replace('wz = []\npico = []', 'wz = []\npico = []\nwz_owners = ["a"]'),
                 "the last family is")
+        refused("a body reached by a family that names no root is refused",
+                text + '\n[[reached]]\nfamily = "declare"\nbody = "^_z_split$"\ncallers = ["src/a.c"]\n',
+                "names no `pico_roots`")
+        refused("a body reached by no family is refused",
+                text + '\n[[reached]]\nfamily = "nobody"\nbody = "^_z_split$"\ncallers = ["src/a.c"]\n',
+                "is no family a body can be reached by")
         # (b) designs, sections, commits, branches, documents.
         refused("a design that is not there is refused",
                 text.replace("docs/size/steps/s1.md\"\nsection", "docs/size/steps/s9.md\"\nsection"),
