@@ -236,12 +236,11 @@ mod tests {
     /// `wire` as its reader reads it.
     fn read(wire: &[u8]) -> PushRead<'_> {
         let mut read = PushRead::default();
-        let PushRead { view, exts, .. } = &mut read;
-        let _verdict = crate::network_message::push_read::read_push(
+        let PushRead { view, .. } = &mut read;
+        crate::network_message::push_read::read_push(
             crate::ext_admit::ChainRules::BUILD,
             &mut sce_forge_runtime::codec::SceCursor::new(wire),
             view,
-            exts,
         )
         .expect("the reader reads it");
         read

@@ -112,13 +112,12 @@ fn assert_frame_read_alike(unit: &[u8]) {
     // A link's receive reads a head with no chain ahead of that reader, and leaves it any other.
     #[cfg(all(feature = "session-unicast", wz_group_walk))]
     {
-        let bare = crate::inbound::bare_frame_head(crate::ext_admit::ChainRules::BUILD, unit);
+        let bare = crate::inbound::bare_frame_head(unit);
         assert_eq!(bare.is_some(), view.extensions.is_none());
         if let Some((bare, bare_at)) = bare {
             assert_eq!(bare.sn, head.sn);
             assert_eq!(bare.reliable, head.reliable);
             assert_eq!(bare.priority(), head.priority());
-            assert_eq!(bare.ext_admission(), head.ext_admission());
             assert_eq!(bare_at, payload_at);
         }
     }
@@ -137,10 +136,7 @@ fn a_head_the_bare_read_leaves_is_read_by_the_other_reader() {
         &[0x25][..],
         &[0x25, 0xAC][..],
     ] {
-        assert!(
-            crate::inbound::bare_frame_head(rules, unit).is_none(),
-            "{unit:?}"
-        );
+        assert!(crate::inbound::bare_frame_head(unit).is_none(), "{unit:?}");
     }
     assert!(matches!(
         crate::unit_walk::read_link_head(rules, &[0x25, 0xAC]),
@@ -280,11 +276,6 @@ fn the_entries_after_a_long_chain_prefix_are_read_in_place() {
         .expect("a Frame")
         .expect("the in-place reader reads it");
     assert_eq!(head.priority(), Priority::from_wire(2));
-    #[cfg(feature = "session-unicast")]
-    assert_eq!(
-        head.ext_admission(),
-        crate::ext_admit::ExtAdmission::Admissible
-    );
 
     let mut fragment = vec![0xE6, 0xAC, 0x02];
     fragment.extend_from_slice(&NINE_UNREAD);
@@ -302,43 +293,74 @@ fn the_entries_after_a_long_chain_prefix_are_read_in_place() {
             dropped: true
         }
     );
-    #[cfg(feature = "session-unicast")]
-    assert_eq!(
-        head.ext_admission(),
-        crate::ext_admit::ExtAdmission::Admissible
-    );
 }
 
 /// The in-place reader keeps no list of a chain's headers, so the entry the
 /// admission rule refuses is found wherever it lies: a mandatory entry of an id
-/// a Frame does not declare, tenth in the chain, refuses the Frame as the owned
-/// decode's verdict does.
+/// a Frame does not declare, tenth in the chain, refuses the Frame's head as the owned
+/// decode's verdict refuses the Frame. Turned red by a head read that admits the entry or
+/// refuses it with another error.
 #[cfg(feature = "session-unicast")]
 #[test]
 fn a_refused_entry_after_a_long_chain_prefix_refuses_the_frame_in_place() {
     use crate::ext_admit::ExtAdmission;
+    use crate::parse_error::InboundParseError;
     let mut frame = vec![0x85, 0xAC, 0x02];
     frame.extend_from_slice(&NINE_UNREAD);
     frame.push(0x1C);
     frame.extend_from_slice(&PAYLOAD);
-    let (head, _) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, &frame)
+    let refused = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, &frame)
         .expect("a Frame")
-        .expect("the in-place reader reads it");
+        .err();
     assert_eq!(
-        head.ext_admission(),
-        ExtAdmission::UnknownMandatory { eid: 0x1C }
+        refused,
+        Some(InboundParseError::UnknownMandatoryExt { eid: 0x1C })
     );
+    assert!(refused.is_some_and(|error| error.is_chain_refusal()));
     let owned = parse_inbound(&frame).expect("the owned decode reads it");
     assert_eq!(
         owned.ext_admission(crate::ext_admit::ChainRules::BUILD),
-        head.ext_admission()
+        ExtAdmission::UnknownMandatory { eid: 0x1C }
     );
 
-    // CONTROL: the same entry without the mandatory bit is admissible.
+    // CONTROL: the same entry without the mandatory bit is read past.
     let last_entry = frame.len() - PAYLOAD.len() - 1;
     frame[last_entry] = 0x0C;
     let (head, _) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, &frame)
         .expect("a Frame")
         .expect("the in-place reader reads it");
-    assert_eq!(head.ext_admission(), ExtAdmission::Admissible);
+    assert_eq!(head.priority(), Priority::DEFAULT);
+}
+
+/// A Fragment whose own chain carries a mandatory entry of no known id is refused by the
+/// in-place head read with the refusal, and the same fragment without the mandatory bit is read
+/// with the markers before it kept. Turned red by a fragment head read that admits the entry.
+#[cfg(all(feature = "session-unicast", feature = "reassembly"))]
+#[test]
+fn a_refused_entry_refuses_the_fragment_in_place() {
+    use crate::parse_error::InboundParseError;
+    let mut fragment = vec![0xE6, 0xAC, 0x02, 0x82, 0x1C];
+    fragment.extend_from_slice(&PAYLOAD);
+    let refused = parse_fragment_in_place(crate::ext_admit::ChainRules::BUILD, &fragment)
+        .expect("a Fragment")
+        .err();
+    assert_eq!(
+        refused,
+        Some(InboundParseError::UnknownMandatoryExt { eid: 0x1C })
+    );
+
+    // CONTROL: without the mandatory bit the entry is read past and the First marker kept.
+    fragment[4] = 0x0C;
+    let (head, payload_at) =
+        parse_fragment_in_place(crate::ext_admit::ChainRules::BUILD, &fragment)
+            .expect("a Fragment")
+            .expect("the in-place reader reads it");
+    assert_eq!(
+        head.markers(),
+        crate::extfragment::FragmentMarkers {
+            first: true,
+            dropped: false
+        }
+    );
+    assert_eq!(payload_at, fragment.len() - PAYLOAD.len());
 }

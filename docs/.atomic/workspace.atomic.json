@@ -6346,6 +6346,149 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6106": {
+      "decision_summary": "Replacement codec-one-form step 0 of 5: the codec C6, C8 and C9 work lands as the base AX-5 to AX-9 build on, and a reply's extension chain is refused by the rule main adopted.",
+      "changes_bullets": [
+        "ax branch rebuilt so its merge carries only its conflict resolution; out/ regenerated in its own commit; main merged (ext_admit.rs follows the branch's chain.rs move, size_register.toml follows main).",
+        "chain.rs hook refuses a Reply chain by the reply-ext-chain rule; ChainRules follows main's struct form.",
+        "assert_reads_as_ruled no longer dead in some forms; the seam test runs Reply under PICO and BUILD."
+      ],
+      "verification_bullets": [
+        "drive::mandatory_extension_seam_tests 2 passed; ext_admit and chain tests 2 passed; clippy session-core rc0; static gates and deterministic_test_layer rc0; merge_keeps_parents rc0.",
+        "Kind: structural replacement codec-one-form, base step."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-5 needs the SCE codec writer to read a source trait; AX-6 waits on L3-4; AX-8 and AX-9 next."
+      ]
+    },
+    "Round 6107": {
+      "decision_summary": "Replacement read-life step 2 of 4 (L2): a face steps first and is looked at only when the step told an event, its life is due, its link end passed or an open waits; one clock read per pass.",
+      "changes_bullets": [
+        "row_turn steps before any look in every listen and group form, one thread included; quiet_steps counts under listen or group.",
+        "Deleted old bodies: row_turn's first look before the step, SessionState::look per step on one thread, the LG now_ms reads in Looked::At, group_life and look."
+      ],
+      "verification_bullets": [
+        "check wz-capi-coop --all-targets in three forms rc0; a_read_ tests 8 passed (one new); a_read_turns_every_face_once passed in T and default; static gates and deterministic_test_layer rc0.",
+        "Kind: structural replacement read-life, step 2 of 4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 3 and 4 (L3, L4)."
+      ]
+    },
+    "Round 6108": {
+      "decision_summary": "Replacement query-area step 2 of 4 (Q5a rest): a dispatch hold is the row's hold count, and ending an arrival is the one release body.",
+      "changes_bullets": [
+        "Stage::Arriving replaced by the row's holds count; OwnFinalHold, tokio stage_release and end_owing call release; LinkRows::owe_final and forget end in place, keeping the Final on the row.",
+        "Deleted old bodies: Stage::Arriving, FinalHolds::end_arrival, end_next_arrival, end_owed (take_owed remains for tests)."
+      ],
+      "verification_bullets": [
+        "session-core query tests 86/86, reply_budget_refusal 2/2; coop tests::queryable:: 46/46; mcu admin_reply_fits 2/2; check tokio rc0; clippy rc0; deterministic_test_layer and static gates rc0.",
+        "Kind: structural replacement query-area, step 2 of 4; measured nostd 0, pdef +7, api +44, ship -76, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q5b: the stage byte becomes the keep count and Owed moves to Marks, deleting Kept, KeptRow and the put_row/take_row pair."
+      ]
+    },
+    "Round 6109": {
+      "decision_summary": "Repay a main red: a publisher dropped after its session closed returns, because a write filter row the close leaves behind is let go without a wait.",
+      "changes_bullets": [
+        "wz-capi-coop Session::undeclare_row_as waits on the closed session only for rows whose table the close walks (row.table.listener() is some); a write filter row answers Retraction::Closed at once.",
+        "New simulated-world test asserts the drop returns within 10 s."
+      ],
+      "verification_bullets": [
+        "New test and a_write_through_a_publisher_let_go_of_is_refused_as_closed ran 2 green; coop an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed ran 1 green; clippy wz-capi-coop rc0; deterministic_test_layer and static gates rc0.",
+        "Kind: defect fix (regression from 5119a481d2)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6110": {
+      "decision_summary": "Close WW-H at step 4 with its measured reason, and design the heap cell's next replacement WW-P: one give-back body for lent objects, one Shared end, two slot types.",
+      "changes_bullets": [
+        "one-store-of-chunks.md section 9: chunks body table, ~300 B removable by a merge, its RAM cost; steps 5 and 6 withdrawn; WW-H row withdrawn.",
+        "New one-give-of-objects.md: pico heap bodies 1,521 B line by line; wz object_slot, kept and process_pool per case; targets api <= 2,150, client and peer <= 1,250; the gap left stated.",
+        "Register rows WW-P and WW-P1 to WW-P3, not-started."
+      ],
+      "verification_bullets": [
+        "Static gates, size_register --check and merge_keeps_parents rc0; documents only.",
+        "Kind: structural replacement WW-P, design note; WW-H closed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-P1 to WW-P3."
+      ]
+    },
+    "Round 6111": {
+      "decision_summary": "A size explanation and its frames name the source they measured: the commit, its tree and whether tracked files differed.",
+      "changes_bullets": [
+        "size_ledger_gate.measured_source() returns HEAD commit, tree and changed (submodules included), each None where git does not answer.",
+        "explain-<case>.json gains a measured key (EXPLAIN_SCHEMA stays 6); frames-<case>.json.gz carries it (FRAMES_SCHEMA 3; older records read as FramesUnread and are rewritten).",
+        "The DLL explain is left as it is."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --selftest 254/254 (new arms: round trip, refusal of a record without the key or of a wrong type, HEAD and tree, None outside git); static gates 0.",
+        "Kind: defect fix (measurement provenance)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size_ledger_gate --check exit 1 on a lane machine is read on the landing lane."
+      ]
+    },
+    "Round 6112": {
+      "decision_summary": "Replacement DTLS engine step 2: a DTLS dial wakes only on its socket's input, its own timer or its deadline, not every millisecond.",
+      "changes_bullets": [
+        "session-core LinkInput::DialAwaiting and DialStage::Awaiting (link-dtls): looked at only at the deadline.",
+        "runtime-coop PendingDial::input_wait and step_due_ms; idle_wait waits on the dial input bounded by its timer; dials_answered returns the faces whose dial answered.",
+        "tls-mbedtls DtlsSocket::step_due_ms is the Mbed TLS timer or the deadline, None once the handshake ends.",
+        "Deleted old bodies: the 1 ms look at a DTLS dial."
+      ],
+      "verification_bullets": [
+        "Measured against merge-base: nostd 0, pdef 0, api 0, ship 0.",
+        "session-core 1/1, runtime-coop 6/6, tls-mbedtls datagram 10/10, capi-coop host_dtls and dtls_keys 6/6, capi-pico dtls_coop_roundtrip 3/3; clippy four crates rc0.",
+        "Kind: required feature, step 2 of 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3: close_notify on close and cookies on the engine clock."
+      ]
+    },
+    "Round 6113": {
+      "decision_summary": "A send ring never loses a record silently: a record past the ring is answered broken and the link closes as on a write failure, and a commit past its reservation is refused whole.",
+      "changes_bullets": [
+        "TxRing::part's range check becomes holds(); take_record_part and take_records_part answer Err(RingBroken) without a write and let the record go; TxRegion writes pass it on.",
+        "stream_link::write_owed fails with SocketFault::RING_BROKEN, so the link fails and discards, reported as a write failure; discard walks past the broken record.",
+        "publish_marked refuses a commit longer than its reservation and lets the reservation go; RingBatch::offer answers Failed."
+      ],
+      "verification_bullets": [
+        "session-core tx_ring::, link::records::, send_place::tests:: 45 passed; ring form 24 passed; check runtime-coop forms rc0; clippy session-core and runtime-coop rc0; static gates 0.",
+        "Kind: defect fix (silent loss; pico closes the link on a send failure)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
