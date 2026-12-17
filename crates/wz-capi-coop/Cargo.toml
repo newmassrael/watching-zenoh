@@ -912,8 +912,9 @@ declaration-refusal-excludes = []
 # the group's face, and a reply or a Final is taken only of a face that owes one. Without it the row
 # counts the Finals it is owed (`get_legs::FinalCount`), as zenoh-pico's pending query counts
 # `_remaining_finals`: any face's Final takes one, and a get whose face went before its Final stands
-# until its deadline (`engine::registry::GetColumn`).
-get-legs-by-face = ["query"]
+# until its deadline (`engine::registry::GetColumn`). It reads the row of a get, so a build without
+# `query` names nothing of it.
+get-legs-by-face = []
 # `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told under
 # the key its extension carries, as zenoh's session tells it, the session core's feature of the same
 # name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.

@@ -13766,9 +13766,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         while let Some(at) = self.engine.groups.let_go_next() {
             self.engine.rooms.forget(at);
             self.departed.group_ended(
-                #[cfg(feature = "get-legs-by-face")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 tables_mut(&mut self.app),
-                #[cfg(feature = "get-legs-by-face")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 at,
                 &self.matching,
             );
@@ -14345,7 +14345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = self.faces.get(at).map(|place| place.row.id) {
             self.departed.remove_face(
-                #[cfg(feature = "get-legs-by-face")]
+                #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
                 tables_mut(&mut self.app),
                 &self.matching,
                 HeldFace::new(at, id),
