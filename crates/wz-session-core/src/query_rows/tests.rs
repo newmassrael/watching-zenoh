@@ -349,10 +349,9 @@ fn a_final_owed_keeps_its_row_until_its_link_takes_it() {
 }
 
 /// A place owes its link while a Final of a query that came by it is owed, and no more once the
-/// link took it; a query still held, and a Final of another place, owe nothing there. The places
-/// that owe are found in their order from the one a walk stands at. Turned red by an `owes_at` or
-/// `owed_place` that reads a live row as owed, reads another place's row, or keeps a row the link
-/// took, and by an `owed_place` that names the place of the row found first.
+/// link took it; a query still held, and a Final of another place, owe nothing there. Turned red
+/// by an `owed_at` that reads a live row as owed, reads another place's row, or keeps a row the
+/// link took.
 #[test]
 fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     let mut holds = holds(3);
@@ -361,29 +360,23 @@ fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     assert!(holds.admit(1, 7));
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
-    assert!(
-        !holds.owes_at(3),
+    assert_eq!(
+        holds.owed_at(3),
+        None,
         "CONTROL: a query still held owes nothing"
     );
     let due = holds.keeping_finals(|holds| holds.release(1, 7));
     assert_eq!(due, Some(QosLevel::DEFAULT));
-    assert!(holds.owes_at(3), "a Final owed");
-    assert!(!holds.owes_at(4), "and nothing of the other place");
-    assert_eq!(holds.owed_place(0), Some(3));
-    assert_eq!(holds.owed_place(4), None, "a live row owes nothing");
+    assert!(holds.owed_at(3).is_some(), "a Final owed");
+    assert_eq!(holds.owed_at(4), None, "and nothing of the other place");
     assert!(holds.arrive(1, 9, 1));
     holds.owe(1, 9, QosLevel::DEFAULT);
     let due = holds.keeping_finals(|holds| holds.end_arrival(1, 9));
     assert_eq!(due, Some(QosLevel::DEFAULT));
-    assert_eq!(holds.owed_place(0), Some(1), "the lower place, owed later");
-    assert_eq!(
-        holds.owed_place(2),
-        Some(3),
-        "from the place the walk stands at"
-    );
+    assert!(holds.owed_at(1).is_some(), "each place its own");
     let unsent = holds.owed_at(3).expect("the Final owed");
     assert!(holds.final_left(&unsent));
-    assert!(!holds.owes_at(3), "the link took it");
+    assert_eq!(holds.owed_at(3), None, "the link took it");
 }
 
 /// A Final no row holds names its query by its link, its place and its request id, and its link by
@@ -698,7 +691,7 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
         "the call's hold was the last"
     );
     assert_eq!(holds.len(), 1, "the Final is owed in its row");
-    assert!(holds.owes_at(3));
+    assert!(holds.owed_at(3).is_some());
     assert!(holds.arrive(1, 8, 4));
     holds.owe(1, 8, QosLevel::DEFAULT);
     assert_eq!(holds.end_arrival(1, 8), Some(QosLevel::DEFAULT));

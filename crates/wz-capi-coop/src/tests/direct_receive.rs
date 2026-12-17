@@ -2409,7 +2409,7 @@ fn a_read_turns_every_face_once() {
 /// with nothing owed and with the face's marks set as owing, and a place past the table's rows,
 /// which holds no face, owes nothing. CONTROL: a face marked as owing is read so, so the reads that
 /// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
-/// than the look by its place (`Session::owes_of`, `DirectFace::owes_told`), or one that misses
+/// than the look by its place (`owed::OwesMark::owes`, `DirectFace::owes_told`), or one that misses
 /// the Finals the queries' rows keep.
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 #[test]

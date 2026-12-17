@@ -739,14 +739,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             })
     }
 
-    /// The first place from `from` on that a Final is owed to, in the order of the places.
-    pub fn owed_place(&self, from: usize) -> Option<usize> {
-        self.owed()
-            .map(|h| usize::from(h.at))
-            .filter(|at| *at >= from)
-            .min()
-    }
-
     /// The Final `unsent` ([`Self::owed_at`]) left its row: its link took it, or its place holds
     /// another session since, which never asked it. Whether a row owed it.
     pub fn final_left(&mut self, unsent: &UnsentFinal) -> bool {
@@ -754,11 +746,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             h.stage == Stage::Owed && h.generation == unsent.generation && h.rid == unsent.rid
         });
         row.is_some_and(|row| self.take_row(row))
-    }
-
-    /// Whether a Final is owed to place `at` ([`Self::owed_at`]).
-    pub fn owes_at(&self, at: usize) -> bool {
-        self.owed().any(|h| usize::from(h.at) == at)
     }
 
     /// The rows whose Final is owed.

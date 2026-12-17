@@ -18584,7 +18584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 #[cfg(feature = "queryable")]
-                let owed_first = || self.owes_of(face);
+                let owed_first = || face.owes_answers();
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
                 if asks_room
@@ -21437,10 +21437,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owed_at.set(due.map(|_| at));
             Some(at)
         });
-        // A Final still in its row, as its link had no room for it or no leg was written for it, is
-        // noted for the walk of what the links are owed.
-        if owed_at.get().is_some() && !took.get() {
-            self.plane.note_unsent();
+        // A Final still in its row, as its link had no room for it or no leg was written for it,
+        // marks its face as owed it, for the walk of what the links are owed.
+        if let Some(at) = owed_at.get().filter(|_| !took.get()) {
+            self.mark_row_at(at);
         }
         // The session a step ended has no link to send on: its hold is let go of alone.
         if answered.is_none() {

@@ -1149,27 +1149,29 @@ room and of the Interest's answer, and the stop handed down to it. Estimated, no
 message, so a per of about 192 and a net of about 311 in these runs. The images held against
 zenoh-pico name no `push-runs` and do not move.
 
-**Step E2, designed: one word of what the face owes.** A bit a debt: a reply held, a refused
-Request's Final, a Final left in a query's row, declarations not told, the rest of an Interest's
-answer, a Request kept, a close asked for. Who comes to owe sets its bit after it wrote the debt. The
-read takes the word once before its input and serves the bits it finds; a debt its service leaves
-sets the bit again; one made while the link is read is found by the next turn, which its maker wakes
-the reader for. The next pass reads the same word. There is no second path: a turn with no bit set
-runs the same body, whose services have nothing to do.
+**Step E2, built: one word of what the face owes.** The face's mark (`owed::OwesMark`) holds a
+bit a debt: a refused Request's Final its place keeps (`FINAL`), replies held (`REPLIES`),
+declarations not told (`TOLD`, the declarations' lane), a Final left in its query's row (`ROW`)
+and Requests kept undispatched (`KEPT`). Who comes to owe sets its bit after it wrote the debt: the
+read that left a Final in a row (`DirectSink::mark_left_unsent`) or a turn of an answer that did
+(`Session::end_answer`), and the read that kept a Request. The sender of a place's answers takes
+`ROW` with the place held before it reads the rows and sets it again for a Final it leaves; the
+read clears `KEPT` and asks the store again after, so a Request another read of the face kept
+meanwhile sets it again. The walk reads the word once before its input and once after
+(`owed::Debts`); a record's stop and a Request's keep read it once each.
 
-Deleted by E2: two of the three `owes_of`, `finals_owed_at` with the plane's note of unsent Finals
-(`QueryPlane::unsent_noted`, which is the session's where the bit is the face's), the second
-`send_answers_owed`, the second question of the Requests kept, and `DirectFace::told_owed` as a word
-of its own. Estimated, not measured: 100 to 170 a read, so 5 to 8 of the net here and the whole of it
-for a stream of one message a frame.
+Deleted by E2: `Session::owes_of` and `Session::finals_owed_at`, the plane's note of unsent
+Finals (`QueryPlane::unsent`, `note_unsent`, `unsent_noted`, `take_unsent_note`), which was the
+session's where the bit is the face's, the rows' own walk for the places owed
+(`FinalHolds::owed_place`, `FinalHolds::owes_at`) beside the walk of the marks, the store's
+question of the Requests kept in the walk (`KeptRequests::holds_at` twice a read) and
+`OwesMark::holds_final` as a question of its own. The second `send_answers_owed` stays: with no
+face marked it is one load of the count, and it sends what the step's own writes made room for.
+Estimated, not measured: 100 to 170 a read.
 
-The order a face's send asks the word in is open: `owes_of` is asked by the senders too
-(`Session::passes_over`), under the face's place, and the declarations' bit is another lane's to
-write. E2 begins once both are settled.
-
-**Tests of E2, red before it**: each debt, made from another thread between two reads, is served by
-the next turn; a debt set while its service runs is not lost; a turn with no debt reads the word once
-before its input.
+**Tests of E2**: `owed::tests::a_final_left_in_a_row_is_owed_counted_once_and_taken_once` and
+`a_request_kept_is_no_answer_owed_and_is_cleared_once_none_is_held`, beside the room tests of the
+queries, which a Final left in its row and Requests kept are served by.
 
 **After them**, in order of what is left a read: the stretch's 468 (the kept sample copied for each
 stretch, 41; the delivery entered and left), the link's 378 (K4), the wait's 291, where `poll_on` and
