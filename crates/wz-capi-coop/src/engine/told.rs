@@ -214,8 +214,8 @@ pub(super) type SyncSide = ();
 pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// The one walk of the rows of the session's faces: each face's place in order, then each
     /// member of a group, in the order of the rows of its group's member table. The row `asked`
-    /// asks for is picked on it, read where it lies, and copied out with the texts it names
-    /// ([`LinkTexts::copied`]), so its reader holds no lock of the session; `None` past the last.
+    /// asks for is picked on it, read where it lies, and read out with its ends' locators written
+    /// ([`LinkTexts::read`]), so its reader holds no lock of the session; `None` past the last.
     ///
     /// - A standing row is the face's from what its link said as it came up, or the member's off
     ///   its row ([`AskedRow::Standing`]).
@@ -385,8 +385,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A link that joined is told by the row it joined as, or by the row it went as when
                 // its departure is untold too; the face's own link, lost while joined links carry
-                // the face, by the row the face came up with. Told by the texts copied as the link
-                // changed, not read again here.
+                // the face, by the row the face came up with. Read through the names kept as the link
+                // changed, not the place's, which may name another link by now.
                 #[cfg(wz_face_joins)]
                 RowAt::Link(place_at) => {
                     let place = self.faces.place_mut(place_at)?;
@@ -398,9 +398,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         UntoldChange::Went(told) => (FaceEventKind::LinkDown, Some(told)),
                     };
                     self.let_go_if_spent(place_at);
-                    let Some((row, texts)) = told else {
+                    let Some((row, names)) = told else {
                         continue;
                     };
+                    let (row, texts) = LinkTexts::read(&row, &names);
                     return Some(ReadRow {
                         #[cfg(feature = "link-facts")]
                         at,
@@ -435,7 +436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(feature = "group")]
                     groups,
                 };
-                LinkTexts::copied(&row, &texts)
+                LinkTexts::read(&row, &texts)
             });
             // A face taken besides the dial (`listen`) alone departs and keeps its place.
             #[cfg(feature = "listen")]
