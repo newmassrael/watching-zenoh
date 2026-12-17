@@ -1,9 +1,26 @@
 seq = 2669
 id = "ebdcbc0a373d"
-order = 2672
 
 [submit]
 commit = "a56d458fb19a71327109fec4d1b71016aa13e996"
 base = "826488835aff066325925b62e95d39750892cb21"
 machine = "mf977c53d872e"
 at = 1797525955
+
+[return]
+reason = "derive-failed"
+detail = "with the items' side of deploy/size-steps/pending/l3-W1-L3.toml (docs/rfc/0024, 4.5b): the derive actions wz-config-write abi-file file-round size-file size-view regen-codegen crossimpl-links: abi-file failed (exit 1); size-view failed (exit 1)"
+report = "m4ebcafa55b94:0000002669-ebdcbc0a373d/attempt-3.log"
+at = 1797539298
+
+[[return.actions]]
+name = "abi-file"
+state = "fail"
+exit = 1
+tail = ["sidecar_path: workspace.atomic.json", "written_bytes: 2781965", "gate-provenance: deploy/gate-landings.toml gives R6190 to 0 gate(s), keeps 86 row(s), drops 0", "bx: action `opcount-file`: no file matches its `when` (`deploy/opcount-ratchet/pending/*.json`): nothing to do", "size-register FAIL: deploy/size-steps/pending/l3-W1-L3.toml: step `l3-W1-L3` is landed already", "action `size-file` exited with exit status: 1; nothing was applied"]
+
+[[return.actions]]
+name = "size-view"
+state = "fail"
+exit = 1
+tail = ["size-register FAIL: deploy/size-steps/pending/l3-W1-L3.toml: step `l3-W1-L3` is landed already", "action `size-file` exited with exit status: 1; nothing was applied"]
