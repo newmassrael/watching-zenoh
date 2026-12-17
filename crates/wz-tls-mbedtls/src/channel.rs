@@ -532,16 +532,35 @@ pub struct Psk {
 #[cfg(feature = "psk")]
 impl Psk {
     /// The key `key` named by `identity`. A key or an identity of no bytes, or one longer than
-    /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`]. A `const fn`,
-    /// so that a key an image is built with is a `static` it lends for the program.
+    /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`].
     pub const fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
-        if key.is_empty()
-            || key.len() > PSK_KEY_MAX
-            || identity.is_empty()
-            || identity.len() > PSK_IDENTITY_MAX
-        {
+        if !Self::fits(key, identity) {
             return Err(TlsError::NoTrust);
         }
+        Ok(Self::filled(key, identity))
+    }
+
+    /// The key `key` named by `identity` that a program's build states, made when it compiles so
+    /// that the program lends it from a `static`: a key or an identity [`Self::new`] refuses
+    /// stops the build (and panics where it is made at run time).
+    pub const fn stated(key: &[u8], identity: &[u8]) -> Self {
+        assert!(
+            Self::fits(key, identity),
+            "a pre-shared key or its identity is empty or longer than its buffer"
+        );
+        Self::filled(key, identity)
+    }
+
+    /// Whether `key` and `identity` each hold at least one byte and fit their buffers.
+    const fn fits(key: &[u8], identity: &[u8]) -> bool {
+        !key.is_empty()
+            && key.len() <= PSK_KEY_MAX
+            && !identity.is_empty()
+            && identity.len() <= PSK_IDENTITY_MAX
+    }
+
+    /// The value of `key` and `identity`, which fit their buffers ([`Self::fits`]).
+    const fn filled(key: &[u8], identity: &[u8]) -> Self {
         let mut psk = Self {
             key: [0; PSK_KEY_MAX],
             key_len: key.len(),
@@ -553,7 +572,7 @@ impl Psk {
             .split_at_mut(identity.len())
             .0
             .copy_from_slice(identity);
-        Ok(psk)
+        psk
     }
 
     /// The key and its identity as the C side reads them, borrowed from this value.

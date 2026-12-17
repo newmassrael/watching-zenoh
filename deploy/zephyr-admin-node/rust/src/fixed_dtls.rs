@@ -20,7 +20,7 @@ use core::net::IpAddr;
 use wz::runtime_zephyr::net::{ZephyrStack, ZephyrUdpSocket};
 use wz_runtime_coop::dtls_slot::DtlsStack;
 use wz_runtime_coop::stream_link::NoDial;
-use wz_tls_mbedtls::channel::{start_on_platform_arena, Psk, PSK_IDENTITY_MAX, PSK_KEY_MAX};
+use wz_tls_mbedtls::channel::{start_on_platform_arena, Psk, PSK_KEY_MAX};
 use wz_tls_mbedtls::datagram::PskDial;
 
 use crate::fixed_client::Clock;
@@ -41,28 +41,19 @@ struct Key {
 /// The key the build states (`CONFIG_WZ_DTLS_PSK_KEY`, handed to cargo as `WZ_DTLS_PSK_KEY`).
 const KEY: Key = key(env!("WZ_DTLS_PSK_KEY"));
 
-/// The key and its identity, lent to every dial for the program.
-static PSK: Psk = match Psk::new(KEY.bytes.split_at(KEY.len).0, IDENTITY.as_bytes()) {
-    Ok(psk) => psk,
-    Err(_) => panic!("the channel refuses the build's pre-shared key"),
-};
+/// The key and its identity, lent to every dial for the program; an identity the channel refuses
+/// (empty, or longer than its buffer) stops the build.
+static PSK: Psk = Psk::stated(KEY.bytes.split_at(KEY.len).0, IDENTITY.as_bytes());
 
 /// The identity the key is named by (`CONFIG_WZ_DTLS_PSK_IDENTITY`).
-const IDENTITY: &str = {
-    let identity = env!("WZ_DTLS_PSK_IDENTITY");
-    assert!(
-        !identity.is_empty() && identity.len() <= PSK_IDENTITY_MAX,
-        "WZ_DTLS_PSK_IDENTITY is empty or longer than a key's identity"
-    );
-    identity
-};
+const IDENTITY: &str = env!("WZ_DTLS_PSK_IDENTITY");
 
 /// The bytes the hex text `text` spells, two lowercase digits a byte; a text of anything else, or
 /// of a key shorter than [`KEY_MIN`] or longer than [`PSK_KEY_MAX`] bytes, stops the build.
 const fn key(text: &str) -> Key {
     let digits = text.as_bytes();
     assert!(
-        digits.len() % 2 == 0,
+        digits.len().is_multiple_of(2),
         "WZ_DTLS_PSK_KEY is not a whole number of bytes of hex"
     );
     let len = digits.len() / 2;
