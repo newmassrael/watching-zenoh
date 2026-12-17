@@ -6710,7 +6710,7 @@ mod wake_budget_tests {
         let (_hold, pump, _now_ms) =
             pump_over(Rc::new(Recording::default()), SessionRole::Initiator);
         assert!(
-            pump.session.engine.get_current_state() == S::SentInitSyn,
+            pump.record.session.engine.get_current_state() == S::SentInitSyn,
             "CONTROL"
         );
 
@@ -6718,15 +6718,15 @@ mod wake_budget_tests {
         link.sealed.set(Some(Ok(false)));
         let (_hold, mut pump, now_ms) = pump_over(link.clone(), SessionRole::Initiator);
         let mut sink = |_event: IterationEvent<'_, '_>| {};
-        assert!(pump.session.engine.get_current_state() == S::LinkOpening);
+        assert!(pump.record.session.engine.get_current_state() == S::LinkOpening);
         assert!(pump.service_due(now_ms, &mut sink).is_none());
         assert!(
-            pump.session.engine.get_current_state() == S::LinkOpening,
+            pump.record.session.engine.get_current_state() == S::LinkOpening,
             "a step while the link is being made"
         );
         link.sealed.set(Some(Ok(true)));
         assert!(pump.service_due(now_ms, &mut sink).is_none());
-        assert!(pump.session.engine.get_current_state() == S::SentInitSyn);
+        assert!(pump.record.session.engine.get_current_state() == S::SentInitSyn);
     }
 
     /// An initiator whose link failed to be made ends, and one whose link is never made is given
@@ -6756,10 +6756,10 @@ mod wake_budget_tests {
         .deadline_ms;
         hand_time(&mut pump, now_ms);
         hand_time(&mut pump, now_ms + window);
-        assert!(pump.session.engine.get_current_state() == S::LinkOpening);
+        assert!(pump.record.session.engine.get_current_state() == S::LinkOpening);
         hand_time(&mut pump, now_ms + 1 + window);
         assert!(
-            pump.session.engine.get_current_state() != S::LinkOpening,
+            pump.record.session.engine.get_current_state() != S::LinkOpening,
             "given up at the deadline"
         );
     }

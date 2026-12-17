@@ -10384,7 +10384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     const TELLS_WAITS: bool =
         <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
-            <L as SessionLinks<LinkCount>>::Pump,
+            <L as SessionLinks<LinkCount>>::Body,
             LinkCount,
         >>::NAMES_ANSWER
             || cfg!(feature = "scout-answer");

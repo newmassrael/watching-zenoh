@@ -4421,7 +4421,7 @@ impl<
 
     /// Put the dial `begun` of the endpoint `named` names in the face at `at`, in place of the link
     /// it holds, to be asked at the face's next read ([`Self::put_dial`]): the input the face's
-    /// life takes, the dial under way ([`Self::under_way`]). A link the stack made as the dial
+    /// life takes, the dial under way. A link the stack made as the dial
     /// began is held by the face, and that read answers the dial made ([`Self::read_face`]), so
     /// the life is told the made link by the look that carries out what it asks.
     pub fn put_begun<P: FacePlaces<F, N, Dial = L::Dial>>(
@@ -4443,7 +4443,7 @@ impl<
                     walk: begun.walk,
                 };
                 self.put_dial(faces, at, Dial::named(named, begun));
-                self.under_way(self.face_dial(faces, at))
+                LinkInput::DialPending
             }
         }
     }
