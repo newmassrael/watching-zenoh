@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement DTLS one engine, step 6 of 6: a named profile host-dtls turns the dtls link on; the four default images stay as they were.
+'''
+changes = '''
+- configs/profiles/host-dtls.conf (host-peer plus link-dtls, empty roots refused) registered in bx.toml and .gitattributes; a pending ABI arm record so the landing derives its baselines.
+- dtls-one-engine.md section 8 and the dtls-slot register row record the step; old bodies were deleted in step 5c.
+'''
+verification = '''
+- static gates and abi_register --check rc0; no code changed, so off images are unchanged (nostd measured +0).
+- Kind: structural replacement DTLS one engine, completing step.
+'''
+carry = '''
+- host-peer-all superset and the os_needs value of link-dtls.
+'''
