@@ -1066,6 +1066,10 @@ close-tells-peers = [
 # the session's value (`src/session.rs`, `initial_final`); a build without `peer` has no peer
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
+# `congestion-control-check`: a session whose policy of the same name is on refuses a write, a get
+# and a declaration whose options state a congestion control zenoh-pico's enum does not name. Off,
+# or with the policy off, such a value is taken and sent as DROP, as zenoh-pico sends it.
+congestion-control-check = ["wz-session-core/carries-congestion-control-check"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1775,6 +1779,7 @@ transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 # no link for.
 transport-link-quic = [
     "dep:wz-tls-pem",
+    "wz-tls-pem/base64",
     "wz-capi-coop?/quic",
     "tls-material-at-link",
     "tls-empty-roots-refused",
@@ -1796,7 +1801,7 @@ host-std = ["os-host", "wz-cdylib-runtime/host-std"]
 # links no `std`. It reads the
 # host's wall clock for the certificates' dates, so a Zephyr image is refused it by name
 # (`src/lib.rs`), and beside `tls-mbedtls` it is refused: a library has one `tls/` link.
-transport-link-tls = ["dep:wz-tls-pem", "wz-capi-coop?/tls-rustls", "link-tls"]
+transport-link-tls = ["dep:wz-tls-pem", "wz-tls-pem/base64", "wz-capi-coop?/tls-rustls", "link-tls"]
 # The `tls/` link, dial and accept, as zenoh-pico's `Z_FEATURE_LINK_TLS` names it: the capability that
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
 # and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls),
@@ -1814,7 +1819,9 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # so a default build takes it with `--features tls-mbedtls`; beside `transport-link-tls` (rustls)
 # it is refused: a library has one `tls/` link.
 # The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
-# them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
+# them) and resolved by `wz-tls-pem` without `std`, so the library links none; a base64 value is
+# decoded by Mbed TLS's own decoder, as zenoh-pico's link decodes it, and `wz-tls-pem`'s `base64`
+# stays off, so the library links that one decoder. It is a capability
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # is the one every capability carries and turns nothing on.
 tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tls"]
@@ -1946,6 +1953,7 @@ pinning-lock = [
     "lease-expiry-close",
     "close-tells-peers",
     "initial-final-every-peer-link",
+    "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",

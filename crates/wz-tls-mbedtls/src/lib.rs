@@ -78,6 +78,9 @@ pub mod es256;
 // QUIC's packet protection over the library's PSA Crypto, for a QUIC connection of fixed memory.
 #[cfg(feature = "quic")]
 pub mod quic;
+// Its C side is compiled by this crate's build of the pinned library alone.
+#[cfg(feature = "vendored")]
+pub mod sha256;
 pub mod stream;
 
 // The tests run the channel, so they link the library `vendored` builds.

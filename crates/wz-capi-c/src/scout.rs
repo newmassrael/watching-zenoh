@@ -30,6 +30,7 @@ use crate::abi::{
 };
 use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::string::view_string_over;
 use crate::string_array::StringArrayState;
@@ -149,17 +150,15 @@ const _: () = {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_scout_options_default(this_: *mut z_scout_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_scout_options_t {
-            timeout_ms: SCOUTING_TIMEOUT_DEFAULT_MS,
-            what: c_int::from(SCOUTING_WHAT_DEFAULT),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &SCOUT_DEFAULTS) };
 }
+
+/// The defaults [`z_scout_options_default`] writes: the scouting host's timeout and kinds.
+static SCOUT_DEFAULTS: Defaults = Defaults::of::<z_scout_options_t>(image!(&[
+    preset!(z_scout_options_t, timeout_ms: u64 = SCOUTING_TIMEOUT_DEFAULT_MS),
+    preset!(z_scout_options_t, what: c_int = SCOUTING_WHAT_DEFAULT as c_int),
+]));
 
 /// Render a `whatami` bitmask as a static view string (zenoh-c
 /// `z_whatami_to_view_string`).

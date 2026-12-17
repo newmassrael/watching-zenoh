@@ -903,8 +903,8 @@ pub mod peer_init_caps;
 
 // R311ei — anti-amplification cookie signing key (`SigningKey` +
 // `SigningKeyTooShort`) + the HMAC-SHA256 cookie primitive
-// (`generate_cookie_hmac_sha256`). Pure crypto/value construction over
-// the RustCrypto hmac + sha2 stack; alloc-gated (the key is
+// (`generate_cookie_hmac_sha256`). Pure crypto/value construction, HMAC
+// over the SHA-256 a key is made with; alloc-gated (the key is
 // `Zeroizing<Vec<u8>>`). DP3 leaf lifted from
 // `wz-runtime-tokio::session_glue`; the OS-entropy constructor stays
 // AP-only as a free fn in the tokio crate (getrandom has no MCU

@@ -273,7 +273,7 @@ use {
 #[cfg(feature = "queryable")]
 mod query;
 
-#[cfg(wz_owes_answers)]
+#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 mod owed;
 #[cfg(wz_owes_answers)]
 mod parked;
@@ -1300,6 +1300,52 @@ pub struct StepReport {
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
+}
+
+/// What a read the program made came to ([`Session::read_took`]), which zenoh-pico's read answers
+/// apart. Ordered by what a read's steps came to: the read is the most any of its steps came to.
+#[cfg(not(feature = "threads"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReadTook {
+    /// The session held no transport, and nothing was read.
+    NoTransport,
+    /// No link of the session was up, and nothing was read.
+    NoLink,
+    /// It took nothing, and no link it read carries datagrams.
+    Nothing,
+    /// It took nothing, and a link it read carries datagrams: a single read of it received none.
+    NoDatagram,
+    /// It took input.
+    Input,
+}
+
+#[cfg(not(feature = "threads"))]
+impl ReadTook {
+    /// What a step of a link that took `units` of its input came to, `datagrams` whether the link
+    /// carries datagrams, asked only of a step that took none.
+    #[inline(always)]
+    pub(crate) fn of_step(units: usize, datagrams: impl FnOnce() -> bool) -> Self {
+        if units != 0 {
+            Self::Input
+        } else if datagrams() {
+            Self::NoDatagram
+        } else {
+            Self::Nothing
+        }
+    }
+}
+
+/// What a session's transport is, which the doors a program steps answer by
+/// ([`Session::transport_held`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportHeld {
+    /// None: the session was closed, or it is a client's whose link is gone.
+    None,
+    /// The listener of a peer whose listen came up, which zenoh-pico's peer holds as its
+    /// transport.
+    Listener,
+    /// The links the session dialled, or the groups it joined.
+    Links,
 }
 
 /// What a judgment of whether the session goes on without a locator it could not open or let go
@@ -3675,6 +3721,10 @@ pub(crate) struct Takes {
     /// operation decides (`Session::tell_faces_owed`).
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     pub(crate) owed_walks: core::sync::atomic::AtomicUsize,
+    /// The faces' reads a note of the faces owed changes of the declarations woke, each as its
+    /// face came to owe anew (`Session::note_owing`).
+    #[cfg(not(wz_told_at_once))]
+    pub(crate) told_wakes: core::sync::atomic::AtomicUsize,
     /// The writers of a plan, and of a get's request after its take, that waited for a face's send
     /// place another sender held (`direct`'s `Session::write_leg`, waiting, and
     /// `Session::own_after_take`), counted as each began its wait.
@@ -7950,11 +8000,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` before the first, and from a publish under a hold or a write that asks the next
     /// let-go to publish ([`Self::republish`]) until the let-go that writes.
     let_go_at: core::cell::Cell<Option<LetGoInputs>>,
-    /// The faces whose row says they are owed changes of the declarations
-    /// (`DirectFace::told_owed`), as the last note of them left it (`Session::note_owing`), the
-    /// one writer of those words: a note reaches only the faces whose word it changes.
-    #[cfg(not(wz_told_at_once))]
-    noted_owing: ToldFaces,
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
     let_go_runs: core::cell::Cell<usize>,
@@ -9148,6 +9193,20 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
             return;
         }
         self.sink.hand(sample, self.exposes());
+    }
+
+    /// Hand the callback a stretch of samples that differ in their payload and the buffer it lies
+    /// in alone, `sample` first and then each `next` writes over it
+    /// ([`wz_session_core::callbacks::SampleCallback::hand_each`]): [`Self::hand`] made once for
+    /// the stretch. The caller hands a row whose samples its machine's walk hands (`column`) each
+    /// by itself.
+    #[cfg(wz_push_runs)]
+    pub(crate) fn hand_each<'s>(
+        &self,
+        sample: &mut SampleRef<'s>,
+        next: impl FnMut(&mut SampleRef<'s>) -> bool,
+    ) {
+        self.sink.hand_each(sample, self.exposes(), next);
     }
 }
 
@@ -14542,8 +14601,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of its own, moved again into the parameters once the key is there. A build whose
         // session machine has no accepting role, or whose acceptor mints no cookie (no
         // `accept-cookie`), holds no key, and its draw takes nothing.
-        let cookie_signing_key =
-            CookieKey::draw(&mut self.entropy).map_err(|_| TransportRefusal::EntropyUnavailable)?;
+        // A build whose channel is Mbed TLS builds the key's MACs on that library's SHA-256, so it
+        // links one compression.
+        #[cfg(feature = "tls-mbedtls")]
+        let drawn = CookieKey::draw_hashed_by(&mut self.entropy, crate::tls::sha256_two);
+        #[cfg(not(feature = "tls-mbedtls"))]
+        let drawn = CookieKey::draw(&mut self.entropy);
+        let cookie_signing_key = drawn.map_err(|_| TransportRefusal::EntropyUnavailable)?;
         // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
         // cookie key of its own per attempt.
         let params = SessionInitParams {
@@ -15727,8 +15791,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
-            #[cfg(not(wz_told_at_once))]
-            addr_of_mut!((*at).engine.noted_owing).write(ToldFaces::NONE);
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*at).engine.let_go_runs).write(core::cell::Cell::new(0));
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -15882,8 +15944,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         verdicts_at: _,
                         plans_at: _,
                         let_go_at: _,
-                        #[cfg(not(wz_told_at_once))]
-                            noted_owing: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
                         #[cfg(feature = "listen")]
@@ -16777,6 +16837,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// What the session's transport is ([`TransportHeld`]): none where it holds none
+    /// ([`Self::has_transport`]), else the listener where a port of it listens, as zenoh-pico's
+    /// peer whose listen came up holds the listener as its transport, else its links.
+    pub fn transport_held(&self) -> TransportHeld {
+        if !self.has_transport() {
+            return TransportHeld::None;
+        }
+        #[cfg(feature = "listen")]
+        if self
+            .live()
+            .is_some_and(|core| core.0.engine.transport.links.ports_listening())
+        {
+            return TransportHeld::Listener;
+        }
+        TransportHeld::Links
+    }
+
     /// The endpoints the session listens on, as bound: a port the config named as 0 is the one
     /// the stack chose. Empty once the session is closed (`listen`).
     #[cfg(feature = "listen")]
@@ -16919,6 +16996,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.store(true, Ordering::Release);
+        #[cfg(wz_push_runs)]
+        self.cut_runs();
         #[cfg(wz_owners)]
         self.wake_owners();
         #[cfg(feature = "link-tasks")]
@@ -17923,9 +18002,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces written what they are owed through `legs`, before a decision and after it
     /// ([`Self::planned_told`]), those whose links had no room for it noted (`Self::note_owing`)
     /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
-    /// link refused the declaration the operation fails whole. Where no face may be owed anything
-    /// and none is noted as left owing, nothing is to write, to note or to stand behind, and no
-    /// face is walked: every send asks this twice.
+    /// link refused the declaration the operation fails whole. Where no face may be owed anything,
+    /// nothing is to write, to note or to stand behind, and no face is walked: every send asks
+    /// this twice. No face's word says it owes then, as each write of the tables' marks is noted
+    /// on the faces before the session's lock is let go of (`Session::note_owing`).
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -17935,11 +18015,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // The operation's own message is held back from a face noted as left owing alone, and the
         // faces it stands behind were noted as they were named, so none of either is left here.
-        if tables(&core.app).owes_no_face() && core.engine.noted_owing.is_empty() {
+        if tables(&core.app).owes_no_face() {
             #[cfg(test)]
             assert!(
-                core.owing_faces().is_empty() && legs.take_held_own().is_empty(),
-                "a face is owed what neither its mark nor its note names"
+                core.owing_faces().is_empty()
+                    && legs.take_held_own().is_empty()
+                    && (0..self.direct.len())
+                        .filter_map(|at| self.direct.get(at))
+                        .all(|face| !face.owes_told()),
+                "a face is owed what its mark does not name, or its word says it owes"
             );
             return false;
         }
@@ -18651,7 +18735,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 #[cfg(feature = "queryable")]
-                let owed_first = || self.owes_of(face);
+                let owed_first = || face.owes_answers();
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
                 if asks_room
@@ -21452,10 +21536,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owed_at.set(due.map(|_| at));
             Some(at)
         });
-        // A Final still in its row, as its link had no room for it or no leg was written for it, is
-        // noted for the walk of what the links are owed.
-        if owed_at.get().is_some() && !took.get() {
-            self.plane.note_unsent();
+        // A Final still in its row, as its link had no room for it or no leg was written for it,
+        // marks its face as owed it, for the walk of what the links are owed.
+        if let Some(at) = owed_at.get().filter(|_| !took.get()) {
+            self.mark_row_at(at);
         }
         // The session a step ended has no link to send on: its hold is let go of alone.
         if answered.is_none() {
@@ -23818,6 +23902,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // SAFETY: the caller's.
         unsafe { self.deliveries.defer(node) };
+        // A run of Pushes ends before its next, so the let-go runs where the callback returned.
+        #[cfg(wz_push_runs)]
+        self.cut_runs();
         true
     }
 
@@ -24163,6 +24250,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
         self.closed.store(true, Ordering::Release);
+        #[cfg(wz_push_runs)]
+        self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the
         // program runs with no read task beside it among them, waited for as the stop waits.
         #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
@@ -24491,7 +24580,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        self.read_direct(NO_STEP_BOUND_US)
+        self.read_direct(NO_STEP_BOUND_US).map(|_| ())
+    }
+
+    /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
+    /// step of its faces' pumps and groups came to, as the read returns it: a session with no
+    /// transport ([`Self::has_transport`]), or none of whose links is up, as the reads of its faces
+    /// last told it, and that joined no group, reads nothing, as zenoh-pico's read reads nothing
+    /// with no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `if (curr_peer == NULL) {`). A read that found the reader's seat taken took none.
+    #[cfg(not(feature = "threads"))]
+    pub fn read_took(&self) -> Result<ReadTook, SessionClosed> {
+        if !self.has_transport() {
+            return Ok(ReadTook::NoTransport);
+        }
+        if !self.told_link_up() {
+            return Ok(ReadTook::NoLink);
+        }
+        self.read_direct(NO_STEP_BOUND_US).map(direct::Took::read)
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].
@@ -26231,7 +26337,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
     // The read steps its faces itself (`direct`).
     fn read_within(&self, most_ms: u32) -> Result<(), SessionClosed> {
-        self.read_direct(step_bound_us(most_ms))
+        self.read_direct(step_bound_us(most_ms)).map(|_| ())
     }
 
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
