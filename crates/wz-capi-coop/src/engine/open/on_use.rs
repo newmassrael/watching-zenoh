@@ -107,7 +107,7 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "link-admission")]
         admission,
         #[cfg(feature = "listen")]
-        port_rows: ListenRows::counted(transport.endpoints.listens()),
+        port_rows: ListenRows::counted(plan.transport().port_rows()),
         runtime,
         local,
     };
