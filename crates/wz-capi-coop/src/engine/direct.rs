@@ -11252,12 +11252,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it leaves its row due by, as a link's parts are lent their row's due word; whether a group is joined,
     /// which changes only with what the look changes under the row's send place or with a join
     /// whose session went past its first step, kept where the session's transport is read with no
-    /// take of its lock (`Session::has_transport`); and the row's pump due, the next step of its
-    /// session, its life's wake armed as a face's is (`Self::look`). A look that a step follows, one before any step of
-    /// the session it finds running, arms none: the look after the step arms what the step left,
-    /// and an arm lowers the timers' bound for good until a walk settles it, so a due of the step
-    /// about to be made would end the next wait at once. What the step left is read here
-    /// (`group::GroupPump::looked`). The join's send part, for the caller to place with the session
+    /// take of its lock (`Session::has_transport`); and, where the pump holds no session, the row's
+    /// pump due: none, or at once for an end its last session left unread. A pump that holds a
+    /// session is armed by the tail of its step's walk (`Self::group_step`), as a link's is, never
+    /// by a look: an arm lowers the timers' bound for good until a walk settles it, so a look's due
+    /// of the step about to be made would end the next wait at once. What the step left is read
+    /// here (`group::GroupPump::looked`). The join's send part, for the caller to place with the session
     /// let go of (placed here, under that lock, where no other thread's send waits for the place),
     /// and whether the group is owed its asks, made by a look after a step, once the join's first
     /// JOIN has left, so no ask leaves ahead of it.
@@ -11301,11 +11301,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(pump) = slot.rx_mut().column.group_mut() {
             pump.looked();
         }
-        let pump = slot.rx().column.group();
-        if after.is_some() || !pump.is_some_and(|pump| pump.holds_session()) {
-            let owes_answer = pump.is_some_and(super::group::GroupPump::owes_answer);
-            let due_us = group.and_then(|group| group.due_us(owes_answer));
-            self.arm_pump(face, due_us.unwrap_or(u64::MAX));
+        // A row whose pump holds a session is armed by the tail of its step's walk
+        // (`Self::group_step`); one that holds none is stepped by nothing, and due at once only for
+        // the end its last session left unread, which this look's turn reads.
+        if !slot
+            .rx()
+            .column
+            .group()
+            .is_some_and(super::group::GroupPump::holds_session)
+        {
+            let end_unread = group.is_some_and(|group| group.end_unread());
+            self.arm_pump(face, if end_unread { 0 } else { u64::MAX });
         }
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
         #[cfg(not(wz_place_waits))]
@@ -11438,6 +11444,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
+        // The walk's tail arms the row's pump with what the step and the answer after it left, as
+        // a link's walk arms its pump (`Self::walk`).
+        if let Some(pump) = slot.rx().column.group() {
+            self.arm_pump(face, pump.due_us());
+        }
         true
     }
 
@@ -11615,7 +11626,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A step that owes only the frame a message left open (`group::GroupTx::push`) tries the
         // place, as a step before the due does: a droppable put that meets its hold waits for it
         // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
-        // group due again within its tick (`GroupFace::due_us`).
+        // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us);
         #[cfg(test)]
         if owes {

@@ -743,9 +743,6 @@ pub(super) struct RowCells {
     /// runs, and once read. Kept across the leave of the session's run, which comes before the end
     /// is read, and holding a join of the group off until it is (`GroupPlace::vacant`).
     ended: Cell<Option<MulticastOutcome>>,
-    /// The word of the group's row the session holds its due in, as the read slot that steps it
-    /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
-    row_due: Cell<Option<RowDue>>,
     /// The member the datagram being read came from, as the read names it ahead of each datagram's
     /// records (`IterationEvent::MulticastSource`): what a get addressed to one node, asked of the
     /// group, takes the replies and the Final of that member alone by ([`GroupNotes::sender`]).
@@ -790,7 +787,6 @@ impl RowCells {
             took: Cell::new(false),
             stop: Cell::new(false),
             ended: Cell::new(None),
-            row_due: Cell::new(None),
             #[cfg(wz_group_senders)]
             sender: Cell::new(None),
             join_asked: AtomicBool::new(false),
@@ -812,7 +808,6 @@ impl RowCells {
         self.took.set(false);
         self.stop.set(false);
         self.ended.set(None);
-        self.row_due.set(None);
         *self.join_asked.get_mut() = false;
         #[cfg(wz_tx_coalesce)]
         {
@@ -2240,16 +2235,6 @@ impl<
         self.cells().take_end()
     }
 
-    /// Whether the stack has not said yet whether it joined the group for the join the group
-    /// row's pump column holds unbuilt (`GroupReceive::opening`): a program that answers the join
-    /// after the call that asked for it returned. No session is built on the group until it says,
-    /// so none sends the group a JOIN it never joined; one it refused is built all the same, and
-    /// its session ends at its open as a group whose link was lost (`GroupStep::opened`), once the
-    /// row's life was told the refusal ([`life_input`]).
-    fn join_under_way(&self) -> bool {
-        self.seat_opening() == GroupOpen::UnderWay
-    }
-
     /// Where the join the group row's pump column holds unbuilt stands, as its receive said when
     /// last read; joined once its session was built.
     fn seat_opening(&self) -> GroupOpen {
@@ -2391,68 +2376,11 @@ impl<
         !self.has_ended() && self.facts().input.is_none()
     }
 
-    /// When the group must next be looked at, on the session's clock in microseconds, with nothing
-    /// arriving on it: its session's next beacon or sweep, as its last step said, or at once when
-    /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
-    /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
-    /// it again, or, where `owes_answer`, while the group owes a member the rest of an answer
-    /// (`RowCells::owed`), which the row's next walk goes on with, or while a frame a message left
-    /// open is owed a step whose try of the row's place found it held (`Self::drive_owed`).
-    /// `None`: nothing is due, as once its end was read, when the row's life says when it is
-    /// joined again, and while the stack has not said whether it joined (`Self::join_under_way`):
-    /// what it says reaches the session with the step that follows it.
-    // Out of line: the read's wait and the turn of the group's row read it alike.
-    #[inline(never)]
-    pub(super) fn due_us(&self, owes_answer: bool) -> Option<u64> {
-        if self.join_under_way() {
-            return None;
-        }
-        match self.finished() {
-            Some(true) => Some(0),
-            Some(false) if self.counts().holds() || owes_answer || self.drive_owed() => {
-                let tick_us = self
-                    .core()
-                    .driver()
-                    .pace()
-                    .now_us()
-                    .saturating_add(GROUP_TICK_US);
-                // A datagram kept for its gap is offered again when the gap has passed, which a
-                // tick would overshoot.
-                #[cfg(feature = "fragment-pacing")]
-                let tick_us = self
-                    .counts()
-                    .paced_due_us()
-                    .map_or(tick_us, |due_us| due_us.min(tick_us));
-                Some(
-                    self.session_due_us()
-                        .map_or(0, |due_us| due_us.min(tick_us)),
-                )
-            }
-            Some(false) => Some(self.session_due_us().unwrap_or(0)),
-            None => None,
-        }
-    }
-
-    /// Whether the session's next step owes the socket a frame a message left open
-    /// (`GroupTx::push`): a step that tried the row's place and found a sender's hold left it,
-    /// so the group is due again within its tick, as while it holds a datagram.
-    fn drive_owed(&self) -> bool {
-        #[cfg(wz_tx_coalesce)]
-        {
-            self.cells().owes_drive()
-        }
-        #[cfg(not(wz_tx_coalesce))]
-        {
-            false
-        }
-    }
-
-    /// When the group's session is next due with nothing arriving on it, on the session's clock in
-    /// microseconds, as its last step held it: the word of the group's row of the read slots,
-    /// which the session holds its due in (`GroupPlace::open`). `None` until the session has a word,
-    /// or stepped: due at once.
-    fn session_due_us(&self) -> Option<u64> {
-        self.cells().row_due.get().map(|row| row.due_us())
+    /// Whether the group's session ended with its end not read yet: what a look at the group's row
+    /// whose pump holds no session makes it due at once for (`Session::group_after`), the look
+    /// reading that end.
+    pub(super) fn end_unread(&self) -> bool {
+        self.finished() == Some(true)
     }
 
     /// Ask the group's session to stop: at its next step it tells the group it leaves and lets
@@ -2618,7 +2546,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Whether the group's driver holds a frame its socket refused, which the group's next step
-    /// offers again: what makes the group due on its tick (`GroupFace::due_us`).
+    /// offers again: what makes the group due on its tick (`GroupPump::due_us`).
     pub(super) fn holds_frame(&self) -> bool {
         self.stage().holds()
     }
@@ -3944,7 +3872,7 @@ impl<
     }
 
     /// Whether the group owes a member the rest of an answer (`RowCells::owed`), which makes the
-    /// group's row due on its tick (`GroupFace::due_us`).
+    /// group's row due on its tick (`GroupPump::due_us`).
     pub(super) fn owes_answer(&self) -> bool {
         // SAFETY: as `Self::owed`'s: no body of the notes that reaches it runs meanwhile.
         unsafe { &*self.cells().owed.get() }.is_some()
@@ -4181,7 +4109,6 @@ impl<
         // SAFETY: as `Self::place_mut`; the run reads the slot's row, apart from the place.
         unsafe { place.as_mut() }.open(Some(due), self.row.slot.run());
         beside(self.row.records());
-        self.lend_to_face();
         true
     }
 
@@ -4191,17 +4118,9 @@ impl<
         // every session it builds; the session is its one writer while it is lent, and the slot
         // takes it back as it lets the session go (`Self::let_go`, `Self::leave`), while a session
         // built anew is lent it again only through this. A cell word is reached under the
-        // session's lock alone, as the session is stepped and its face reads it. No bound is lent:
-        // the group's due is read off its row's word by the group's own (`GroupFace::due_us`).
+        // session's lock alone, as the session is stepped and the slot reads it. No bound is lent:
+        // the group's due is read off its row's word at the walk's tail (`Self::due_us`).
         unsafe { DueLend::new(row_due, None) }
-    }
-
-    /// Lend the row's due word to the group's current join, whose face reads it.
-    fn lend_to_face(&self) {
-        self.row.slot.row().cells().row_due.set(Some(RowDue {
-            word: self.row.row_due,
-            epoch_us: self.row.clock.us_at_ms(0),
-        }));
     }
 
     /// What a wait waits on for the group socket's input while the slot holds a session past its
@@ -4323,9 +4242,49 @@ impl<
     }
 
     /// Whether the group owes a member the rest of an answer (`GroupNotes::owes_answer`), which
-    /// makes the group's row due on its tick (`GroupFace::due_us`).
+    /// makes the group's row due on its tick (`Self::due_us`).
     pub(super) fn owes_answer(&self) -> bool {
         self.notes().owes_answer()
+    }
+
+    /// When the row is next due after a step of the session the slot holds, on the session's clock
+    /// in microseconds, as a link's walk leaves its pump due (`Session::group_step`): at once where
+    /// the step ended the session, whose end the look after it reads; else the session's own due,
+    /// held in the row's word, no later than the group's tick while its driver holds a frame the
+    /// socket refused, as the task's own sweep tick offers it again, while the group owes a member
+    /// the rest of an answer (`RowCells::owed`), which the row's next walk goes on with, or while a
+    /// frame a message left open is owed a step whose try of the row's place found it held
+    /// (`RowCells::owes_drive`).
+    pub(super) fn due_us(&self) -> u64 {
+        let row = self.row.slot.row();
+        if row.cells().end_written() {
+            return 0;
+        }
+        // SAFETY: the word lies in the group's row, which outlives the slot (`Self::due_lend`),
+        // and is read under the session's lock, which the session writes it under.
+        let due_ms = wz_session_core::due_word::wait_due_ms(unsafe { self.row.row_due.as_ref() });
+        let due_us = self
+            .row
+            .clock
+            .us_at_ms(0)
+            .saturating_add(due_ms.saturating_mul(1000));
+        #[cfg(wz_tx_coalesce)]
+        let drive_owed = row.cells().owes_drive();
+        #[cfg(not(wz_tx_coalesce))]
+        let drive_owed = false;
+        let core = row.core();
+        if !(core.counts().holds() || self.owes_answer() || drive_owed) {
+            return due_us;
+        }
+        let tick_us = core.driver().pace().now_us().saturating_add(GROUP_TICK_US);
+        // A datagram kept for its gap is offered again when the gap has passed, which a tick would
+        // overshoot.
+        #[cfg(feature = "fragment-pacing")]
+        let tick_us = core
+            .counts()
+            .paced_due_us()
+            .map_or(tick_us, |paced_us| paced_us.min(tick_us));
+        due_us.min(tick_us)
     }
 
     /// The session's clock and epoch, as a step of the group's session reads them.
@@ -4451,16 +4410,11 @@ impl<
     }
 }
 
-// Under the struct's own bounds, which its drop is held to: the withdrawal reads only the join's
-// cells, and the place's leave lets its session go, neither naming the transport's own calls.
+// Under the struct's own bounds, which its drop is held to: the place's leave lets its session go,
+// naming none of the transport's own calls.
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCallbacks>
     GroupPump<K, C, G, Abi>
 {
-    /// Withdraw from the group's current join what `Self::lend_to_face` lent it.
-    fn withdraw_from_face(&self) {
-        self.row.slot.row().cells().row_due.set(None);
-    }
-
     /// The place of the group's session, which this slot alone reaches.
     fn place(&self) -> &GroupPlace<SessionLink<G>> {
         // SAFETY: the place lies in the group's row, which outlives the slot, and this slot is
@@ -4479,30 +4433,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
     for GroupPump<K, C, G, Abi>
 {
     fn drop(&mut self) {
-        self.withdraw_from_face();
         // The session goes with the slot, as the place's one holder: what its transport holds of
         // the stack's goes back before the stack's own tables do.
         self.place_mut().leave();
-    }
-}
-
-/// The word of a group's row the group's session holds its due in, as the read slot lends it to
-/// the join's face (`GroupFace::session_due_us`): the word, and the reading of the session's clock
-/// its milliseconds count from.
-#[derive(Clone, Copy)]
-struct RowDue {
-    word: core::ptr::NonNull<LinkWord>,
-    epoch_us: u64,
-}
-
-impl RowDue {
-    /// The due the word holds, in microseconds of the session's clock: at once where it is to be
-    /// read anew, `u64::MAX` where it holds none.
-    fn due_us(&self) -> u64 {
-        // SAFETY: the word lies in the group's row, which outlives every join's face; a face reads
-        // it under the session's lock, which a cell word is written under (`GroupPump::due_lend`).
-        let due_ms = wz_session_core::due_word::wait_due_ms(unsafe { self.word.as_ref() });
-        self.epoch_us.saturating_add(due_ms.saturating_mul(1000))
     }
 }
 
