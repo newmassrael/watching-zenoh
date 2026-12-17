@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement WW-ROW step R3b-2: a link's body is written into its row's room; a row whose old parts are still held or owed is not a free room, and one gate decides it.
+'''
+changes = '''
+- Session::room_takes_link pays JoinedOwed by try, then reads room_free; dial_in_room and row_for are the only writers; a blocked dial leaves a tell, owed dials begin from dial_left.
+- Deleted old bodies: PartsMade::held, LinkCells::_held, dial_endpoint's guard, begin_handshake's JoinedOwed wait, pay_owed_parts' opened branch.
+'''
+verification = '''
+- multilink_join 19, placing_left 1, link taken 3, sim, faces_added and link_faults 40, multilink 4, listen 48 of 51 (three are main's reds) passed; clippy of five coop forms and runtime-coop rc0; static gates rc0.
+- Kind: structural replacement step (register WW-ROW R3b), after item 2700.
+'''
+carry = '''
+- R3b-3: the arena counts no link cell for a stack whose body lies in its row.
+'''
