@@ -77,9 +77,16 @@ The tag is what makes a stale link harmless. A take reads the head `(k, t)` and 
 `k`. If other threads then take `k`, take its next, and give `k` back, the head is `k` again
 with a link that is no longer the one read. The head's tag has moved past `t`, so the swap fails
 and the take reads again. The tag is 32 bits: a swap succeeds on a stale read only if the head
-changed a multiple of 2^32 times between the take's read and its swap. A target with no 64-bit
-atomic takes the atomic form through `portable-atomic`'s, as the session core does for its 32-bit
-ones. A table only one thread drives keeps the `Cell` form.
+changed a multiple of 2^32 times between the take's read and its swap.
+
+A target with no 64-bit atomic (a Cortex-M core) still has threads, an RTOS's, so it takes the
+atomic form too, in an `AtomicU32`: the first free chunk in the low 16 bits and the tag in the high
+16. A class of that head has at most 65,535 chunks, which its span refuses past (`HeadWord::MOST`,
+held by a const assertion against the half). Its window is narrower: a stale swap succeeds only if
+a take is preempted between its read and its swap while the other threads change the head a
+multiple of 65,536 times and leave it naming the chunk the take read. The `Cell` form is for a
+build with no threads at all (a one-thread build), never for a target because it lacks the wide
+word.
 
 ## 5. What each holder becomes
 

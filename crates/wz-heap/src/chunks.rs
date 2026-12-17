@@ -61,10 +61,10 @@ use crate::late_commit::{LateRows, OpenCommit};
 
 // A class several threads take from with no lock: its free list is this module's, its head a word
 // swapped whole.
-#[cfg(target_has_atomic = "64")]
+#[cfg(target_has_atomic = "32")]
 mod shared;
-#[cfg(target_has_atomic = "64")]
-pub use shared::SharedChunks;
+#[cfg(target_has_atomic = "32")]
+pub use shared::{HeadWord, NativeHead, SharedChunks};
 
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
 /// size and the span's start are multiples of it.
