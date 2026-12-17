@@ -6651,13 +6651,15 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
     /// here into the row, and leave it here when they refuse the row.
     Entity { ask: Option<BuiltAsk<Abi>> },
     /// The write filter of a publisher or a querier on `plane`, asking the Interest `ask` names,
-    /// counting whose declarations its entity's `destination` says: the session's own where it
-    /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
-    /// alone.
+    /// `None` for none, only while some peer of the session is a router where `routed`, read
+    /// under the declaration's take (zenoh-pico's peer, [`wz_capi_port::InterestRule`]); counting
+    /// whose declarations its entity's `destination` says: the session's own where it delivers
+    /// to them ([`counts_own`]), the peers' unless the entity sends to its own session alone.
     WriteFilter {
         wire: &'w WireKey,
         plane: FilterPlane,
-        ask: FilterAsk<'w>,
+        ask: Option<InterestAsk<'w>>,
+        routed: bool,
         destination: Locality,
         /// The schema of the encoding its entity is declared with, which its row keeps.
         schema: Option<&'w [u8]>,
@@ -6701,26 +6703,6 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
             Self::WriteFilter { wire, .. } => Some(wire),
         }
     }
-}
-
-/// The Interest a write filter asks the peers ([`RowOrder::WriteFilter`]).
-#[derive(Clone, Copy)]
-enum FilterAsk<'w> {
-    /// As the caller named it on the key it declared, `None` for none.
-    Given(Option<InterestAsk<'w>>),
-    /// By the declaring ABI's rule on the session's role, on the key as the filter's own
-    /// declaration names it, read under the declaration's take
-    /// ([`wz_capi_port::InterestRule::ask`]).
-    Rule(wz_capi_port::InterestRule),
-}
-
-/// A declaration made ([`Session::declare_row`]): the entity, and what of its key step a write
-/// filter's caller reads: the declaration of its own key (the default for a key the caller
-/// named), and the id the filter's entity took after it.
-struct RowMade {
-    declared: Declared<EntityRow>,
-    own: KeyexprRef,
-    entity: EntityId,
 }
 
 /// The ids a key expression declaration of the session's own may take: none a dictionary of shared
@@ -19467,7 +19449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables take an entity's order into the row; what they refuse is let go of as this
         // call ends, past the lock.
         mut order: RowOrder<'_, Abi>,
-    ) -> Result<RowMade, DeclareRefusal> {
+    ) -> Result<(Declared<EntityRow>, Made), DeclareRefusal> {
         // What the key step is asked, made once, here: the take below adds to it the links as the
         // session's table of sets holds them, and the tables read it where it lies. A kind this
         // build keeps no row of names no key.
@@ -19625,19 +19607,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // is named by, so the entity keeps no hold of its key and lends it from the
                     // row; its Interest names the key as that declaration does.
                     RowOrder::WriteFilter {
-                        wire,
                         plane,
                         ask,
+                        routed,
                         destination,
                         schema,
+                        ..
                     } => {
-                        let (wire, plane) = (*wire, *plane);
-                        let ask = match *ask {
-                            FilterAsk::Given(ask) => ask,
-                            FilterAsk::Rule(rule) => {
-                                rule.ask(|| core.has_router_peer(), keyexpr, wire)
-                            }
-                        };
+                        let plane = *plane;
+                        let ask = ask.filter(|_| !*routed || core.has_router_peer());
                         // A publisher's filter an aggregate includes asks nothing of its own: the
                         // aggregate's filter asks for it, once for every publisher under it.
                         #[cfg(feature = "open-plan")]
@@ -19898,11 +19876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (_, Some(history)) => self.liveliness_subscriber_declared(declared, history)?,
             _ => declared,
         };
-        Ok(RowMade {
-            declared,
-            own: stepped.own.unwrap_or_default(),
-            entity: stepped.id,
-        })
+        Ok((declared, stepped))
     }
 
     /// Undeclare the entity `row` names, of any kind, its kind read off its table: the one body
@@ -22917,7 +22891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ask: built_ask(order, announced_on.unwrap_or_default()),
             },
         )
-        .map(|made| made.declared)
+        .map(|(declared, _)| declared)
     }
 
     /// The session's [`SessionApi::declare_filtered`]: the request's key step, the entity's id and
@@ -22947,20 +22921,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             announced: false,
             gate: CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
         };
-        let made = self.declare_row(
+        // Its Interest names the key by the literal, which the key step names by the filter's own
+        // declaration (`DeclareOrder::interest_name`).
+        let literal = WireKey::literal();
+        let (declared, stepped) = self.declare_row(
             keyexpr,
             stated,
             links,
             RowOrder::WriteFilter {
-                wire: &WireKey::literal(),
+                wire: &literal,
                 plane,
-                ask: FilterAsk::Rule(interest),
+                ask: interest.ask(|| true, keyexpr, &literal),
+                routed: interest == wz_capi_port::InterestRule::WhileRouterPeer,
                 destination,
                 schema,
             },
         )?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
-        let filter = row_id_of(made.declared.id);
+        let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
         // key's hold, undeclared: nothing is left declared.
         if let Some(node) = node {
@@ -22971,11 +22949,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Ok(wz_capi_port::DeclaredFiltered {
             filter,
-            entity: made.entity,
-            key: made.declared.key,
+            entity: stepped.id,
+            key: declared.key,
             // Every write names the key as the filter's own declaration does, holding nothing:
             // the filter's row holds the declaration, which covers the whole key.
-            own: made.own,
+            own: stepped.own.unwrap_or_default(),
         })
     }
 
@@ -23030,7 +23008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ask: built_ask(order, wire),
             },
         )
-        .map(|made| made.declared)
+        .map(|(declared, _)| declared)
         .map_err(declined)
     }
 
@@ -23330,7 +23308,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             schema,
         } = filter;
         // Its Interest's end names no key: its id alone does.
-        let made = self
+        let (declared, _) = self
             .declare_row(
                 keyexpr,
                 KeyStated::Given { retraction: None },
@@ -23338,7 +23316,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 RowOrder::WriteFilter {
                     wire,
                     plane,
-                    ask: FilterAsk::Given(ask),
+                    ask,
+                    routed: false,
                     destination,
                     schema,
                 },
@@ -23346,8 +23325,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
-            id: row_id_of(made.declared.id),
-            key: made.declared.key,
+            id: row_id_of(declared.id),
+            key: declared.key,
         })
     }
 

@@ -1570,6 +1570,44 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
     });
 }
 
+/// A filter whose rule asks while some peer is a router asks its Interest only where the session's
+/// peer is one, read as the filter is declared; one that always asks asks of a peer that is not a
+/// router too, which is the CONTROL that such a peer is asked at all. Turned red by a filter that
+/// asks whatever its peers are, or by one that asks nothing of a router (`RowOrder::WriteFilter`'s
+/// `routed` in `Session::declare_row`).
+#[test]
+fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
+    use super::sim::STAND_IN_AT;
+    use super::ROUTER_ZID;
+    use wz_session_core::WhatAmI;
+
+    let request = |keyexpr, interest| FilteredRequest {
+        interest,
+        ..publisher_request(keyexpr, None)
+    };
+    for (whatami, routed) in [(WhatAmI::Router, true), (WhatAmI::Peer, false)] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, whatami, CatchAll::None);
+            let engine = sim.open(sim.config());
+            sim.rest(&engine);
+            let before = peer.seen(|s| s.interests);
+            engine
+                .declare_filtered(request("demo/w/r", InterestRule::WhileRouterPeer))
+                .expect("a filter with room");
+            engine
+                .declare_filtered(request("demo/w/a", InterestRule::Aggregated))
+                .expect("a filter with room");
+            sim.rest(&engine);
+            assert_eq!(
+                peer.seen(|s| s.interests) - before,
+                if routed { 2 } else { 1 },
+                "a peer that is a {whatami:?}"
+            );
+        });
+    }
+}
+
 /// A publisher's request on `keyexpr`, a client's: it always asks, for an aggregated answer.
 fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRequest<'_> {
     FilteredRequest {
