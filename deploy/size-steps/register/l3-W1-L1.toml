@@ -1,0 +1,11 @@
+title = "L1: a link's loss carried by the step that read it"
+design = "docs/design/read-life-by-events.md"
+section = "4"
+status = "branch"
+branch = "l3-w1r-1217"
+change = "Ia003d8c8598651893ba70328a36383d003c24027"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+measured = ["pico-api-coop-nostd=-256", "pico-client-coop-nostd=+16"]
+deletes = ["Session::look_after_step"]

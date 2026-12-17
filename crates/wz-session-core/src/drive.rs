@@ -853,19 +853,15 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // A client's established session answers its peer's Close where its `loss-close` policy owes
     // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
     // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
-    // its read task's failure closes its transport with EXPIRED as every other failure does. The
-    // end is still the peer's Close.
+    // its read task's failure closes its transport with EXPIRED as every other failure does,
+    // letting the link go at once. The answer is written here and the machine is told the peer's
+    // Close: a session the peer closed waits for nothing more of its link.
     #[cfg(feature = "codec-close")]
-    if matches!(facts, crate::inbound::ControlFacts::Close { .. }) && actions.is_established() {
-        let answered = failing_event(&actions.params, true, event);
-        if answered != event {
-            actions.note_end(
-                crate::link::LinkCause::new(crate::link::LinkCauseKind::ClosedByPeer, 0),
-                true,
-            );
-            *to_engine = Some(answered);
-            return DriverLoopOutcome::AdvancedFsm;
-        }
+    if matches!(facts, crate::inbound::ControlFacts::Close { .. })
+        && actions.is_established()
+        && failing_event(&actions.params, true, event) != event
+    {
+        actions.answer_peer_close();
     }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm
@@ -3547,7 +3543,11 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 
 /// Raise `event` on a session's machine, then carry out what the step asked of the link
 /// ([`SessionLinkActions::carry_link_intents`]): the one step a holder of a session takes, so the
-/// machine's action bodies record the link's open and close and do none of its I/O.
+/// machine's action bodies record the link's open and close and do none of its I/O. A step that
+/// moves the machine to another state has the link's due read anew: the handshake's deadline is
+/// the state's (`handshake_deadline_for`), and a unit of input taken with no bookkeeping after it
+/// (`UnicastTransport::input_at`) would otherwise leave the due the state before held, as an
+/// InitAck refused leaves the Opening's bound in place of the Closing's.
 #[inline]
 pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
@@ -3556,8 +3556,13 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     if let Some((cause, peer_close)) = end_cause_of(event) {
         engine.policy().actions().note_end(cause, peer_close);
     }
+    let before = engine.get_current_state();
     engine.process_event(event);
-    engine.policy().actions().carry_link_intents();
+    let actions = engine.policy().actions();
+    if engine.get_current_state() != before {
+        actions.rearm_due();
+    }
+    actions.carry_link_intents();
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with

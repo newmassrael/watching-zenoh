@@ -33,8 +33,8 @@ const DIALLED: &str = "dtls/127.0.0.1:7447";
 /// session runs out after some of them, as it would on a host.
 const TURN_MS: u64 = 10;
 
-/// The most turns a handshake is given: past the time a dial of these tests is given up after,
-/// so a dial that neither ends nor is refused within them is the finding.
+/// The most turns a handshake is given: ten seconds on the test's clock, many times what a dial of
+/// the port's key takes, so a dial not sealed within them never meets the port.
 const TURNS: u32 = 1_000;
 
 /// The material of an endpoint of `key`, named by `wz-node`.
@@ -58,20 +58,14 @@ fn own(role: TlsRole, row: usize, endpoint: &str, tls: CapiTlsConfig) -> Endpoin
     }
 }
 
-/// The sessions of `endpoints` on `clock`, each handshake given up after `handshake_ms`.
-fn host_of(endpoints: Vec<EndpointTls>, handshake_ms: u64, clock: SetClock) -> Host {
+/// The sessions of `endpoints` on `clock`.
+fn host_of(endpoints: Vec<EndpointTls>, clock: SetClock) -> Host {
     let tls = SessionTls {
         session: CapiTlsConfig::default(),
         endpoints,
     };
-    HostDtls::from_session(
-        (),
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        &tls,
-        handshake_ms,
-        clock,
-    )
-    .unwrap_or_else(|_| panic!("the keys make sessions"))
+    HostDtls::from_session((), IpAddr::V4(Ipv4Addr::LOCALHOST), &tls, clock)
+        .unwrap_or_else(|_| panic!("the keys make sessions"))
 }
 
 /// A clock that stands at zero, for a test that binds nothing and so needs no world.
@@ -84,7 +78,6 @@ fn port_of(sim: &Sim, key: &[u8]) -> (HostPort<SimUdpSocket, SetClock>, SocketAd
     let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let host = host_of(
         vec![own(TlsRole::Listen, 0, "dtls/127.0.0.1:0", keyed(key))],
-        5_000,
         sim.clock(),
     );
     let port = host
@@ -94,17 +87,17 @@ fn port_of(sim: &Sim, key: &[u8]) -> (HostPort<SimUdpSocket, SetClock>, SocketAd
     (port, at)
 }
 
-/// Step `dial` and `port` in turn, the clock moved on by [`TURN_MS`] between turns, until the
-/// dial's handshake ends: its verdict.
+/// Step `dial` and `port` in turn, the clock moved on by [`TURN_MS`] between turns, for at
+/// most [`TURNS`] turns: whether the dial said it was sealed within them, or why it failed.
 fn meet(
     sim: &Sim,
     port: &HostPort<SimUdpSocket, SetClock>,
     dial: &Sealed,
-) -> Result<(), LinkOpenError> {
+) -> Result<bool, <Sealed as DatagramSocket>::Error> {
     let mut buf = [0u8; 2048];
     for _ in 0..TURNS {
-        if Host::connected(dial)? {
-            return Ok(());
+        if dial.sealed()? {
+            return Ok(true);
         }
         assert!(
             matches!(port.try_recv(&mut buf), Ok(None)),
@@ -112,7 +105,7 @@ fn meet(
         );
         sim.advance_ms(TURN_MS);
     }
-    panic!("the handshake neither ended nor was refused within {TURNS} turns")
+    Ok(false)
 }
 
 /// What `socket` reads: the world delivers a datagram at once, so it is there to read.
@@ -134,13 +127,13 @@ fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
         let (port, at) = port_of(&sim, KEY);
         let dialler = host_of(
             vec![own(TlsRole::Dial, 0, DIALLED, keyed(KEY))],
-            5_000,
             sim.clock(),
         );
         let dial = dialler
             .dial(at, DialPeer::in_row(DIALLED, 0))
             .unwrap_or_else(|_| panic!("the dial begins"));
-        assert_eq!(meet(&sim, &port, &dial), Ok(()));
+        let met = meet(&sim, &port, &dial);
+        assert!(matches!(met, Ok(true)), "the handshake is done: {met:?}");
         assert_eq!(port.sessions(), 1);
 
         let mut buf = [0u8; 2048];
@@ -156,11 +149,11 @@ fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
     });
 }
 
-/// A dial of another key never meets the port: it is refused once its time passed on the clock
-/// the test moves, and the port carries nothing from it. Turned red by a session that opens
+/// A dial of another key never meets the port: it is not sealed within the turns the test gives
+/// it, however it ends, and the port carries nothing from it. Turned red by a session that opens
 /// without proving the port's key.
 #[test]
-fn a_dial_of_another_key_is_refused() {
+fn a_dial_of_another_key_never_meets_the_port() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (port, at) = port_of(&sim, KEY);
@@ -171,13 +164,13 @@ fn a_dial_of_another_key_is_refused() {
                 DIALLED,
                 keyed(b"fedcba9876543210fedcba9876543210"),
             )],
-            1_500,
             sim.clock(),
         );
         let dial = dialler
             .dial(at, DialPeer::in_row(DIALLED, 0))
             .unwrap_or_else(|_| panic!("the dial begins"));
-        assert_eq!(meet(&sim, &port, &dial), Err(LinkOpenError::Refused));
+        let met = meet(&sim, &port, &dial);
+        assert!(!matches!(met, Ok(true)), "never sealed: {met:?}");
     });
 }
 
@@ -193,7 +186,6 @@ fn a_key_is_found_for_its_own_endpoint_alone() {
             own(TlsRole::Dial, 0, DIALLED, keyed(KEY)),
             own(TlsRole::Listen, 0, "dtls/127.0.0.1:7448", keyed(KEY)),
         ],
-        5_000,
         standing(),
     );
     let at: SocketAddr = "127.0.0.1:7447".parse().unwrap();
@@ -215,7 +207,6 @@ fn a_key_is_found_for_its_own_endpoint_alone() {
             own(TlsRole::Listen, 0, "tls/127.0.0.1:7448", keyed(KEY)),
             own(TlsRole::Dial, 1, DIALLED, CapiTlsConfig::default()),
         ],
-        5_000,
         standing(),
     );
     assert!(!none.carries_any());

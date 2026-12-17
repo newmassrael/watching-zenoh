@@ -11017,7 +11017,9 @@ fn a_liveliness_subscriber_row_is_refused_without_the_feature() {
 #[test]
 fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
     use crate::declaration_aggregation::DeclarationAggregation;
-    use crate::owned_declare::{build_declare_subscriber, build_undeclare_subscriber};
+    use crate::owned_declare::{
+        build_declare_subscriber, build_undeclare_subscriber, build_undeclare_subscriber_on_wire,
+    };
 
     // CONTROL: without an aggregation, two subscribers on two keys are two
     // declarations.
@@ -11121,11 +11123,30 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         3,
         "the last subscriber under it retracts it"
     );
-    let wanted =
-        build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, first_id)
-            .try_as_borrowed()
-            .expect("test: <=N exts by construction")
-            .encode_to_vec();
+    // What the retraction names beside the id is the session's `retraction-naming`, whose
+    // shapes `a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks` holds byte
+    // for byte; here it is read from the session, so the id is what is checked.
+    let mut whole = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+    let retraction = match session.actions().retraction_names(
+        wz_session_core::declare_form::DeclaredKind::Subscriber,
+        None,
+        &mut whole,
+    ) {
+        Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            first_id,
+            mapping_id,
+            suffix,
+        )
+        .expect("alloc carrier"),
+        None => {
+            build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, first_id)
+        }
+    };
+    let wanted = retraction
+        .try_as_borrowed()
+        .expect("test: <=N exts by construction")
+        .encode_to_vec();
     assert!(
         driver
             .frame_bytes(2)

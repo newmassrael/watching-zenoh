@@ -4239,6 +4239,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-decl-build"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "wz-dgram-dest"
 version = "0.1.0"
 dependencies = [
@@ -4909,6 +4916,7 @@ dependencies = [
  "wz-codecs-test-support",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-decl-build",
  "wz-heap",
  "wz-host-sync",
  "wz-keyexpr-match",

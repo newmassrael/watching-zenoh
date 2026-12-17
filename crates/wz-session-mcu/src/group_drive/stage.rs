@@ -79,7 +79,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             .unwrap_or((Ok(PushOutcome::Held), false));
         let outcome = outcome.unwrap_or(PushOutcome::Pushed);
         match outcome {
-            PushOutcome::Pushed => self.count_sent(conduit, &message.count),
+            PushOutcome::Pushed | PushOutcome::Lost => self.count_sent(conduit, &message.count),
             // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
             PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
                 self.count_drop(conduit)
@@ -1472,8 +1472,9 @@ mod tests {
     }
 
     /// A datagram the stack failed is lost, counted once where holders that send nothing read it,
-    /// and the next message leaves in a frame of its own. Turned red by a failed send kept for the
-    /// next write, or counted by no one (`TxWire::offer`).
+    /// and the next message leaves in a frame of its own; its message is answered as sent, as the
+    /// group's sender counts what it handed its socket. Turned red by a failed send kept for the
+    /// next write, counted by no one (`TxWire::offer`), or answered lost (`TxWire::TELLS_LOSS`).
     #[test]
     fn a_datagram_the_stack_failed_is_counted_lost_once() {
         let wire = wire(8);

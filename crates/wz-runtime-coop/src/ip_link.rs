@@ -637,8 +637,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
-        self.0.write_owed_now();
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        self.0.write_owed_now()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -679,9 +679,14 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         self.0.step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        self.0.sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]

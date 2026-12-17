@@ -721,15 +721,23 @@ pub mod instance_admission;
 // zenoh-ext cache and the C API's share. Pure and unconditional, as `wrapping_ticks`.
 pub mod publication_cache_store;
 
+// The bit each capability has in a snapshot's `features` word, as the declaration assigns it
+// (`deploy/wz-config.toml`, `observation_bit`): made by the build script (`wz-decl-build`) into
+// the output directory and named in `resource_snapshot::feature_bits`. A bit is assigned once and
+// never moved or reused. The file also holds `built_feature_bits!`, the word of the instruments
+// the crate that expands it was built with. The macro comes from an `include!`, so this crate names
+// it by its textual scope (`#[macro_use]`, declared before the modules that expand it): a path
+// `crate::built_feature_bits!` to a macro another macro made is refused (rust-lang/rust#52234).
+#[macro_use]
+mod feature_bits_generated {
+    include!(concat!(env!("OUT_DIR"), "/feature_bits_generated.rs"));
+}
+
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
 // unconditional, in the way of `event_ring`: a build that instantiates no sampler carries no code of
 // it. Documented in its own `//!`; see the note at `event_ring`.
 pub mod resource_snapshot;
-
-// The bit each capability has in a snapshot's `features` word, generated from the declaration
-// (`deploy/wz-config.toml`, `observation_bit`); named in `resource_snapshot::feature_bits`.
-mod feature_bits_generated;
 
 // The message counter of a receive path that runs on several threads: the same rules as
 // `resource_snapshot::MessageStats`, in atomics. Its counts and its latest-message word are 64 bits,
