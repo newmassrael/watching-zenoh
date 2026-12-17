@@ -1272,12 +1272,6 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for MsgPutView<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const MSG_PUT_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "msg_put", field: "extensions" };
 
-/// The read of the body of an entry of the identity 0x41 the chain `extensions`
-/// knows, by `codec_zenoh_source_info_ext` (docs/adr/0199, D4).
-fn read_msg_put_extensions_body_0x41(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
-    let _ = super::source_info_ext::SourceInfoExtView::read(reader);
-}
-
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
@@ -1286,7 +1280,7 @@ pub type MsgPutExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
 /// the value of its entries' carrier it reserves and the read of each body a
 /// codec of its own reads, which its admission is ruled by.
-const MSG_PUT_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: read_msg_put_extensions_body_0x41 }]);
+const MSG_PUT_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: ::sce_forge_runtime::codec::read_body::<super::source_info_ext::SourceInfoExtWalk> }]);
 
 /// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
 /// the identities it knows, ascending, each with what a second entry of it does;
@@ -1439,18 +1433,16 @@ impl<'a> MsgPutView<'a> {
         let mut _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::<1>::new();
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
-            struct Noted<'n, 'v> {
+            struct Noted<'n> {
                 notes: &'n mut ::sce_forge_runtime::codec::ChainNotes<1>,
-                keep: ::sce_forge_runtime::codec::KeepByIdentity<'n, super::ext_entry::ExtEntryView<'v>>,
             }
-            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n, 'v> {
+            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n> {
                 fn judge(&mut self, _e: &super::ext_entry::ExtEntryView<'v>) {
                     self.notes.note([(u64::from(_e.header) & 127u64) == 18u64]);
-                    ::sce_forge_runtime::codec::Judge::judge(&mut self.keep, _e);
                 }
             }
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut Noted { notes: &mut _notes_extensions, keep: ::sce_forge_runtime::codec::KeepByIdentity::new(&MSG_PUT_EXTENSIONS_ADMIT, 0, &[(0x41, 0), (0x43, 1)], &mut _slots_extensions) }));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_PUT_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x41, 0), (0x43, 1)]) }, &mut _slots_extensions), Some(&mut Noted { notes: &mut _notes_extensions }));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1563,18 +1555,16 @@ impl<'a> MsgPutView<'a> {
         let mut _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::<1>::new();
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
-            struct Noted<'n, 'v> {
+            struct Noted<'n> {
                 notes: &'n mut ::sce_forge_runtime::codec::ChainNotes<1>,
-                keep: ::sce_forge_runtime::codec::KeepByIdentity<'n, super::ext_entry::ExtEntryView<'v>>,
             }
-            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n, 'v> {
+            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n> {
                 fn judge(&mut self, _e: &super::ext_entry::ExtEntryView<'v>) {
                     self.notes.note([(u64::from(_e.header) & 127u64) == 18u64]);
-                    ::sce_forge_runtime::codec::Judge::judge(&mut self.keep, _e);
                 }
             }
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut Noted { notes: &mut _notes_extensions, keep: ::sce_forge_runtime::codec::KeepByIdentity::new(&MSG_PUT_EXTENSIONS_ADMIT, 0, &[(0x41, 0), (0x43, 1)], &mut _slots_extensions) }));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_PUT_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x41, 0), (0x43, 1)]) }, &mut _slots_extensions), Some(&mut Noted { notes: &mut _notes_extensions }));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1664,7 +1654,7 @@ impl<'a> MsgPutView<'a> {
         }
         match &self.extensions_has_0x12 {
             MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => {
-                let _o_extensions = ::sce_forge_runtime::codec::Placed::new({ let mut _v = ::sce_forge_runtime::codec::SceList::empty(); for _e in ::sce_forge_runtime::codec::Entries::entries(extensions.rest()) { ::sce_forge_runtime::codec::SceList::try_push(&mut _v, Default::default())?; if let Some(_slot) = ::sce_forge_runtime::codec::SceList::last_mut(&mut _v) { _e.into_builder(_slot)?; } } _v }, extensions.place()).expect("the projection keeps each entry's identifier");
+                let _o_extensions = ::sce_forge_runtime::codec::Placed::new({ let mut _v: <::sce_forge_runtime::codec::Lent<'a, D> as ::sce_forge_runtime::codec::HoldsList<MsgPutExtensionsField>>::List<ExtEntryOwned<::sce_forge_runtime::codec::Lent<'a, D>>> = ::sce_forge_runtime::codec::SceList::empty(); for _e in ::sce_forge_runtime::codec::Entries::entries(extensions.rest()) { ::sce_forge_runtime::codec::SceList::try_push(&mut _v, Default::default())?; if let Some(_slot) = ::sce_forge_runtime::codec::SceList::last_mut(&mut _v) { _e.into_builder(_slot)?; } } _v }, extensions.place()).expect("the projection keeps each entry's identifier");
                 let mut _o_slices: ::sce_forge_runtime::codec::Bounded<<::sce_forge_runtime::codec::Lent<'a, D> as ::sce_forge_runtime::codec::HoldsList<MsgPutSlicesField>>::List<ZbufSliceOwned<::sce_forge_runtime::codec::Lent<'a, D>>>, 4294967295> = Default::default();
                 _o_slices.refill(|_vec| {
                     for _e in slices.iter() {
@@ -1678,7 +1668,7 @@ impl<'a> MsgPutView<'a> {
                 _out.extensions_has_0x12 = MsgPutExtensionsHas0x12::Has0x12 { extensions: _o_extensions, slices: _o_slices };
             }
             MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => {
-                let _o_extensions = match extensions { Some(_l) => Some(::sce_forge_runtime::codec::Chain::new({ let mut _v = ::sce_forge_runtime::codec::SceList::empty(); for _e in ::sce_forge_runtime::codec::Entries::entries(_l.inner()) { ::sce_forge_runtime::codec::SceList::try_push(&mut _v, Default::default())?; if let Some(_slot) = ::sce_forge_runtime::codec::SceList::last_mut(&mut _v) { _e.into_builder(_slot)?; } } _v }).expect("the projection keeps each entry's identifier")), None => None };
+                let _o_extensions = match extensions { Some(_l) => Some(::sce_forge_runtime::codec::Chain::new({ let mut _v: <::sce_forge_runtime::codec::Lent<'a, D> as ::sce_forge_runtime::codec::HoldsList<MsgPutExtensionsField>>::List<ExtEntryOwned<::sce_forge_runtime::codec::Lent<'a, D>>> = ::sce_forge_runtime::codec::SceList::empty(); for _e in ::sce_forge_runtime::codec::Entries::entries(_l.inner()) { ::sce_forge_runtime::codec::SceList::try_push(&mut _v, Default::default())?; if let Some(_slot) = ::sce_forge_runtime::codec::SceList::last_mut(&mut _v) { _e.into_builder(_slot)?; } } _v }).expect("the projection keeps each entry's identifier")), None => None };
                 let mut _o_payload: ::sce_forge_runtime::codec::Bounded<<::sce_forge_runtime::codec::Lent<'a, D> as ::sce_forge_runtime::codec::HoldsBytes<MsgPutPayloadField>>::Bytes, 4294967295> = Default::default();
                 _o_payload = *payload;
                 _out.extensions_has_0x12 = MsgPutExtensionsHas0x12::NotHas0x12 { extensions: _o_extensions, payload: _o_payload };
@@ -1833,13 +1823,13 @@ impl<S: MsgPutStorage> MsgPutOwned<S> {
         }
         match &self.extensions_has_0x12 {
             MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => {
-                let _o_extensions = ::sce_forge_runtime::codec::Placed::new({ let mut _v = ::sce_forge_runtime::codec::SceList::empty(); ::sce_forge_runtime::codec::try_project_bounded_into(&mut _v, extensions.rest(), |_e| Ok(_e.as_borrowed()))?; _v }, extensions.place()).expect("the projection keeps each entry's identifier");
+                let _o_extensions = ::sce_forge_runtime::codec::Placed::new({ let mut _v: <::sce_forge_runtime::codec::Lent<'o, S> as ::sce_forge_runtime::codec::HoldsList<MsgPutExtensionsField>>::List<ExtEntryOwned<::sce_forge_runtime::codec::Lent<'o, S>>> = ::sce_forge_runtime::codec::SceList::empty(); ::sce_forge_runtime::codec::try_project_bounded_into(&mut _v, extensions.rest(), |_e| Ok(_e.as_borrowed()))?; _v }, extensions.place()).expect("the projection keeps each entry's identifier");
                 let mut _o_slices: ::sce_forge_runtime::codec::Bounded<<::sce_forge_runtime::codec::Lent<'o, S> as ::sce_forge_runtime::codec::HoldsList<MsgPutSlicesField>>::List<ZbufSliceOwned<::sce_forge_runtime::codec::Lent<'o, S>>>, 4294967295> = Default::default();
                 _o_slices.refill(|_d| ::sce_forge_runtime::codec::try_project_bounded_into(_d, slices.inner(), |_e| Ok(_e.as_borrowed())))?;
                 _out.extensions_has_0x12 = MsgPutExtensionsHas0x12::Has0x12 { extensions: _o_extensions, slices: _o_slices };
             }
             MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => {
-                let _o_extensions = match extensions { Some(_l) => Some(::sce_forge_runtime::codec::Chain::new({ let mut _v = ::sce_forge_runtime::codec::SceList::empty(); ::sce_forge_runtime::codec::try_project_bounded_into(&mut _v, _l.inner(), |_e| Ok(_e.as_borrowed()))?; _v }).expect("the projection keeps each entry's identifier")), None => None };
+                let _o_extensions = match extensions { Some(_l) => Some(::sce_forge_runtime::codec::Chain::new({ let mut _v: <::sce_forge_runtime::codec::Lent<'o, S> as ::sce_forge_runtime::codec::HoldsList<MsgPutExtensionsField>>::List<ExtEntryOwned<::sce_forge_runtime::codec::Lent<'o, S>>> = ::sce_forge_runtime::codec::SceList::empty(); ::sce_forge_runtime::codec::try_project_bounded_into(&mut _v, _l.inner(), |_e| Ok(_e.as_borrowed()))?; _v }).expect("the projection keeps each entry's identifier")), None => None };
                 let mut _o_payload: ::sce_forge_runtime::codec::Bounded<<::sce_forge_runtime::codec::Lent<'o, S> as ::sce_forge_runtime::codec::HoldsBytes<MsgPutPayloadField>>::Bytes, 4294967295> = Default::default();
                 _o_payload = payload.as_bytes();
                 _out.extensions_has_0x12 = MsgPutExtensionsHas0x12::NotHas0x12 { extensions: _o_extensions, payload: _o_payload };

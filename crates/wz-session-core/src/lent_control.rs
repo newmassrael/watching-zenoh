@@ -45,7 +45,7 @@
 
 #[cfg(feature = "codec-declare")]
 use sce_forge_runtime::codec::Bytes;
-use sce_forge_runtime::codec::{Bounded, CodecError, Maybe};
+use sce_forge_runtime::codec::{Bounded, CodecError, FrameText, FrameTextRun, Maybe};
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 use wz_codecs::ext_zint::ExtZintParts;
 use wz_codecs::interest::InterestParts;
@@ -298,15 +298,16 @@ fn envelope_header(form: DeclareQosExt, interest_id: Option<u64>) -> u8 {
 
 /// The `Local`-arm wireexpr as the codec's parts: the key a declaration and an Interest laid out
 /// from their parts name (`LentDeclaration`, [`interest`]). `LengthOutOfRange` for a suffix past
-/// its `u16` length (`crate::codec_owned::sent_suffix`).
-fn local_parts(
+/// its `u16` length. The parts lend the suffix where the caller holds it, so they live no longer
+/// than it.
+fn local_parts<'a>(
     mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&str>,
-) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'_>, CodecError> {
+    suffix: Option<&'a FrameText<'a>>,
+) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'a>, CodecError> {
     Ok(wz_codecs::wireexpr_local::WireexprLocalParts {
         id: mapping_id,
         suffix: suffix
-            .map(crate::codec_owned::sent_suffix)
+            .map(|text| Bounded::try_from(FrameTextRun::one(text)))
             .transpose()?
             .into(),
     })
@@ -332,10 +333,10 @@ static DECLARE_QOS_CHAIN: [ExtEntryParts<'static>; 1] = [qos_entry_parts(QOS_DEC
 
 /// The `Local`-arm wireexpr as the codec's parts ([`local_parts`]): the key an Interest that
 /// names one is asked on.
-fn local_wireexpr(
+fn local_wireexpr<'a>(
     mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&str>,
-) -> Result<WireexprParts<'_>, CodecError> {
+    suffix: Option<&'a FrameText<'a>>,
+) -> Result<WireexprParts<'a>, CodecError> {
     Ok(WireexprParts {
         body: WireexprPartsBody::WireexprLocal(local_parts(mapping_id, suffix)?),
     })
@@ -346,6 +347,7 @@ fn local_wireexpr(
 /// `crate::interest_build::build_interest_kinds_with_aggregate`, written in
 /// place; with the three flags it is every `build_interest_*` that asks a keyexpr
 /// (`subscribers`, `queryables`, the liveliness `get` and `subscriber`, `kinds`).
+/// The suffix is the caller's to hold: the parts lend it where it lies.
 pub fn interest<'a>(
     interest_id: u64,
     kinds: InterestKinds,
@@ -353,7 +355,7 @@ pub fn interest<'a>(
     future: bool,
     aggregate: bool,
     keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&'a str>,
+    keyexpr_suffix: Option<&'a FrameText<'a>>,
 ) -> Result<InterestParts<'a>, CodecError> {
     // Neither CURRENT nor FUTURE is the Final form, which asks for nothing and holds no body.
     if !(current || future) {
@@ -381,7 +383,7 @@ pub fn interest_or_final<'a>(
     future: bool,
     aggregate: bool,
     keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&'a str>,
+    keyexpr_suffix: Option<&'a FrameText<'a>>,
 ) -> Result<InterestParts<'a>, CodecError> {
     Ok(InterestParts {
         header: interest_header(current, future),
@@ -448,7 +450,7 @@ pub fn interest_exact<'a>(
     kinds: InterestKinds,
     current: bool,
     future: bool,
-    keyexpr: Option<(crate::wire_id::ExprId, Option<&'a str>)>,
+    keyexpr: Option<(crate::wire_id::ExprId, Option<&'a FrameText<'a>>)>,
 ) -> Result<InterestParts<'a>, CodecError> {
     let body = InterestBodyParts {
         header: interest_body_header(kinds, keyexpr.map(|(_, suffix)| suffix.is_some()), false),
@@ -861,7 +863,8 @@ impl LentDeclaration<'_> {
                 subscriber_id,
                 keyexpr,
             } => {
-                let key = local_parts(0, Some(keyexpr))?;
+                let suffix = FrameText::new(keyexpr);
+                let key = local_parts(0, Some(&suffix))?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -899,7 +902,8 @@ impl LentDeclaration<'_> {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
                     body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
-                let key = local_parts(0, Some(keyexpr))?;
+                let suffix = FrameText::new(keyexpr);
+                let key = local_parts(0, Some(&suffix))?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -927,7 +931,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 keyexpr,
             } => {
-                let key = local_parts(0, Some(keyexpr))?;
+                let suffix = FrameText::new(keyexpr);
+                let key = local_parts(0, Some(&suffix))?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -955,7 +960,8 @@ impl LentDeclaration<'_> {
                     interest_id: Some(interest_id).into(),
                     extensions: Maybe::none(),
                 };
-                let key = local_parts(0, Some(keyexpr))?;
+                let suffix = FrameText::new(keyexpr);
+                let key = local_parts(0, Some(&suffix))?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -973,7 +979,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 suffix,
             } => {
-                let key = local_parts(mapping_id, suffix)?;
+                let suffix = suffix.map(FrameText::new);
+                let key = local_parts(mapping_id, suffix.as_ref())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1005,7 +1012,8 @@ impl LentDeclaration<'_> {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
                     body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
-                let key = local_parts(mapping_id, suffix)?;
+                let suffix = suffix.map(FrameText::new);
+                let key = local_parts(mapping_id, suffix.as_ref())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1034,7 +1042,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 suffix,
             } => {
-                let key = local_parts(mapping_id, suffix)?;
+                let suffix = suffix.map(FrameText::new);
+                let key = local_parts(mapping_id, suffix.as_ref())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1053,7 +1062,8 @@ impl LentDeclaration<'_> {
                 all(feature = "session-multicast", feature = "alloc")
             ))]
             Self::Keyexpr { mapping_id, suffix } => {
-                let key = local_parts(0, Some(suffix))?;
+                let suffix = FrameText::new(suffix);
+                let key = local_parts(0, Some(&suffix))?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -2253,6 +2263,7 @@ mod tests {
     /// Turned red by a writer that writes the Final form as an interest with a body.
     #[test]
     fn a_lent_interest_that_asks_for_nothing_is_refused() {
+        let key = FrameText::new("demo/key");
         let refused = interest(
             1,
             crate::interest_build::InterestKinds::SUBSCRIBERS,
@@ -2260,7 +2271,7 @@ mod tests {
             false,
             false,
             0,
-            Some("demo/key"),
+            Some(&key),
         );
         assert_eq!(refused.err(), Some(CodecError::PresentIfMismatch));
     }
@@ -2278,7 +2289,14 @@ mod tests {
                 keyexprs.push(None);
                 for keyexpr in keyexprs {
                     let built = ibuild::build_interest_exact(7, kinds, current, future, keyexpr);
-                    let lent = interest_exact(7, kinds, current, future, keyexpr);
+                    let suffix = keyexpr.and_then(|(_, suffix)| suffix).map(FrameText::new);
+                    let lent = interest_exact(
+                        7,
+                        kinds,
+                        current,
+                        future,
+                        keyexpr.map(|(mapping_id, _)| (mapping_id, suffix.as_ref())),
+                    );
                     if !current && !future {
                         assert_eq!(built.err(), Some(CodecError::PresentIfMismatch));
                         assert_eq!(lent.err(), Some(CodecError::PresentIfMismatch));
@@ -2328,6 +2346,7 @@ mod tests {
                                     assert_eq!(built.err(), Some(CodecError::PresentIfMismatch));
                                     continue;
                                 }
+                                let text = suffix.map(FrameText::new);
                                 let lent = interest(
                                     interest_id,
                                     kind,
@@ -2335,7 +2354,7 @@ mod tests {
                                     future,
                                     aggregate,
                                     mapping,
-                                    suffix,
+                                    text.as_ref(),
                                 )
                                 .unwrap()
                                 .encode_to_vec();
@@ -2362,7 +2381,7 @@ mod tests {
                                     current_future,
                                     aggregate,
                                     4,
-                                    Some("p/**")
+                                    Some(&FrameText::new("p/**"))
                                 )
                                 .unwrap()
                             )
@@ -2412,7 +2431,7 @@ mod tests {
                             true,
                             false,
                             0,
-                            Some("live/**")
+                            Some(&FrameText::new("live/**"))
                         )
                         .unwrap()
                     )
@@ -2437,7 +2456,7 @@ mod tests {
                     false,
                     false,
                     0,
-                    Some("live/**")
+                    Some(&FrameText::new("live/**"))
                 )
                 .unwrap()
                 .encode_to_vec(),
@@ -2590,8 +2609,14 @@ mod tests {
         for interest in [
             interest_final(7),
             interest_final_propagated(1 << 20),
-            interest_exact(9, InterestKinds::TOKENS, true, true, Some((5, Some("a/b"))))
-                .expect("a short key"),
+            interest_exact(
+                9,
+                InterestKinds::TOKENS,
+                true,
+                true,
+                Some((5, Some(&FrameText::new("a/b")))),
+            )
+            .expect("a short key"),
         ] {
             let bytes = written_by(&InterestOf(&interest)).expect("written");
             assert_eq!(bytes, interest.encode_to_vec());
@@ -2815,6 +2840,8 @@ mod tests {
             );
         }
         use wz_codecs::lent::Interest as InterestView;
+
+        let key = FrameText::new("i/**");
         let interest = interest_propagated(
             interest(
                 8,
@@ -2823,7 +2850,7 @@ mod tests {
                 true,
                 false,
                 2,
-                Some("i/**"),
+                Some(&key),
             )
             .unwrap(),
         );
@@ -2882,7 +2909,7 @@ mod tests {
             false,
             false,
             0,
-            Some(&at_bound)
+            Some(&FrameText::new(&at_bound))
         )
         .is_ok());
         assert_eq!(
@@ -2893,7 +2920,7 @@ mod tests {
                 false,
                 false,
                 0,
-                Some(&past_bound)
+                Some(&FrameText::new(&past_bound))
             )
             .err(),
             Some(CodecError::LengthOutOfRange)

@@ -22,7 +22,7 @@
 
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, SceCursor, SceSink, VecSink};
+use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, SceCursor, SceSink, Text, VecSink};
 use wz_codecs::ext_entry::{ExtEntryView, ExtEntryWire};
 use wz_codecs::push::PushView;
 use wz_codecs::timestamp::{TimestampParts, TimestampWire};
@@ -114,8 +114,9 @@ pub struct RelayPush<'a> {
     as_received: Option<&'a PushOwned>,
     /// The header the Push is relayed under, its `Z` flag clear.
     header: u8,
-    /// The key expression the Push is relayed under, a literal.
-    key: WireexprLocalParts<'a>,
+    /// The suffix of the literal key expression the Push is relayed under, held for the key's parts
+    /// to lend it ([`Self::key`]).
+    suffix: Option<Text<'a, 65535>>,
     /// Whether the head is the received Push's own, kept as it came.
     kept: bool,
     /// Where the bytes after the key expression are read from.
@@ -165,7 +166,7 @@ impl<'a> RelayPush<'a> {
         let key = received.key();
         let kept = key.id == 0 && rewrite.keeps_literal;
         let unflagged = received_header(received) & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z);
-        let (header, wire_key, keyexpr) = if kept {
+        let (header, suffix, keyexpr) = if kept {
             // The received key as it came: its suffix, and the mapping its header named.
             let suffix = key
                 .suffix
@@ -174,25 +175,11 @@ impl<'a> RelayPush<'a> {
             let header = unflagged
                 | if suffix.is_some() { FLAG_PUSH_N } else { 0 }
                 | if key.senders { FLAG_PUSH_M } else { 0 };
-            (
-                header,
-                WireexprLocalParts {
-                    id: 0,
-                    suffix: suffix.into(),
-                },
-                key.suffix.unwrap_or_default(),
-            )
+            (header, suffix, key.suffix.unwrap_or_default())
         } else {
             // A literal is in the sender's mapping and carries its key as a suffix.
             let suffix = crate::codec_owned::sent_suffix::<65535>(keyexpr)?;
-            (
-                unflagged | FLAG_PUSH_N | FLAG_PUSH_M,
-                WireexprLocalParts {
-                    id: 0,
-                    suffix: Some(suffix).into(),
-                },
-                keyexpr,
-            )
+            (unflagged | FLAG_PUSH_N | FLAG_PUSH_M, Some(suffix), keyexpr)
         };
         let (read_from, names_source) = match received {
             RoutedPush::Lent(_, tail) => {
@@ -238,7 +225,7 @@ impl<'a> RelayPush<'a> {
         Ok(Self {
             as_received,
             header,
-            key: wire_key,
+            suffix,
             kept,
             received: read_from,
             rewrite,
@@ -473,9 +460,18 @@ impl<'a> RelayPush<'a> {
         (bytes, tail_at)
     }
 
+    /// The literal key expression the Push is relayed under, as the codec's parts: id 0, and the
+    /// suffix this relay holds.
+    fn key(&self) -> WireexprLocalParts<'_> {
+        WireexprLocalParts {
+            id: 0,
+            suffix: self.suffix.as_ref().map(Bounded::lent).into(),
+        }
+    }
+
     /// The bytes of the head: the header, then the key expression.
     fn head_len(&self) -> usize {
-        WireexprLocalWire::measure(&self.key)
+        WireexprLocalWire::measure(&self.key())
             .len()
             .saturating_add(1)
     }
@@ -483,7 +479,7 @@ impl<'a> RelayPush<'a> {
     /// Write the head into `bytes`.
     fn write_head(&self, bytes: &mut Vec<u8>) {
         bytes.push(self.header);
-        match WireexprLocalWire::encode_form(&self.key, &mut VecSink::new(bytes)) {
+        match WireexprLocalWire::encode_form(&self.key(), &mut VecSink::new(bytes)) {
             Ok(()) => {}
             Err(never) => match never {},
         }

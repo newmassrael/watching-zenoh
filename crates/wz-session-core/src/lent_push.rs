@@ -552,10 +552,11 @@ fn lay_push(
     body: &BodyParts<'_>,
 ) -> Result<(), CodecError> {
     // The key: the id in the sender's space (the `M` flag), and the suffix when one rides (the
-    // `N` flag).
+    // `N` flag), held here for the parts to lend it.
+    let suffix = suffix.map(suffix_field).transpose()?;
     let local = WireexprLocalParts {
         id: mapping_id,
-        suffix: suffix.map(suffix_field).transpose()?.into(),
+        suffix: suffix.as_ref().map(Bounded::lent).into(),
     };
     let keyexpr = WireexprParts {
         body: WireexprPartsBody::WireexprLocal(local),
