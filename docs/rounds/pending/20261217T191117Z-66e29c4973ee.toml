@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement WW-ROW step R3b-3 of 3: a stack whose links lie in their rows lays out no arena cell for them, so writing the body in the row adds no RAM. Carries R3b-2 and is merged with main and the l3 chain (item 2713).
+'''
+changes = '''
+- SessionLinks::LINKS_TAKE_CELLS (IpLinks and app_link false, wrappers follow their stack, ws, serial and heap stacks true); the arena counts link cells only where links take them, UDP ports apart, and lays no table for zero cells.
+- Four tests: no cell for in-row links, ports' cells alone, a link in its holder's place, either-stack choice.
+'''
+verification = '''
+- runtime-coop 82 and 2, capi-coop arena 92, 93, 147 and 109 passed (the one arena-sum red is main's, attributed back to d34d7b9ce3); nostd client and api checks rc0; clippy rc0; static gates rc0.
+- Kind: structural replacement, last step (register WW-ROW R3b), judged at completion.
+'''
+carry = '''
+- R5, then R4 with the l3 lane.
+'''
