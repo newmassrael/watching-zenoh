@@ -205,9 +205,12 @@ for before it (`PlaceTurn`, `Session::send_held`). L7b takes both by a try.
 The place: a try that finds the face's place held leaves the answer where it is already kept, the
 face's owed mark (`owed::OwesMark`) or its query's row, and a tell to the place
 (`FaceSite::tell_reader_or_next`); the pass the holder's let go wakes sends it
-(`Session::send_answers_owed` at the walk's start). A refused Final whose place is held goes to its
-query's row, as one whose link went does. Nothing new is kept: the marks and the row are the ones
-the reader keeps for a link with no room.
+(`Session::send_answers_owed` at the walk's start). A refused Request's Final has no query's row
+and lies in the place's parts (`RefusedFinals`), so one whose place is held is kept in the table a
+reply with no room waits in (`owed::OwedAnswers`), as a held answer with no bytes before it, and its
+face marked; the read of that link stops until it leaves, as it does while one lies in the place.
+Nothing new is kept: the marks, the rows and the table are the ones the reader keeps for a link with
+no room, and a table that is full counts it unheld (`OwedAnswers::count_unheld`) as today.
 
 The send lock: the same device. A read that finds the lock held leaves a tell and returns; the
 holder carries the tell out as it lets go (`SendHeld`'s drop), after the release, by the fence pair
@@ -224,11 +227,20 @@ So the tell is `FaceMarks`' bit, which only a read sets and only a send lock's l
 build asserts at compile time that it is disjoint from the word's other bits and that the marks take
 no more room than before (`size_of` and `align_of` of `FaceMarks` equal to its word's).
 
+No wake is lost, by one order on each side. The read: (1) a try of the lock fails; (2) it sets the
+bit; (3) it tries the lock once more, and, taking it, clears the bit and goes on; (4) failing again,
+it returns. The holder: it lets the lock go, then reads the bit by a swap to clear, and wakes the
+reader where it was set. The bit's set, its swap and the two tries are `SeqCst`: either the read's
+second try comes after the let go and takes the lock, or the holder's swap comes after the set and
+wakes the reader; a schedule where the read's try finds the lock held and the holder's swap finds
+the bit clear would need each to come before the other. What the holder pays where no read waits is
+one load of the bit, its swap made only where the load finds it set.
+
 A group's row keeps its own wait for its send half (`Session::answer_owed`,
 `Session::group_row_place`); part (c), the group's lane, takes it under the same rule.
 
 Loom targets for the own-kernel lane: (1) a read's try of the send lock against its let go, the
-tell never lost; (2) an owed answer left to a held place against the place's let go, sent once and
+bit's set and the let go crossing in every order: the reader is woken or takes the lock itself; (2) an owed answer left to a held place against the place's let go, sent once and
 in order with the replies before it.
 
 ## 5. The estimate
