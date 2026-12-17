@@ -2057,13 +2057,10 @@ impl<R: SiteRow> PlacedLink<R> {
 #[inline(never)]
 fn lend_row_link<R: SiteRow>(row: &R, on: &mut (dyn OnLink<SessionOf<R>> + Send)) -> Lend<()> {
     let site = row.site();
-    let lent = site.try_lend(|held| {
+    let lent = site.try_lend(|parts| {
         let mark = site.facts().write_mark();
-        let lent = held.lend(|parts| {
-            on.on(parts.link()?);
-            Some(())
-        });
-        site.tell_written(mark, held);
+        let lent = parts.link().map(|link| on.on(link));
+        site.tell_written(mark, parts);
         lent
     });
     match lent {
