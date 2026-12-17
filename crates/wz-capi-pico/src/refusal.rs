@@ -30,9 +30,6 @@ pub(crate) enum Door {
     Keyexpr,
     /// A subscriber, a liveliness subscriber or a queryable, declared once its key is.
     Entity,
-    /// What a session is asked of itself apart from any entity: `zp_send_join`.
-    #[cfg(all(feature = "multicast-transport", not(feature = "multi-thread")))]
-    Session,
     /// A listener of what the peers declare (`zext_declare_declaration_listener`), wz's own door,
     /// which a build without the declaration listener has none of.
     #[cfg(any(
@@ -114,15 +111,6 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         Door::DeclWatch => match refusal {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        },
-        // pico answers a call on a session that is not open with `_Z_ERR_SESSION_CLOSED`
-        // (`vendor/zenoh-pico/src/net/primitives.c` @
-        // `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), and has no other
-        // refusal of these.
-        #[cfg(all(feature = "multicast-transport", not(feature = "multi-thread")))]
-        Door::Session => match refusal {
-            Refusal::Closed => Z_ERR_SESSION_CLOSED,
-            _ => Z_ERR_GENERIC,
         },
         // A subscriber's or a queryable's registration on a closed session comes back empty in
         // pico, which its declaration answers with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` as it answers one
@@ -361,24 +349,6 @@ mod tests {
         assert_eq!(
             refusal_code(Refusal::Closed, Door::Entity),
             Z_ERR_SESSION_CLOSED
-        );
-    }
-
-    /// A session closed under a call on itself answers pico's code for a closed session.
-    #[cfg(all(feature = "multicast-transport", not(feature = "multi-thread")))]
-    #[test]
-    fn a_refusal_of_the_session_itself_answers_picos_code() {
-        assert_eq!(
-            refusal_code(Refusal::Closed, Door::Session),
-            Z_ERR_SESSION_CLOSED
-        );
-        assert_eq!(
-            refusal_code(Refusal::TableFull, Door::Session),
-            Z_ERR_GENERIC
-        );
-        assert_eq!(
-            refusal_code(Refusal::NotBuilt, Door::Session),
-            ZEXT_ERR_UNSUPPORTED
         );
     }
 
