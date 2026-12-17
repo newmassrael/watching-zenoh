@@ -518,18 +518,26 @@ unsafe fn declare_querier_into(
         Some(shape.qos.congestion_control),
         &entity.handle.ext.policy,
     )?;
-    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
-        entity.session,
-        FilterPlane::Queryables {
-            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-        },
-        entity.key,
-        entity.existing,
-        shape.qos.destination,
-        None,
-        entity.links,
-        None,
-    )?;
+    // A key made of a text not in canon form is declared and asked in its canon form, which names
+    // no declaration of the caller's, and refused where it has none
+    // (`crate::keyexpr::with_sent_key`).
+    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
+    let crate::write_filter::Filtered { filter, loan, .. } = unsafe {
+        crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
+            crate::write_filter::declare_filtered(
+                entity.session,
+                FilterPlane::Queryables {
+                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+                },
+                key,
+                entity.existing.filter(|_| !rewritten),
+                shape.qos.destination,
+                None,
+                entity.links,
+                None,
+            )
+        })
+    }??;
     let engine = entity.session.engine;
     #[cfg(feature = "switch-doors")]
     let links = entity.links;

@@ -548,7 +548,7 @@ fn a_flow_made_by_value_is_the_link_of_its_kind() {
         TxRegion::heap(2, 32),
     ));
     assert!(matches!(&stream, LinkBody::Flow(flow) if !flow.is_datagram()));
-    stream.close_blocking();
+    stream.close(wz_session_core::link::CloseWait::Room);
     assert!(
         wire.shut.get(),
         "the stream link's close reaches its stream"
