@@ -285,6 +285,30 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(Self::over(net.link().clone(), socket, *at.ip()))
     }
 
+    // Out of the netif the endpoint names, as zenoh-pico's lwIP open binds a unicast socket
+    // (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c` @
+    // `static z_result_t _z_udp_lwip_configure_interface(`): on its address, at the port lwIP
+    // chose, its multicast sent by it. A netif lwIP cannot bind out of is a socket the stack has
+    // not to give, which a dial retries as pico's open failure is.
+    fn bind_on_interface(
+        net: &LwipLinks<L>,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, LwipDatagramError>> {
+        let SocketAddr::V4(at) = at else {
+            return Some(Err(LwipDatagramError::Ipv6));
+        };
+        let bound = net.bind_rx(at.port()).and_then(|mut socket| {
+            let address = socket.bind_to_netif(iface)?;
+            Ok(Self::over(
+                net.link().clone(),
+                socket,
+                Ipv4Addr::from(ipv4_octets(address)),
+            ))
+        });
+        Some(bound.map_err(LwipDatagramError::Link))
+    }
+
     // As a stream's (`LwipTcpStream`): the netifs lwIP lists that hold the address.
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         match address {
@@ -394,7 +418,7 @@ mod tests {
     use std::vec::Vec;
 
     use wz_link_lwip::lwip_test_link;
-    use wz_runtime_coop::udp_link::bind_refused;
+    use wz_runtime_coop::udp_link::{bind_refused, dial_socket};
     use wz_session_core::transport_refusal::LinkOpenError;
 
     type Link = &'static LwipLink;
@@ -438,6 +462,41 @@ mod tests {
         };
         assert_eq!(names([127, 0, 0, 1]), ["lo0"]);
         assert!(names([192, 0, 2, 1]).is_empty());
+    }
+
+    /// A dial whose endpoint names the loop netif binds its socket out of it, on its address at a
+    /// port lwIP chose, as zenoh-pico's lwIP open does; one that names a netif lwIP lists none of,
+    /// or the loop netif with its link down, is refused as a stack with no socket to give, which a
+    /// dial retries as pico's open failure is. A dial that names none (the CONTROL) binds on the
+    /// address the node hands it. Turned red by a stack that binds no socket out of a NIC (the
+    /// dial refused as unsupported), or by one that binds where the endpoint named none.
+    #[test]
+    fn a_dial_binds_out_of_the_netif_its_endpoint_names() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let net = net(link);
+        let local = IpAddr::from([0, 0, 0, 0]);
+        let dial =
+            |endpoint: &str| dial_socket::<LwipDatagram<Link>>(&net, local, at(7447), endpoint);
+
+        let named = dial("udp/127.0.0.1:7447#iface=lo0").expect("bound out of lo0");
+        assert_eq!(named.local().ip(), IpAddr::from([127, 0, 0, 1]));
+        assert_ne!(named.local().port(), 0);
+        assert_eq!(
+            named.local_toward(at(7448)),
+            named.local(),
+            "on its one address"
+        );
+        let plain = dial("udp/127.0.0.1:7447").expect("CONTROL: bound");
+        assert_eq!(plain.local().ip(), local);
+        assert!(matches!(
+            dial("udp/127.0.0.1:7447#iface=zz9"),
+            Err(LinkOpenError::Exhausted)
+        ));
+        wz_link_lwip::set_all_netif_links(false);
+        let down = dial("udp/127.0.0.1:7447#iface=lo0").map(|socket| socket.local());
+        wz_link_lwip::set_all_netif_links(true);
+        assert_eq!(down, Err(LinkOpenError::Exhausted));
     }
 
     /// A datagram longer than the socket takes is lent to nobody and counted as cut, not as a

@@ -232,6 +232,40 @@ int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name) {
     return 0;
 }
 
+/* Bind `pcb`, at the port it holds, to the IPv4 address of the netif lwIP
+ * names `name`, and send its multicast out of that netif: what zenoh-pico's
+ * lwIP open does to a unicast UDP socket whose endpoint names an interface
+ * (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c` @
+ * `static z_result_t _z_udp_lwip_configure_interface(`), its checks in its
+ * order. 0 when bound, the address written to `bound` (lwIP-native word); 1
+ * when no netif is named so, or it or its link is down, where pico answers
+ * `_Z_ERR_GENERIC`; 2 when it holds no IPv4 address, pico's
+ * `_Z_ERR_NOT_READY`; 3 when the stack is built without multicast send
+ * options, where pico's `IP_MULTICAST_IF` is refused; else `udp_bind`'s
+ * err_t. lwIP rebinds a bound pcb in place (`udp_bind` @ `rebind of the
+ * same pcb`), so the pcb keeps its callback. The netif's flags and address
+ * are macros, which is why this is C. */
+int wz_lwip_udp_bind_netif(struct udp_pcb *pcb, const char *name, u32_t *bound) {
+    struct netif *n = netif_find(name);
+    if (n == NULL || !netif_is_up(n) || !netif_is_link_up(n)) {
+        return 1;
+    }
+    if (ip4_addr_isany_val(*netif_ip4_addr(n))) {
+        return 2;
+    }
+#if LWIP_MULTICAST_TX_OPTIONS
+    err_t err = udp_bind(pcb, netif_ip_addr4(n), pcb->local_port);
+    if (err != ERR_OK) {
+        return err;
+    }
+    udp_set_multicast_netif_addr(pcb, netif_ip4_addr(n));
+    *bound = ip4_addr_get_u32(netif_ip4_addr(n));
+    return 0;
+#else
+    return 3;
+#endif
+}
+
 /* ARCHITECTURE section 9.1 -- a pbuf whose memory IS one slot of a transmit pool
  * (`sources/network/session_tx_pool_mcu.scxml`, `wz-link-lwip`'s `tx_pool`).
  *
