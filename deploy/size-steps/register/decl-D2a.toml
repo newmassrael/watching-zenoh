@@ -1,0 +1,11 @@
+title = "a write filter's verdict owed where a declaration of the session's own moves it, judged alone at a let-go"
+design = "docs/design/declarations-one-batch.md"
+section = "2"
+status = "branch"
+branch = "decl-d2-r"
+change = "I4ac4ef85c65f95e7ae21f3dcb5b567be4cd67e67"
+families = ["matching"]
+cases = ["*"]
+owner = "perf-tx"
+measured = ["pico-client-coop-nostd=+1712", "pico-default=+1856", "pico-api-coop-nostd=+1904"]
+deletes = ["EngineHalf::republish", "SessionTables::declared_epoch"]
