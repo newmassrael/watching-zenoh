@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the link_interest tests ask as an outside node does again, and replay's declared_value builds where interest answers read it.
+'''
+changes = '''
+- The stand-in client's Ask sends the Interest as asked, not through the session's own carry rule.
+- replay::declared_value is no longer cut out of interest-answer builds without group.
+'''
+verification = '''
+- clippy rc0 in four forms; link_interest and declare_on_interest 9 passed, the group form 23 passed; static gates rc0.
+- Kind: defect fix, image bytes 0.
+'''
+carry = '''
+- None.
+'''
