@@ -752,6 +752,24 @@ pub enum ServerName<'a> {
     Address(IpAddr),
 }
 
+/// Who the peer of a stream session is answered by, and what that answer reads
+/// ([`Session::open_by`]).
+pub(crate) enum Answer<'id, 'n> {
+    /// The zid of the key the peer proves, this end presenting the identity
+    /// ([`Session::open`]).
+    Zid(&'id Identity),
+    /// A certificate chain against roots ([`Session::open_chain`]).
+    Chain {
+        own: Option<&'id Identity>,
+        trust: Option<&'id Trust>,
+        name: Option<ServerName<'n>>,
+        check_name: bool,
+    },
+    /// A pre-shared key both ends prove ([`Session::open_psk`]).
+    #[cfg(feature = "psk")]
+    Psk(&'n Psk),
+}
+
 /// The bytes of `at` in network order, as a certificate's IP address holds them, and how many
 /// of the 16 are its own: 4 for IPv4, 16 for IPv6.
 fn address_octets(at: IpAddr) -> ([u8; 16], usize) {
@@ -789,10 +807,7 @@ unsafe impl<T: Handed> Send for Session<'_, T> {}
 impl<'id, T: Handed> Session<'id, T> {
     /// A session of `role` presenting `own`, the peer pinned by the zid of its key.
     pub fn open(role: Role, own: &'id Identity) -> Result<Self, TlsError> {
-        Self::open_as(&ffi::Opening {
-            own: own.raw.as_ptr(),
-            ..opening(role, ffi::BY_ZID)
-        })
+        Self::open_by(role, Answer::Zid(own))
     }
 
     /// A session of `role` whose peer is verified by a certificate chain.
@@ -811,25 +826,15 @@ impl<'id, T: Handed> Session<'id, T> {
         name: Option<ServerName<'_>>,
         check_name: bool,
     ) -> Result<Self, TlsError> {
-        let (octets, octets_len) = match name {
-            Some(ServerName::Address(at)) => address_octets(at),
-            _ => ([0; 16], 0),
-        };
-        let raw_name = name.map(|name| ffi::ServerName {
-            host: match name {
-                ServerName::Host(host) => host.as_ptr(),
-                ServerName::Address(_) => ptr::null(),
+        Self::open_by(
+            role,
+            Answer::Chain {
+                own,
+                trust,
+                name,
+                check_name,
             },
-            address: octets.as_ptr(),
-            address_len: octets_len,
-            check: c_int::from(check_name),
-        });
-        Self::open_as(&ffi::Opening {
-            own: own.map_or(ptr::null(), |id| id.raw.as_ptr()),
-            trust: trust.map_or(ptr::null(), |t| t.raw.as_ptr()),
-            name: raw_name.as_ref().map_or(ptr::null(), ptr::from_ref),
-            ..opening(role, ffi::BY_CHAIN)
-        })
+        )
     }
 
     /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
@@ -841,11 +846,54 @@ impl<'id, T: Handed> Session<'id, T> {
     /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
     #[cfg(feature = "psk")]
     pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
-        let raw = psk.raw();
-        Self::open_as(&ffi::Opening {
-            psk: &raw,
-            ..opening(role, ffi::BY_PSK)
-        })
+        Self::open_by(role, Answer::Psk(psk))
+    }
+
+    /// A stream session of `role` that answers who the peer is by `answer`: the one opening every
+    /// opener and every policy of a stream (`stream::MbedPolicy`) makes, so which answer a session
+    /// takes is chosen once, here, and the C side reads it from the opening.
+    pub(crate) fn open_by(role: Role, answer: Answer<'id, '_>) -> Result<Self, TlsError> {
+        let mut how = opening(role, ffi::BY_ZID);
+        let (octets, octets_len) = match answer {
+            Answer::Chain {
+                name: Some(ServerName::Address(at)),
+                ..
+            } => address_octets(at),
+            _ => ([0; 16], 0),
+        };
+        let raw_name;
+        #[cfg(feature = "psk")]
+        let key;
+        match answer {
+            Answer::Zid(own) => how.own = own.raw.as_ptr(),
+            Answer::Chain {
+                own,
+                trust,
+                name,
+                check_name,
+            } => {
+                raw_name = name.map(|name| ffi::ServerName {
+                    host: match name {
+                        ServerName::Host(host) => host.as_ptr(),
+                        ServerName::Address(_) => ptr::null(),
+                    },
+                    address: octets.as_ptr(),
+                    address_len: octets_len,
+                    check: c_int::from(check_name),
+                });
+                how.answer = ffi::BY_CHAIN;
+                how.own = own.map_or(ptr::null(), |id| id.raw.as_ptr());
+                how.trust = trust.map_or(ptr::null(), |t| t.raw.as_ptr());
+                how.name = raw_name.as_ref().map_or(ptr::null(), ptr::from_ref);
+            }
+            #[cfg(feature = "psk")]
+            Answer::Psk(psk) => {
+                key = psk.raw();
+                how.answer = ffi::BY_PSK;
+                how.psk = &key;
+            }
+        }
+        Self::open_as(&how)
     }
 
     /// A datagram session of `psk`: a client's, or with `server` the accepting end's, bound to
