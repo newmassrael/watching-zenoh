@@ -358,6 +358,10 @@ members = [
     # The global heap as the runtime services' allocator: the one out-of-line body the session
     # core, the cooperative runtime and the engine take and give back their heap blocks through.
     "crates/wz-heap",
+    # The ownership kernel: the one place a count of a value's holders and a claim of a place are
+    # taken and given back, each holder made only from the evidence that it was taken
+    # (docs/design/own-kernel.md).
+    "crates/wz-own",
     # The platform every engine and C ABI stands on: the one lock their shared state is held under,
     # the mutex, condition variable and threads of the host or the MCU kernel, and the TLS
     # material an open carries. Below the session core, which takes its process-wide lock from it.

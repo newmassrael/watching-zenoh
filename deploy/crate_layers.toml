@@ -19,7 +19,7 @@ runtimes = [
 
 [[layer]]
 name = "sys"
-about = "Bindings to a platform's C API or its system calls, and the reading of what a host tells: nothing of wz below them."
+about = "Bindings to a platform's C API or its system calls, the reading of what a host tells, and the ownership kernel every count and claim is made by: nothing of wz below them."
 members = [
   "lwip-sys",
   "freertos-sys",
@@ -28,6 +28,7 @@ members = [
   "wz-host-sync",
   "wz-dgram-dest",
   "wz-link-cause",
+  "wz-own",
 ]
 runtime_free = true
 

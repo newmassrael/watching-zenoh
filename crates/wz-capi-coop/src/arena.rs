@@ -5002,7 +5002,7 @@ impl SessionArena {
         // SAFETY: the span is the runtime's alone, by the caller, and the block it lies in stands
         // while a count of it is held, which the arena holds until the session lets it go, after
         // the runtime is made.
-        unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) }
+        unsafe { RuntimePlace::new(at, bytes, self.hold.clone()) }
     }
 
     /// `queues`, rows this arena lent the session's links (`TransportRows::program_queues_from`), with
