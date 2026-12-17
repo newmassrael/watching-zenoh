@@ -1979,6 +1979,18 @@ as in the zenoh-pico preset, a link sends one at the end of each interval it was
 policy that states after-last-send is refused. The zenoh and zenoh-c presets carry it.
 '''
 
+[[revision]]
+revision = 115
+major = 1
+records = ["host-dtls-arm"]
+summary = '''
+The dtls/ link in the arms of the pico ABI that carry it: a new arm, the profile host-dtls,
+host-peer with link-dtls on, and the two arms of host-peer-all, every extension on, which now
+carry link-dtls and link-tls-psk. Each turns on link-dtls and what it implies (link-tls-psk,
+tls-mbedtls, link-tls, udp-listen), so the capability macro of each is 1 in its header. No
+signature, value or layout changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

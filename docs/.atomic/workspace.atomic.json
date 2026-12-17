@@ -7520,6 +7520,156 @@
       "carry_forward_bullets": [
         "K3 after K2 is measured; ended_session kept-query red (owned by reds)."
       ]
+    },
+    "Round 6175": {
+      "decision_summary": "Replacement DTLS one engine, step 6 of 6: a named profile host-dtls turns the dtls link on; the four default images stay as they were.",
+      "changes_bullets": [
+        "configs/profiles/host-dtls.conf (host-peer plus link-dtls, empty roots refused) registered in bx.toml and .gitattributes; a pending ABI arm record so the landing derives its baselines.",
+        "dtls-one-engine.md section 8 and the dtls-slot register row record the step; old bodies were deleted in step 5c."
+      ],
+      "verification_bullets": [
+        "static gates and abi_register --check rc0; no code changed, so off images are unchanged (nostd measured +0).",
+        "Kind: structural replacement DTLS one engine, completing step."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "host-peer-all superset and the os_needs value of link-dtls."
+      ]
+    },
+    "Round 6176": {
+      "decision_summary": "Replacement own-kernel, design note and register rows: one ownership kernel crate whose proof tokens make a holder that did not count impossible to build.",
+      "changes_bullets": [
+        "docs/design/own-kernel.md: unsafe inventory, the wz-own kernel boundary (Owed, Claim, Lent, zero, raw, fatal::trap), invariants and their guards, lanes and toolchains.",
+        "deploy/size-steps/register/OK-*.toml: parent and step rows with byte estimates; no code changes."
+      ],
+      "verification_bullets": [
+        "size_register_gate and static gates rc0.",
+        "Kind: structural replacement own-kernel, design note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OK-1 on top of the kept fix; Kani supply (OK-7)."
+      ]
+    },
+    "Round 6177": {
+      "decision_summary": "Replacement DTLS one engine, step 6 follow-up: pico-peer-all is measured like for like and the PSK and DTLS links are named doors with their own size rows.",
+      "changes_bullets": [
+        "host-peer-all turns both links on; pico-peer-all builds without them; two door cases carry their first reading (PSK +25780, DTLS +56817 text).",
+        "link-dtls and link-tls-psk ask the OS only for what they do themselves."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate measure rc0 in the measurement tree, selftest 261 passed; static gates rc0.",
+        "Kind: structural replacement DTLS one engine, step 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "budgets of the two doors await the owner."
+      ]
+    },
+    "Round 6178": {
+      "decision_summary": "Lower four pico host ceilings to the reading of main, measured like for like in the measurement tree.",
+      "changes_bullets": [
+        "deploy/pico_host_ceiling.json: pico-default 1.2829 -> 1.0761, pico-api-coop-nostd 1.2977 -> 1.0616; client-coop-nostd and peer-coop keep win with the new reading."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --measure on main abd85582c6, wz and pico in one run with one compiler; static gates rc0.",
+        "Kind: ratchet update."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6179": {
+      "decision_summary": "Size per landing, follow-up: the landing record is the size SSOT the register reads by Change-Id.",
+      "changes_bullets": [
+        "D1: the register reads each landing's measured change from the landing record by Change-Id; the design note records the decision."
+      ],
+      "verification_bullets": [
+        "the lane's selftests and static gates rc0.",
+        "Kind: defect fix (landing flow)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1ls hosted job."
+      ]
+    },
+    "Round 6180": {
+      "decision_summary": "Replacement peers-one-row, design note and register rows: one table walked by one loop, and a row ended by one body.",
+      "changes_bullets": [
+        "docs/size/steps/peers-one-row.md: pico read line by line with bytes, three-case targets, the deletes boundary with OI-1, WP-1, WP-2, OL-8b and link-slots; steps PR-1, PR-2, router-egress-one-form.",
+        "Register rows PR-1 and PR-2 new; merges queued items 2604 and 2608, keeping WW-E and WW-ROW with link-slots and WW-R2 folded."
+      ],
+      "verification_bullets": [
+        "static gates rc0 incl. size_register.",
+        "Kind: structural replacement peers-one-row, design note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "PR-1 code; hold_ports_while_handshaking boundary with WP-2."
+      ]
+    },
+    "Round 6181": {
+      "decision_summary": "Replacement lease-one, design note and register rows: one keep-alive send body, one tick word, lease armed by the establish phase, one fold of the next due.",
+      "changes_bullets": [
+        "docs/size/steps/lease-two-tasks.md: pico read line by line with bytes, the word map to the transport chart, targets for api, client, client-on-use and peer.",
+        "Register rows lease-one (folded), LO-1..LO-4; left-lease folded into them."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check ok; static gates rc0.",
+        "Kind: structural replacement lease-one, design note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LO-1 code; WW-E after LO-2 and LO-3."
+      ]
+    },
+    "Round 6182": {
+      "decision_summary": "Replacement L3-1, steps b2 to b4 re-merged onto main: the declare path writes each declaration once.",
+      "changes_bullets": [
+        "Merge of the b2..b4 chain onto origin/main fe8a6858e2; one conflict in engine.rs kept the local-subscriber and local-queryable policy asserts and took main's batch_link doc."
+      ],
+      "verification_bullets": [
+        "coop held_keys 28/28; coop group,open-plan,liveliness,router,link-sets 72/72.",
+        "Kind: structural replacement L3-1."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "b5; session-core tests and clippy after items 2635 and 2616."
+      ]
+    },
+    "Round 6183": {
+      "decision_summary": "Replacement one-declaration-writer, step DW-B: one owned writer builds every declaration; merged onto main with its conflict resolved.",
+      "changes_bullets": [
+        "DW-B (item 2638) and a conflict-only merge of main: the tokio test imports the three builders from owned_declare.",
+        "Deleted old bodies: declare_build.rs, the lent_control declaration free functions, local_token build_token_reply and build_final_reply."
+      ],
+      "verification_bullets": [
+        "session-core lent and multicast tests 39, 68 and 10 ok across three forms; tokio one-declaration test 1 ok; clippy minimal form rc0; merge and reason gates ok.",
+        "Kind: structural replacement one-declaration-writer, step DW-B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DW-N after the SCE pin with SR23; clippy after item 2659."
+      ]
     }
   },
   "inventory_entries": {
