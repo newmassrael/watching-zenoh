@@ -1,0 +1,7 @@
+title = "the platform's, the tasks' and the admin's rows no step reaches, counted by body"
+design = "docs/size/steps/step-choice.md"
+section = "3"
+status = "not-started"
+families = ["platform", "tasks", "admin"]
+cases = ["*"]
+owner = "unowned"

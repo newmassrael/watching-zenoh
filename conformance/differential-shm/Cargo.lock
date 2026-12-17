@@ -3771,6 +3771,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
+]
+
+[[package]]
 name = "wz-platform"
 version = "0.1.0"
 dependencies = [
@@ -3919,6 +3930,8 @@ dependencies = [
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-core",
  "zeroize",

@@ -1,0 +1,11 @@
+title = "one owner of a port's life, the supervisor"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.12"
+status = "branch"
+branch = "s1port-1212"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [300, 700]
+after = ["S1R-3"]
+deletes = ["SessionState::port_refused_at", "LinkSupervisor::port_pace", "LinkSupervisor::listen_again_at", "LinkSupervisor::ports_again_us", "LinkSupervisor::again_us"]

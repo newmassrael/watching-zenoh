@@ -1,8 +1,0 @@
-summary = '''
-A capability a build may carry: link-dtls, a dtls/ endpoint to dial and listen on, the session's
-batches as the datagrams of a DTLS 1.2 session over UDP sealed with the pre-shared key its locator
-states as psk and psk_identity. Off, as in every preset, a dtls/ endpoint is a scheme the build has
-no link for.
-'''
-change = "addition"
-adds = ["link-dtls"]

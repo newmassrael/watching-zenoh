@@ -525,16 +525,15 @@ mod tests {
     #[test]
     fn selecting_one_policy_leaves_the_others_at_their_build_default() {
         let mut policy = SessionPolicy::defaults();
-        let other = if LinkTieOrder::DEFAULT == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
+        let other = match CrossingLinks::DEFAULT {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
         };
-        if policy.select_link_tie_order(other).is_err() || LinkTieOrder::DOMAIN.is_singleton() {
-            // The build allows one order: there is no other to select.
+        if policy.select_crossing_links(other).is_err() || CrossingLinks::DOMAIN.is_singleton() {
+            // The build allows one value: there is no other to select.
             return;
         }
-        assert_eq!(policy.link_tie_order(), other);
+        assert_eq!(policy.crossing_links(), other);
         assert_ne!(policy, SessionPolicy::defaults());
         assert_eq!(policy.sn_resolution(), SnResolution::DEFAULT);
         assert_eq!(policy.multicast_loopback(), MulticastLoopback::DEFAULT);
@@ -722,12 +721,14 @@ mod tests {
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
         );
+        carried!(CongestionControlCheck, "carries-congestion-control-check");
+        carried!(EntityLinkRestriction, "carries-switch-doors");
         // A choice whose first value, `keep-held`, runs none of its capability's code.
         let carried = cfg!(feature = "carries-link-takeover");
         assert_eq!(
-            LinkTakeover::DOMAIN.contains(LinkTakeover::RetireHeld),
-            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::RetireHeld),
-            "carries-link-takeover: retire-held is admitted exactly where the build carries it"
+            LinkTakeover::DOMAIN.contains(LinkTakeover::Package),
+            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::Package),
+            "carries-link-takeover: package is admitted exactly where the build carries it and asks"
         );
         assert_eq!(
             LinkTakeover::DOMAIN.contains(LinkTakeover::KeepHeld),

@@ -1111,7 +1111,17 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
+	  A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_NAMED_LINK_SETS
+	bool "named-link-sets"
+	default n
+	select WZ_CAP_ENTITY_LINK_TABLE
+	select WZ_CAP_SESSION_GROUPS
+	select WZ_CAP_CONFIG_DOCUMENT
+	help
+	  A set of links of a config document's zext/link-sets that names group rows by their ids (groups) beside its slots, and bears a name of its own (name); the open turns each id into the slot of its row's group, and a set naming an id no row has refuses the open (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_ENTITY_LINK_RULES
@@ -1251,7 +1261,7 @@ config WZ_CAP_LINK_TAKEOVER
 	default n
 	select WZ_CAP_PEER
 	help
-	  The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
+	  The act of the link-takeover policy's package: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done where the package's crate answers so, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
 	  Exported by: pico, c.
 
 config WZ_CAP_CONFIG_LIMITS
@@ -1495,6 +1505,13 @@ config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
 	  A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
 	  Exported by: pico.
 
+config WZ_CAP_CONGESTION_CONTROL_CHECK
+	bool "congestion-control-check"
+	default n
+	help
+	  A session whose policy of the same name is on refuses a put, a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options state a congestion control zenoh-pico's enum does not name (Z_EINVAL, wz-own in the pico preset). Off, that policy is off alone: such a value is taken and sent as DROP, as zenoh-pico sends it.
+	  Exported by: pico.
+
 config WZ_CAP_LEASE_EXPIRY_CLOSE
 	bool "lease-expiry-close"
 	default y
@@ -1529,6 +1546,14 @@ config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	help
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.
+
+config WZ_CAP_GET_LEGS_BY_FACE
+	bool "get-legs-by-face"
+	default n
+	select WZ_CAP_QUERY
+	help
+	  A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline.
+	  Exported by: pico, c.
 
 config WZ_CAP_UNHELD_TOKEN_RETRACTION
 	bool "unheld-token-retraction"

@@ -1,0 +1,8 @@
+title = "the session's turn bodies carry every plane's arm"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.1"
+status = "folded"
+into = ["rem-P7"]
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"

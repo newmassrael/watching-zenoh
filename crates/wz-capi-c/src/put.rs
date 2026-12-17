@@ -30,6 +30,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_move
 use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload};
 use crate::ffi::guarded;
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{
     congestion_from_c, priority_from_c, z_congestion_control_t, z_priority_t, zc_locality_t,
     ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA,
@@ -255,26 +256,22 @@ unsafe fn resolve_delete_options(options: *const z_delete_options_t) -> PublishO
 /// `this_` must be null or a valid, writable options struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(this_: *mut z_put_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_put_options_t {
-            encoding: std::ptr::null_mut(),
-            congestion_control: Z_CONGESTION_CONTROL_DROP,
-            priority: Z_PRIORITY_DATA,
-            is_express: false,
-            timestamp: std::ptr::null(),
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            reliability: Z_RELIABILITY_RELIABLE,
-            allowed_destination: ZC_LOCALITY_ANY,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: std::ptr::null_mut(),
-            attachment: std::ptr::null_mut(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &PUT_DEFAULTS) };
 }
+
+/// The defaults [`z_put_options_default`] writes: a push's levels over null pointers and no
+/// express.
+static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&[
+    preset!(
+        z_put_options_t,
+        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+    ),
+    preset!(z_put_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    preset!(z_put_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+    preset!(z_put_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+]));
 
 /// Fill in the default delete options (zenoh-c `z_delete_options_default`).
 ///
@@ -282,22 +279,22 @@ pub unsafe extern "C" fn z_put_options_default(this_: *mut z_put_options_t) {
 /// `this_` must be null or a valid, writable options struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(this_: *mut z_delete_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_delete_options_t {
-            congestion_control: Z_CONGESTION_CONTROL_DROP,
-            priority: Z_PRIORITY_DATA,
-            is_express: false,
-            timestamp: std::ptr::null(),
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            reliability: Z_RELIABILITY_RELIABLE,
-            allowed_destination: ZC_LOCALITY_ANY,
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &DELETE_DEFAULTS) };
 }
+
+/// The defaults [`z_delete_options_default`] writes: a push's levels over a null timestamp and
+/// no express.
+static DELETE_DEFAULTS: Defaults = Defaults::of::<z_delete_options_t>(image!(&[
+    preset!(
+        z_delete_options_t,
+        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+    ),
+    preset!(z_delete_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    preset!(z_delete_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+    preset!(z_delete_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+]));
 
 /// Publish `payload` on `key_expr` (zenoh-c `z_put`).
 ///
@@ -364,6 +361,13 @@ pub(crate) unsafe fn put_stated(
         ) else {
             return Z_ENULL;
         };
+        // A closed session sends nothing: zenoh's put finds no primitives to send through
+        // (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's put
+        // names (`zenoh-c/src/put.rs` @
+        // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
+        if held.engine_ref().is_closed() {
+            return crate::result::Z_ESESSION_CLOSED;
+        }
         // The QoS the configuration gives the key, over what the call states, and what the call
         // states beside it. An engine that does not carry a statement (a node, which writes to its
         // faces by its own tables) refuses the publish by name before anything is sent.
@@ -475,6 +479,12 @@ pub(crate) unsafe fn delete_stated(
         }) else {
             return Z_ENULL;
         };
+        // A closed session sends nothing, as zenoh's delete finds no primitives to send through
+        // (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's delete
+        // answers `Z_EGENERIC` as every refusal of it (`zenoh-c/src/put.rs` @ `match del.wait() {`).
+        if held.engine_ref().is_closed() {
+            return crate::result::Z_EGENERIC;
+        }
         // SAFETY: the caller's contract for the options struct.
         let publish = unsafe { resolve_delete_options(options) };
         // The QoS the configuration gives the key, over what the call states, as on a put, and

@@ -1054,6 +1054,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
+ "sce-forge-runtime",
  "windows-sys 0.61.2",
  "wz-abi-stamp",
  "wz-app-frame",
@@ -1317,6 +1318,8 @@ dependencies = [
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-core",
  "zeroize",

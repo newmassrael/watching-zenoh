@@ -1,0 +1,9 @@
+title = "the session engine no layer: the doors call the core through one guard"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.5"
+status = "not-started"
+families = ["declare", "peers", "interest-replay", "lease", "rest"]
+cases = ["*"]
+owner = "win-sessions-1216"
+estimate = [4000, 9000]
+deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets"]

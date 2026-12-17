@@ -5190,7 +5190,8 @@ layer_c0_test_discipline() {
     # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
     # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
-    # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
+    # The size register (deploy/size_register.toml, a file a step under deploy/size-steps/register,
+    # a file a case's reading under deploy/size-steps/readings; docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
     # name; not the view, which the landing derives. Reads the explain reports only when a lane
     # hands them over.
@@ -12896,6 +12897,15 @@ layer_c1g_cargo_test_observer() {
     # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
     _runci_leg observer-union -- _runci_guarded_test "C1g observer union" \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --no-fail-fast --quiet
+    # The same union over a whole handshake and without `storage-profile`: a Push is read there
+    # but a Request's publication is not handed on as one, so a field, a walk or a test helper
+    # kept under a cfg wider than its reader's is dead code that this clippy refuses.
+    _runci_leg clippy-session-core-alltargets.observer-union.handshake -- \
+        _c1g_cargo clippy -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast,codec-init-body,codec-open-body,codec-close,codec-keep-alive,session-unicast-accept --all-targets --quiet -- -D warnings
+    # A unicast session with a group's codecs (`codec-join`) and no kind its walk lends: the
+    # record a frame lends is built nowhere in its library, which this clippy holds to.
+    _runci_leg clippy-session-core-lib.session-unicast.codec-join.no-lent-kind -- \
+        _c1g_cargo clippy -p wz-session-core --features storage-profile,session-unicast,rx-in-place,codec-response,codec-push,codec-keep-alive,codec-init-body,codec-frame,codec-join,codec-close,codec-declare,reassembly,transport-batching,query-reply-err --lib --quiet -- -D warnings
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
@@ -28394,6 +28404,24 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc"
+    # The codes zenoh-c answers for an undeclaration of a key no session declared, a reply outside
+    # its query's key, and a write or a liveliness get on a closed session, read from the real
+    # library in the same state rather than written into a test.
+    wz_test_args wz-integration-tests zenoh_c_return_codes_twice_and_diff
+    _runci_leg refusals-answer-the-codes-libzenohc-answers --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc refusals_answer_the_codes_libzenohc_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}refusals_answer_the_codes_libzenohc_answers"
+    # The bytes every `*_options_default` the oracle exports writes, against the real library's.
+    wz_test_args wz-integration-tests zenoh_c_option_defaults_twice_and_diff
+    _runci_leg every-options-default-writes-the-values-libzenohc-writes --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc every_options_default_writes_the_values_libzenohc_writes" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}every_options_default_writes_the_values_libzenohc_writes"
     # R2954 — `zc_cleanup_orphaned_shm_segments` on both libraries over the
     # same planted `/dev/shm` files: an orphaned `{id}.zenoh` goes, a held one
     # and a non-zenoh file stay. SKIPs on an oracle without the SHM+unstable

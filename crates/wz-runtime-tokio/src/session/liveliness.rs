@@ -1809,6 +1809,8 @@ impl From<SendWireError> for LivelinessSubscriberAliasError {
             SendWireError::Expired => LivelinessSubscriberAliasError::NotEstablished,
             // Answered by a link's egress gate, which no session of this engine installs.
             SendWireError::EgressRefused => LivelinessSubscriberAliasError::NotEstablished,
+            // Answered of a liveliness get alone, never of a subscriber's Interest.
+            SendWireError::NotCarried => LivelinessSubscriberAliasError::NotEstablished,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.

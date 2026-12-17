@@ -67,6 +67,43 @@ use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, Session};
 
+#[cfg(feature = "link-takeover")]
+std::thread_local! {
+    /// The answer of the package this thread opens its sessions under
+    /// ([`under_takeover_package`]), or none: the build's own.
+    static TAKEOVER_PACKAGE: core::cell::Cell<
+        Option<Option<wz_session_core::link_admission::TakesOver>>,
+    > = const { core::cell::Cell::new(None) };
+}
+
+/// The answer of the package a session this thread opens is under, where a test opens it under one
+/// of its own ([`under_takeover_package`]).
+#[cfg(feature = "link-takeover")]
+pub(crate) fn takeover_package() -> Option<Option<wz_session_core::link_admission::TakesOver>> {
+    TAKEOVER_PACKAGE.with(core::cell::Cell::get)
+}
+
+/// What `opening` returns, each session it opens on this thread under the package `P` as though its
+/// `link-takeover` were `package`: a test's package stands where the build's slot states no
+/// answer, and so where the build's domain cannot hold `package`. The sessions opened after it are
+/// the build's own again.
+#[cfg(all(
+    feature = "link-takeover",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, R>(
+    opening: impl FnOnce() -> R,
+) -> R {
+    use wz_session_core::link_admission::takeover_by;
+    use wz_session_core::policy::LinkTakeover;
+    TAKEOVER_PACKAGE.with(|answer| answer.set(Some(takeover_by::<P>(LinkTakeover::Package))));
+    let opened = opening();
+    TAKEOVER_PACKAGE.with(|answer| answer.set(None));
+    opened
+}
+
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
 /// form holds a link, and read as the one type the engine composes of them
@@ -633,6 +670,9 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "query")]
     request_wire: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// As `undeclared_pushes`, of the queries.
+    #[cfg(feature = "query")]
+    undeclared_requests: Vec<wz_session_core::wire_id::ExprId>,
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
@@ -1519,6 +1559,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &request.keyexpr.body,
                             );
+                        if id != 0 && !seen.keyexprs.contains(&u64::from(id)) {
+                            seen.undeclared_requests.push(id);
+                        }
                         seen.request_wire.push((id, rest.map(str::to_owned)));
                         seen.request_qos.push(
                             wz_session_core::sample::extract_qos_in(
@@ -2222,13 +2265,12 @@ fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
 
 /// The values a node selects when every node of its deployment holds one dictionary of key ids
 /// and the others send no declarations: keys named by the dictionary, a zid headed by the node's
-/// own address and ordering crossing dials by its bytes, the replay paced, a query on an id
-/// nobody declared answered at once, and a write filter that asks no peer.
+/// own address, the replay paced, a query on an id nobody declared answered at once, and a write
+/// filter that asks no peer.
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
-const SHARED_DICTIONARY_VALUES: [(&str, &str); 7] = [
+const SHARED_DICTIONARY_VALUES: [(&str, &str); 6] = [
     ("key-wire-form", "shared"),
     ("handshake-cookie", "fixed"),
-    ("link-tie-order", "zid-bytes"),
     ("declaration-sync-pacing", "on"),
     ("query-unanswerable-final", "empty-final"),
     ("zid-derivation", "address-ports"),
@@ -2236,7 +2278,7 @@ const SHARED_DICTIONARY_VALUES: [(&str, &str); 7] = [
 ];
 
 /// The defaults with [`SHARED_DICTIONARY_VALUES`] over them. The test build keeps every value of
-/// every policy in its domain (`policy-selection`, a dev-dependency), so each value is selected.
+/// wz's own of every policy in its domain (`policy-selection`, a dev-dependency), so each value is selected.
 /// Read by the tests of the dictionary's key ids and of the write filter, both of a listening build.
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
 fn shared_dictionary_policy() -> wz_session_core::policy::SessionPolicy {
@@ -8052,6 +8094,9 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
+// A session asks no node it stands north of: its Interests and snapshots go to the others alone.
+#[cfg(feature = "listen")]
+mod south_interest;
 // A listener's read that meets its client's face's place held by a send of another host thread.
 #[cfg(all(
     feature = "interest-answer",
@@ -8093,6 +8138,19 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// What a session does with a message its link's step does not take, read on the wire of its
+// streams.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    debug_assertions,
+    wz_face_places
+))]
+mod receive_table;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
@@ -8245,6 +8303,8 @@ mod region;
 #[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
 mod late_rows;
 mod replay;
+#[cfg(all(feature = "push", feature = "std"))]
+mod replay_names;
 // What a new link's peer reads of the session's declarations, for each value of the pace.
 mod declaration_pace;
 #[cfg(all(

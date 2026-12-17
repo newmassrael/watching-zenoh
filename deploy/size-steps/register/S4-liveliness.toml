@@ -1,0 +1,8 @@
+title = "the driver's liveliness bodies above zenoh-pico's, walked by body past irb-R1"
+design = "docs/size/readings/inlined-runtime-bytes.md"
+section = "6"
+status = "not-started"
+families = ["liveliness"]
+cases = ["pico-api-coop-nostd"]
+owner = "s4-layerwalk"
+after = ["irb-R1"]

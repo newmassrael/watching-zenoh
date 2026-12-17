@@ -31,10 +31,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -412,7 +414,7 @@ impl SensorMonitorPolicy {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// Build the machine under a session id drawn from the operating system's
@@ -522,8 +524,12 @@ impl StatePolicy for SensorMonitorPolicy {
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = SensorMonitorPayload;
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = SensorMonitorEventData;
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `SensorMonitorEventData`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = SensorMonitorEventData where Self: 'e;
     type Hal = sce_rust_runtime::StdHal;
 
     // W3C SCXML Appendix D externalQueue: what the host and other sessions
@@ -775,7 +781,7 @@ impl StatePolicy for SensorMonitorPolicy {
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: sensor_monitor.scxml:25 :: _machine"]
 // SCE-MAP: sensor_monitor.scxml:25 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, _state: ::sce_rust_runtime::StateId, _sce_event_data: SensorMonitorEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
     }
 
     // §scxml-3.10.2: a <history>'s default transition content, run after its
@@ -783,15 +789,14 @@ impl StatePolicy for SensorMonitorPolicy {
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: sensor_monitor.scxml:25 :: _machine"]
 // SCE-MAP: sensor_monitor.scxml:25 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: SensorMonitorEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -815,8 +820,8 @@ impl StatePolicy for SensorMonitorPolicy {
     fn guard_holds(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        sce_event_data: SensorMonitorEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) -> bool {
         match transition.0 {
             // idle, transition 0
@@ -832,12 +837,11 @@ impl StatePolicy for SensorMonitorPolicy {
 // SCE-MAP: sensor_monitor.scxml:25 :: _machine
     fn execute_transition_content(
         &mut self,
-        transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _transition: ::sce_rust_runtime::TransitionId,
+        _sce_event_data: SensorMonitorEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // W3C SCXML 3.13: no transition in this document has content.
-        let _ = (transition, engine);
     }
 
 
@@ -891,6 +895,9 @@ impl SensorMonitorPolicy {
 
 
 
+
+
+
 }
 
 
@@ -917,7 +924,7 @@ pub type SensorMonitorMachine = SensorMonitorCompiled;
 // which arms and cancels on its delayed-send queue and raises on its internal
 // queue (docs/adr/0168, stage 2).
 impl SensorMonitorPolicy {
-    fn sce_guard_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
+    fn sce_guard_0(&mut self, sce_event_data: SensorMonitorEventData) -> bool {
         matches!(sce_event_data, SensorMonitorEventData::TempUpdate(ev) if ev.celsius_centi > 3000)
     }
 
@@ -997,7 +1004,7 @@ impl SensorMonitorCompiled {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: SensorMonitorEvent, event_data: <SensorMonitorPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: SensorMonitorEvent, event_data: SensorMonitorEventData) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -1013,7 +1020,7 @@ impl SensorMonitorCompiled {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: SensorMonitorEvent, lent: ::core::option::Option<<SensorMonitorPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: SensorMonitorEvent, lent: ::core::option::Option<SensorMonitorEventData>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -1037,7 +1044,7 @@ impl SensorMonitorCompiled {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: SensorMonitorEvent, sce_event_data: <SensorMonitorPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: SensorMonitorEvent, sce_event_data: SensorMonitorEventData, untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             SensorMonitorState::Idle => match event {
                 SensorMonitorEvent::TempUpdate => {

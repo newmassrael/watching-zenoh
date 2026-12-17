@@ -139,6 +139,14 @@ impl KeepAlive {
         Self::read(cursor)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `KeepAlive` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<H>(cursor: &mut SceReader<'_>, _out: &mut Self, _hook: &mut H) {
+        Self::read_into(cursor, _out);
+    }
+
     /// The largest frame of this codec: no value encodes to more bytes.
     /// What `encode_to_vec` reserves, and the size of a caller-owned
     /// `SliceSink` that holds every frame.
@@ -257,6 +265,19 @@ impl KeepAliveParts {
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         KeepAliveWire::encode_form(self, w)
     }
+}
+
+#[allow(dead_code)]
+impl KeepAliveParts {
+    /// The least value of `KeepAlive`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+    };
 }
 
 impl ::sce_forge_runtime::__private::Form for KeepAlive {}

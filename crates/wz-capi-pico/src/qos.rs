@@ -26,26 +26,45 @@ pub(crate) const Z_PRIORITY_DEFAULT: z_priority_t = 5;
 /// look identical and are not.
 pub(crate) const Z_CONGESTION_CONTROL_DROP: z_congestion_control_t = 0;
 
-/// pico's `z_congestion_control_t` as wz's typed [`CongestionControl`].
+/// pico's `z_congestion_control_t` as wz's typed [`CongestionControl`], for every plane alike: a
+/// put's, a publisher's, a get's, a querier's and an advanced publisher's cache's.
 ///
-/// R311y551. pico has no `BLOCK_FIRST`, so the mapping is total over its enum;
-/// an out-of-range value takes pico's own request-side default (BLOCK) rather
-/// than panicking, matching the permissive-decode spirit of
-/// [`priority_from_pico`].
+/// pico has no `BLOCK_FIRST`, so the mapping is total over its enum. zenoh-pico blocks on
+/// `Z_CONGESTION_CONTROL_BLOCK` alone and drops on any other value, an unrecognised one included,
+/// whatever the plane's default (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`;
+/// a get's, `vendor/zenoh-pico/src/api/api.c` @
+/// `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
 ///
 /// [`CongestionControl`]: wz_session_core::qos::CongestionControl
-#[cfg(any(feature = "query", feature = "advanced"))]
 pub(crate) fn congestion_from_pico(
     c: z_congestion_control_t,
 ) -> wz_session_core::qos::CongestionControl {
     use wz_session_core::qos::CongestionControl;
     match c {
-        Z_CONGESTION_CONTROL_DROP => CongestionControl::Drop,
-        // BLOCK (1) and anything unrecognised — pico's `z_get_options_default`
-        // writes BLOCK, so an unknown int degrades to the default rather than
-        // silently downgrading delivery.
-        _ => CongestionControl::Block,
+        Z_CONGESTION_CONTROL_BLOCK => CongestionControl::Block,
+        _ => CongestionControl::Drop,
     }
+}
+
+/// Judges `stated`, the congestion control the options of a door state (`None` where they state
+/// none), for a session under `policy`: `Z_EINVAL` for a value zenoh-pico's enum does not name where
+/// the session's `congestion-control-check` is on, so the door refuses the call before it sends or
+/// declares anything. With it off every value is taken, as zenoh-pico takes it
+/// ([`congestion_from_pico`]).
+#[cfg(feature = "congestion-control-check")]
+pub(crate) fn congestion_admitted(
+    stated: Option<z_congestion_control_t>,
+    policy: &wz_session_core::policy::SessionPolicy,
+) -> Result<(), crate::result::ZResult> {
+    let named = matches!(
+        stated,
+        None | Some(Z_CONGESTION_CONTROL_BLOCK | Z_CONGESTION_CONTROL_DROP)
+    );
+    if named || !policy.congestion_control_check() {
+        return Ok(());
+    }
+    Err(crate::result::Z_EINVAL)
 }
 
 /// wz's typed [`CongestionControl`] as pico's `z_congestion_control_t`: DROP for `Drop`, and
@@ -80,5 +99,35 @@ pub(crate) fn priority_from_pico(p: z_priority_t) -> wz_session_core::qos::Prior
     match u8::try_from(i64::from(p)) {
         Ok(byte) if byte <= 7 => Priority::from_wire(byte),
         _ => Priority::DEFAULT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{congestion_from_pico, Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
+    use wz_session_core::qos::CongestionControl;
+
+    /// A congestion control zenoh-pico's enum does not name drops, as zenoh-pico's own does, on
+    /// every plane. The CONTROL is pico's two values, each read as its own. Turned red by an
+    /// unrecognised value read as BLOCK.
+    #[test]
+    fn an_unrecognised_congestion_control_drops() {
+        assert_eq!(
+            congestion_from_pico(Z_CONGESTION_CONTROL_BLOCK),
+            CongestionControl::Block,
+            "CONTROL: BLOCK"
+        );
+        assert_eq!(
+            congestion_from_pico(Z_CONGESTION_CONTROL_DROP),
+            CongestionControl::Drop,
+            "CONTROL: DROP"
+        );
+        for unknown in [2, 7, super::z_congestion_control_t::MAX] {
+            assert_eq!(
+                congestion_from_pico(unknown),
+                CongestionControl::Drop,
+                "the value {unknown}"
+            );
+        }
     }
 }

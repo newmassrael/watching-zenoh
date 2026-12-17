@@ -1,0 +1,10 @@
+title = "the finds and walks of a face's row that LR-1 left in line, where no message passes"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+after = ["LR-1"]
+# The ceiling, every cold copy a call of 20 B, and a fifth of it.
+estimate = [250, 1270]

@@ -24,8 +24,8 @@ pub fn keyexpr_chunk_end(k: &[u8], s: u32) -> u32 {
         return n;
     }
     let mut i: u32 = s;
-    while (i as usize) < k.len() && sce_forge_runtime::algorithm::proven::at(&k, i) != 47 {
-        i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
+    while (i as usize) < k.len() && sce_forge_runtime::algorithm::proven::at(&k, i as i128) != 47 {
+        i = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
     }
     return i;
 }

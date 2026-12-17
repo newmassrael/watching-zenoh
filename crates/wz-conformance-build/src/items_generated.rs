@@ -156,6 +156,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("matching-links", &["core", "pico"]),
     ("link-set-reads", &["core", "pico"]),
     ("entity-link-table", &["core", "pico"]),
+    ("named-link-sets", &["core", "pico"]),
     ("entity-link-rules", &["core", "pico"]),
     ("peer-slots", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
@@ -206,11 +207,13 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-regions", &["core", "pico"]),
     ("close-tells-peers", &["core", "pico"]),
     ("initial-final-every-peer-link", &["core", "pico"]),
+    ("congestion-control-check", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("get-legs-by-face", &["core", "pico", "c"]),
     ("unheld-token-retraction", &["core", "pico"]),
 ];
 
@@ -875,7 +878,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-tie-order",
         "WZ_POLICY_LINK_TIE_ORDER",
-        &["zid-number", "zid-bytes"],
+        &["zid-number", "package"],
         "zid-number",
     ),
     (
@@ -1128,7 +1131,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-takeover",
         "WZ_POLICY_LINK_TAKEOVER",
-        &["keep-held", "retire-held"],
+        &["keep-held", "package"],
         "keep-held",
     ),
     (
@@ -1206,7 +1209,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "retraction-naming",
         "WZ_POLICY_RETRACTION_NAMING",
-        &["none", "declared", "whole"],
+        &["none", "declared", "package"],
         "declared",
     ),
     (
@@ -1224,6 +1227,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "initial-final-every-peer-link",
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "congestion-control-check",
+        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
         &["off", "on"],
         "off",
     ),
@@ -1262,6 +1271,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),
@@ -1309,6 +1319,10 @@ pub const CARRIED: &[(&str, &str)] = &[
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",
+    ),
+    (
+        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
+        "congestion-control-check",
     ),
 ];
 

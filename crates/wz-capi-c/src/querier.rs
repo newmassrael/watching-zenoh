@@ -31,6 +31,7 @@ use crate::matching::{
     z_matching_status_t, z_moved_closure_matching_status_t, z_owned_closure_matching_status_t,
     CMatchClosure, MatchingHold,
 };
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::QueryStatement;
@@ -70,36 +71,34 @@ pub struct z_querier_options_t {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_options_default(this_: *mut z_querier_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_querier_options_t {
-            target: crate::get::Z_QUERY_TARGET_BEST_MATCHING,
-            consolidation: z_query_consolidation_t {
-                mode: crate::get::Z_CONSOLIDATION_MODE_AUTO,
-            },
-            // R311y545 — BLOCK, and it is 0 in zenoh-c (the enum is
-            // INVERTED against zenoh-pico's). This literal was 1, which
-            // spells DROP here; upstream's request-side default is
-            // `CongestionControl::DEFAULT_REQUEST` = Block, which the zenoh
-            // preset states and the request default getter reads.
-            congestion_control: crate::publisher::z_internal_congestion_control_default_request(),
-            is_express: false,
-            allowed_destination: 0,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            // R311y545 — MATCHING_QUERY (1), MEASURED against the real
-            // libzenohc on the unstable oracle; upstream's default is
-            // `ReplyKeyExpr::default()`, not ANY. This was 0, and Layer
-            // C1cc cannot see it: the field exists only under
-            // Z_FEATURE_UNSTABLE_API, which the installed header lacks.
-            accept_replies: crate::get::ZC_REPLY_KEYEXPR_MATCHING_QUERY,
-            priority: 5,
-            timeout_ms: 0,
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &QUERIER_DEFAULTS) };
 }
+
+/// The defaults [`z_querier_options_default`] writes: a get's
+/// ([`crate::get::z_get_options_default`]) target, consolidation, levels and reply keys, no
+/// express and the session's timeout (0).
+static QUERIER_DEFAULTS: Defaults = Defaults::of::<z_querier_options_t>(image!(&[
+    preset!(z_querier_options_t, target: c_int = crate::get::Z_QUERY_TARGET_BEST_MATCHING),
+    preset!(
+        z_querier_options_t,
+        consolidation.mode: c_int = crate::get::Z_CONSOLIDATION_MODE_AUTO
+    ),
+    preset!(
+        z_querier_options_t,
+        congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
+    ),
+    preset!(
+        z_querier_options_t,
+        allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
+    ),
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    preset!(
+        z_querier_options_t,
+        accept_replies: c_int = crate::get::ZC_REPLY_KEYEXPR_MATCHING_QUERY
+    ),
+    preset!(z_querier_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
+]));
 
 /// zenoh-c `z_querier_get_options_t`, mirrored field for field on both arms.
 #[repr(C)]
@@ -151,23 +150,13 @@ unsafe fn querier_get_token(
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get_options_default(this_: *mut z_querier_get_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_querier_get_options_t {
-            payload: std::ptr::null_mut(),
-            encoding: std::ptr::null_mut(),
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: std::ptr::null_mut(),
-            attachment: std::ptr::null_mut(),
-            // Null, which is what upstream's own default writes: no token.
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            cancellation_token: std::ptr::null_mut(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &QUERIER_GET_DEFAULTS) };
 }
+
+/// The defaults [`z_querier_get_options_default`] writes: every field null, no cancellation
+/// token among them, which is what upstream's own default writes.
+static QUERIER_GET_DEFAULTS: Defaults = Defaults::of::<z_querier_get_options_t>(&[]);
 
 /// Behind a `z_owned_querier_t` handle: the keyexpr, the declared options, and
 /// whatever matching listener the C side attached.

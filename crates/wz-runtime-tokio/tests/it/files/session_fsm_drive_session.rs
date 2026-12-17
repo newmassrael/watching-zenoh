@@ -34,7 +34,9 @@ use wz_runtime_tokio::session_glue::{
     DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver, QueueDriver};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, fixture_session_init_params, NoopOutboundDriver, QueueDriver,
+};
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 /// Never-returning `LinkDriver` — `poll_event` resolves to
@@ -80,14 +82,6 @@ fn fresh_setup_with_lease_ms(
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine)
-}
-
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 // ── Scenario 1: engine already terminal → Terminated, no iteration
@@ -244,11 +238,10 @@ async fn r76b_lease_branch_fires_with_silent_peer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r85_unlimited_iters_terminates_on_finite_event_sequence() {
     let (actions, mut engine) = fresh_setup();
-    engine.process_event(E::OutboundStart);
-    assert_eq!(engine.get_current_state(), S::LinkOpening);
+    drive_to_established(&mut engine);
 
     // Finite sequence: KeepAlive (populates lease stamp without
-    // transition) then Lost (LinkOpening -> link.lost -> Closed, a
+    // transition) then Lost (Established -> link.lost -> Closed, a
     // terminal state). max_iters=None must NOT pin the loop — the
     // is_in_final_state() check at iteration top must trip after
     // the Lost arm completes.
@@ -295,11 +288,10 @@ async fn r85_unlimited_iters_terminates_on_finite_event_sequence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r83_observer_captures_framepayload_and_linklost_in_order() {
     let (actions, mut engine) = fresh_setup();
-    engine.process_event(E::OutboundStart);
-    assert_eq!(engine.get_current_state(), S::LinkOpening);
+    drive_to_established(&mut engine);
 
     // Stage two events: Frame (no-FSM-transition, surfaces as
-    // DriverLoopOutcome::FramePayload) then Lost (LinkOpening ->
+    // DriverLoopOutcome::FramePayload) then Lost (Established ->
     // link.lost -> Closed terminal edge). Observer should see both
     // Poll events in order; the loop then returns Terminated on the
     // next iteration top.
@@ -368,7 +360,7 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
     use wz_session_core::driver_loop::RecordKind;
 
     let (actions, mut engine) = fresh_setup();
-    engine.process_event(E::OutboundStart);
+    drive_to_established(&mut engine);
 
     // Frame with a single Declare record (0x1E = N_MID_DECLARE) whose declaration
     // is of an id no arm names, so the frame lends exactly one record. The declaration's `Z` (0x80) is clear: a set one promises
@@ -428,7 +420,7 @@ async fn r99_subscriber_registry_routes_framepayload_push_to_callback() {
     use wz_runtime_tokio::pubsub::SubscriberRegistry;
 
     let (actions, mut engine) = fresh_setup();
-    engine.process_event(E::OutboundStart);
+    drive_to_established(&mut engine);
 
     // Build a Push with an inline keyexpr suffix "demo/topic". The
     // N flag (bit 5 = 0x20) signals the wireexpr's `parent.N`-gated
