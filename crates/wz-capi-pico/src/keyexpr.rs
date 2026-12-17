@@ -2895,9 +2895,12 @@ mod bound_tests {
     /// holding the bound to the key they store: a text in canon form is made with both marks, one
     /// not in canon form is `Z_EINVAL` even where it is past the bound and its form is not, and a
     /// canon text past the bound is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`; each refusal leaves the key
-    /// null. Turned red by the constructors taking a text's canonical form for the text
-    /// (`KeyParts::Taken` read as `KeyParts::Whole`), or judging the length of the text before
-    /// whether it is canon.
+    /// null. zenoh-pico copies the text unjudged and answers only for its heap
+    /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+    /// `return _z_string_check(&dst->_keyexpr) ? _Z_RES_OK : _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), so it
+    /// keeps every text not in canon form refused here. Turned red by the constructors taking a
+    /// text's canonical form for the text (`KeyParts::Taken` read as `KeyParts::Whole`), or judging
+    /// the length of the text before whether it is canon.
     #[test]
     fn an_owned_key_taken_as_it_is_is_judged_where_every_owned_key_is_made() {
         let stem = key_of(MAX_KEYEXPR_BYTES - 10);
