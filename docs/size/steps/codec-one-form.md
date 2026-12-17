@@ -142,9 +142,11 @@ skipped record with the rest, not read.
 Request's `wire`, which a consumer that dispatches it later keeps, and under `wz_relay_wire` a Push's
 `tail` are the record's own bytes, read in its kind's body, where the walk's `consumed()` is out of
 reach: `Record` borrows the sequence and its `read_with` consumes the handle. Asked: the read of a
-record hands the bytes it went through beside the view (`Record::read_spanned_with(hook) -> (View,
-&'f [u8])`, the reader's position before and after; `read_spanned` likewise), so the body that
-hands a record holds its span. Without it either the loop hands a Request from its own frame, which
+record hands its verdict and the bytes it went through beside the view
+(`Record::read_spanned_with(hook) -> Result<(View, &'f [u8]), CodecError>`, the reader's position
+before and after, `read_spanned` likewise), so the body that hands a record holds its span and
+knows it read whole: today a view is handed out whether or not its read was refused, and only the
+sequence's `verdict()`, out of the body's reach, says which. Without it either the loop hands a Request from its own frame, which
 then holds the largest view, or the hand cursor (`lend_next`) stays, which C8 deletes.
 
 **Decided before code.**
