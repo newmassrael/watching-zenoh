@@ -14498,7 +14498,10 @@ mod tests {
     /// by a held port that is asked (`accept_at`), waited on or looked at again (`idle_wait`), or
     /// counted to ask, or by a hold that is not let go. A hold the ports do not have is owed
     /// (`hold_owed`), which a seat that keeps the session's own entries reads to know they moved
-    /// before the hold is made; turned red too by a `hold_owed` that reads the hold asked alone.
+    /// before the hold is made, and the seat written after a change names the port exactly where
+    /// it is not held (`LinkSupervisor::seat_waits`, `seat_wait`); turned red too by a
+    /// `hold_owed` that reads the hold asked alone, a seat that names a held port, or a hold that
+    /// does not move the seat's entries (`LinkSupervisor::entries_moves`).
     #[cfg(feature = "listen")]
     #[test]
     fn held_ports_are_neither_asked_nor_waited_on_until_let_go() {
@@ -14534,6 +14537,26 @@ mod tests {
         assert_eq!(asked.get(), 1, "CONTROL: the port is asked");
         assert!(faces.ports_to_ask(), "CONTROL: a port asked at every look");
         assert_eq!(wait_of(&mut faces), (true, false), "CONTROL: waited on");
+        // The wait a read makes off the seat the session's turn writes now, as a read whose
+        // session keeps its own entries in the reader's seat gathers it.
+        let seat_of = |faces: &mut Supervised<Ports>| {
+            let mut seat = SeatWaits::reserved(4).expect("the heap holds a seat");
+            faces
+                .links
+                .seat_waits(&mut seat, &faces.table, [], None, 10_000, 0);
+            let wait = seat_wait(
+                face_waits(&mut faces.room, core::iter::empty()),
+                &seat,
+                NoRowsLent,
+                10_000,
+                0,
+            );
+            let on_port = matches!(wait, IdleWait::Input { ref on, .. } if *on == [port]);
+            faces.room.put_back(wait);
+            on_port
+        };
+        assert!(seat_of(&mut faces), "CONTROL: the seat names the port");
+        let entries = faces.links.entries_moves();
 
         assert!(
             faces.links.hold_owed(true),
@@ -14548,6 +14571,12 @@ mod tests {
             "held, the hold is owed no more"
         );
         assert!(faces.links.hold_owed(false), "and a let-go is");
+        assert_ne!(
+            faces.links.entries_moves(),
+            entries,
+            "a hold moves the seat's entries"
+        );
+        assert!(!seat_of(&mut faces), "a seat written held names no port");
         let moves = faces.moves();
         faces.links.hold_ports(true);
         assert_eq!(faces.moves(), moves, "held again, nothing moves");
@@ -14567,6 +14596,7 @@ mod tests {
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 2, "let go, the port is asked");
         assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
+        assert!(seat_of(&mut faces), "and named by the seat written then");
     }
 
     /// A session that listens on no port has none to hold: a hold changes nothing and counts no
