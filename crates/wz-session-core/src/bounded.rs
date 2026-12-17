@@ -714,11 +714,16 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// The elements, in order, mutably.
     fn as_mut_slice(&mut self) -> &mut [T];
 
-    /// The place of the element at `index`, if any. A sequence whose rows lie apart from it
-    /// answers it with no borrow of the other rows, so one of them may be read where it lies
-    /// meanwhile.
+    /// The place of the element at `index`, if any, from which each element after it the length
+    /// covers is reached by the elements' stride. A sequence whose rows lie apart from it answers
+    /// it with no borrow of the other rows, so one of them may be read where it lies meanwhile.
     fn row_place(&mut self, index: usize) -> Option<NonNull<T>> {
-        self.as_mut_slice().get_mut(index).map(NonNull::from)
+        let rows = self.as_mut_slice();
+        let len = rows.len();
+        // Taken of the whole slice, not of its one element, so the rows after it are reached from it.
+        let first = NonNull::from(rows).cast::<T>();
+        // SAFETY: an element the length covers, inside the slice the place was taken of.
+        (index < len).then(|| unsafe { first.add(index) })
     }
 
     /// How many more pushes are guaranteed to succeed.

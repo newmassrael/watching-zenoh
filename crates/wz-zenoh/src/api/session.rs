@@ -1347,9 +1347,14 @@ impl Engine {
                 let sink =
                     QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, _queryable| {
                         if let Some(engine) = answering.upgrade() {
-                            let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
-                                handler(view, out);
-                            });
+                            let _ = wz_capi_port::answer_query(
+                                &*engine,
+                                row,
+                                view.keyexpr,
+                                &mut |out| {
+                                    handler(view, out);
+                                },
+                            );
                         }
                     });
                 let _ = engine.declare_entity_on_wire(
