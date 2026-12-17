@@ -379,7 +379,7 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
         .borrow_mut()
         .push_back((DIALLER, SYN.to_vec()));
     let accepted = port
-        .accept()
+        .accepted()
         .expect("a readable port")
         .expect("the peer's link");
     assert_eq!(dst(&accepted).as_deref(), Some("dtls/10.0.0.2:40000"));
@@ -412,7 +412,7 @@ fn a_dtls_ports_socket_is_told_when_a_peers_link_closes() {
         .borrow_mut()
         .push_back((DIALLER, SYN.to_vec()));
     let accepted = port
-        .accept()
+        .accepted()
         .expect("a readable port")
         .expect("the peer's link");
     assert!(

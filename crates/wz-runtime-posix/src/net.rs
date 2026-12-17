@@ -619,11 +619,12 @@ pub(crate) fn set_flag(fd: c_int, level: c_int, name: c_int) -> Result<(), c_int
 }
 
 /// Make `fd` non-blocking or blocking (`fcntl(F_SETFL, O_NONBLOCK)`): the `errno` when the kernel
-/// refuses. A socket is made this way and not by a flag of `socket` or `accept4`, which Neutrino
-/// does not have: the one call is the same on both kernels, and a connection a listener hands over
-/// is made non-blocking here whether the kernel's accept passed the listener's flag on (the BSD
-/// one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
-/// set it, and the two calls with their reads of `errno` are one copy.
+/// refuses. A socket is made this way and not by a flag of `socket`, which Neutrino does not have:
+/// the one call is the same on both kernels, and a connection a listener hands over where the
+/// kernel's accept takes no flags ([`ACCEPT_SETS_FLAGS`]) is made non-blocking here whether that
+/// accept passed the listener's flag on (the BSD one does) or not. Out of line: a dial, its
+/// connection made and each port's socket set it, and the two calls with their reads of `errno`
+/// are one copy.
 #[inline(never)]
 pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {
     // SAFETY: plain system call with value arguments.
@@ -641,6 +642,36 @@ pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {
         return Err(errno());
     }
     Ok(())
+}
+
+/// Whether the kernel's accept makes the connection it hands over close-on-exec and non-blocking
+/// itself (Linux's `accept4`): where it does not, its caller sets both (`set_close_on_exec`,
+/// `set_nonblocking`), as a dialled socket has them.
+pub(crate) const ACCEPT_SETS_FLAGS: bool = cfg!(target_os = "linux");
+
+/// Take the connection waiting on the listening socket `fd`, asking no peer name: its descriptor,
+/// close-on-exec and non-blocking where [`ACCEPT_SETS_FLAGS`], or a negative one with `errno` set.
+#[inline(always)]
+pub(crate) fn accept_on_port(fd: c_int) -> c_int {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
+        // listener's.
+        unsafe {
+            libc::accept4(
+                fd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            )
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
+        // listener's.
+        unsafe { libc::accept(fd, core::ptr::null_mut(), core::ptr::null_mut()) }
+    }
 }
 
 /// Close `fd` when the process starts another program (`FD_CLOEXEC`): the `errno` when the kernel

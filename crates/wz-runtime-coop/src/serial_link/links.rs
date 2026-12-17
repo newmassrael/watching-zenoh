@@ -44,7 +44,7 @@ use crate::session_drive::{
     BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SerialLocator,
     SessionLinks, WaitOn,
 };
-use crate::stream_link::{StreamFlow, StreamFraming};
+use crate::stream_link::{StreamFlow, StreamFraming, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest a dial that waits for its handshake waits, in microseconds: the connect timeout of
@@ -659,24 +659,32 @@ where
         Locator::Serial(self.at)
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Taken {
         let idle = self.waiting.borrow().is_none();
-        if idle && !self.wait_on_line()? {
-            return Ok(false);
+        if idle {
+            match self.wait_on_line() {
+                Ok(true) => {}
+                Ok(false) => return Taken::Nothing,
+                Err(refused) => return Taken::of(refused),
+            }
         }
         let step = match self.waiting.borrow_mut().as_mut() {
             Some(one) => one.step(),
-            None => return Ok(false),
+            None => return Taken::Nothing,
         };
         match step {
-            Ok(false) => Ok(false),
+            Ok(false) => Taken::Nothing,
             Ok(true) => {
                 let Some(one) = self.waiting.borrow_mut().take() else {
-                    return Ok(false);
+                    return Taken::Nothing;
                 };
-                self.shape
-                    .link::<O::Device, T>(one.line, self.at, one.rx, (one.filled, one.tx), place)
-                    .map(|()| true)
+                Taken::written(self.shape.link::<O::Device, T>(
+                    one.line,
+                    self.at,
+                    one.rx,
+                    (one.filled, one.tx),
+                    place,
+                ))
             }
             // A line that failed is let go, kept or not, and opened again by the next call.
             Err(_) => {
@@ -686,7 +694,7 @@ where
                     |home| home.kept.take(),
                 );
                 drop(failed);
-                Ok(false)
+                Taken::Nothing
             }
         }
     }
@@ -1475,13 +1483,13 @@ mod tests {
             1,
             "the line is opened when the listener is made"
         );
-        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.accepted().expect("an open line").is_none());
         assert_eq!(open.opens.get(), 1);
         // The peer's INIT, behind bytes the line held before it.
         open.inbox.borrow_mut().extend([0x11, 0x22]);
         open.peer_sends(SERIAL_FLAG_INIT, &[]);
         let link = listener
-            .accept()
+            .accepted()
             .expect("an open line")
             .expect("the INIT answered");
         assert_eq!(
@@ -1489,12 +1497,12 @@ mod tests {
             frame(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[])
         );
         assert!(
-            listener.accept().expect("an open line").is_none(),
+            listener.accepted().expect("an open line").is_none(),
             "one link at a time"
         );
         assert_eq!(open.opens.get(), 1);
         drop(link);
-        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.accepted().expect("an open line").is_none());
         assert_eq!(
             open.opens.get(),
             2,
@@ -1530,11 +1538,11 @@ mod tests {
             listener.asked_when_ready(),
             "the line opened at the listen is waited on for the INIT"
         );
-        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.accepted().expect("an open line").is_none());
         assert!(listener.asked_when_ready(), "and still, with no INIT on it");
         open.peer_sends(SERIAL_FLAG_INIT, &[]);
         let link = listener
-            .accept()
+            .accepted()
             .expect("an open line")
             .expect("the INIT answered");
         assert!(listener.asked_when_ready(), "the line is the link's");
@@ -1559,7 +1567,7 @@ mod tests {
             .expect("a listener");
         open.peer_sends(SERIAL_FLAG_INIT, &[]);
         assert!(
-            listener.accept().expect("an open line").is_some(),
+            listener.accepted().expect("an open line").is_some(),
             "the INIT written once the listen returned is answered"
         );
         assert_eq!(
@@ -1576,14 +1584,14 @@ mod tests {
             .expect("a listener");
         open.peer_sends(SERIAL_FLAG_INIT, &[]);
         let link = listener
-            .accept()
+            .accepted()
             .expect("an open line")
             .expect("the INIT answered");
-        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.accepted().expect("an open line").is_none());
         drop(link);
         open.written();
         open.peer_sends(SERIAL_FLAG_INIT, &[]);
-        assert!(listener.accept().expect("an open line").is_some());
+        assert!(listener.accepted().expect("an open line").is_some());
         assert_eq!(open.opens.get(), 1, "the line kept, not opened again");
     }
 

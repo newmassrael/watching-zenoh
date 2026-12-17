@@ -59,6 +59,8 @@ use crate::session_drive::{
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
+#[cfg(feature = "listen")]
+use crate::stream_link::Taken;
 use crate::sync::{Lend, LockKind, NextWord, PlaceHold, PlaceLock, PlaceNext};
 #[cfg(feature = "listen")]
 use wz_session_core::link_life::RetryPace;
@@ -2974,6 +2976,18 @@ struct Listening<T> {
     pace: Option<RetryPace>,
 }
 
+/// What an ask of a port does at the next step ([`Listening::ask_for`]).
+#[cfg(feature = "listen")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// Nothing: no listener, the ports held, asleep, or not listening.
+    Not,
+    /// Its open is under way: the listener is asked how the open went.
+    Open,
+    /// It listens: the listener is asked for a connection.
+    Port,
+}
+
 #[cfg(feature = "listen")]
 impl<T> Listening<T> {
     /// Whether the port sleeps until its own work wakes the session (`Listening::asleep`): never
@@ -2986,6 +3000,23 @@ impl<T> Listening<T> {
         #[cfg(not(any(feature = "quic", feature = "serial")))]
         {
             false
+        }
+    }
+
+    /// Whether the port, listening, is asked for a connection now, the ports held as `held`
+    /// says: not while they are held, and one asleep only once a wait gathered after its wake
+    /// finds it awake. One a wait names is asked where the read's wait found it ready
+    /// (`LinkSupervisor::accept_at`).
+    fn asked_now(&self, held: bool) -> bool {
+        !held && self.listener.is_some() && !self.asleep()
+    }
+
+    /// What an ask of the port does at the next step, the ports held as `held` says.
+    fn ask_for(&self, held: bool) -> Ask {
+        match self.state {
+            PortState::Listening if self.asked_now(held) => Ask::Port,
+            PortState::UnderWay if self.listener.is_some() => Ask::Open,
+            _ => Ask::Not,
         }
     }
 
@@ -3109,7 +3140,8 @@ enum PortState {
     Again(u64),
 }
 
-/// What a link taken off a port came to ([`LinkSupervisor::accept_at`]).
+/// What an ask of a port for a connection came to ([`LinkSupervisor::accept_at`]); the link of a
+/// connection taken is written into the place the caller handed the ask.
 #[cfg(feature = "listen")]
 // A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
 // variants that name a path are as large as the bound; a value of this type is a step's, on the
@@ -4421,8 +4453,10 @@ impl<
     }
 
     /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready
-    /// (`LinkWait::port_row`): `None` past the ports' rows, and `Idle` for a
-    /// row that holds no port, or one kept to be listened on again, and for a port that listens
+    /// (`LinkWait::port_row`), its link written in the place `hold` hands (`Link`): `None` past the
+    /// ports' rows,
+    /// and `Idle` for a row that holds no port, or one kept to be listened on again, for a port
+    /// a wait names that the read's wait did not find ready, and for a port that listens
     /// while the ports are held ([`Self::hold_ports`]). A port broken for good is let go of, its
     /// row left free. A port whose open is still under way is asked for no connection; its open
     /// is looked at held or not, so a refusal is answered while the handshakes run.
@@ -4443,12 +4477,17 @@ impl<
         let Some(listener) = listening.listener.as_ref() else {
             return Some(Accepted::Idle);
         };
-        match listening.state {
-            PortState::Listening => {}
-            PortState::UnderWay => match listener.opening() {
+        match listening.ask_for(held) {
+            Ask::Port => {}
+            Ask::Not => return Some(Accepted::Idle),
+            Ask::Open => match listener.opening() {
+                // Listening from this step, and asked at once if it is asked as one that listens.
                 PortOpen::Listening => {
                     listening.state = PortState::Listening;
                     listening.pace = None;
+                    if !listening.asked_now(held) {
+                        return Some(Accepted::Idle);
+                    }
                 }
                 PortOpen::UnderWay => return Some(Accepted::Idle),
                 PortOpen::Refused(why) => {
@@ -4459,22 +4498,21 @@ impl<
                     return Some(Accepted::Refused(at, why));
                 }
             },
-            PortState::Refused | PortState::Again(_) => return Some(Accepted::Idle),
-        }
-        if held {
-            return Some(Accepted::Idle);
         }
         // A port a wait names is asked only where the read's wait found it ready: under a stream of
         // input a step a batch would otherwise ask the stack for a connection that is not there.
-        // One asleep is asked once a wait gathered after its wake finds it awake.
-        if (listening.on.is_some() && !found) || listening.asleep() {
+        if listening.on.is_some() && !found {
             return Some(Accepted::Idle);
         }
-        let accepted = hold
-            .open(&listener.link_cells(), |place| {
-                listener.accept_in(place).map(|written| (written, ()))
-            })
-            .map(|(made, ())| made);
+        // The holder's place is handed the stack, which writes it exactly when it answers `Link`.
+        let answer = hold.open(&listener.link_cells(), |place| {
+            let taken = listener.accept_in(place);
+            Ok((taken == Taken::Link, taken))
+        });
+        let (made, taken) = match answer {
+            Ok(answer) => answer,
+            Err(refused) => (None, Taken::of(refused)),
+        };
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
         // gathered anew reads it, which a read on its kept set would not gather. A port whose
@@ -4486,15 +4524,16 @@ impl<
             listening.on = None;
             self.moves = self.moves.wrapping_add(1);
         }
-        Some(match accepted {
-            Ok(Some(opened)) => {
-                Accepted::Link(opened, listening.endpoint.map(DialEndpoint::Port), at)
+        Some(match (made, taken) {
+            (Some(made), Taken::Link) => {
+                Accepted::Link(made, listening.endpoint.map(DialEndpoint::Port), at)
             }
-            Ok(None) => Accepted::Idle,
+            // A link the holder holds none of was not taken.
+            (_, Taken::Link | Taken::Nothing) => Accepted::Idle,
             // The connection still waits on the port, which the next step asks again; one the
             // memory had no room for goes, and the port that took it stands as well.
-            Err(LinkOpenError::Exhausted | LinkOpenError::NoMemory) => Accepted::Idle,
-            Err(_) => {
+            (_, Taken::NoRoom) => Accepted::Idle,
+            (_, Taken::Gone) => {
                 *slot = PortRow::Free;
                 Accepted::Broken
             }
@@ -6519,9 +6558,9 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
             self.0.set(self.0.get() + 1);
-            Ok(false)
+            Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -6583,9 +6622,9 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
             self.0.set(self.0.get() + 1);
-            Ok(false)
+            Taken::Nothing
         }
 
         fn opening(&self) -> PortOpen {
@@ -6621,8 +6660,10 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([0, 0, 0, 0], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
-            Ok(false)
+        // Named in full: this port is a test's under every build, `Taken` is imported only where a
+        // session listens.
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> crate::stream_link::Taken {
+            crate::stream_link::Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7436,8 +7477,8 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
-            Ok(false)
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
+            Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7588,11 +7629,11 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
             if self.1 {
                 self.0.set(true);
             }
-            Ok(false)
+            Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7761,9 +7802,9 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
             self.0.set(self.0.get() + 1);
-            Ok(false)
+            Taken::Nothing
         }
 
         fn asked_when_ready(&self) -> bool {
@@ -7838,8 +7879,8 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
-            Ok(false)
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
+            Taken::Nothing
         }
 
         fn wake_on_progress(&self, waker: &core::task::Waker) {
@@ -13515,17 +13556,17 @@ mod tests {
         );
     }
 
-    /// A network whose ports answer each ask for a connection with the refusal `.0`.
+    /// A network whose ports answer each ask for a connection with `.0`, writing no link.
     #[cfg(feature = "listen")]
-    struct RefusingPorts(LinkOpenError);
+    struct AcceptSaysPorts(Taken);
 
     #[cfg(feature = "listen")]
-    impl SessionLinks for RefusingPorts {
+    impl SessionLinks for AcceptSaysPorts {
         type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
-        type Listener = Refusing;
+        type Listener = AcceptSays;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -13548,23 +13589,25 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(&self, _at: Locator) -> Result<Refusing, LinkOpenError> {
-            Ok(Refusing(self.0))
+        fn open_listener(&self, _at: Locator) -> Result<AcceptSays, LinkOpenError> {
+            Ok(AcceptSays(self.0))
         }
     }
 
-    /// A port that answers each ask for a connection with the refusal `.0`.
+    /// A port that answers each ask for a connection with `.0`, writing no link: `Link` only under
+    /// a holder that owns nothing written in its place (`HoldsNone`), as `Link` states the place
+    /// written.
     #[cfg(feature = "listen")]
-    struct Refusing(LinkOpenError);
+    struct AcceptSays(Taken);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<HeapBody> for Refusing {
+    impl LinkListener<HeapBody> for AcceptSays {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
-            Err(self.0)
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Taken {
+            self.0
         }
     }
 
@@ -13580,23 +13623,7 @@ mod tests {
             (LinkOpenError::Exhausted, true),
             (LinkOpenError::Refused, false),
         ] {
-            let mut faces: Supervised<RefusingPorts> = Supervised::new(
-                RefusingPorts(refused),
-                TestFace {
-                    life: idle_life(),
-                    id: 100,
-                    link: Link::Idle,
-                },
-                1,
-                2,
-            )
-            .expect("the heap holds two waits");
-            faces
-                .listen(
-                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
-                    None,
-                )
-                .expect("the port is bound");
+            let mut faces = says_port(Taken::of(refused));
             let accepted = faces.accept_at(0);
             assert_eq!(
                 matches!(accepted, Some(Accepted::Idle)),
@@ -13609,6 +13636,87 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    /// A port listened on, row 0, whose stack answers each ask with `says`.
+    #[cfg(feature = "listen")]
+    fn says_port(says: Taken) -> Supervised<AcceptSaysPorts> {
+        let mut faces: Supervised<AcceptSaysPorts> = Supervised::new(
+            AcceptSaysPorts(says),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        faces
+    }
+
+    /// A port whose stack wrote no link took nothing: the ask is idle and the port stands, and one
+    /// gone for good is let go, its row free for the next port. A stack writes its place exactly
+    /// when it answers `Link` (`LinkListener::accept_in`), so no answer of a link unwritten is
+    /// asked here. Turned red by an `accept_at` that answers `Link` or `Broken` for a port that
+    /// found nothing, and by a `Gone` that leaves the row held.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_that_wrote_no_link_took_nothing_and_one_gone_frees_its_row() {
+        let mut faces = says_port(Taken::Nothing);
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert!(faces.listens(), "the port stands");
+        let mut faces = says_port(Taken::Gone);
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Broken)));
+        assert!(!faces.listens(), "the broken port's row is free");
+    }
+
+    /// A holder that hands the accept a place of its own and owns nothing written there: a stack
+    /// that answers `Link` under it leaves no link any holder holds.
+    #[cfg(feature = "listen")]
+    struct HoldsNone;
+
+    #[cfg(feature = "listen")]
+    impl crate::session_drive::MadeHold<HeapBody> for HoldsNone {
+        type Made = ();
+
+        fn open<T>(
+            &mut self,
+            _: &<crate::link_cells::OneTask as crate::link_cells::CountKind>::Cells,
+            open: impl FnOnce(&mut dyn BodyPlace<HeapBody>) -> Result<(bool, T), LinkOpenError>,
+        ) -> Result<(Option<()>, T), LinkOpenError> {
+            let mut place = core::mem::MaybeUninit::<HeapBody>::uninit();
+            let (_, value) = open(&mut place)?;
+            Ok((None, value))
+        }
+    }
+
+    /// A stack that answers `Link` for a link its holder holds none of took nothing: the ask is
+    /// idle and the port stands; the CONTROL is a port gone for good under the same holder, let go
+    /// of. Turned red by an `accept_at` that answers `Link` or `Broken` where the holder holds no
+    /// link (its `(_, Taken::Link | Taken::Nothing)` arm), which the walk would take as a face
+    /// with no link or a port lost.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_link_answered_that_no_holder_holds_was_not_taken() {
+        let mut faces = says_port(Taken::Link);
+        assert!(matches!(
+            faces.links.accept_at(0, true, &mut HoldsNone),
+            Some(Accepted::Idle)
+        ));
+        assert!(faces.listens(), "the port stands");
+        let mut faces = says_port(Taken::Gone);
+        assert!(matches!(
+            faces.links.accept_at(0, true, &mut HoldsNone),
+            Some(Accepted::Broken)
+        ));
+        assert!(!faces.listens(), "the broken port's row is free");
     }
 
     /// A port's wait names its row, one past it in a tag held in the room the entry's flags leave,

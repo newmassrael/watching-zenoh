@@ -23,7 +23,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::NAMES_PEERS_BY_CERTIFICATE;
 use wz_runtime_coop::stream_link::{
-    ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
+    ms_until_unix, StreamEnds, StreamListen, StreamSocket, Taken, WallClock,
 };
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::credential_identity::{end_common_name, link_common_name};
@@ -1099,7 +1099,7 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
     }
 
     // A connection that ended before it was taken is passed over.
-    fn accept(&self) -> Result<Option<QuicConnection<U>>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<QuicConnection<U>>) -> Taken {
         let mut wire = self.shared.driven(None);
         while let Some(handle) = wire.accepted.pop_front() {
             let Some(conn) = wire.conns.get_mut(&handle) else {
@@ -1111,15 +1111,16 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
             conn.held = true;
             let peer = conn.conn.remote_address();
             let datagrams = conn.datagrams;
-            return Ok(Some(QuicConnection {
+            *into = Some(QuicConnection {
                 shared: Arc::clone(&self.shared),
                 handle,
                 local: self.shared.socket.local_toward(peer),
                 peer,
                 datagrams,
-            }));
+            });
+            return Taken::Link;
         }
-        Ok(None)
+        Taken::Nothing
     }
 }
 

@@ -26,7 +26,7 @@ use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
     BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, SessionLinks, WaitOn,
 };
-use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket};
+use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken};
 
 /// One connected socket of a family, as a platform reads and writes it: what a [`SockStream`]
 /// holds. Only the one thread that drives the link touches it.
@@ -214,19 +214,21 @@ where
         F::locator(self.at)
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
-        let Some(socket) = self.listener.accept()? else {
-            return Ok(false);
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Taken {
+        let socket = match self.listener.accept() {
+            Ok(Some(socket)) => socket,
+            Ok(None) => return Taken::Nothing,
+            Err(refused) => return Taken::of(refused),
         };
         let Some(ends) = self.family.accepted(self.at, &socket) else {
-            return Ok(false);
+            return Taken::Nothing;
         };
         let stream = SockStream {
             socket,
             family: F::FAMILY,
             ends,
         };
-        self.shape.link::<_, T>(stream, place).map(|()| true)
+        Taken::written(self.shape.link::<_, T>(stream, place))
     }
 
     fn link_cells(&self) -> N::Cells {

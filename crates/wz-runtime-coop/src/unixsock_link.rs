@@ -317,14 +317,14 @@ mod tests {
             listener.asked_when_ready(),
             "asked once its queue is found ready"
         );
-        assert!(listener.accept().expect("a sound listener").is_none());
+        assert!(listener.accepted().expect("a sound listener").is_none());
         let mut dial = links.begin_initiator(sock("/tmp/s")).expect("a dial");
         let dialled = match dial.poll() {
             Some(Ok(link)) => link,
             _ => panic!("a connection to a path is made when it is asked for"),
         };
         let accepted = listener
-            .accept()
+            .accepted()
             .expect("a sound listener")
             .expect("the dial's connection is queued");
         assert_eq!(

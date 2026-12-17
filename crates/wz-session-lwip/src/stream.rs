@@ -37,7 +37,7 @@ use wz_link_lwip::tcp::TcpSocketPool;
 use wz_link_lwip::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
 use wz_runtime_coop::session_drive::LinkProto;
-use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket, Taken};
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -419,21 +419,23 @@ where
         ))
     }
 
-    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<Self::Stream>) -> Taken {
         // A connection arrives as its handshake is processed.
         pump(&self.link, self.service);
-        Ok(self.listener.accept().map(|socket| {
-            // Inherited from the port already; set again as zenoh-pico sets it on each accept.
-            socket.set_keep_alive(keeps_alive(self.keepalive));
-            let (addr, port) = socket.peer();
-            let peer = SocketAddrV4::new(Ipv4Addr::from(addr), port);
-            LwipTcpStream {
-                socket: RefCell::new(socket),
-                link: self.link.clone(),
-                service: self.service,
-                peer,
-            }
-        }))
+        let Some(socket) = self.listener.accept() else {
+            return Taken::Nothing;
+        };
+        // Inherited from the port already; set again as zenoh-pico sets it on each accept.
+        socket.set_keep_alive(keeps_alive(self.keepalive));
+        let (addr, port) = socket.peer();
+        let peer = SocketAddrV4::new(Ipv4Addr::from(addr), port);
+        *into = Some(LwipTcpStream {
+            socket: RefCell::new(socket),
+            link: self.link.clone(),
+            service: self.service,
+            peer,
+        });
+        Taken::Link
     }
 }
 
@@ -803,7 +805,7 @@ mod tests {
             );
             let mut accepted = 0;
             for _ in 0..4_000 {
-                if let Some(stream) = listen.accept().expect("the listener is sound") {
+                if let Some(stream) = listen.accepted().expect("the listener is sound") {
                     assert_eq!(
                         stream.socket.borrow().keeps_alive(),
                         on,
@@ -852,7 +854,7 @@ mod tests {
             .expect("dial");
         let mut accepted = None;
         for _ in 0..4_000 {
-            if let Some(stream) = listen.accept().expect("the listener is sound") {
+            if let Some(stream) = listen.accepted().expect("the listener is sound") {
                 accepted = Some(stream);
                 break;
             }
@@ -909,7 +911,7 @@ mod tests {
         LISTENER.listen(47_501).unwrap();
         let listen = LwipTcpListen::new(link, &LISTENER);
         assert_eq!(listen.local(), SocketAddr::from(([0; 4], 47_501)));
-        assert!(matches!(listen.accept(), Ok(None)), "nothing has arrived");
+        assert!(matches!(listen.accepted(), Ok(None)), "nothing has arrived");
 
         let dialled = dial(link)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_501)))
@@ -917,7 +919,7 @@ mod tests {
         let dialled_port = ip_ends(&dialled).0.port();
         let mut accepted = None;
         for _ in 0..4_000 {
-            if let Some(stream) = listen.accept().expect("the listener is sound") {
+            if let Some(stream) = listen.accepted().expect("the listener is sound") {
                 accepted = Some(stream);
                 break;
             }
