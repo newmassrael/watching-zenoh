@@ -62,6 +62,7 @@ struct TestConnection {
 
 impl StreamSocket for TestConnection {
     type Error = ();
+    type Carried = crate::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 

@@ -461,9 +461,13 @@ ACCEPT = r"accept_loop::(accept_any|accept_loop_|AcceptEvent|SpawnedFaces|next_s
 RESPONDER = r"scouting_responder|ScoutingResponder"
 SCOUTING = r"scouting_glue|scouting_fanout|ScoutFanOut"
 GOSSIP = r"gossip_plane|GossipPlane"
-# The tokio engine's datagram pipeline and writer, and the cooperative engine's datagram link
-# (`udp_link::DatagramFlow`, `UdpDriver` until 0cd23d17df named it as the flow of a link's body).
-UDP = r"udp_pipeline|udp_writer|udp_link::DatagramFlow"
+# The tokio engine's datagram pipeline and writer, and the cooperative engine's datagram link: the
+# link's flow over a datagram socket, its peer (`stream_link::datagram`) and the methods of the one
+# flow that only a datagram socket's link runs (`DatagramFlow` until the two flows were one).
+UDP = (r"udp_pipeline|udp_writer|stream_link::datagram::"
+       r"|^<wz_runtime_coop::stream_link::StreamFlow\b.*>::(?:with_peer_in|with_peer|admit"
+       r"|send_datagram(?:_frame)?|serve_datagram\w*|receive_lent"
+       r"|wait_for_datagram|next_admitted)\b")
 CLOCK = r"uhlc|NodeClock"
 # The declaration's table of limits names every limit whatever the build has (`limit_binding`'s
 # `held_at` and `select_at` for `MaxAdvancedPublishers`, `SessionLimits::max_advanced_publishers`,
@@ -4824,7 +4828,8 @@ def cmd_selftest() -> int:
         (SCOUTING, "wz_runtime_tokio::scouting_glue::drive"),
         (GOSSIP, "<wz_runtime_tokio::gossip_plane::GossipPlane>::run"),
         (UDP, "wz_runtime_tokio::udp_pipeline::wire_udp_socket"),
-        (UDP, "<wz_runtime_coop::udp_link::DatagramFlow<P, C>>::with_peer_in"),
+        (UDP, "<wz_runtime_coop::stream_link::StreamFlow<P, C>>::with_peer_in"),
+        (UDP, "<wz_runtime_coop::stream_link::datagram::DatagramPeer>::new"),
         (CLOCK, "<uhlc::HLC>::new_timestamp"),
         (ADVANCED, "wz_runtime_tokio::advanced_publisher::put"),
         (ZENOH_ADV_ARMS, "wz_ext_pubsub::advanced_subscriber::plans::parse_zenoh_adv_key"),
