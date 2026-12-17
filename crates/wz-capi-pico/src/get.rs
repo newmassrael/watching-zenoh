@@ -138,6 +138,9 @@ use wz_capi_port::Refusal;
 // tokio engine is a trait object, whose methods need no import.
 use wz_capi_port::SessionApi as _;
 use wz_session_core::byte_run::RunRef;
+use wz_session_core::policy::HeldPayloadPieces;
+
+use crate::bytes::{Block, ByteBuf};
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
@@ -301,8 +304,14 @@ impl Holders {
 impl ReplyMarshal {
     /// The sample `view` carries, read with its byte strings in `parts`: a Put's value, a Del's
     /// with no payload, and an error's payload and encoding.
-    fn sample_of<'a, 'v: 'a>(view: &ReplyRef<'v>, parts: Whole<'a>) -> SampleRef<'a> {
-        let [payload, attachment, schema] = parts;
+    fn sample_of<'a, 'v: 'a>(view: &ReplyRef<'v>, parts: &ReplyParts<'a>) -> SampleRef<'a> {
+        let ReplyParts {
+            payload,
+            attachment,
+            schema,
+        } = *parts;
+        // A chain of pieces is lent by the marshal's payload view (`Self::lent`).
+        let payload = payload.flat().unwrap_or_default();
         let (payload, kind) = match view.kind {
             ReplyKind::Del => (&[][..], wz_session_core::sample::SampleKind::Del),
             // Only Put and Del reach `z_reply_ok`; an error's sample is read for its payload and
@@ -339,15 +348,20 @@ impl ReplyMarshal {
 
     /// The marshal a get's callback is lent for `view`: a view of its `sample`
     /// ([`Self::sample_of`]), with nothing copied, as a subscriber's sample is lent
-    /// ([`SampleMarshal::lent`]). What is kept past the call is copied when it is kept
-    /// ([`KeptReply::write_at`]).
+    /// ([`SampleMarshal::lent`]), its payload viewed as `payload`, a chain of pieces among them.
+    /// What is kept past the call is copied when it is kept ([`KeptReply::write_at`]).
     ///
     /// # Safety
-    /// The marshal is let go before `sample` and the borrows it holds end.
-    unsafe fn lent(view: &ReplyRef<'_>, sample: &SampleRef<'_>) -> Self {
+    /// The marshal is let go before `sample`, `payload` and the borrows they hold end.
+    unsafe fn lent(view: &ReplyRef<'_>, sample: &SampleRef<'_>, payload: &ByteBuf) -> Self {
+        // SAFETY: the caller's.
+        let mut lent = unsafe { SampleMarshal::lent(sample, true) };
+        if payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del) {
+            // SAFETY: the caller's: `payload` outlives the marshal.
+            unsafe { lent.view_payload(payload) };
+        }
         Self {
-            // SAFETY: the caller's.
-            sample: unsafe { SampleMarshal::lent(sample, true) },
+            sample: lent,
             is_ok: !matches!(view.kind, ReplyKind::Err),
             #[cfg(feature = "unstable-api")]
             replier: replier_of(view.responder),
@@ -619,7 +633,8 @@ fn erase_reply_call(
 unsafe fn hand_reply(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
     // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
     // drops a reply its heap cannot hold.
-    lend_whole(view, &mut |parts| {
+    let pieces = crate::session::opening_policy().held_payload_pieces();
+    lend_parts(view, pieces, &mut |parts| {
         // SAFETY: the caller's.
         unsafe { hand_whole(call, context, view, parts) }
     });
@@ -633,12 +648,12 @@ unsafe fn hand_whole(
     call: wz_capi_port::CCall,
     context: *mut c_void,
     view: &ReplyRef<'_>,
-    parts: Whole<'_>,
+    parts: &ReplyParts<'_>,
 ) {
     let sample = ReplyMarshal::sample_of(view, parts);
     // SAFETY: the marshal is dropped at the end of this call, before `sample` and inside the
     // borrows of `view` and `parts`.
-    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample) };
+    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload) };
     // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), so the pointer
     // is the marshal's mutable one, erased to the port's argument.
     let reply = core::ptr::from_mut(&mut marshal)
@@ -649,62 +664,68 @@ unsafe fn hand_whole(
     unsafe { crate::ffi::InCallback::call(call, reply, context) };
 }
 
-/// A reply's payload, attachment and encoding schema, in that order, each in one slice: what its
-/// marshal reads them from. A part the reply lacks is of no byte.
-type Whole<'a> = [&'a [u8]; 3];
-
-/// The byte strings of `view` where each lies in one slice; `None` where one is lent walked.
-fn whole_parts<'a>(view: &ReplyRef<'a>) -> Option<Whole<'a>> {
-    let flat = |run: Option<RunRef<'a>>| run.map_or(Some(&[][..]), |run| run.flat());
-    Some([
-        view.payload.flat()?,
-        flat(view.attachment)?,
-        flat(view.encoding.and_then(|(_, schema)| schema))?,
-    ])
+/// A reply's byte strings as its marshal reads them: its payload, of one piece or a chain of the
+/// pieces it lies in, and its attachment and its encoding's schema, each in one slice. A part the
+/// reply lacks is of no byte.
+struct ReplyParts<'a> {
+    payload: &'a ByteBuf,
+    attachment: &'a [u8],
+    schema: &'a [u8],
 }
 
-/// Lend `then` the byte strings of `view` each in one slice: where they lie, or, for a reply
-/// whose answerer lent one walked across its memory (a cache of this session answering the
-/// session's own get out of its chunks), copied whole into one block of the payload pools, held
-/// for the call. `false`, and `then` not called, when the pools have no room for the copy.
+/// Lend `then` the byte strings of `view` as its marshal reads them: each where it lies in one
+/// slice; a payload its answerer lent across its memory (a cache of this session answering the
+/// session's own get out of its chunks) as a chain of its pieces where `pieces` is `fragments`;
+/// and every other part lent so laid whole into one block of the payload pools, held for the
+/// call. `false`, and `then` not called, when the pools have no room for the block.
 // Out of line: a reply handed from a get's callback and one handed as a get is made both read
 // their parts through this one body.
 #[inline(never)]
-fn lend_whole(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
-    match whole_parts(view) {
-        Some(parts) => {
-            then(parts);
-            true
-        }
-        None => lend_copied(view, then),
-    }
-}
-
-/// [`lend_whole`] of a reply lent walked: its payload, attachment and schema copied into one
-/// block, which it reads them from.
-// Out of line: only a reply a cache of this session answers its own get with takes the copy.
-#[inline(never)]
-fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
-    let schema = view.encoding.and_then(|(_, schema)| schema);
-    let runs = [
-        view.payload,
-        view.attachment.unwrap_or(RunRef::EMPTY),
-        schema.unwrap_or(RunRef::EMPTY),
+fn lend_parts(
+    view: &ReplyRef<'_>,
+    pieces: HeldPayloadPieces,
+    then: &mut dyn FnMut(&ReplyParts<'_>),
+) -> bool {
+    let attachment = view.attachment.unwrap_or(RunRef::EMPTY);
+    let schema = view
+        .encoding
+        .and_then(|(_, schema)| schema)
+        .unwrap_or(RunRef::EMPTY);
+    // SAFETY: each run is the view's or this frame's, which outlive the payloads lent over them,
+    // let go before this returns.
+    let lent = [&view.payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
+    let lays = [
+        lent[0].flat().is_none() && pieces == HeldPayloadPieces::Whole,
+        lent[1].flat().is_none(),
+        lent[2].flat().is_none(),
     ];
+    let unlaid = ByteBuf::new();
+    let laid = [0, 1, 2].map(|k| if lays[k] { &lent[k] } else { &unlaid });
     let mut starts = [core::ptr::null::<u8>(); 3];
-    let Some(block) = crate::bytes::Block::kept_parts(&runs, &mut starts) else {
-        return false;
+    let block = if lays.contains(&true) {
+        let Some(block) = Block::laid(&laid, &mut starts) else {
+            return false;
+        };
+        Some(block)
+    } else {
+        None
     };
-    // SAFETY: `kept_parts` wrote each run whole at its start of `block`, which is held until
-    // `then` returns, and nothing writes it meanwhile.
-    let [payload, attachment, schema] = runs;
-    let [at_payload, at_attachment, at_schema] = starts;
-    then(unsafe {
-        [
-            core::slice::from_raw_parts(at_payload, payload.len()),
-            core::slice::from_raw_parts(at_attachment, attachment.len()),
-            core::slice::from_raw_parts(at_schema, schema.len()),
-        ]
+    // Every part not laid is one piece where the view lends it.
+    let read = |k: usize| -> &[u8] {
+        if lays[k] {
+            // SAFETY: `laid` wrote the part at its start of `block`, which is held until `then`
+            // returns, and nothing writes it meanwhile.
+            unsafe { core::slice::from_raw_parts(starts[k], lent[k].len()) }
+        } else {
+            lent[k].flat().unwrap_or_default()
+        }
+    };
+    // SAFETY: the bytes laid in `block`, held until `then` returns.
+    let laid_payload = lays[0].then(|| unsafe { ByteBuf::lent(read(0)) });
+    then(&ReplyParts {
+        payload: laid_payload.as_ref().unwrap_or(&lent[0]),
+        attachment: read(1),
+        schema: read(2),
     });
     drop(block);
     true
@@ -2057,23 +2078,24 @@ mod tests {
     /// `then` of the marshal a callback is lent for `view`, each byte string of which lies in one
     /// slice.
     fn lent_reply<R>(view: &ReplyRef<'_>, then: impl FnOnce(&ReplyMarshal) -> R) -> R {
-        lent_over(
-            view,
-            whole_parts(view).expect("a reply that lies whole"),
-            then,
-        )
+        let (mut then, mut answer) = (Some(then), None);
+        let lent = lend_parts(view, HeldPayloadPieces::Whole, &mut |parts| {
+            answer = then.take().map(|then| lent_over(view, parts, then));
+        });
+        assert!(lent, "a reply that lies whole is lent");
+        answer.expect("lent once")
     }
 
     /// `then` of the marshal a callback is lent for `view` read with its byte strings in `parts`,
     /// as [`hand_whole`] lends it.
-    fn lent_over<'a, R>(
-        view: &ReplyRef<'a>,
-        parts: Whole<'a>,
+    fn lent_over<R>(
+        view: &ReplyRef<'_>,
+        parts: &ReplyParts<'_>,
         then: impl FnOnce(&ReplyMarshal) -> R,
     ) -> R {
         let sample = ReplyMarshal::sample_of(view, parts);
         // SAFETY: the marshal is let go before `sample`, `view` and `parts`.
-        let marshal = unsafe { ReplyMarshal::lent(view, &sample) };
+        let marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload) };
         then(&marshal)
     }
 
@@ -2226,7 +2248,7 @@ mod tests {
     /// a chain is read whole the same way; a reply that lies whole is lent where it
     /// lies, with no copy; and one the pools have no room to copy is not lent at all. Turned red by
     /// a copy of a walked run's first slice alone, a part of the copy dropped, a copy made of a
-    /// reply that lies whole (`whole_parts`), or a reply lent with no room for its copy.
+    /// reply that lies whole (`lend_parts`), or a reply lent with no room for its copy.
     #[test]
     fn a_reply_lent_walked_is_read_whole_from_a_copy_held_for_the_call() {
         use wz_heap::chunks::{ChunkId, ChunkSpan};
@@ -2242,7 +2264,7 @@ mod tests {
             ..stamped(Some(42))
         };
         let mut read = None;
-        let lent = lend_whole(&view, &mut |parts| {
+        let lent = lend_parts(&view, HeldPayloadPieces::Whole, &mut |parts| {
             lent_over(&view, parts, |marshal| {
                 let sample = marshal.sample.as_loaned();
                 // SAFETY: the sample is the marshal's, alive and bound while it is read.
@@ -2280,7 +2302,7 @@ mod tests {
             ..ReplyRef::new(1, "demo/err", ReplyKind::Err, &[])
         };
         let mut error_read = None;
-        lend_whole(&error, &mut |parts| {
+        lend_parts(&error, HeldPayloadPieces::Whole, &mut |parts| {
             lent_over(&error, parts, |marshal| {
                 // SAFETY: the error of a marshal alive while it is read.
                 error_read = unsafe {
@@ -2295,7 +2317,9 @@ mod tests {
 
         let flat = stamped(Some(42));
         let mut at = None;
-        lend_whole(&flat, &mut |[payload, _, _]| at = Some(payload.as_ptr()));
+        lend_parts(&flat, HeldPayloadPieces::Whole, &mut |parts| {
+            at = parts.payload.flat().map(<[u8]>::as_ptr);
+        });
         assert_eq!(
             at,
             flat.payload.flat().map(<[u8]>::as_ptr),
@@ -2317,10 +2341,95 @@ mod tests {
         };
         let mut called = false;
         assert!(
-            !lend_whole(&too_long, &mut |_| called = true),
+            !lend_parts(&too_long, HeldPayloadPieces::Whole, &mut |_| called = true),
             "no room for the copy, nothing is lent"
         );
         assert!(!called);
+    }
+
+    /// Under `held-payload-pieces` at `fragments` a reply's payload its answerer lends along a chain
+    /// of its chunks is lent as a chain of those pieces, no byte copied, and refused the contiguous
+    /// view, while its attachment lent so is laid whole; a reply kept past the call lays its payload
+    /// whole; and a payload too long for any block is lent all the same, as nothing copies it.
+    /// Turned red by a payload laid whole under `fragments` (`lend_parts`), a marshal that views
+    /// its sample's slice in place of the chain (`ReplyMarshal::lent`), or a kept copy that reads
+    /// that slice (`SampleParts::write_kept`).
+    #[test]
+    fn a_reply_lent_walked_lends_its_payload_as_its_pieces_under_fragments() {
+        use wz_heap::chunks::{ChunkId, ChunkSpan};
+        use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
+        let (mut payload, mut attachment) = ([0u8; 32], [0u8; 32]);
+        let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
+        let attachment = laid_in_chunks(&mut attachment, 3, b"ATTACHED").expect("a chain");
+        let view = ReplyRef {
+            payload: payload.run(),
+            attachment: Some(attachment.run()),
+            ..stamped(Some(42))
+        };
+        let mut slices = 0usize;
+        payload.run().each(&mut |_| slices = slices.wrapping_add(1));
+        assert!(slices > 1, "CONTROL: the payload lies in several chunks");
+        let mut read = None;
+        let lent = lend_parts(&view, HeldPayloadPieces::Fragments, &mut |parts| {
+            lent_over(&view, parts, |marshal| {
+                let sample = marshal.sample.as_loaned();
+                // SAFETY: the sample is the marshal's, alive and bound while it is read.
+                let (pieces, flat, bytes, attachment) = unsafe {
+                    let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
+                        .expect("a payload");
+                    let attachment =
+                        crate::bytes::bytes_ref(crate::pubsub::z_sample_attachment(sample))
+                            .expect("an attachment");
+                    (
+                        payload.pieces(),
+                        payload.flat().is_some(),
+                        payload.copied().expect("room").as_slice().to_vec(),
+                        attachment.flat().map(<[u8]>::to_vec),
+                    )
+                };
+                let kept = kept_reply(marshal, |kept| {
+                    let sample = kept.sample.as_loaned();
+                    // SAFETY: the copy is bound and alive while it is read.
+                    unsafe { crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample)) }
+                        .and_then(crate::bytes::ByteBuf::flat)
+                        .map(<[u8]>::to_vec)
+                });
+                read = Some((pieces, flat, bytes, attachment, kept));
+            });
+        });
+        assert!(lent);
+        assert_eq!(
+            read,
+            Some((
+                slices,
+                false,
+                b"PAYLOAD".to_vec(),
+                Some(b"ATTACHED".to_vec()),
+                Some(b"PAYLOAD".to_vec())
+            ))
+        );
+
+        let mut one = [0u8; 8];
+        laid_in_chunks(&mut one, 4, b"huge").expect("a chunk");
+        let huge = ChainRun::of(
+            ChunkSpan::over_bytes(&mut one, 8),
+            ChunkId::FIRST,
+            0,
+            1 << 40,
+        );
+        let too_long = ReplyRef {
+            payload: huge.run(),
+            ..stamped(None)
+        };
+        let mut len = None;
+        assert!(lend_parts(
+            &too_long,
+            HeldPayloadPieces::Fragments,
+            &mut |parts| {
+                len = Some(parts.payload.len());
+            }
+        ));
+        assert_eq!(len, Some(1 << 40), "lent where it lies, not copied");
     }
 
     /// A reply and a reply error are cloned through one body: each owned copy holds a kept reply

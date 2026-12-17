@@ -22,7 +22,9 @@
 
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
+
 use core::sync::atomic::{fence, AtomicUsize, Ordering};
+use wz_session_core::byte_run::RunRef;
 
 use crate::prelude::*;
 
@@ -264,28 +266,25 @@ impl Block {
         Some(block)
     }
 
-    /// One block holding each of `parts` copied one after another, the start of each written to
-    /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
-    /// what was lent to it, each part one slice or walked across its lender's memory, which then
-    /// reads its parts there. `None` when there is no room for all of them.
+    /// One block holding the bytes of each of `parts` one after another, the start of each written
+    /// to the entry of `starts` at its index: the one copy a value kept past its callback makes of
+    /// what was lent to it, each part one piece or a lent chain, which then reads its parts there.
+    /// `None` when there is no room for all of them.
     // Out of line where a reply may be lent walked, which only a cache of the session's own lends:
-    // a kept sample, a kept query and such a reply copy their parts through this one body.
+    // a kept sample, a kept query and such a reply lay their parts through this one body.
     #[cfg_attr(feature = "advanced", inline(never))]
-    pub(crate) fn kept_parts(
-        parts: &[wz_session_core::byte_run::RunRef<'_>],
-        starts: &mut [*const u8],
-    ) -> Option<Self> {
+    pub(crate) fn laid(parts: &[&ByteBuf], starts: &mut [*const u8]) -> Option<Self> {
         let room = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
         let block = Self::with_room(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
-            let (place, len) = (block.contents().wrapping_add(at), part.len());
+            let place = block.contents().wrapping_add(at);
             *start = place.cast_const();
             // SAFETY: a new block, of one holder, with room for every part after the ones before,
-            // and nothing else reads or writes its room meanwhile.
-            part.copy_into(unsafe { core::slice::from_raw_parts_mut(place, len) });
+            // apart from the parts' bytes, and nothing else reads or writes its room meanwhile.
+            let len = unsafe { part.copy_to(0, place, part.len()) };
             at = at.saturating_add(len);
         }
         Some(block)
@@ -512,6 +511,8 @@ unsafe fn lent_bytes<'a>(start: *const u8, len: usize) -> &'a [u8] {
 ///   so three payloads appended are three pieces a program walks with
 ///   `z_bytes_get_slice_iterator`, as it walks zenoh-pico's three slices, and no byte is copied to
 ///   join them.
+/// - A lent chain ([`CHAIN`] and no block): `start` is its lender's run, read where it lies along
+///   the lender's chunks for the lender's call ([`ByteBuf::lent_run`]).
 ///
 /// The payload is three words, so the owned bytes value holds it in its own words
 /// ([`store_bytes`]) and needs no place of its own: making, moving and letting one go
@@ -544,9 +545,7 @@ const CHAIN: usize = 1 << (usize::BITS - 1);
 
 /// Set in [`ByteBuf::extent`] of a payload that holds no block when its bytes stand for as long as
 /// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
-/// The bit of [`CHAIN`], which a payload sets only with a table: which of the two it says is said
-/// by whether the payload holds a block.
-const STANDING: usize = CHAIN;
+const STANDING: usize = 1 << (usize::BITS - 2);
 
 /// Set in the count word of a chain's table while its last piece is the writer's own, which a write
 /// grows ([`ByteBuf::write_all`]); an append closes it, as zenoh-pico's append drops its writer's
@@ -686,6 +685,26 @@ impl ByteBuf {
         }
     }
 
+    /// A payload that READS `run` where it lies and allocates nothing: a lent payload of one piece
+    /// for a run in one slice ([`Self::lent`]), else a lent chain of its slices along its lender's
+    /// chunks, which a reader walks piece by piece and a clone or a holder copies, joined.
+    ///
+    /// # Safety
+    /// `run` stays at its address, valid and unchanged with the bytes it lends, until this payload
+    /// is dropped.
+    #[cfg(any(test, feature = "query"))]
+    pub(crate) unsafe fn lent_run(run: &RunRef<'_>) -> Self {
+        match run.flat() {
+            // SAFETY: the caller's.
+            Some(bytes) => unsafe { Self::lent(bytes) },
+            None => Self {
+                start: NonNull::from(run).cast::<u8>(),
+                extent: run.len() | CHAIN,
+                block: None,
+            },
+        }
+    }
+
     /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` heads, when one
     /// is named: its clone takes a share of that buffer ([`Self::try_clone`]) and copies no byte.
     /// The payload counts no share of its own, so it is never dropped: it is read where its marshal
@@ -708,7 +727,7 @@ impl ByteBuf {
     }
 
     /// A payload of the `like` size of bytes at `start` of `block`, holding a share of it: a part
-    /// of a block that holds more than one ([`Block::kept_parts`]), made for a `like` of one piece
+    /// of a block that holds more than one ([`Block::laid`]), made for a `like` of one piece
     /// that holds no block. An empty one holds no block, as an empty payload does,
     /// and needs none made for it.
     ///
@@ -733,7 +752,33 @@ impl ByteBuf {
 
     /// How many bytes the payload is.
     fn size(&self) -> usize {
-        self.extent & !CHAIN
+        self.extent & !(CHAIN | STANDING)
+    }
+
+    /// The lender's run of a lent chain ([`Self::lent_run`]); none for any other payload.
+    fn run(&self) -> Option<&RunRef<'_>> {
+        (self.block.is_none() && self.extent & CHAIN != 0).then(|| {
+            // SAFETY: a payload with `CHAIN` and no block is made only by `lent_run`, whose
+            // `start` is the run, which outlives the payload as its maker promised.
+            unsafe { &*self.start.as_ptr().cast::<RunRef<'_>>() }
+        })
+    }
+
+    /// Hand `f` the bytes of each piece in order, until it answers `false`: a chain's, a lent
+    /// chain's slices along its lender's chunks, or the one piece; none for an empty payload. The one
+    /// walk of the pieces every reader of more than one reads them by.
+    #[inline(never)]
+    fn walk(&self, f: &mut dyn FnMut(&[u8]) -> bool) {
+        if let Some(run) = self.run() {
+            let mut going = true;
+            run.each(&mut |slice| going = going && f(slice));
+            return;
+        }
+        for piece in self.piece_bufs() {
+            if !f(piece.one()) {
+                return;
+            }
+        }
     }
 
     /// The table of a chain; none for a payload of one piece.
@@ -744,7 +789,7 @@ impl ByteBuf {
     /// Whether the payload's bytes stand for as long as any holder reads them, with no block to
     /// share ([`STANDING`]).
     fn stands(&self) -> bool {
-        self.block.is_none() && self.extent & STANDING != 0
+        self.extent & STANDING != 0
     }
 
     /// The bytes of a payload of one piece.
@@ -764,7 +809,8 @@ impl ByteBuf {
             Some(table) => unsafe {
                 core::slice::from_raw_parts(table.pieces_at(), table.count_word().read() & !OPEN)
             },
-            None if self.size() == 0 => &[],
+            // A lent chain's pieces lie along its lender's chunks, which `Self::walk` reads.
+            None if self.size() == 0 || self.run().is_some() => &[],
             None => core::slice::from_ref(self),
         }
     }
@@ -776,18 +822,37 @@ impl ByteBuf {
 
     /// How many pieces the payload is made of: none for an empty one.
     pub(crate) fn pieces(&self) -> usize {
-        self.piece_bufs().len()
+        let mut count = 0usize;
+        self.walk(&mut |_| {
+            count = count.wrapping_add(1);
+            true
+        });
+        count
     }
 
     /// The bytes of piece `idx`, or `None` past the last: what `z_bytes_slice_iterator_next`
     /// yields.
     pub(crate) fn piece(&self, idx: usize) -> Option<&[u8]> {
-        self.piece_bufs().get(idx).map(Self::one)
+        let (mut before, mut found) = (idx, None);
+        self.walk(&mut |bytes| {
+            if before == 0 {
+                found = Some((bytes.as_ptr(), bytes.len()));
+                return false;
+            }
+            before = before.wrapping_sub(1);
+            true
+        });
+        // SAFETY: the bytes of one of the payload's pieces, which live as long as it: in a block it
+        // holds, or in its lender's, which outlive it.
+        found.map(|(at, len)| unsafe { core::slice::from_raw_parts(at, len) })
     }
 
     /// The bytes in one slice where they lie in one piece, or in none; `None` for a chain of more,
     /// whose reader takes them piece by piece or joined ([`Self::joined`]).
     pub(crate) fn flat(&self) -> Option<&[u8]> {
+        if self.run().is_some() {
+            return None;
+        }
         match self.piece_bufs() {
             [] => Some(&[]),
             [one] => Some(one.one()),
@@ -810,19 +875,20 @@ impl ByteBuf {
     #[inline(never)]
     pub(crate) unsafe fn copy_to(&self, at: usize, out: *mut u8, max: usize) -> usize {
         let (mut skip, mut copied) = (at, 0usize);
-        for piece in self.piece_bufs() {
-            let bytes = piece.one();
+        self.walk(&mut |bytes| {
             let Some(here) = bytes.get(skip..) else {
                 // A piece that ends before `skip` is shorter than it.
                 skip = skip.wrapping_sub(bytes.len());
-                continue;
+                return true;
             };
             skip = 0;
             // `copied` never passes `max`: each run is cut to what is left of it.
             let run = here.get(..max.wrapping_sub(copied)).unwrap_or(here);
-            core::ptr::copy_nonoverlapping(run.as_ptr(), out.add(copied), run.len());
+            // SAFETY: the caller's: `out` has room for `max` bytes, apart from the payload's.
+            unsafe { core::ptr::copy_nonoverlapping(run.as_ptr(), out.add(copied), run.len()) };
             copied = copied.wrapping_add(run.len());
-        }
+            copied < max
+        });
         copied
     }
 
@@ -844,22 +910,29 @@ impl ByteBuf {
     /// The `len` bytes at `at` in one slice: where they lie in one piece, else joined into a block
     /// of their own. Refused only for the join's block.
     pub(crate) fn joined(&self, at: usize, len: usize) -> Result<Joined<'_>, NoRoom> {
-        let mut skip = at;
-        for piece in self.piece_bufs() {
-            let bytes = piece.one();
-            if skip < bytes.len() {
-                if let Some(run) = skip.checked_add(len).and_then(|end| bytes.get(skip..end)) {
-                    return Ok(Joined::Lies(run));
-                }
-                break;
-            }
-            // `skip` is at or past the end of this piece.
-            skip = skip.wrapping_sub(bytes.len());
-        }
         if len == 0 {
             return Ok(Joined::Lies(&[]));
         }
-        self.copy_range(at, len).map(Joined::Copied)
+        let (mut skip, mut lies) = (at, None);
+        self.walk(&mut |bytes| {
+            if skip < bytes.len() {
+                lies = skip
+                    .checked_add(len)
+                    .and_then(|end| bytes.get(skip..end))
+                    .map(|run| (run.as_ptr(), run.len()));
+                return false;
+            }
+            // `skip` is at or past the end of this piece.
+            skip = skip.wrapping_sub(bytes.len());
+            true
+        });
+        match lies {
+            // SAFETY: bytes of one of the payload's pieces, which live as long as it.
+            Some((start, len)) => Ok(Joined::Lies(unsafe {
+                core::slice::from_raw_parts(start, len)
+            })),
+            None => self.copy_range(at, len).map(Joined::Copied),
+        }
     }
 
     /// Another holder of the payload: one that SHARES its block, a chain's table and with it its
@@ -1056,6 +1129,10 @@ impl ByteBuf {
     /// for. Refused, the payload's bytes and pieces are as they were.
     #[inline(never)]
     pub(crate) fn append(&mut self, other: &ByteBuf) -> Result<(), NoRoom> {
+        if other.run().is_some() {
+            // A lent chain's pieces are its lender's for the call: they are kept copied, joined.
+            return self.append(&other.copied()?);
+        }
         let brought = other.piece_bufs();
         if brought.is_empty() {
             return Ok(());
@@ -2810,13 +2887,14 @@ mod block_tests {
     #[test]
     fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
         let like = ByteBuf::copy_of(b"cd").expect("room");
-        let parts = [
-            wz_session_core::byte_run::RunRef::of(b"ab"),
-            wz_session_core::byte_run::RunRef::of(b"cd"),
-        ];
+        let (ab, cd) = (
+            ByteBuf::copy_of(b"ab").expect("room"),
+            like.try_clone().expect("room"),
+        );
+        let parts = [&ab, &cd];
         let mut starts = [core::ptr::null::<u8>(); 2];
-        let block = Block::kept_parts(&parts, &mut starts).expect("room");
-        // SAFETY: `kept_parts` wrote "cd" at `starts[1]` of `block`.
+        let block = Block::laid(&parts, &mut starts).expect("room");
+        // SAFETY: `laid` wrote "cd" at `starts[1]` of `block`.
         let mut part =
             unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         assert_eq!(part.holders(), 2);
@@ -2825,7 +2903,7 @@ mod block_tests {
         part.write_all(b"ef").expect("room");
         assert_eq!(part.as_slice(), b"cdef");
 
-        let block = Block::kept_parts(&parts, &mut starts).expect("room");
+        let block = Block::laid(&parts, &mut starts).expect("room");
         // SAFETY: as above.
         let kept = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         drop(block);
@@ -3443,6 +3521,55 @@ mod block_tests {
                 z_bytes_drop(z_bytes_move(&mut owned));
             }
         }
+    }
+
+    /// A payload lent over a run along its lender's chunks is a lent chain of those slices, which
+    /// every reader walks: its length, its pieces, a read across them, a range that lies in one
+    /// piece read there and one across two joined, and no one view of all of it. What keeps it
+    /// copies it whole into one piece of its own: a clone, an append and a one-piece payload made
+    /// of it. Turned red by a lent chain read as its first slice alone, or kept by its lender's
+    /// address past the call.
+    #[test]
+    fn a_lent_chain_is_read_across_its_lenders_pieces_and_kept_copied() {
+        let mut span = [0u8; 48];
+        let chain =
+            wz_session_core::byte_run::laid_in_chunks(&mut span, 3, b"abcdefgh").expect("a chain");
+        let run = chain.run();
+        let mut slices: Vec<Vec<u8>> = Vec::new();
+        run.each(&mut |slice| slices.push(slice.to_vec()));
+        assert!(slices.len() > 1, "CONTROL: the run lies in several chunks");
+        // SAFETY: `run` and the chunks it reads outlive the payload, dropped first.
+        let lent = unsafe { ByteBuf::lent_run(&run) };
+        assert_eq!((lent.len(), lent.pieces()), (8, slices.len()));
+        for (k, slice) in slices.iter().enumerate() {
+            assert_eq!(lent.piece(k), Some(&slice[..]));
+        }
+        assert_eq!(lent.piece(slices.len()), None);
+        assert!(lent.flat().is_none() && Flat::of_ref(&lent).is_none());
+        assert_eq!(bytes_of(&lent), b"abcdefgh");
+        let first = slices[0].len();
+        assert!(
+            matches!(lent.joined(0, first), Ok(Joined::Lies(bytes)) if bytes == &slices[0][..])
+        );
+        let across = lent.joined(first.saturating_sub(1), 2).expect("room");
+        assert!(matches!(across, Joined::Copied(_)));
+        assert_eq!(
+            &*across,
+            &b"abcdefgh"[first.saturating_sub(1)..first.saturating_add(1)]
+        );
+
+        let clone = lent.try_clone().expect("room");
+        assert_eq!((clone.pieces(), clone.as_slice()), (1, &b"abcdefgh"[..]));
+        let mut writer = ByteBuf::copy_of(b"<").expect("room");
+        writer.append(&lent).expect("room");
+        assert_eq!(
+            (writer.pieces(), bytes_of(&writer)),
+            (2, b"<abcdefgh".to_vec())
+        );
+        let joined = Flat::copy_of(&lent).expect("room");
+        assert_eq!(&*joined, b"abcdefgh");
+        drop(lent);
+        assert_eq!(writer.piece(1), Some(&b"abcdefgh"[..]), "kept copied");
     }
 
     /// A payload in one piece by its type is the payload itself where it is one, its block shared

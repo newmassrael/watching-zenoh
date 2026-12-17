@@ -39,7 +39,6 @@ use core::sync::atomic::AtomicU8;
 #[cfg(all(feature = "model", feature = "os-host"))]
 use wz_host_sync::atomic::AtomicU8;
 
-use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::locality::Locality;
@@ -423,6 +422,24 @@ impl SampleMarshal {
             z_owned_bytes_t::borrowed(&ByteBuf::lent_in(parts.payload, parts.payload_cell));
     }
 
+    /// View `payload` as the sample's payload in place of the sample's own slice: a reply's payload
+    /// lent as a chain of the pieces it lies in ([`crate::get`]), which a kept copy lays whole
+    /// ([`SampleParts::write_kept`]).
+    ///
+    /// # Safety
+    /// `payload` and what it lends outlive the marshal, and no accessor of the marshal runs.
+    #[cfg(feature = "query")]
+    pub(crate) unsafe fn view_payload(&mut self, payload: &ByteBuf) {
+        self.pico_payload = z_owned_bytes_t::borrowed(payload);
+    }
+
+    /// The payload the marshal lends, as `z_sample_payload` hands it.
+    fn payload(&self) -> &ByteBuf {
+        // SAFETY: a marshal is read only once it views a sample, and its payload's view, written
+        // with it, holds a payload in its first words (`z_owned_bytes_t::borrowed`).
+        unsafe { &*core::ptr::from_ref(&self.pico_payload).cast::<ByteBuf>() }
+    }
+
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
     #[cfg(test)]
     pub(crate) fn unbound() -> Self {
@@ -670,30 +687,37 @@ impl SampleParts {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
         let shared = sample.payload_cell.and_then(Block::share_of_cell);
-        let lent = [
+        // The payload as the marshal lends it, a lent chain among them, which is laid whole.
+        let payload = marshal.payload();
+        let unlaid = ByteBuf::new();
+        let schema = sample
+            .encoding
+            .and_then(|(_, schema)| schema)
+            .unwrap_or_default();
+        // SAFETY: each is the sample's, which outlives the payloads lent over them here.
+        let [key, attachment, schema, zid] = [
             sample.keyexpr.as_bytes(),
-            if shared.is_some() {
-                &[][..]
-            } else {
-                sample.payload
-            },
             sample.attachment.unwrap_or_default(),
-            sample
-                .encoding
-                .and_then(|(_, schema)| schema)
-                .unwrap_or_default(),
+            schema,
             timestamp.map_or(&[][..], |(_, zid)| zid),
         ]
-        .map(RunRef::of);
+        .map(|bytes| unsafe { ByteBuf::lent(bytes) });
+        let lent = [
+            &key,
+            if shared.is_some() { &unlaid } else { payload },
+            &attachment,
+            &schema,
+            &zid,
+        ];
         let mut starts = [core::ptr::null::<u8>(); 5];
-        let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
+        let block = Block::laid(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()
         } else {
             copied_at
         };
-        // SAFETY: `kept_parts` wrote each part's bytes at its start of `block`, the key's valid
+        // SAFETY: `laid` wrote each part's bytes at its start of `block`, the key's valid
         // UTF-8 as they were, and a shared payload's bytes lie in the receive buffer, which its
         // link does not write while a share is held. The parts hold the block and the share, so
         // the bytes read here live as long as the parts do.
@@ -718,7 +742,7 @@ impl SampleParts {
                 link_peer: sample.link_peer,
                 ..SampleRef::new(
                     key,
-                    at(payload_at, sample.payload.len()),
+                    at(payload_at, payload.len()),
                     sample.kind,
                     sample.reliability,
                 )

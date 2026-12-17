@@ -3660,6 +3660,46 @@ config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
 	  Whether `discard` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_HELD_PAYLOAD_PIECES
+	prompt "held-payload-pieces"
+	default WZ_POLICY_HELD_PAYLOAD_PIECES_WHOLE
+	help
+	  How a payload the session lends out of several chunks of its own store (a
+	  reply its own cache answers a get of the session with) is handed to the
+	  program. `whole` lays it into one block held for the call, so it is one
+	  piece and the contiguous view answers for it, as zenoh-pico's payload is one
+	  slice. `fragments` lends it where it lies, a chain of its pieces read by the
+	  slice iterator and the reader, with no copy, and the contiguous view refuses
+	  it. An attachment and an encoding's schema lent in several pieces are laid
+	  whole under either value. The library is built with one value, which no
+	  session or document chooses.
+	  Upstream: Keeps no payload in several pieces of a store of its own: a payload
+	  a program is handed lies in the one slice it was decoded into
+	  (`vendor/zenoh-pico/src/protocol/codec.c` @
+	  `_z_bytes_alias_arc_slice(bs, arcs);`).
+
+config WZ_POLICY_HELD_PAYLOAD_PIECES_WHOLE
+	bool "whole"
+
+config WZ_POLICY_HELD_PAYLOAD_PIECES_FRAGMENTS
+	bool "fragments"
+
+endchoice
+
+config WZ_POLICY_HELD_PAYLOAD_PIECES_ALLOWS_WHOLE
+	bool "held-payload-pieces allows whole" if !WZ_POLICY_HELD_PAYLOAD_PIECES_WHOLE
+	default y if WZ_POLICY_HELD_PAYLOAD_PIECES_WHOLE
+	help
+	  Whether `whole` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_HELD_PAYLOAD_PIECES_ALLOWS_FRAGMENTS
+	bool "held-payload-pieces allows fragments" if !WZ_POLICY_HELD_PAYLOAD_PIECES_FRAGMENTS
+	default y if WZ_POLICY_HELD_PAYLOAD_PIECES_FRAGMENTS
+	help
+	  Whether `fragments` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
 config WZ_POLICY_KEYEXPR_CANONICAL_ONLY
 	bool "keyexpr-canonical-only"
 	default n

@@ -534,20 +534,24 @@ impl QueryMarshal {
     /// ([`crate::pubsub::SampleParts::write_kept`]). Made before the hold is taken, so that no room for
     /// them holds nothing open; refused as zenoh-pico refuses a copy it cannot allocate.
     fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
+        let schema = self
+            .encoding
+            .as_ref()
+            .and_then(|encoding| encoding.view().schema)
+            .unwrap_or_default();
+        // SAFETY: each run is this marshal's, which outlives the payloads lent over them here.
+        let [key, parameters, schema] =
+            [self.key_text().as_bytes(), self.parameter_bytes(), schema]
+                .map(|bytes| unsafe { crate::bytes::ByteBuf::lent(bytes) });
         let lent = [
-            self.key_text().as_bytes(),
-            self.parameter_bytes(),
-            &self.payload,
-            &self.attachment,
-            self.encoding
-                .as_ref()
-                .and_then(|encoding| encoding.view().schema)
-                .unwrap_or_default(),
-        ]
-        .map(wz_session_core::byte_run::RunRef::of);
+            &key,
+            &parameters,
+            self.payload.as_buf(),
+            self.attachment.as_buf(),
+            &schema,
+        ];
         let mut starts = [core::ptr::null::<u8>(); 5];
-        let block =
-            crate::bytes::Block::kept_parts(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;
+        let block = crate::bytes::Block::laid(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;
         Ok(EscapedParts { block, starts })
     }
 
@@ -576,7 +580,7 @@ impl QueryMarshal {
         let _ = self.own_key();
         let EscapedParts { block, starts } = parts;
         let [key_at, parameters_at, payload_at, attachment_at, schema_at] = starts;
-        // SAFETY: `kept_parts` wrote each part's bytes at its start of `block`, the key's valid
+        // SAFETY: `laid` wrote each part's bytes at its start of `block`, the key's valid
         // UTF-8 as they were; the copy holds the block, so what it reads there lives as long as it.
         let at_block = |start: *const u8, len: usize| -> &'static [u8] {
             unsafe { core::slice::from_raw_parts(start, len) }

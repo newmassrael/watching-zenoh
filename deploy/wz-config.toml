@@ -12177,6 +12177,36 @@ zenoh-c = "deliver"
 zenoh = "deliver"
 
 [[policy]]
+id = "held-payload-pieces"
+kind = "choice"
+kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"
+choices = ["whole", "fragments"]
+default = "whole"
+upstream = "Keeps no payload in several pieces of a store of its own: a payload a program is handed lies in the one slice it was decoded into (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: what a program reads of a payload changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+How a payload the session lends out of several chunks of its own store (a
+reply its own cache answers a get of the session with) is handed to the
+program. `whole` lays it into one block held for the call, so it is one
+piece and the contiguous view answers for it, as zenoh-pico's payload is one
+slice. `fragments` lends it where it lies, a chain of its pieces read by the
+slice iterator and the reader, with no copy, and the contiguous view refuses
+it. An attachment and an encoding's schema lent in several pieces are laid
+whole under either value. The library is built with one value, which no
+session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico decodes a payload into one slice of the buffer it read (`vendor/zenoh-pico/src/protocol/codec.c` @
+# `_z_bytes_alias_arc_slice(bs, arcs);`), and keeps no store that lends one in several.
+zenoh-pico = "whole"
+
+[[policy]]
 id = "keyexpr-canonical-only"
 kind = "bool"
 kconfig = "WZ_POLICY_KEYEXPR_CANONICAL_ONLY"

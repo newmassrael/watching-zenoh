@@ -304,9 +304,18 @@ K+1 refused, the writer as it was; a shared table left to its other holder.
 
 ### 5.2b TB-2b: the lent chain and the policy
 
-The lent chain (3.1) and `held-payload-pieces` (section 4). **Deletes**: `Block::kept_parts`,
-`get::lend_whole`, `get::lend_copied`, `get::whole_parts`. Tests: each door of section 4 over a
-lent chain; both policy values.
+The lent chain (3.1), `ByteBuf::lent_run`: `CHAIN` with no block, `start` the lender's run; a
+standing payload's bit moves to the one under `CHAIN`, so the two never read alike. Every reader
+walks the pieces through one body, `ByteBuf::walk`: a table's, the lender's slices, or the one
+piece. A clone, an append and a kept part copy a lent chain whole by `copy_to`, and every value
+kept past its callback (a kept sample, a kept query, a reply's walked parts) lays its parts into
+one block through one body, `Block::laid`, over payloads. `held-payload-pieces` (section 4) is a
+build-bound policy of the runtime: `whole` lays a reply's walked payload into that block,
+`fragments` lends it as the lent chain, the marshal's payload view pointing at it
+(`SampleMarshal::view_payload`); an attachment and a schema lent walked are laid under both, as
+an encoding is read in one slice and an attachment is the sample's metadata. **Deletes**:
+`Block::kept_parts`, `get::lend_whole`, `get::lend_copied`, `get::whole_parts`. Tests: each
+reader over a lent chain; both policy values over a walked reply, its kept copy among them.
 
 ### 5.3 TB-3: one writer
 
