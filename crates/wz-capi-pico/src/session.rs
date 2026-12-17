@@ -6055,14 +6055,9 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // The host's DTLS sessions are links beside its sockets, each made of the key its endpoint
     // states, placed and listened over by the host's stack as its `udp/` links are and waited
     // for as those are. A key the library refuses fails the open, as a `tls/` link's does; an
-    // outbound handshake is timed on the session's clock as an inbound `tls/` one is.
+    // outbound handshake is bounded by the session's opening of its link.
     #[cfg(feature = "link-dtls")]
-    let links: SealedLinks = match crate::coop_host::with_dtls(
-        links,
-        tls,
-        limits.pico_accept_timeout_ms() as u64,
-        clock,
-    ) {
+    let links: SealedLinks = match crate::coop_host::with_dtls(links, tls, clock) {
         Some(links) => links.waited_by_owner(),
         None => return Err(crate::result::Z_EINVAL),
     };

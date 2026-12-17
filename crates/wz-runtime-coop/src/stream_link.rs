@@ -525,7 +525,7 @@ pub trait StreamSocket: Sized {
     /// and idle timers) runs them in its calls, so an owner that waits on its input
     /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
     /// has no timer, which input alone wakes.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -5120,10 +5120,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // A datagram link's socket has no timer of its own.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    // A datagram link's socket has a timer of its own only where its layer keeps one (`dtls`).
+    #[cfg(wz_link_steps)]
     pub(crate) fn step_due_ms(&self) -> Option<u64> {
         if self.datagram().is_some() {
+            #[cfg(feature = "dtls")]
+            return self.datagram_socket().step_due_ms();
+            #[cfg(not(feature = "dtls"))]
             return None;
         }
         self.stream_socket().step_due_ms()
@@ -5160,6 +5163,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(test)]
     pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
+    }
+
+    /// Whether the link carries the session's messages yet (`SessionDatagramLink::sealed`): a
+    /// datagram link once its socket says so, the cause of its failure the socket's or, where the
+    /// socket names none, one the stack gave no number for. A stream was made before its link was.
+    #[cfg(feature = "dtls")]
+    pub(crate) fn sealed(&self) -> Result<bool, LostCause> {
+        if self.datagram().is_none() {
+            return Ok(true);
+        }
+        self.datagram_socket()
+            .sealed()
+            .map_err(|fault| fault.lost.unwrap_or(LostCause::OsError(0)))
     }
 
     pub(crate) fn lost(&self) -> Option<LostCause> {

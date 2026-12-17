@@ -632,9 +632,14 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.room_wait())
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         on_flow!(self, flow => flow.step_due_ms())
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        on_flow!(self, flow => flow.sealed())
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]

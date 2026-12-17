@@ -986,6 +986,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/dial.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dtls_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dtls_link/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-runtime-coop/src/dtls_open.rs` | S5 | |
+| `crates/wz-runtime-coop/src/dtls_slot.rs` | S5 | |
+| `crates/wz-runtime-coop/src/dtls_slot/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/either_links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |

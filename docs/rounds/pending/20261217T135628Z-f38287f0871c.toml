@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement DTLS step 5c-5: the slot profile listens on dtls/ through one port, and both engines read DTLS records through one DtlsPort and one lend_recv.
+'''
+changes = '''
+- DtlsPort lends each opened record from one PortMemory place until its reader takes it (LENT_CAPACITY DTLS_PAYLOAD_MAX); try_recv and lend_recv call one next_record body; the heap UdpPort reads DtlsPort by the lending path.
+- udp_lanes LaneSocket<S, D = S>, LaneOf, reserve_lane; a dropped LaneHold forgets its peer under dtls; slot_listener Admission gains into_link_beside; dtls_slot DtlsSocketOf and dtls_link_in.
+'''
+verification = '''
+- runtime-coop dtls_slot and udp_lanes 11 and 6 passed; mcu slot_listener 9; tls-mbedtls datagram 17; capi-coop host_dtls 6; pico dtls_coop_roundtrip 3; clippy runtime-coop, tls-mbedtls and mcu forms rc0; check lwip and capi-coop rc0; static gates rc0.
+- RAM: heap PortMemory +DTLS_PAYLOAD_MAX in DTLS builds only.
+- Kind: structural replacement DTLS on one engine, step 5c-5.
+'''
+carry = '''
+- 5b: Zephyr CONFIG_WZ_DTLS consumes the slot listener; the image wait reads the port's step_due_ms.
+'''
