@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay two hidden defects of the told record: one set per link, id by id, written where the declaration is sent.
+'''
+changes = '''
+- ToldIds in LinkKeyexprs; told_if_sent at emit and replay; retraction clears; reopen empties.
+- Deleted old bodies: Held.told, note_told, told(), LinkKeys.told, was_told, retracts, with_replay, note_peer_told.
+'''
+verification = '''
+- session-core on-use+reconnect 5, +keeps 4; tokio reconnect_tx 27; capi-coop declare_on_use 4; clippy rc0 with 2616 beside it.
+- Kind: defect fix.
+'''
+carry = '''
+- engine-layer note_told(slot) in capi-port, coop and core.
+'''
