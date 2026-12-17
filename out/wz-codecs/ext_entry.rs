@@ -24,12 +24,42 @@ use super::ext_unit::ExtUnitView;
 use super::ext_zint::ExtZintView;
 use super::ext_zbuf::ExtZbufView;
 
+/// What the chains of the set that share `CHAIN_ADMIT_969097BE8EC00A80` add to the identities
+/// they know (docs/adr/0199, D2 and D4), which it is ruled by.
+#[allow(dead_code)]
+const CHAIN_RULES_969097BE8EC00A80: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3);
+/// What the chains of the set that state it alike admit of the entries they
+/// read (docs/adr/0173 decision 5, docs/adr/0225 D1): the identities they know,
+/// ascending, each with what a second entry of it does; the bits of the entry's
+/// carrier an identity is; and the flag that marks an entry mandatory.
+#[allow(dead_code)]
+pub(super) static CHAIN_ADMIT_969097BE8EC00A80: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
+    &[],
+    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+    ::sce_forge_runtime::codec::Span::range(4, 1),
+).ruled(CHAIN_RULES_969097BE8EC00A80);
+
+/// What the chains of the set that share `CHAIN_ADMIT_F7EDDBFD3D4BB126` add to the identities
+/// they know (docs/adr/0199, D2 and D4), which it is ruled by.
+#[allow(dead_code)]
+const CHAIN_RULES_F7EDDBFD3D4BB126: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3);
+/// What the chains of the set that state it alike admit of the entries they
+/// read (docs/adr/0173 decision 5, docs/adr/0225 D1): the identities they know,
+/// ascending, each with what a second entry of it does; the bits of the entry's
+/// carrier an identity is; and the flag that marks an entry mandatory.
+#[allow(dead_code)]
+pub(super) static CHAIN_ADMIT_F7EDDBFD3D4BB126: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
+    &[(0x31, ::sce_forge_runtime::codec::Repeat::Last)],
+    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+    ::sce_forge_runtime::codec::Span::range(4, 1),
+).ruled(CHAIN_RULES_F7EDDBFD3D4BB126);
+
 /// How the chains of the set over this codec that state it alike are scanned
 /// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth and the bits
 /// of the entry's carrier that end them, as data the runtime's one scan reads,
 /// handed beside the site of each chain.
 #[allow(dead_code)]
-pub(super) static CHAIN_SCAN_0C22E35667DEEFA5: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+pub(super) static CHAIN_SCAN_DC83D59E350A5C15: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
         None,
@@ -38,7 +68,23 @@ pub(super) static CHAIN_SCAN_0C22E35667DEEFA5: ::sce_forge_runtime::codec::Chain
         0,
     ),
     0,
-);
+).admitting(&CHAIN_ADMIT_969097BE8EC00A80);
+
+/// How the chains of the set over this codec that state it alike are scanned
+/// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth and the bits
+/// of the entry's carrier that end them, as data the runtime's one scan reads,
+/// handed beside the site of each chain.
+#[allow(dead_code)]
+pub(super) static CHAIN_SCAN_0F5B74AEE97857A4: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+).admitting(&CHAIN_ADMIT_F7EDDBFD3D4BB126);
 
 /// A tag `ExtEntry` names no arm for, which its default arm holds: a
 /// value inside the 2 bits the tag is read from and outside

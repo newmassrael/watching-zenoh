@@ -117,6 +117,15 @@ pub(crate) enum Fault {
     SendFailsWithin,
 }
 
+/// How many bytes a send the program answers by script (`World::answer_next_send`) says it took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// Every byte it was handed.
+    All,
+    /// One byte more than it was handed, which no stack can have written.
+    MoreThanGiven,
+}
+
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
 /// hangs.
 const TURNS: usize = 1_024;
@@ -172,6 +181,9 @@ struct State {
     /// The transports whose next send the program answers as one that would block after it
     /// reported the link failed inside the send (`Fault::SendFailsWithin`).
     send_fails_within: Vec<usize>,
+    /// The transports whose next send the program answers by script, with what it answers and
+    /// what it says it took (`World::answer_next_send`).
+    scripted: Vec<(usize, zext_link_result_t, Taken)>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -196,6 +208,10 @@ struct State {
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
+    /// How many sends the program took bytes of, by the transport that made them
+    /// (`World::sends_of`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    sends: Vec<usize>,
     /// The seed of the entropy every session opened from now on draws from, the world's own and
     /// not the system's (`World::on_program_entropy`); `None` leaves them the system's.
     #[cfg(feature = "entropy-source")]
@@ -698,6 +714,17 @@ impl World {
         core::mem::take(&mut self.state().carried)
     }
 
+    /// How many sends `node` made that the program took bytes of, over every link of its
+    /// transport: each a write of the session's on the wire.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    pub(crate) fn sends_of(&self, node: &Node) -> usize {
+        self.state()
+            .sends
+            .get(node.0.transport)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Have the program take at most `most` bytes in one send of any link from here on, the link
     /// then answered as one that would block until the next pass reports it writable
     /// (`ZEXT_LINK_EVENT_WRITABLE`).
@@ -789,6 +816,15 @@ impl World {
     /// [`Self::advance_ms`] moves.
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.ns.load(Ordering::SeqCst) / 1_000_000
+    }
+
+    /// The program answers the next send of `node`'s transport `answer`, saying it took
+    /// `taken` of the bytes, whatever its stream can carry, as a stack whose send failed, or one
+    /// that answers what its contract does not name, does.
+    pub(crate) fn answer_next_send(&self, node: &Node, answer: zext_link_result_t, taken: Taken) {
+        self.state()
+            .scripted
+            .push((node.0.transport, answer, taken));
     }
 
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
@@ -1120,6 +1156,18 @@ impl World {
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
             }
+            if let Some(at) = state
+                .scripted
+                .iter()
+                .position(|&(transport, ..)| transport == from.transport)
+            {
+                let (_, answer, taken) = state.scripted.swap_remove(at);
+                let taken = match taken {
+                    Taken::All => bytes.len(),
+                    Taken::MoreThanGiven => bytes.len() + 1,
+                };
+                return Some((answer, taken));
+            }
             if let Some(at) = state.send_fails.iter().position(|&t| t == from.transport) {
                 state.send_fails.swap_remove(at);
                 state.failing.push(from);
@@ -1149,6 +1197,13 @@ impl World {
                 #[cfg(feature = "config-limits")]
                 {
                     state.carried = state.carried.saturating_add(taken.len());
+                }
+                #[cfg(all(feature = "query", feature = "queryable"))]
+                if !taken.is_empty() {
+                    if state.sends.len() <= from.transport {
+                        state.sends.resize(from.transport + 1, 0);
+                    }
+                    state.sends[from.transport] += 1;
                 }
                 Some((ZEXT_LINK_OK, taken.len()))
             }
@@ -1527,12 +1582,13 @@ unsafe extern "C" fn sent(
         link,
     };
     match side.world.send(from, bytes) {
-        Some((ZEXT_LINK_OK, taken)) => {
+        // What a send that did not answer `ZEXT_LINK_OK` says it took is written too: a stack may
+        // write it whatever it answers, and the session reads it only by the answer.
+        Some((answer, taken)) => {
             // SAFETY: the session's out-parameter for the call.
             unsafe { *written = taken };
-            ZEXT_LINK_OK
+            answer
         }
-        Some((answer, _)) => answer,
         None => ZEXT_LINK_CLOSED,
     }
 }

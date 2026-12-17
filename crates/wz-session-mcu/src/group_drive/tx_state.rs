@@ -92,7 +92,7 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     place: SendCell<R::Word, OwnBatch<GroupBatch>>,
     pub(super) driver: D,
     /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
-    /// the batch, which the transport's datagram may cut (`Self::new`'s `framing`).
+    /// the batch, which the transport's datagram may cut (`Self::new`'s `datagram`).
     pub(super) params: MulticastParams,
     /// The most replies the group holds (`MAX_MULTICAST_REPLIES`), as the creator of its session
     /// resolved it.
@@ -310,9 +310,8 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
 
 impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// The state of the group `params` describes, sending through `driver`, its batch written
-    /// into `batch`: its conduits numbered from 0, its frames cut by the frame budget of `framing`
-    /// (the group's parameters cut to the transport's datagram, `params` itself where the
-    /// datagram carries the group's batch) and numbered on its ring, no chain refused for its
+    /// into `batch`: its conduits numbered from 0, its frames cut to the transport's `datagram` where it
+    /// carries less than the group's batch (`MulticastParams::frame_budget`) and numbered on its ring, no chain refused for its
     /// length (a member's reassembly cap is its own), its replies held to the
     /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. A datagram the
     /// socket refuses is kept for the next write where `holds` and the build keeps one
@@ -324,13 +323,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         batch: GroupBatch,
         holds: bool,
         params: &MulticastParams,
-        framing: &MulticastParams,
+        datagram: u16,
         limits: &SessionLimits,
     ) -> Self {
         let holds = holds && cfg!(feature = "multicast-send-hold");
         let place = SendPlace::new(
             OwnBatch::new(batch),
-            GroupTxLimits::of_group(framing),
+            GroupTxLimits::of_group(params, datagram),
             holds,
         );
         let mut made = core::mem::MaybeUninit::<Self>::uninit();
@@ -593,7 +592,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             )
         });
         match sent {
-            Some(Ok(PushOutcome::Pushed)) => {
+            Some(Ok(PushOutcome::Pushed | PushOutcome::Lost)) => {
                 self.count_sent(conduit, &count);
                 ReplyOffer::Taken
             }
@@ -690,6 +689,12 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         wz_session_core::policy::ErrForm::of(&self.params.policy)
     }
 
+    /// The form the group's session writes the Request of a query in: its params'
+    /// `request-target`.
+    pub fn query_form(&self) -> wz_session_core::policy::QueryForm {
+        wz_session_core::policy::QueryForm::of(&self.params.policy)
+    }
+
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
     /// counted. A reply its codec refuses is neither sent nor counted.
     #[cfg(any(
@@ -749,6 +754,10 @@ pub(super) struct TxWire<'a, R: SessionRuntime, W> {
 }
 
 impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
+    // What the group's sender handed its socket is counted as sent (`GroupTxCore::push_riding`),
+    // and a datagram the stack failed is counted lost here (`Self::offer`).
+    const TELLS_LOSS: bool = false;
+
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
         let offered = self.wire.offer(datagram, priority, reliable);
         #[cfg(feature = "transport-stats")]

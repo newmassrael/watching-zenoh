@@ -178,6 +178,9 @@ capabilities! {
     173 "link-tls-psk"
     174 "congestion-control-check"
     175 "get-legs-by-face"
+    176 "declaration-sync-lose-link"
+    177 "keyexpr-declare-on-interest"
+    178 "keep-alive-after-send"
 }
 
 retired_capabilities! {

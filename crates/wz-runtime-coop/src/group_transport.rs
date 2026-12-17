@@ -35,6 +35,16 @@ use wz_session_core::byte_cells::ByteBuf;
 ))]
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 
+/// The most bytes one datagram of a UDP group carries, the unicast links' (`UDP_LINK_MTU`), as
+/// zenoh-pico's multicast link has its unicast one's
+/// (`vendor/zenoh-pico/src/link/multicast/udp.c` @
+/// `uint16_t _z_get_link_mtu_udp_multicast(void) {`): a frame within it fits one Ethernet frame, so
+/// no datagram is cut into IP fragments of which the loss of one loses the whole.
+pub const UDP_GROUP_DATAGRAM: u16 = 1_450;
+
+#[cfg(feature = "session-unicast")]
+const _: () = assert!(UDP_GROUP_DATAGRAM as usize == wz_session_core::link::UDP_LINK_MTU);
+
 /// The interface a group is joined on and sent out of, in the form the group's family names one:
 /// IPv4 by an address the interface holds (`IP_ADD_MEMBERSHIP`'s `imr_interface`,
 /// `IP_MULTICAST_IF`), IPv6 by its index (`IPV6_JOIN_GROUP`'s `ipv6mr_interface`,
@@ -215,13 +225,12 @@ pub trait GroupTransport {
         false
     }
 
-    /// The bytes of a datagram one send of this transport carries, when it carries less than a
-    /// group's batch may be (a raw Ethernet frame): the group frames its batches to it while its
-    /// JOIN still states the group's batch, as the tokio engine's group pipeline frames to its
-    /// link's budget. `None`, the provided answer, for a transport that carries whatever batch
-    /// its group runs.
-    fn frame_budget(&self) -> Option<u16> {
-        None
+    /// The most bytes one datagram of this transport carries: the group frames its batches to it
+    /// where it carries less than the group's batch, while its JOIN still states that batch
+    /// (`MulticastParams::batch_on`). [`UDP_GROUP_DATAGRAM`], the provided answer, for a group of
+    /// UDP; a raw Ethernet frame names its own.
+    fn frame_budget(&self) -> u16 {
+        UDP_GROUP_DATAGRAM
     }
 
     /// The group's address and the port the transport's socket is bound on: what a node lists the
@@ -859,7 +868,7 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
         (**self).lends_until_next_receive()
     }
 
-    fn frame_budget(&self) -> Option<u16> {
+    fn frame_budget(&self) -> u16 {
         (**self).frame_budget()
     }
 
@@ -1007,7 +1016,7 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
         on_group!(self, group => group.lends_until_next_receive())
     }
 
-    fn frame_budget(&self) -> Option<u16> {
+    fn frame_budget(&self) -> u16 {
         on_group!(self, group => group.frame_budget())
     }
 
@@ -2331,8 +2340,12 @@ mod tests {
             self.left
         }
 
-        fn frame_budget(&self) -> Option<u16> {
-            (!self.left).then_some(64)
+        fn frame_budget(&self) -> u16 {
+            if self.left {
+                UDP_GROUP_DATAGRAM
+            } else {
+                64
+            }
         }
     }
 
@@ -2340,7 +2353,7 @@ mod tests {
     /// opens, sends and lends, the side that is down refuses all three and frames to its budget.
     /// Turned red by an arm of `on_group` that answers for the other side, or by a call the enum
     /// leaves to the trait's provided answer (a full socket read as `Sent`, a budget read as
-    /// none).
+    /// UDP's).
     #[test]
     fn a_group_of_either_kind_answers_as_the_transport_it_holds() {
         let mut left: EitherGroup<Sided, Sided> = EitherGroup::Left(Sided {
@@ -2359,8 +2372,8 @@ mod tests {
         assert!(left.recv_with(&mut |bytes, _| lent = bytes == b"left"));
         assert!(lent, "the left side lent its datagram");
         assert!(!right.recv_with(&mut |_, _| panic!("the side that is down lends nothing")));
-        assert_eq!(left.frame_budget(), None);
-        assert_eq!(right.frame_budget(), Some(64));
+        assert_eq!(left.frame_budget(), UDP_GROUP_DATAGRAM);
+        assert_eq!(right.frame_budget(), 64);
         match (left, right) {
             (EitherGroup::Left(l), EitherGroup::Right(r)) => {
                 assert_eq!(l.sent, 1, "the left side took its datagram");

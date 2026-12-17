@@ -218,6 +218,8 @@ ext-pubsub-sample-miss-detection = ["ext-pubsub-serde-codec"]
 # stage is warned about through its diagnostics (`diag`, records with `wz-session-core/log`) and
 # the answer goes on, as upstream's does.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }
+# The chunks the caches and the subscribers' hold-backs keep their samples in.
+wz-heap = { path = "../wz-heap", default-features = false }
 # The engine's port, which the hosted subscriber (`engine-host`) is written over. It names no
 # engine, no async runtime and no thread.
 wz-capi-port = { path = "../wz-capi-port", optional = true, default-features = false }

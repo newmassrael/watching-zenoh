@@ -836,7 +836,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 }
 
 /// No quiet wait in `arrival` was spent on a link's due word only to read it: a word to be read
-/// anew is read where it lies (`LinkPump::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
+/// anew is read where it lies (`LinkRecord::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
 /// so no step after a wait finds one. The one quiet wait bounded at nothing is
 /// the second face's first, as its link came up: the step that brought it up leaves its row due
 /// at once and its link a deadline reached, which the pass after the wait serves. Turned red by a
@@ -866,7 +866,7 @@ fn assert_polls_spent(arrival: &Arrival) {
 /// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
 /// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
 /// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
-/// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
+/// (`StreamFlow::waits_for_buffer`), a port that names its socket meanwhile
 /// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
 /// (`Session::pass_on_kept`): the port is then asked only once the bound is spent.
 // The seat's quiet read of an established face, which no read makes where the team's threads

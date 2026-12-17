@@ -181,8 +181,9 @@ struct wz_tls_cookies;
 
 /**
  * The key a DTLS server's cookies (RFC 6347 section 4.2.1) are made and checked with: one for a
- * listener and every session it accepts, a fresh random key in the PSA key store. Free it only
- * after those sessions.
+ * listener and every session it accepts, a fresh random key in the PSA key store. A session
+ * keeps the key's id, not the cookies: one that outlives them fails every cookie, which the key
+ * store refuses to make or check with a destroyed key.
  */
 int wz_tls_cookies_new(struct wz_tls_cookies **out);
 

@@ -423,14 +423,25 @@ pub unsafe extern "C" fn z_declare_querier(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *mut z_querier_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &QUERIER,
-        zs,
-        querier.cast(),
-        keyexpr,
-        core::ptr::null_mut(),
-        options.cast_const().cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_declare_querier(zs, querier, keyexpr, options, core::ptr::null())
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &QUERIER,
+            zs,
+            querier.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast_const().cast(),
+        )
+    }
 }
 
 /// The querier door's row, its upstream door's and its `zext` door's.
@@ -507,18 +518,26 @@ unsafe fn declare_querier_into(
         Some(shape.qos.congestion_control),
         &entity.handle.ext.policy,
     )?;
-    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
-        entity.session,
-        FilterPlane::Queryables {
-            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-        },
-        entity.key,
-        entity.existing,
-        shape.qos.destination,
-        None,
-        entity.links,
-        None,
-    )?;
+    // A key made of a text not in canon form is declared and asked in its canon form, which names
+    // no declaration of the caller's, and refused where it has none
+    // (`crate::keyexpr::with_sent_key`).
+    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
+    let crate::write_filter::Filtered { filter, loan, .. } = unsafe {
+        crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
+            crate::write_filter::declare_filtered(
+                entity.session,
+                FilterPlane::Queryables {
+                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+                },
+                key,
+                entity.existing.filter(|_| !rewritten),
+                shape.qos.destination,
+                None,
+                entity.links,
+                None,
+            )
+        })
+    }??;
     let engine = entity.session.engine;
     #[cfg(feature = "switch-doors")]
     let links = entity.links;

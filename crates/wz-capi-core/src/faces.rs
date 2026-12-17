@@ -153,6 +153,9 @@ mod multicast;
 #[cfg(feature = "multicast-transport")]
 pub use multicast::{dispatch_mcast_event, sweep_mcast_face, McastFaceParts};
 mod send_deferral;
+// A put one of whose links failed it: sent where another took it, and handed on.
+#[cfg(test)]
+mod partial_fan_tests;
 // A blocking put past its deadline on a session the policy keeps: answered as expired.
 #[cfg(test)]
 mod tx_expiry_tests;
@@ -788,18 +791,56 @@ enum Leg {
     NoRoom,
     /// Another sender held the face's conduit and its queue profile dropped the frame at once,
     /// telling the caller (`PublishError::HeldConduit`, the pico profile): the other faces are
-    /// still sent the sample, and the publish is answered [`FanoutError::HeldConduit`], as
-    /// zenoh-pico answers a put its held transmit lock dropped, with nothing delivered to the
-    /// session's own subscribers after it (pico's `_z_write` delivers locally only once the
-    /// remote send succeeded).
+    /// still sent the sample, and a publish no other face took is answered
+    /// [`FanoutError::HeldConduit`], as zenoh-pico answers a put its held transmit lock dropped
+    /// ([`LegTally`]).
     Dropped,
     /// The frame may not be dropped, the face's link took nothing within its deadline, and the
     /// `tx-expiry-keeps-session` policy kept the face's session (`PublishError::Expired`): the
-    /// frame is dropped on that face, the other faces are still sent the sample, and the publish
-    /// is answered [`FanoutError::Expired`], with nothing delivered to the session's own
-    /// subscribers after it, as for [`Self::Dropped`]. Read as a link that is down, the put would
-    /// be answered as sent and never reach that peer.
+    /// frame is dropped on that face, the other faces are still sent the sample, and a publish no
+    /// other face took is answered [`FanoutError::Expired`], as for [`Self::Dropped`]. Read as a
+    /// link that is down, the put would be answered as sent where no link took it.
     Expired,
+}
+
+/// What the wire legs of one put came to across its links: whether a link took it, and the first
+/// failure of a link that did not. A put is sent where any link took it, whatever another link
+/// did, as zenoh-pico's put writes each peer of its transport and answers by none of their writes
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`);
+/// only a put no link took is answered by a failure, the first one met.
+#[derive(Clone, Copy, Debug, Default)]
+struct LegTally {
+    took: bool,
+    failed: Option<FanoutError>,
+}
+
+impl LegTally {
+    /// One link's leg of the put, and the deliveries it counts: a link that is down or had no
+    /// room takes no part.
+    fn leg(&mut self, leg: Leg) -> usize {
+        let failed = match leg {
+            Leg::Delivered(n) => {
+                self.took = true;
+                return n;
+            }
+            Leg::Skipped | Leg::NoRoom => return 0,
+            Leg::Refused => FanoutError::ExceedsCapacity,
+            Leg::Dropped => FanoutError::HeldConduit,
+            Leg::Expired => FanoutError::Expired,
+        };
+        self.failed.get_or_insert(failed);
+        0
+    }
+
+    /// The first failure of a put no link took; `None` where a link took it or none failed.
+    fn unsent(&self) -> Option<FanoutError> {
+        if self.took {
+            None
+        } else {
+            self.failed
+        }
+    }
 }
 
 impl Leg {
@@ -2601,7 +2642,7 @@ impl BoxedLinkDriver for InertLinkDriver {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// The snapshot of a face and of its links, and the event a watcher is told, are the session's
@@ -2964,8 +3005,10 @@ impl Inner {
     /// upstream's matching status counts them: `Session::matching_status_local` walks the
     /// session's subscribers and queryables whatever origin each was declared for.
     fn local_entity_matches(&self, plane: FilterPlane, keyexpr: &str, any_origin: bool) -> bool {
+        // A queryable's key is held as the program declared it, which may not be in canon form,
+        // so its inclusion is read on its form.
         #[cfg(feature = "queryable")]
-        use wz_runtime_tokio::keyexpr_match::keyexpr_includes;
+        use wz_session_core::keyexpr_canon::keyexpr_includes_as_canon as keyexpr_includes;
         match plane {
             FilterPlane::Subscribers => self.subs.iter().any(|sub| {
                 (any_origin || sub.allowed_origin.allows_local())
@@ -5439,6 +5482,8 @@ impl SharedSession {
         // Whether no face had room on any pass of the publish's retry, and no group took it
         // either.
         let mut spent = false;
+        // What the links of a publish sent on each of them once came to.
+        let mut legs = LegTally::default();
         // A publish addressed to one node goes to that node's face alone: to no group and to no
         // subscriber of this session, neither being that node's link.
         let node = opts.target_peer();
@@ -5544,7 +5589,6 @@ impl SharedSession {
                     ));
                 }
                 _ => {
-                    let mut failed = None;
                     for ((session, slot), peer) in targets
                         .faces
                         .iter()
@@ -5554,23 +5598,7 @@ impl SharedSession {
                         if !wanted(session, slot, peer) {
                             continue;
                         }
-                        match remote_leg(session, remote.clone(), &payload) {
-                            Leg::Delivered(n) => delivered += n,
-                            Leg::Skipped | Leg::NoRoom => {}
-                            Leg::Refused => return Err(FanoutError::ExceedsCapacity),
-                            Leg::Dropped => {
-                                failed.get_or_insert(FanoutError::HeldConduit);
-                            }
-                            Leg::Expired => {
-                                failed.get_or_insert(FanoutError::Expired);
-                            }
-                        }
-                    }
-                    // The faces that took the frame have the sample; the put is answered as the
-                    // first face that did not take it was, and nothing goes to a group or to this
-                    // session's subscribers after it (see `Leg::Dropped`, `Leg::Expired`).
-                    if let Some(failed) = failed {
-                        return Err(failed);
+                        delivered += legs.leg(remote_leg(session, remote.clone(), &payload));
                     }
                 }
             }
@@ -5582,13 +5610,30 @@ impl SharedSession {
                 delivered +=
                     self.group_fan(&targets, &remote, key, &payload, opts.links, &mut took)?;
                 spent &= !took;
+                legs.took |= took;
             }
         }
+        // A put no link took, a link having failed it: under `send-without-link = refuse` its
+        // failure is told and nothing is handed to this session's subscribers, as zenoh-pico's put
+        // delivers locally only once its remote send succeeded
+        // (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`); under
+        // `accept` it is handed to them, as zenoh's put is
+        // (`zenoh/src/api/session.rs` @ `let has_local_callbacks = !callbacks.is_empty();`), and
+        // the failure told only where none of them heard it.
+        let unsent = legs.unsent();
+        if let Some(failed) = unsent {
+            if self.refuses_unlinked() {
+                return Err(failed);
+            }
+        }
+        let mut heard_here = 0usize;
         if opts.allowed_destination.allows_local() && node.is_none() {
             let local = opts.clone().with_locality(Locality::SessionLocal);
             match local_leg(&self.local, local, payload) {
                 Leg::Delivered(n) => {
                     delivered += n;
+                    heard_here += n;
                     // Only a delivery stages anything for the drain to run; a
                     // publish no subscriber of this session matched woke the
                     // drive loop for nothing, once per message.
@@ -5606,12 +5651,23 @@ impl SharedSession {
                 Leg::Expired => return Err(FanoutError::Expired),
             }
         }
+        if let Some(failed) = unsent.filter(|_| heard_here == 0) {
+            return Err(failed);
+        }
         // Told unsent only where no subscriber of this session took it either: a caller told so
         // sends again.
         if spent && delivered == 0 {
             return Err(FanoutError::RetrySpent);
         }
         Ok(delivered)
+    }
+
+    /// Whether the node answers a put no link took by the failure of its link
+    /// (`send-without-link = refuse`), which no node of a build whose domain holds only
+    /// `accept` does.
+    fn refuses_unlinked(&self) -> bool {
+        wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+            && self.session_policy.send_without_link().refuses_unlinked()
     }
 
     /// The faces and the groups a fan-out sends to, read in ONE step of the registry, so a
@@ -7379,29 +7435,19 @@ impl SharedSession {
             {
                 return None;
             }
-            let mut failed = None;
+            // Each face's send is a leg as the general fan-out's is: a put a face took is sent,
+            // whatever another face did, and one no face took is answered by the first failure.
+            // Nothing of this session hears a plain put, so it is told under either value of
+            // `send-without-link`.
+            let mut legs = LegTally::default();
             for session in sessions.iter() {
                 if session.peer_wants_no_put_on(keyexpr) {
                     continue;
                 }
-                match session.publish_plain_declared(keyexpr, mapping_id, payload, params) {
-                    Ok(()) => {}
-                    // Per-face and transient, as in the general fan-out: the surviving faces
-                    // still receive the sample.
-                    Err(PublishError::TransportUnavailable) => {}
-                    // Dropped behind another sender of that face, or past its deadline on a kept
-                    // session, as the general fan-out's `Leg::Dropped` and `Leg::Expired`: the
-                    // other faces are sent it, and the put is answered as the first such face was.
-                    Err(PublishError::HeldConduit) => {
-                        failed.get_or_insert(FanoutError::HeldConduit);
-                    }
-                    Err(PublishError::Expired) => {
-                        failed.get_or_insert(FanoutError::Expired);
-                    }
-                    Err(_) => return Some(Err(FanoutError::ExceedsCapacity)),
-                }
+                let sent = session.publish_plain_declared(keyexpr, mapping_id, payload, params);
+                legs.leg(Leg::of_publish(sent.map(|()| 0)));
             }
-            if let Some(failed) = failed {
+            if let Some(failed) = legs.unsent() {
                 return Some(Err(failed));
             }
         }
@@ -14988,7 +15034,7 @@ mod send_deferral_tests {
             RoomAnswer::at_once(LinkRoom::Free)
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// Opens the link when dropped, so a failed assertion does not leave the sender waiting.
@@ -15127,7 +15173,6 @@ mod send_deferral_tests {
                 )
             },
             link_rx: Default::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
             max_sessions: None,
             policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: SessionLimits::BUILD,

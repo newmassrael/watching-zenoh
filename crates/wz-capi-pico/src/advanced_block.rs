@@ -33,7 +33,7 @@ use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
     SampleStamps, Sequencing,
 };
-use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
@@ -117,7 +117,7 @@ pub(crate) unsafe fn part_sets(
     block: &Block,
     place: *mut AdvPubState,
     engine: &EngineHold,
-) -> [Option<LinkRestriction>; 3] {
+) -> [Option<wz_session_core::link_restriction::LinkRestriction>; 3] {
     let entity = |row: Option<EntityRow>| {
         row.and_then(|row| {
             wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(engine), row)
@@ -153,7 +153,7 @@ pub(crate) struct BlockOptions<'a> {
     /// The links the publisher and every part of it are declared on (`entity-link-restriction`):
     /// the set its session's config gives its key, or every link. The parts are one entity's, so
     /// none is told where the publisher is not.
-    pub(crate) links: LinkRestriction,
+    pub(crate) links: EntityLinks,
     /// Whether the cache reads a query's `_time` range with zenoh's whole grammar, as its
     /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
     /// zenoh-pico's cache reads it.
@@ -612,7 +612,7 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
-    let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+    let _ = wz_capi_port::answer_query(&**engine, row, view.keyexpr, &mut |out| {
         cache.answer(key, view, &mut *out, now, filter);
     });
 }
@@ -751,14 +751,8 @@ impl Block {
             None if cache.storage.is_some() => return Err(Z_EINVAL),
             None => {}
         }
-        let publisher = PlainPublisher::declare(
-            session,
-            keyexpr,
-            None,
-            declared,
-            EntityLinks::of(options.links),
-            None,
-        )?;
+        let publisher =
+            PlainPublisher::declare(session, keyexpr, None, declared, options.links, None)?;
         let eid = publisher.entity_id(session.engine);
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
         Ok(publisher)
@@ -869,7 +863,7 @@ impl Block {
             adv_keyexpr,
             None,
             &beacon_qos(sporadic),
-            EntityLinks::of(options.links),
+            options.links,
             None,
         )?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
@@ -1373,7 +1367,7 @@ mod tests {
                 detection: true,
                 heartbeat,
                 metadata: None,
-                links: LinkRestriction::Any,
+                links: EntityLinks::ANY,
                 time_grammar: false,
                 key_gate: OutboundKeyGate::Canon,
                 #[cfg(feature = "link-history-gate")]

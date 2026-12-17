@@ -4030,6 +4030,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-ext-pubsub",
+ "wz-heap",
  "wz-host-net",
  "wz-host-sync",
  "wz-link-quic",
@@ -4103,6 +4104,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-heap",
  "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",
@@ -4221,6 +4223,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sha2",
+ "wz-codegen-build",
 ]
 
 [[package]]
@@ -4231,6 +4234,13 @@ dependencies = [
  "sha2",
  "toml",
  "wz-codegen-build",
+]
+
+[[package]]
+name = "wz-decl-build"
+version = "0.1.0"
+dependencies = [
+ "toml",
 ]
 
 [[package]]
@@ -4364,6 +4374,7 @@ dependencies = [
  "foldhash 0.1.5",
  "hashbrown 0.15.5",
  "wz-capi-port",
+ "wz-heap",
  "wz-host-sync",
  "wz-node-time",
  "wz-session-core",
@@ -4381,6 +4392,7 @@ dependencies = [
 name = "wz-heap"
 version = "0.1.0"
 dependencies = [
+ "wz-host-sync",
  "wz-runtime-core",
 ]
 
@@ -4902,6 +4914,7 @@ dependencies = [
  "wz-codecs-test-support",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-decl-build",
  "wz-heap",
  "wz-host-sync",
  "wz-keyexpr-match",

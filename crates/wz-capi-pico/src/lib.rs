@@ -255,16 +255,6 @@ compile_error!(
     "wz-capi-pico: `transport-link-tls` (rustls) and `tls-mbedtls` (Mbed TLS) each provide the \
      tls/ link, and a library has one: name one of them"
 );
-// wz's `dtls/` link is Mbed TLS's DTLS sessions with cookies, which `wz-tls-mbedtls` builds on
-// Linux and QNX alone: a library for another target is refused here by name, in its own words.
-#[cfg(all(
-    feature = "link-dtls",
-    not(any(target_os = "linux", target_os = "nto"))
-))]
-compile_error!(
-    "wz-capi-pico: `link-dtls` runs over Mbed TLS's DTLS sessions, built on Linux and QNX \
-     alone: drop the feature from a library for this target"
-);
 // rustls holds a chain's dates to the host's wall clock (`wz-tls-rustls`'s `WALL_CLOCK`), which a
 // Zephyr image does not name: refused by name rather than by the missing clock. Mbed TLS is the
 // image's secure channel (`tls-mbedtls`).
@@ -873,7 +863,7 @@ pub mod session;
 mod callbacks;
 mod session_ext;
 // The value of this ABI's a session keeps, which an entity reaches through its engine.
-#[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+#[cfg(feature = "publisher-settings")]
 mod session_value;
 // One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
 // surface.
@@ -957,6 +947,19 @@ mod sim_world_surface;
     feature = "time-base"
 ))]
 mod redial_world;
+// Writes of a client of the simulated world whose one link fails their send, or was told closed
+// before them: each answers the failed send.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query"
+))]
+mod send_failure_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(

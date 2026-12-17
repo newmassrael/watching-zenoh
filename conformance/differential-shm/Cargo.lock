@@ -3607,6 +3607,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-heap",
  "wz-host-sync",
  "wz-node-time",
  "wz-platform",
@@ -3660,6 +3661,13 @@ name = "wz-codegen-build"
 version = "0.1.0"
 
 [[package]]
+name = "wz-decl-build"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "wz-dgram-dest"
 version = "0.1.0"
 dependencies = [
@@ -3672,6 +3680,7 @@ name = "wz-ext-pubsub"
 version = "0.1.0"
 dependencies = [
  "wz-capi-port",
+ "wz-heap",
  "wz-host-sync",
  "wz-node-time",
  "wz-session-core",
@@ -3927,6 +3936,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-decl-build",
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",

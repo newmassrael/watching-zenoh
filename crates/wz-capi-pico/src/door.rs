@@ -144,7 +144,7 @@ pub(crate) enum Declare {
     /// (a publisher's and a querier's: their session's engine and their write filter, the key's
     /// loan and the id written in the filter's row by the one body of both,
     /// `write_filter::declare_filtered`; a transport or a link events listener's: its session's
-    /// engine and its id on the session's hub; [`DeclareInto`]). What its options state is typed
+    /// engine and its id on the session's face plane; [`DeclareInto`]). What its options state is typed
     /// before the engine's call and its handle after it, so the kind is a function and not facts.
     /// A background door hands its kind no block, and the kind keeps what it declared until its
     /// session's end.
@@ -409,6 +409,7 @@ unsafe fn declare_entity(
                     zs,
                     keyexpr,
                     crate::session::OnClosed::Refuse,
+                    crate::session::Told::of_keyed(facts.keyed),
                     #[cfg(feature = "entity-link-table")]
                     (facts.gated_kind(), &mut set),
                 )

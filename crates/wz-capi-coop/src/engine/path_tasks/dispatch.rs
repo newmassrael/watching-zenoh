@@ -299,6 +299,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some((meta, came)) = dispatch.lane.take_alone_with(scratch) {
                 return Some((meta, came, false));
             }
+            if dispatch.lane.is_broken() {
+                // A lane whose slots disagree with its counts hands nothing more out, and the read
+                // waiting for it would wait for ever: the session ends as when its links end it.
+                dispatch.lane.lose_held();
+                dispatch.live = false;
+                task.drained.notify_all();
+                drop(held);
+                self.end_with_links();
+                return None;
+            }
             if !self.runs_in(run) {
                 dispatch.live = false;
                 task.drained.notify_all();

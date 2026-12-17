@@ -965,7 +965,7 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
                 // A session that is gone answers nothing.
                 if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                     let faces = engine.face_snapshots();
-                    let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                    let _ = wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
                         admin.answer(&faces, query.keyexpr, advertised, out);
                     });
                 }
@@ -10245,7 +10245,7 @@ mod tests {
         /// than the 25 ms after which quinn's delayed acknowledgement (its default `max_ack_delay`)
         /// brings the peer a datagram that wakes a read that missed its input: at most four of the
         /// forty take that long, a margin for a loaded host. Turned red by a read that reads only the
-        /// links whose port a wait found ready (`LinkSupervisor::seen`): the peer's read then misses
+        /// links whose port a wait found ready (`FoundPorts`): the peer's read then misses
         /// the client's open that its listener's drive took off their shared socket, and the dial waits
         /// for that acknowledgement, or fails at the open's deadline when the acknowledgement too is
         /// taken off the socket by the listener.

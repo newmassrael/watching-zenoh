@@ -89,6 +89,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links and its destination admit (`wz_session_core::peer_target::Target::unreached`), `own`
     /// the session's own node: a set unreached is sent to none (`Answer::NodesUnreached`), so no
     /// face is sent it before every node is found.
+    ///
+    /// A put the session's own links carry (`to_links`) is refused here where the session holds
+    /// no transport and its policy refuses such a write (`Answer::Unlinked`), read under the take
+    /// every put's form makes, so the answer costs no take of its own.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
@@ -98,6 +102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn decide_put<'p>(
         fresh: FreshState<'_, L, C, Abi>,
         put: &PutOn<'p>,
+        to_links: bool,
         #[cfg(feature = "publish-targets")] own: OwnNode<'_>,
     ) -> PutGoes<'p> {
         let core = fresh.0;
@@ -112,6 +117,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A plan sends to every face, so a put whose filter sends it only to the faces whose peers
         // declared a match (`write-filter-scope = link`) is not planned and not sent from a plan.
         // A plan sends to every face, too, so a publisher limited to a set is not planned either.
+        // A plan names the key by its declaration: it is kept only from a put named so
+        // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
+        // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
         // What the record is made from, read in one place, so it is written once whichever way the
         // put goes: its facts, the head it is written from, its plan while that stands, and
         // whether it plans its way.
@@ -191,6 +199,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (PutFacts::Plain(params), head, None, plans)
         };
+        if to_links && crate::engine::refuses_unlinked(core) {
+            return PutGoes::Unsent(Answer::Unlinked);
+        }
         PutGoes::Sent(put.decided(key, facts, head, planned, plans))
     }
 }

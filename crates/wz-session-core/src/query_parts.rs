@@ -12,7 +12,6 @@
 use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
 use crate::sample::{QosLevel, SourceInfo};
-use crate::wire_dialect::WireDialect;
 use crate::wire_key::WireKey;
 use sce_forge_runtime::codec::CodecError;
 
@@ -31,9 +30,6 @@ pub struct QueryParts<'a> {
     pub anyke: bool,
     /// The consolidation the asker states, or none for the default.
     pub consolidation: Option<ConsolidationMode>,
-    /// The numbering the consolidation is written in: the dialect of the API the query is asked
-    /// through ([`WireDialect::consolidation_byte`]).
-    pub dialect: WireDialect,
     /// The target of the query, or none for the default.
     pub target: Option<QueryTarget>,
     /// How long the peer may take, in milliseconds; zero states no bound.
@@ -58,7 +54,6 @@ impl<'a> QueryParts<'a> {
         parameters: &[],
         anyke: false,
         consolidation: None,
-        dialect: WireDialect::Zenoh,
         target: None,
         timeout_ms: 0,
         qos: QosLevel::DEFAULT,
@@ -181,7 +176,9 @@ impl<'a> QueryAsk<'a> {
         self
     }
 
-    /// What the query states of its links: its set, read by its rule where the build reads one.
+    /// What the query states of its links: its set, read by its rule where the build reads one. A
+    /// build whose rows keep no set reads [`Self::links`] alone, which no engine of it honours.
+    #[cfg(feature = "link-sets")]
     pub const fn link_statement(&self) -> crate::link_restriction::EntityLinks {
         #[cfg(feature = "entity-link-rules")]
         {
@@ -226,7 +223,6 @@ impl<'a> QueryParts<'a> {
             parameters: meta.parameters.as_deref().unwrap_or(&[]),
             anyke: false,
             consolidation: meta.consolidation,
-            dialect: WireDialect::Zenoh,
             target: meta.target,
             timeout_ms: meta.timeout_ms,
             qos: meta.qos.unwrap_or(QosLevel::DEFAULT),
@@ -397,6 +393,7 @@ impl GetParts<'_> {
     /// where the builder would stop.
     pub fn owned_request(
         &self,
+        form: crate::policy::QueryForm,
     ) -> Result<crate::wire::RequestOwned, sce_forge_runtime::codec::CodecError> {
         let suffix = if self.query.anyke {
             crate::selector_params::anyke_suffix(self.query.parameters)
@@ -408,11 +405,11 @@ impl GetParts<'_> {
         {
             return Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
         }
-        crate::request_build::build_request_query_written_in(
+        crate::request_build::build_request_query_with_meta(
             self.rid,
             self.key,
             &self.query.metadata(),
-            self.query.dialect,
+            form,
         )
     }
 }

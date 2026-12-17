@@ -44,6 +44,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-codegen-build` | excluded: build | The build-script door that spawns `sce-codegen`; it produces the generated code and holds none of the protocol. |
 | `wz-conformance-build` | excluded: build | Builds the conformance proformas into the test suite. |
 | `wz-conformance-suite` | excluded: test | The conformance requirements and proformas, read and held to their formats. |
+| `wz-decl-build` | excluded: build | Build-script helper that writes the declaration's Rust outputs into `OUT_DIR`; it reads the declaration and holds none of the protocol. |
 | `wz-dgram-dest` | S9 | |
 | `wz-driver-tokio` | S7 | |
 | `wz-e2e-admin-probe` | excluded: test | An end-to-end test binary. |
@@ -61,7 +62,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-ext-pubsub` | S6, S10 | |
 | `wz-footprint-probe` | excluded: measurement | The binary Layer F measures the codec catalog on: calls of the facade's public API under the facade's own features, no logic of its own. |
 | `wz-fuzz` | excluded: test | Fuzz targets over the C ABI and over the network ingress, with the packages of its own workspace (`coop-engine`, `ingress-common`, `pico-ext`, `session-heap`, `session-slot`): harnesses that drive the doors and the decoders, no logic of their own. |
-| `wz-heap` | S9 | |
+| `wz-heap` | S3, S9 | |
 | `wz-host-interop-tests` | excluded: test | Router interop tests for macOS and Windows hosts. |
 | `wz-host-file` | S9 | |
 | `wz-host-net` | S9 | |

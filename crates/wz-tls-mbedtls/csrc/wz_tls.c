@@ -25,10 +25,16 @@
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
-#if defined(WZ_TLS_DTLS)
-#include <mbedtls/ssl_cookie.h>
-#endif
 #include <mbedtls/x509_crt.h>
+
+/* A datagram build needs the library's DTLS, its cookie exchange, and the HMAC-SHA256 the port's
+ * cookies are made with (`cookie_write`): a library configured without them is refused here, by
+ * name, rather than at the first handshake. */
+#if defined(WZ_TLS_DTLS) &&                                                                      \
+	(!defined(MBEDTLS_SSL_PROTO_DTLS) || !defined(MBEDTLS_SSL_DTLS_HELLO_VERIFY) ||          \
+	 !defined(PSA_WANT_ALG_HMAC) || !defined(PSA_WANT_ALG_SHA_256))
+#error "wz_tls.c: WZ_TLS_DTLS needs a library with MBEDTLS_SSL_PROTO_DTLS, MBEDTLS_SSL_DTLS_HELLO_VERIFY, PSA_WANT_ALG_HMAC and PSA_WANT_ALG_SHA_256"
+#endif
 
 #if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
 #include <mbedtls/memory_buffer_alloc.h>
@@ -587,6 +593,10 @@ struct wz_tls_session {
 	unsigned char peer[WZ_TLS_DTLS_PEER_MAX];
 	size_t peer_len;
 	unsigned cookie_requests;
+	/* The id of the key a server's cookies are made and checked with (`cookie_write`,
+	 * `cookie_check`), copied at the open: a session holds no pointer to the cookies, and one that
+	 * outlives them fails a cookie's MAC, which the key store refuses for a destroyed key. */
+	mbedtls_svc_key_id_t cookie_key;
 #endif
 };
 
@@ -682,14 +692,26 @@ static void conf_tls12_psk(struct wz_tls_session *s)
 #endif
 
 #if defined(WZ_TLS_DTLS)
+/* A cookie (RFC 6347 section 4.2.1) is the second it was made at on the session's clock, four
+ * bytes, and an HMAC-SHA-256 of that stamp and the client's transport address cut to 28 bytes: the
+ * form of the library's own cookies (`vendor/mbedtls/library/ssl_cookie.c` @ `COOKIE_LEN`), whose
+ * stamp is a count of cookies made in a build without `MBEDTLS_HAVE_TIME` and is a time here. */
+#define COOKIE_MAC_LEN 28
+#define COOKIE_LEN (4 + COOKIE_MAC_LEN)
+/* How long a cookie is taken back, in seconds of the session's clock: the library's default
+ * (`MBEDTLS_SSL_COOKIE_TIMEOUT`), which it reads as seconds where it has the time. */
+#define COOKIE_LIFE_S 60u
+#define COOKIE_ALG PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), COOKIE_MAC_LEN)
+
 struct wz_tls_cookies {
-	mbedtls_ssl_cookie_ctx ctx;
+	mbedtls_svc_key_id_t key;
 };
 
 int wz_tls_cookies_new(struct wz_tls_cookies **out)
 {
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	struct wz_tls_cookies *c;
-	int rc;
+	psa_status_t st;
 
 	if (!started) {
 		return WZ_TLS_E_STATE;
@@ -698,11 +720,14 @@ int wz_tls_cookies_new(struct wz_tls_cookies **out)
 	if (c == NULL) {
 		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
 	}
-	mbedtls_ssl_cookie_init(&c->ctx);
-	rc = mbedtls_ssl_cookie_setup(&c->ctx);
-	if (rc != 0) {
-		wz_tls_cookies_free(c);
-		return rc;
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_VERIFY_MESSAGE);
+	psa_set_key_algorithm(&attr, COOKIE_ALG);
+	psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
+	psa_set_key_bits(&attr, 256);
+	st = psa_generate_key(&attr, &c->key);
+	if (st != PSA_SUCCESS) {
+		mbedtls_free(c);
+		return (int)st;
 	}
 	*out = c;
 	return 0;
@@ -713,7 +738,7 @@ void wz_tls_cookies_free(struct wz_tls_cookies *cookies)
 	if (cookies == NULL) {
 		return;
 	}
-	mbedtls_ssl_cookie_free(&cookies->ctx);
+	psa_destroy_key(cookies->key);
 	mbedtls_free(cookies);
 }
 
@@ -743,6 +768,91 @@ static int timer_get(void *ctx)
 		return 2;
 	}
 	return elapsed >= s->timer_int_ms ? 1 : 0;
+}
+
+/* The bytes a cookie's MAC covers: its stamp, then the client's transport address. */
+static size_t cookie_input(unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX], const unsigned char stamp[4],
+			   const unsigned char *cli_id, size_t cli_id_len)
+{
+	memcpy(in, stamp, 4);
+	memcpy(in + 4, cli_id, cli_id_len);
+	return 4 + cli_id_len;
+}
+
+/* A cookie's stamp, big-endian as the library writes its own. */
+static void stamp_put(unsigned char *at, uint32_t t)
+{
+	at[0] = (unsigned char)(t >> 24);
+	at[1] = (unsigned char)(t >> 16);
+	at[2] = (unsigned char)(t >> 8);
+	at[3] = (unsigned char)t;
+}
+
+static uint32_t stamp_get(const unsigned char *at)
+{
+	return ((uint32_t)at[0] << 24) | ((uint32_t)at[1] << 16) | ((uint32_t)at[2] << 8) |
+	       (uint32_t)at[3];
+}
+
+/* The seconds of the session's clock, read through the context of the call under way. */
+static uint32_t cookie_now_s(const struct wz_tls_session *s)
+{
+	return (uint32_t)(s->now_ms(s->io.ctx) / 1000u);
+}
+
+/* `mbedtls_ssl_cookie_write_t` over the session `ctx`: a cookie stamped with the session's clock. */
+static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
+			const unsigned char *cli_id, size_t cli_id_len)
+{
+	const struct wz_tls_session *s = ctx;
+	unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX];
+	size_t len;
+	size_t mac_len = 0;
+	psa_status_t st;
+
+	if (mbedtls_svc_key_id_is_null(s->cookie_key) || cli_id == NULL ||
+	    cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+	if (end < *p || (size_t)(end - *p) < COOKIE_LEN) {
+		return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
+	}
+	stamp_put(*p, cookie_now_s(s));
+	len = cookie_input(in, *p, cli_id, cli_id_len);
+	st = psa_mac_compute(s->cookie_key, COOKIE_ALG, in, len, *p + 4, COOKIE_MAC_LEN, &mac_len);
+	if (st != PSA_SUCCESS || mac_len != COOKIE_MAC_LEN) {
+		return st != PSA_SUCCESS ? (int)st : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+	}
+	*p += COOKIE_LEN;
+	return 0;
+}
+
+/* `mbedtls_ssl_cookie_check_t` over the session `ctx`: 0 for a cookie this key made for
+ * `cli_id` no more than `COOKIE_LIFE_S` seconds ago on the session's clock, -1 for any other. A
+ * stamp ahead of the clock reads as one made long ago. */
+static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
+			const unsigned char *cli_id, size_t cli_id_len)
+{
+	const struct wz_tls_session *s = ctx;
+	unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX];
+	size_t len;
+
+	if (mbedtls_svc_key_id_is_null(s->cookie_key) || cli_id == NULL ||
+	    cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+	if (cookie == NULL || clen != COOKIE_LEN) {
+		return -1;
+	}
+	len = cookie_input(in, cookie, cli_id, cli_id_len);
+	if (psa_mac_verify(s->cookie_key, COOKIE_ALG, in, len, cookie + 4, COOKIE_MAC_LEN) !=
+	    PSA_SUCCESS) {
+		return -1;
+	}
+	if ((uint32_t)(cookie_now_s(s) - stamp_get(cookie)) > COOKIE_LIFE_S) {
+		return -1;
+	}
+	return 0;
 }
 
 /* A server's HelloVerifyRequest is sent: the hello it answered is forgotten with the session's

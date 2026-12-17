@@ -13,14 +13,14 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
-use wz_capi_port::column::{Ask, AskOn, Column, Entry};
+use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
     SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
+use wz_heap::chunks::ChunkId;
 use wz_session_core::cache_chunk::{CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
-use wz_session_core::chunks::ChunkId;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
@@ -173,41 +173,6 @@ pub(crate) struct Script {
     /// The peers the session holds, which [`SessionApi::next_peer`] lists.
     #[cfg(feature = "link-history-gate")]
     peers: Mutex<Vec<SessionZid>>,
-}
-
-/// A responder that records whom each reply written into it named.
-#[cfg(feature = "publisher-host")]
-#[derive(Default)]
-struct NamedReplies {
-    named: Replier,
-    seen: Vec<Replier>,
-}
-
-#[cfg(feature = "publisher-host")]
-impl wz_session_core::query_sink::ReplyOut for NamedReplies {
-    fn send(
-        &mut self,
-        _: wz_session_core::query_sink::AnswerParts<'_>,
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        self.seen.push(self.named.clone());
-        Ok(())
-    }
-    fn send_err(
-        &mut self,
-        _: wz_session_core::query_sink::ErrParts<'_>,
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        self.seen.push(self.named.clone());
-        Ok(())
-    }
-    fn with_responder(&mut self, zid: &[u8], eid: u32) {
-        self.named = Some((zid.to_vec(), eid));
-    }
-    fn clear_responder(&mut self) {
-        self.named = None;
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.named.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
-    }
 }
 
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
@@ -499,15 +464,17 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     #[cfg(feature = "publisher-host")]
-    fn answer_query(
+    fn reply_query(
         &self,
         _row: wz_capi_port::QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        _answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        let mut out = NamedReplies::default();
-        write(&mut out);
-        self.repliers.lock().unwrap().extend(out.seen);
+        self.repliers
+            .lock()
+            .unwrap()
+            .push(from.responder.map(|(zid, eid)| (zid.to_vec(), eid)));
         Ok(())
     }
 
@@ -1415,7 +1382,7 @@ fn undeclaring(
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let own: Arc<Mutex<Option<EngineSubscriber>>> = Arc::default();
     let (d, inside) = (Arc::clone(&delivered), Arc::clone(&own));
-    let mut teardown = Some(teardown);
+    let teardown = Mutex::new(Some(teardown));
     let subscriber = EngineSubscriber::declare(
         &engine(script),
         "demo/data",
@@ -1427,7 +1394,8 @@ fn undeclaring(
                 return;
             }
             let taken = inside.lock().unwrap().take();
-            if let (Some(subscriber), Some(teardown)) = (taken, teardown.take()) {
+            let teardown = teardown.lock().unwrap().take();
+            if let (Some(subscriber), Some(teardown)) = (taken, teardown) {
                 teardown(subscriber);
             }
         },
@@ -2967,6 +2935,7 @@ fn shared_holding_back_in(
                 State::write_in(
                     cell,
                     hold,
+                    super::host_out(place),
                     true,
                     1,
                     usize::MAX,
@@ -3127,21 +3096,11 @@ fn a_get_the_engine_refuses_ends_at_once() {
     );
 }
 
-/// Make `walk` with every place of the [`super::Afters`] of `script`'s one subscriber a get takes
-/// counted as taken, so each get its walks ask is refused, then give them back. The machine is the
-/// subscriber's part, its column's place.
-fn with_asks_refused(script: &Script, walk: impl FnOnce()) {
-    let place = script.columns.lock().unwrap()[0].1.column.at();
-    // SAFETY: the part stands while the subscriber does.
-    let shared = unsafe { &*place.cast::<super::Shared<Arc<wz_capi_port::PortEngine>>>() };
-    let taken = |asks: usize| {
-        // SAFETY: no walk of the column runs: this test's thread makes them all, and none is under
-        // way.
-        unsafe { shared.with_afters(|afters| core::mem::replace(&mut afters.asks, asks)) }
-    };
-    assert_eq!(taken(super::AFTER_ASKS), 0, "no get was left to ask");
+/// Make `walk` with every get `script`'s engine is asked refused, then let gets go out again.
+fn with_gets_refused(script: &Script, walk: impl FnOnce()) {
+    script.gets_refused.store(true, Ordering::SeqCst);
     walk();
-    assert_eq!(taken(0), super::AFTER_ASKS, "a refused get takes no place");
+    script.gets_refused.store(false, Ordering::SeqCst);
 }
 
 /// The uhlc token of the test's publisher, its zid in the text of the contract the image reads.
@@ -3159,31 +3118,33 @@ fn timestamped_token() -> String {
     token
 }
 
-/// A recovery get the walk has no place to keep does not go out, and its source's mark is taken
-/// back, so the source's next sample asks again. Turned red by a refused ask that leaves the mark
-/// standing (`ask_recovery`), which asks the source nothing again.
-#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+/// A recovery get the engine refuses ends within its asking, inside the walk that asked it: the
+/// source gives up its hole and hands on what it held back, the hole told, as zenoh-pico's get
+/// whose closure is let go of at once does, and the next sample follows with no get. Turned red by
+/// a get's end walked inside a walk that is dropped or kept back (`walk_machine`), which leaves 12
+/// held.
 #[test]
-fn a_recovery_ask_the_walk_cannot_keep_is_asked_again_by_the_next_sample() {
+fn a_recovery_get_the_engine_refuses_gives_up_its_hole_at_once() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
-    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let (_subscriber, delivered, misses) = recording(&script, options);
     let mut live = script.callback(0);
     live(&sample(0, 10).record());
-    with_asks_refused(&script, || live(&sample(2, 12).record()));
+    with_gets_refused(&script, || live(&sample(2, 12).record()));
     assert_eq!(script.get_count(), 0, "the refused get went not out");
+    assert_eq!(*delivered.lock().unwrap(), [10, 12], "the hole given up");
+    assert_eq!(*misses.lock().unwrap(), [1], "and told");
     live(&sample(3, 13).record());
-    assert_eq!(script.get_count(), 1, "the next sample asks again");
-    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
-    assert_eq!(*delivered.lock().unwrap(), [10], "the gap holds 12 and 13");
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13]);
+    assert_eq!(script.get_count(), 0, "13 follows 12 with no hole");
 }
 
-/// A late publisher's history get the walk has no place to keep does not go out, and its source's
-/// mark is taken back, so the publisher's next token asks again. Turned red by a refused ask that
-/// leaves the mark standing (`walk_late_publisher`).
+/// A late publisher's history get the engine refuses ends at once, which takes its source's mark
+/// back, so the publisher's next token asks again. Turned red by a refused get whose end runs no
+/// finish (`Finish::run`), which leaves the mark standing.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
-fn a_late_publishers_ask_the_walk_cannot_keep_is_asked_again_by_its_next_token() {
+fn a_late_publishers_get_the_engine_refuses_is_asked_again_by_its_next_token() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
@@ -3197,7 +3158,7 @@ fn a_late_publishers_ask_the_walk_cannot_keep_is_asked_again_by_its_next_token()
         keyexpr: &token,
         token_id: 1,
     };
-    with_asks_refused(&script, || sink(put));
+    with_gets_refused(&script, || sink(put));
     assert_eq!(script.get_count(), 1, "the startup get alone");
     sink(put);
     assert_eq!(script.get_count(), 2, "the next token asks again");
@@ -3207,12 +3168,12 @@ fn a_late_publishers_ask_the_walk_cannot_keep_is_asked_again_by_its_next_token()
     );
 }
 
-/// A timestamped publisher's history get, asked on the key the machine keeps of its token, lets the
-/// key go and takes its source's mark back when the walk has no place to keep it: refused more
-/// times than the span holds records, the next token still keeps its key and asks on it. Turned red
-/// by a refused ask that keeps the key (the span runs out of room) or leaves the mark standing.
+/// A timestamped publisher's history get is asked on its token's own key, lent for the walk:
+/// refused more times than the span holds records, the next token still asks on it. Turned red by
+/// a key copied into the hold-back for the get, which runs out of room, or a refused get that
+/// leaves the source's mark standing.
 #[test]
-fn a_timestamped_ask_the_walk_cannot_keep_lets_its_key_go_and_is_asked_again() {
+fn a_timestamped_publishers_get_is_asked_on_its_tokens_key_however_often_refused() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
@@ -3227,7 +3188,7 @@ fn a_timestamped_ask_the_walk_cannot_keep_lets_its_key_go_and_is_asked_again() {
         token_id: 1,
     };
     for _ in 0..=State::inline_span_records() {
-        with_asks_refused(&script, || sink(put));
+        with_gets_refused(&script, || sink(put));
     }
     assert_eq!(script.get_count(), 1, "no refused get went out");
     sink(put);
@@ -3235,11 +3196,11 @@ fn a_timestamped_ask_the_walk_cannot_keep_lets_its_key_go_and_is_asked_again() {
     assert_eq!(script.gets.lock().unwrap()[1].keyexpr, token);
 }
 
-/// A history get of a publisher whose id the key does not spell, which the walk has no place for,
-/// takes the history's mark back: the history is not out, and a live sample is delivered at once.
-/// Turned red by a refused ask that leaves the history out, which holds every sample back.
+/// A history get of a publisher whose id the key does not spell, which the engine refuses, ends at
+/// once and takes the history's mark back: the history is not out, and a live sample is delivered
+/// at once. Turned red by a refused get that leaves the history out, which holds every sample back.
 #[test]
-fn an_unidentified_publishers_ask_the_walk_cannot_keep_leaves_the_history_in() {
+fn an_unidentified_publishers_get_the_engine_refuses_leaves_the_history_in() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
@@ -3247,7 +3208,7 @@ fn an_unidentified_publishers_ask_the_walk_cannot_keep_leaves_the_history_in() {
     let (_subscriber, delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let mut sink = script.token_callback(0);
-    with_asks_refused(&script, || {
+    with_gets_refused(&script, || {
         sink(LivelinessSample {
             kind: LivelinessSampleKind::Put,
             keyexpr: "demo/data/@adv/pub/zz/7/_",
@@ -3331,7 +3292,7 @@ fn a_subscribers_get_is_asked_at_the_request_qos() {
         CongestionControl::Drop,
         "CONTROL: the wire's default drops"
     );
-    assert_eq!(parts.qos, parts.dialect.request_qos());
+    assert_eq!(parts.qos, QosLevel::REQUEST);
     assert_eq!(parts.qos.congestion(), CongestionControl::Block);
 }
 
@@ -3958,8 +3919,8 @@ fn lent_core_over<E: super::SubscriberHost>(
 fn declared_in_lent(
     script: &Arc<Script>,
     lent: LentCore<Arc<wz_capi_port::PortEngine>>,
-    on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
-    on_miss: impl FnMut(Miss) + Send + 'static,
+    on_sample: impl Fn(Delivery<'_>) + Send + 'static,
+    on_miss: impl Fn(Miss) + Send + 'static,
 ) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
@@ -4178,13 +4139,15 @@ fn putting_from_its_callback(
 }
 
 /// A local put made inside the program's callback walks the subscriber's column again on the
-/// callback's thread: the entry is kept for its turn and walked after the walk it was made inside,
-/// so it is delivered in its source's order after what that walk let go. Here sn 1 fills the hole
-/// that holds sn 2 back, and its callback puts sn 3: 3 comes after the 2 the walk of 1 lets go.
-/// Turned red by a walk made inside a walk that is dropped (`keep_reentered`), walked before the
-/// walk around it ends, or not walked at all (`walk_machine`'s afters).
+/// callback's thread, at once, as zenoh-pico's does: the walk around it let go of the state before
+/// the call, and committed what it hands on, so the inner walk finds sn 1 delivered. Here sn 1
+/// fills the hole that holds sn 2 back, and its callback puts sn 3, which the inner walk holds
+/// behind sn 2; the outer walk's run hands on 2, then 3. Turned red by a walk made inside a walk
+/// that is dropped, or one that hands a sample before what its source holds before it (`hand_run`
+/// handing the records that follow before the sample, `next_of` counting a record delivered after
+/// its call).
 #[test]
-fn a_local_put_inside_a_callback_is_delivered_in_order_after_its_walk() {
+fn a_local_put_inside_a_callback_is_walked_at_once_in_its_sources_order() {
     let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
@@ -4205,7 +4168,7 @@ fn a_local_put_inside_a_callback_is_delivered_in_order_after_its_walk() {
     assert_eq!(
         *delivered.lock().unwrap(),
         [10, 11, 12, 13],
-        "the put follows what the walk it was made inside let go"
+        "the put takes its place in its source's order"
     );
     assert_eq!(losses.load(Ordering::SeqCst), 0, "nothing is lost");
     drop(subscriber);
@@ -4213,50 +4176,44 @@ fn a_local_put_inside_a_callback_is_delivered_in_order_after_its_walk() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// The walks made inside a walk are kept up to the subscriber's bound of them (`AFTER_ENTRIES`),
-/// and each past it is counted lost on the subscriber; those kept are delivered in the order made.
-/// Turned red by a bound that keeps more or fewer, or an entry past it neither kept nor counted.
+/// Walks made inside a walk, more than the subscriber has rows of sources, are each walked at once,
+/// in the order made, and none is lost: nothing bounds them but the program's own stack. Turned
+/// red by a walk made inside a walk that is kept back in places of a bound, or counted lost past
+/// it.
 #[test]
-fn walks_made_inside_a_walk_past_their_bound_are_counted_lost() {
+fn walks_made_inside_a_walk_are_walked_at_once_however_many() {
     let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
-    let bound = super::AFTER_ENTRIES;
-    let past = u8::try_from(bound + 2).expect("a byte of payload");
+    let past = u8::try_from(2 * wz_session_core::caps::MAX_ADVANCED_SOURCES + 4).expect("a byte");
     let (subscriber, delivered) = putting_from_its_callback(
         &script,
         &mut core,
         &mut words,
-        bound + 4,
+        8,
         (&given, &losses),
         (0, (1..=past).map(|n| unsourced(vec![n])).collect()),
     );
     let mut live = script.callback(0);
     live(&unsourced(vec![0]).record());
-    let kept: Vec<u8> = (0..=u8::try_from(bound).expect("a byte")).collect();
-    assert_eq!(*delivered.lock().unwrap(), kept, "the kept ones, in order");
-    assert_eq!(losses.load(Ordering::SeqCst), 2, "the two past the bound");
+    let all: Vec<u8> = (0..=past).collect();
+    assert_eq!(*delivered.lock().unwrap(), all, "every one, in order");
+    assert_eq!(losses.load(Ordering::SeqCst), 0, "none lost");
     drop(subscriber);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// A walk made inside a walk whose sample the ring has no room to keep is counted lost on the
-/// subscriber, and the ones it had room for are delivered. Turned red by an entry kept with no
-/// record of its sample, or one dropped uncounted.
+/// A walk made inside a walk takes no room of the hold-back: with room for two records, three
+/// puts made inside the callback are each delivered, and none is counted lost. Turned red by a
+/// walk made inside a walk that copies its sample into the hold-back to keep it for later.
 #[test]
-fn a_walk_made_inside_a_walk_the_ring_has_no_room_for_is_counted_lost() {
+fn a_walk_made_inside_a_walk_takes_no_room_of_the_hold_back() {
     let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
-    const {
-        assert!(
-            super::AFTER_ENTRIES >= 3,
-            "the bound is not what refuses here"
-        )
-    };
     let (subscriber, delivered) = putting_from_its_callback(
         &script,
         &mut core,
@@ -4270,74 +4227,11 @@ fn a_walk_made_inside_a_walk_the_ring_has_no_room_for_is_counted_lost() {
     );
     let mut live = script.callback(0);
     live(&unsourced(vec![0]).record());
-    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2]);
-    assert_eq!(losses.load(Ordering::SeqCst), 1, "the one with no room");
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3]);
+    assert_eq!(losses.load(Ordering::SeqCst), 0, "none lost");
     drop(subscriber);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
-}
-
-/// The afters of a subscriber hand back what was kept in the order kept, round their places more
-/// than once, and bound each kind apart: a get past its bound is refused while an entry still
-/// finds a place, and the reverse, each refused one handed back. Turned red by a place taken round
-/// the ring wrong (`Afters::push`), which hands a kept thing out of order or loses one, a bound
-/// counted across both kinds, or a refusal that drops what it refused.
-#[test]
-fn afters_keep_their_order_round_their_places_and_bound_each_kind() {
-    use super::{After, Afters, Reentered, AFTER_ASKS, AFTER_ENTRIES};
-    let ask = |tag: u64| {
-        After::Ask(Ask {
-            tag,
-            on: AskOn::History,
-            range: None,
-        })
-    };
-    let entry = |tag: u64| After::Entry(Reentered::GetEnd(tag));
-    let tag_of = |after: After| match after {
-        After::Ask(ask) => ask.tag,
-        After::Entry(Reentered::GetEnd(tag)) => tag,
-        After::Entry(_) => u64::MAX,
-    };
-    let mut afters = Afters::new();
-    let mut next_in = 0u64;
-    let mut next_out = 0u64;
-    for round in 0..3 {
-        for _ in 0..AFTER_ASKS {
-            assert!(
-                afters.push(ask(next_in)).is_ok(),
-                "round {round}: an ask in its bound"
-            );
-            next_in += 1;
-        }
-        assert_eq!(
-            afters.push(ask(u64::MAX)).map_err(tag_of),
-            Err(u64::MAX),
-            "an ask past its bound is refused and handed back"
-        );
-        for _ in 0..AFTER_ENTRIES {
-            assert!(
-                afters.push(entry(next_in)).is_ok(),
-                "an entry keeps its own places"
-            );
-            next_in += 1;
-        }
-        assert_eq!(
-            afters.push(entry(u64::MAX)).map_err(tag_of),
-            Err(u64::MAX),
-            "an entry past its bound is refused and handed back"
-        );
-        // Half out, so the next round's places turn round the end of the ring.
-        for _ in 0..(AFTER_ASKS + AFTER_ENTRIES) / 2 {
-            assert_eq!(afters.pop().map(tag_of), Some(next_out));
-            next_out += 1;
-        }
-        while let Some(after) = afters.pop() {
-            assert_eq!(tag_of(after), next_out, "round {round}: in the order kept");
-            next_out += 1;
-        }
-    }
-    assert_eq!(next_out, next_in, "every kept thing came back");
-    assert!(afters.pop().is_none(), "nothing past what was kept");
 }
 
 /// A deterministic stream of numbers (xorshift64*), so a failing seed replays.

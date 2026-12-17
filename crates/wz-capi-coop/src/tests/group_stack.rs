@@ -16,7 +16,6 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{
     AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
 };
-use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
@@ -200,7 +199,6 @@ pub(super) fn profile() -> GroupProfile {
         batch_size: 2_048,
         is_qos: false,
         compression: false,
-        join_rule: GroupJoinRule::Pico,
     }
 }
 

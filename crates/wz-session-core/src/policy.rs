@@ -68,6 +68,100 @@ impl ErrForm {
     }
 }
 
+/// How a session writes an Interest of its own, read off its policy where the Interest is
+/// written: whether a liveliness interest asks for the key expressions too
+/// (`liveliness-interest-keyexprs`) and whether a liveliness subscriber's carries the QoS
+/// extension (`liveliness-interest-qos`). The form is the writing session's: every interest a
+/// session asks goes in one form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterestForm {
+    /// What a liveliness interest asks for besides the tokens.
+    pub keyexprs: LivelinessInterestKeyexprs,
+    /// Whether a liveliness subscriber's Interest carries the QoS extension.
+    pub qos: LivelinessInterestQos,
+}
+
+impl InterestForm {
+    /// The form of a session at the build's defaults, zenoh-pico's.
+    pub const DEFAULT: Self = Self {
+        keyexprs: <LivelinessInterestKeyexprs as crate::policy_binding::PolicyValue>::DEFAULT,
+        qos: <LivelinessInterestQos as crate::policy_binding::PolicyValue>::DEFAULT,
+    };
+
+    /// The form `policy` states.
+    pub const fn of(policy: &SessionPolicy) -> Self {
+        Self {
+            keyexprs: policy.liveliness_interest_keyexprs(),
+            qos: policy.liveliness_interest_qos(),
+        }
+    }
+}
+
+/// How a session writes the Request of a query it asks, read off its policy where the Request is
+/// written: whether the Request carries the target its asker states (`request-target`) and how
+/// it numbers the consolidation mode (`consolidation-numbering`). The form is the writing
+/// session's, not the query's: every query a session asks goes in one form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueryForm {
+    /// Whether a Request carries its asker's target.
+    pub target: RequestTarget,
+    /// How a Request numbers its consolidation mode.
+    pub consolidation: ConsolidationNumbering,
+}
+
+impl QueryForm {
+    /// The form of a session at the build's defaults, zenoh-pico's.
+    pub const DEFAULT: Self = Self {
+        target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
+        consolidation: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
+    };
+
+    /// The form `policy` states.
+    pub const fn of(policy: &SessionPolicy) -> Self {
+        Self {
+            target: policy.request_target(),
+            consolidation: policy.consolidation_numbering(),
+        }
+    }
+
+    /// Whether a Request written in this form carries the target its asker states.
+    pub const fn carries_target(self) -> bool {
+        matches!(self.target, RequestTarget::Carry)
+    }
+}
+
+impl SendWithoutLink {
+    /// Whether a write a session of role `whatami` made, which its link failed, is answered as the
+    /// failed send it is: a client's under `refuse`, whose one link carries every write of its
+    /// session, as zenoh-pico's client answers a write its link failed with the transport's error
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A peer's is not:
+    /// it writes to each of its peers and answers by none of their writes
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), and under `accept` no
+    /// session's is, as zenoh's put answers nothing of its push.
+    pub fn fails_unsent(self, whatami: crate::WhatAmI) -> bool {
+        matches!(self, Self::Refuse) && whatami == crate::WhatAmI::Client
+    }
+
+    /// Whether a write a session makes while it holds no transport at all is answered as the
+    /// failed send it is, whatever the session's role: under `refuse`, as zenoh-pico answers a
+    /// write once its transport was cleared, its send finding none
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`)
+    /// and its put answering that failure
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). A
+    /// peer that lost its last peer still holds its transport and is not asked. Under `accept`
+    /// such a write is answered as sent, as zenoh's put is.
+    pub fn refuses_unlinked(self) -> bool {
+        matches!(self, Self::Refuse)
+    }
+
+    /// Whether a session of this build may refuse a write for want of a transport
+    /// ([`Self::refuses_unlinked`]): the build's domain holds `refuse`.
+    pub const MAY_REFUSE_UNLINKED: bool =
+        <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Refuse as usize);
+}
+
 impl SnResolution {
     /// The two-bit code the width has in an InitSyn and a Join (`seq_num_res`): zenoh's
     /// `Resolution` for a frame's sequence number, and zenoh-pico's `Z_SN_RESOLUTION`, which it
@@ -821,7 +915,80 @@ mod tests {
         zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
+        zenoh_rule!(RequestTarget, Omit, Carry);
+        zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
+        zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
+    }
+
+    /// A session's query form is its `request-target` and its `consolidation-numbering`:
+    /// zenoh-pico's omits the asker's target and numbers `none` 0, zenoh's carries it and numbers
+    /// the default 0 where the build carries the capability. Turned red by a form that reads
+    /// another policy, or a default that carries or numbers as zenoh does.
+    #[test]
+    fn a_query_form_is_the_target_and_numbering_its_policy_states() {
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
+        assert_eq!(
+            QueryForm::of(&defaults).consolidation,
+            defaults.consolidation_numbering()
+        );
+        if !RequestTarget::STATED && !ConsolidationNumbering::STATED {
+            assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
+            assert!(
+                !QueryForm::DEFAULT.carries_target(),
+                "zenoh-pico's omits it"
+            );
+            assert_eq!(
+                QueryForm::DEFAULT.consolidation,
+                ConsolidationNumbering::NoneAtZero,
+                "zenoh-pico's numbers none 0"
+            );
+        }
+        if RequestTarget::DOMAIN.contains(RequestTarget::Carry) {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_request_target(RequestTarget::Carry)
+                .expect("inside the domain");
+            assert!(QueryForm::of(&policy).carries_target());
+        }
+        if ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::AutoAtZero) {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_consolidation_numbering(ConsolidationNumbering::AutoAtZero)
+                .expect("inside the domain");
+            assert_eq!(
+                QueryForm::of(&policy).consolidation,
+                ConsolidationNumbering::AutoAtZero
+            );
+        }
+    }
+
+    /// A session's interest form is its `liveliness-interest-keyexprs` and its
+    /// `liveliness-interest-qos`: zenoh-pico's writes no QoS extension, zenoh's carries it where the
+    /// build carries the capability. Turned red by a form that reads another policy, or a default
+    /// that carries the extension.
+    #[test]
+    fn an_interest_form_is_the_keyexprs_and_qos_its_policy_states() {
+        let defaults = SessionPolicy::defaults();
+        let form = InterestForm::of(&defaults);
+        assert_eq!(form.keyexprs, defaults.liveliness_interest_keyexprs());
+        assert_eq!(form.qos, defaults.liveliness_interest_qos());
+        if !LivelinessInterestQos::STATED {
+            assert_eq!(form.qos, InterestForm::DEFAULT.qos);
+            assert_eq!(
+                InterestForm::DEFAULT.qos,
+                LivelinessInterestQos::Omit,
+                "zenoh-pico's"
+            );
+        }
+        if LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Carry) {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_liveliness_interest_qos(LivelinessInterestQos::Carry)
+                .expect("inside the domain");
+            assert_eq!(InterestForm::of(&policy).qos, LivelinessInterestQos::Carry);
+        }
     }
 
     /// Under `congestion-control` only a message whose congestion control is `Drop` may be
@@ -1382,6 +1549,30 @@ mod tests {
                     ReplyErrQos::DataBlock
                 );
             }
+            if !RequestTarget::STATED && !RequestTarget::own_allowance_stated(pico) {
+                assert!(RequestTarget::DOMAIN.contains(RequestTarget::Omit));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).request_target(),
+                    RequestTarget::Omit
+                );
+            }
+            if !ConsolidationNumbering::STATED
+                && !ConsolidationNumbering::own_allowance_stated(pico)
+            {
+                assert!(ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::NoneAtZero));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).consolidation_numbering(),
+                    ConsolidationNumbering::NoneAtZero
+                );
+            }
+            if !LivelinessInterestQos::STATED && !LivelinessInterestQos::own_allowance_stated(pico)
+            {
+                assert!(LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Omit));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).liveliness_interest_qos(),
+                    LivelinessInterestQos::Omit
+                );
+            }
             if !RetractionNaming::STATED && !RetractionNaming::own_allowance_stated(pico) {
                 assert!(RetractionNaming::DOMAIN.contains(RetractionNaming::Declared));
                 assert_eq!(
@@ -1701,6 +1892,9 @@ mod tests {
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
+        pico!(RequestTarget, RequestTarget::Omit);
+        pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
+        pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);
@@ -1731,5 +1925,32 @@ mod tests {
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
         pico!(LeaseExpiry, LeaseExpiry::OnceALease);
+    }
+}
+
+#[cfg(test)]
+mod send_without_link_tests {
+    use super::SendWithoutLink;
+    use crate::WhatAmI;
+
+    /// A client under `refuse` answers a write its link failed, as zenoh-pico's client does; a
+    /// peer and a router do not under either value, and no session does under `accept`. Turned
+    /// red by a rule that reads the role alone or the policy alone.
+    #[test]
+    fn a_client_under_refuse_alone_answers_a_failed_write() {
+        assert!(SendWithoutLink::Refuse.fails_unsent(WhatAmI::Client));
+        assert!(!SendWithoutLink::Accept.fails_unsent(WhatAmI::Client));
+        for role in [WhatAmI::Peer, WhatAmI::Router] {
+            assert!(!SendWithoutLink::Refuse.fails_unsent(role), "{role:?}");
+            assert!(!SendWithoutLink::Accept.fails_unsent(role), "{role:?}");
+        }
+    }
+
+    /// A write made while the session holds no transport is refused under `refuse` alone.
+    /// Turned red by a rule that answers it by the session's role, or refuses it under `accept`.
+    #[test]
+    fn a_write_with_no_transport_is_refused_under_refuse_alone() {
+        assert!(SendWithoutLink::Refuse.refuses_unlinked());
+        assert!(!SendWithoutLink::Accept.refuses_unlinked());
     }
 }

@@ -81,7 +81,7 @@ fn try_open(config: CoopConfig, key: &[u8]) -> Result<EngineHold<Engine>, crate:
             })
             .collect(),
     };
-    let dtls = HostDtls::from_session((), Ipv4Addr::LOCALHOST.into(), &tls, 10_000, host::Clock)
+    let dtls = HostDtls::from_session((), Ipv4Addr::LOCALHOST.into(), &tls, host::Clock)
         .unwrap_or_else(|_| panic!("the endpoints' keys"));
     let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
         .waited_by_owner()

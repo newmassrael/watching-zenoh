@@ -379,11 +379,10 @@ features = ["fixtures"]
 [dev-dependencies.wz-session-core]
 path = "../wz-session-core"
 default-features = false
-# R2386 — the interest fixtures in `interest.rs` / `report.rs` build their
-# terminator with `declare_build::build_declare_final_reply`, which is now
-# gated on `declare-final` rather than compiled by every `codec-declare`
-# build. A dev-dependency because the production dissector never BUILDS a
-# Final — it only reads one off the wire.
+# R2386 — the interest fixtures in `interest.rs` / `report.rs` write their
+# terminator, which is gated on `declare-final` rather than compiled by every
+# `codec-declare` build. A dev-dependency because the production dissector never
+# BUILDS a Final — it only reads one off the wire.
 #
 # Open-debt item 811 — plus the four a publish with priority, encoding and
 # timestamp needs to be BUILT: `transport-qos` (the Frame's `ext_qos` and the
@@ -392,8 +391,17 @@ default-features = false
 # so without them `build_push_literal_with_meta` silently writes a plain Push
 # and the tracked capture's byte-identity oracle is what would say so. A
 # dev-dependency, so no consumer of this crate is charged for them.
+#
+# The declaration fixtures are written by the session's one writer
+# (`lent_control::LentDeclaration`), whose kinds are those of the planes a build
+# declares: the five planes below give it every kind the fixtures write.
 features = [
     "declare-final",
+    "declare-keyexpr",
+    "declare-subscriber",
+    "declare-queryable",
+    "declare-token",
+    "declare-undeclare",
     "transport-qos",
     "pubsub-qos",
     "pubsub-encoding",

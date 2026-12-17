@@ -125,6 +125,10 @@
        xmlns:sce="http://sce.dev/ext"
        sce:kind="codec" sce:default-endian="big" name="query">
   <sce:import src="query_ext_entry.scxml" kind="codec" as="codec_zenoh_query_ext_entry"/>
+  <sce:import src="source_info_ext.scxml" kind="codec" as="codec_zenoh_source_info_ext"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x03"/>
@@ -142,8 +146,23 @@
     <sce:tlv-chain id="extensions" type="codec_zenoh_query_ext_entry" sce:byte="4"
                    sce:present-if="header.Z"
                    terminate-on="entry-flag" entry-flag-name="Z"
-                   entry-id="header" entry-id-except="header.Z">
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
       <sce:entry-flag-bind input="after_shm" previous-entry-id="0x4"/>
+      <!-- Each identity with the mark upstream declares it with, as the
+           Put's chain states its own (msg_put.scxml); the view keeps the
+           entries a Request's dispatch reads.
+           0x41: `commons/zenoh-protocol/src/zenoh/query.rs` @
+             `pub type SourceInfo = zextzbuf!(0x1, false);`
+           0x43 and the marker 0x04: `commons/zenoh-protocol/src/zenoh/query.rs` @
+             `ValueType<{ ZExtZBuf::<0x03>::id(false) }, 0x04>`
+           0x45: `commons/zenoh-protocol/src/zenoh/query.rs` @
+             `pub type Attachment = zextzbuf!(0x5, false);` -->
+      <sce:known id="0x41" mandatory="false" keep="source_info" body="codec_zenoh_source_info_ext"/>
+      <sce:known id="0x04" mandatory="false"/>
+      <sce:known id="0x43" mandatory="false" keep="value"/>
+      <sce:known id="0x45" mandatory="false" keep="attachment"/>
     </sce:tlv-chain>
   </datamodel>
 </scxml>

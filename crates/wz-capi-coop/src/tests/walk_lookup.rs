@@ -177,7 +177,7 @@ fn opened(sim: &Sim, config: CoopConfig) -> Result<crate::EngineHold<SimEngine>,
 
 /// A walk that looks its node up opens to the node that answers, where it answered, with its one
 /// Scout; with nobody answering, the open ends at the lookup's budget, refused as no node found
-/// (the CONTROL, read first). Turned red by a lookup that writes no row (`step_look`'s `Found`),
+/// (the CONTROL, read first). Turned red by a lookup that writes no row (`lookup_turn`'s `Found`),
 /// a walk that ends at the lookup's row before it is looked up (`walk_over` at the look's start
 /// left out), a refusal named as a dial's, or a dialled text that is not the row the walk wrote.
 #[test]
@@ -311,7 +311,7 @@ fn a_walk_that_looks_its_node_up_again_allocates_nothing() {
 /// The Scouts of a walk whose look names the session name its own zid, the one its InitSyn
 /// carries, as zenoh-pico's lookup names its session's; one whose look does not names none (the
 /// CONTROL). Turned red by a look that names the ask's zid where it names the session's
-/// (`begin_look`'s `asker`).
+/// (`lookup_turn`'s `asker`).
 #[test]
 fn a_look_that_names_the_session_scouts_with_its_zid() {
     let named = |names_session: bool| {
@@ -378,7 +378,6 @@ fn a_port_passed_over_at_the_open_leaves_the_look_to_open() {
 fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
     use crate::OpenPersistence;
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-    use wz_session_core::multicast_params::GroupJoinRule;
 
     let open = |listen_required| {
         let sim = Sim::new(SEED);
@@ -397,7 +396,6 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
                     batch_size: 2_048,
                     is_qos: false,
                     compression: false,
-                    join_rule: GroupJoinRule::Pico,
                 },
                 is_shm: false,
                 declarations: GroupDeclarations::Entities,

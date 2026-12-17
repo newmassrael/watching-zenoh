@@ -158,6 +158,9 @@ pub use wz_codecs::whatami::WhatAmI;
 // (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`).
 pub mod diag;
 
+// The messages of a peer a session drops and goes on, and how often its log says so.
+pub mod dropped;
+
 // R221 — zenoh keyexpr structural canonicalization mirror.
 //
 // R311gb (Track 2 no-alloc gating) — un-gated from `alloc`: the
@@ -292,15 +295,6 @@ pub mod step_lend;
 // link stay in the image's `.bss` and the link holds a claim on them, so the link is a few words
 // and moving it moves no bytes. Unconditional, like [`bounded`]: it needs no feature.
 pub mod byte_cells;
-
-// The one table of fixed chunks a pool of fixed blocks lays over its memory: a process's pools, a
-// session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
-pub mod chunks;
-
-// A block reserved whole whose rows past a table's guaranteed count are committed as the table first
-// adds a slot there. Documented from inside.
-#[cfg(feature = "commit-rows")]
-pub mod late_commit;
 
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
 // (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
@@ -722,15 +716,23 @@ pub mod instance_admission;
 // zenoh-ext cache and the C API's share. Pure and unconditional, as `wrapping_ticks`.
 pub mod publication_cache_store;
 
+// The bit each capability has in a snapshot's `features` word, as the declaration assigns it
+// (`deploy/wz-config.toml`, `observation_bit`): made by the build script (`wz-decl-build`) into
+// the output directory and named in `resource_snapshot::feature_bits`. A bit is assigned once and
+// never moved or reused. The file also holds `built_feature_bits!`, the word of the instruments
+// the crate that expands it was built with. The macro comes from an `include!`, so this crate names
+// it by its textual scope (`#[macro_use]`, declared before the modules that expand it): a path
+// `crate::built_feature_bits!` to a macro another macro made is refused (rust-lang/rust#52234).
+#[macro_use]
+mod feature_bits_generated {
+    include!(concat!(env!("OUT_DIR"), "/feature_bits_generated.rs"));
+}
+
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
 // unconditional, in the way of `event_ring`: a build that instantiates no sampler carries no code of
 // it. Documented in its own `//!`; see the note at `event_ring`.
 pub mod resource_snapshot;
-
-// The bit each capability has in a snapshot's `features` word, generated from the declaration
-// (`deploy/wz-config.toml`, `observation_bit`); named in `resource_snapshot::feature_bits`.
-mod feature_bits_generated;
 
 // The message counter of a receive path that runs on several threads: the same rules as
 // `resource_snapshot::MessageStats`, in atomics. Its counts and its latest-message word are 64 bits,
@@ -1004,6 +1006,13 @@ pub mod face;
 // engine names ([`plane_lock`]). Gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod face_plane;
+
+// A program's listeners of the faces, each a row of the face plane ([`face_plane`]) holding its
+// closure behind the row's gate, under the platform's lock (`wz-platform`). Named by a C ABI with
+// listeners of transports and links, on a target that has the face plane; the feature brings
+// `alloc`, which the plane is gated by too.
+#[cfg(feature = "face-listener-rows")]
+pub mod face_listener_rows;
 
 // The lock a plane of the session keeps its state under, named by the engine. Unconditional: it
 // is a trait and needs no feature.

@@ -153,9 +153,12 @@ fn lend_next<'f, E: EachRecord<'f>>(
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_OAM => lend_view::<wz_codecs::oam::OamView<'f>, E>(rules, cursor, each),
         _ => {
+            let bytes = cursor.remaining();
             cursor
-                .advance(cursor.remaining())
+                .advance(bytes)
                 .map_err(crate::parse_error::InboundParseError::Codec)?;
+            #[cfg(feature = "log")]
+            each.leave_undecoded(crate::dropped::Undecoded { kind: mid, bytes });
             each.take_record(WalkedRecord::Skipped)
         }
     }
@@ -261,7 +264,7 @@ fn lend_where_read<'f, V>(
     rules: crate::ext_admit::ChainRules,
     envelope: crate::ext_admit::NetworkEnvelope,
     cursor: &mut SceCursor<'f>,
-    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'_, 'f>) -> V,
+    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'f>) -> V,
     hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
@@ -269,14 +272,14 @@ fn lend_where_read<'f, V>(
     cursor
         .read_frame(|reader| {
             let mut view = read(reader, &mut hook);
-            // The frame's own refusal is the answer, which the cursor gives.
+            // The frame's own refusal is the answer, which the cursor gives, the entry a chain
+            // refused named by the hook.
             if !reader.clean() {
                 return Ok(());
             }
-            admit_lent(hook.verdict())?;
             hand(&mut view)
         })
-        .map_err(crate::parse_error::InboundParseError::Codec)?
+        .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
 }
 
 #[cfg(all(feature = "codec-push", feature = "rx-push"))]

@@ -339,6 +339,19 @@ fn main() {
         u8::from(!(batch_ring && link_batches <= 1))
     );
 
+    // Whether a link's walk hands a host the records it knows by their bytes, for the host to
+    // hand itself as a run (`LentWalk::lends_repeats`): not where something between the walk and
+    // the host reads each record, the transport's counters (`transport-stats`) or the shared bytes
+    // a record is read into (`rx-shared-bytes`), which a record the host handed itself would pass
+    // by. Said to the runtime crates (`links`) too, whose runs of Pushes stand only where the walk
+    // hands them.
+    println!("cargo:rustc-check-cfg=cfg(wz_walk_repeats)");
+    let walk_repeats = !on("CARGO_FEATURE_TRANSPORT_STATS") && !on("CARGO_FEATURE_RX_SHARED_BYTES");
+    if walk_repeats {
+        println!("cargo:rustc-cfg=wz_walk_repeats");
+    }
+    println!("cargo:walk_repeats={}", u8::from(walk_repeats));
+
     // Whether a Put written from its publisher's head is sent in one step on a conduit at rest
     // (`SessionLinkActions::push_in_one_step`), where `rest-puts` is named: over links that each
     // lend a record of their ring, which the step writes and hands over in one call.
@@ -433,6 +446,24 @@ fn main() {
     }
 
     build_profiles();
+    feature_bits();
+}
+
+/// The bit each capability has in a snapshot's `features` word (`feature_bits_generated` of
+/// `src/lib.rs`), made from the declaration into the output directory, so that no tree holds a
+/// copy two lanes that move the declaration would both write. A declaration the word cannot be
+/// made of stops the build, naming why.
+fn feature_bits() {
+    let crate_dir =
+        std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let declaration = crate_dir.join("../../deploy/wz-config.toml");
+    if let Err(why) = wz_decl_build::emit_feature_bits(&declaration, &out_dir) {
+        panic!(
+            "the features word of {} is refused: {why}",
+            declaration.display()
+        );
+    }
 }
 
 /// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of what

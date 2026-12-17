@@ -1001,7 +1001,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 let hand = super::Handover::Offered;
                 #[cfg(not(wz_link_keeps))]
                 let hand = super::Handover::Queued;
-                let sent = self.route.tx.emit_on_link(
+                let sent = self.route.emit(
                     link,
                     &[],
                     Some(&mut lease as &mut dyn super::LentFrame),
@@ -1098,7 +1098,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             Err(error) => return WholeFrame::Refused(error),
         };
         lease.advance(len);
-        let sent = self.route.tx.emit_on_link(
+        let sent = self.route.emit(
             link,
             &[],
             Some(&mut lease as &mut dyn super::LentFrame),

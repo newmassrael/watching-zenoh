@@ -57,6 +57,7 @@ struct Broken;
 
 impl StreamSocket for Probe {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 
@@ -122,6 +123,7 @@ impl Drop for Port {
 
 impl DatagramSocket for Port {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     type Waits = crate::session_drive::NoWaits;
@@ -168,6 +170,58 @@ impl DatagramSocket for Port {
             }
             None => Err(Broken),
         }
+    }
+
+    // Under way while its mark is even, made while it is odd, and failed at 0.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, Broken> {
+        self.journal.borrow_mut().push((self.name, "sealed"));
+        match self.mark {
+            0 => Err(Broken),
+            mark => Ok(mark % 2 == 1),
+        }
+    }
+}
+
+/// A second datagram socket type, which a stack's place holds beside [`Port`] as its sealed one:
+/// only its type is read.
+enum SealedPort {}
+
+impl DatagramSocket for SealedPort {
+    type Error = Broken;
+    type Carried = crate::erased_socket::Present;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Waits = crate::session_drive::NoWaits;
+
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
+        Err(Broken)
+    }
+
+    fn local(&self) -> SocketAddr {
+        match *self {}
+    }
+
+    fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Broken> {
+        match *self {}
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        match *self {}
+    }
+
+    fn times_out(&self) -> bool {
+        match *self {}
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        match *self {}
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        match *self {}
     }
 }
 
@@ -259,6 +313,29 @@ fn each_call_reaches_the_socket_it_was_made_for() {
             ("p", "try_recv"),
             ("p", "wait_readable"),
         ]
+    );
+}
+
+/// A datagram socket is asked whether it carries the session's datagrams yet, its answer and its
+/// failure handed on as its own, and a stream answers made without a call of its socket. Turned
+/// red by a table that answers for the datagram socket without asking it (`no_seal` in
+/// `DatagramTable::OPS`), or that asks a stream's socket.
+#[cfg(feature = "dtls")]
+#[test]
+fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let under_way = ErasedSocket::<Place>::datagram(port("u", 2, &journal, &drops));
+    let made = ErasedSocket::<Place>::datagram(port("m", 3, &journal, &drops));
+    let failed = ErasedSocket::<Place>::datagram(port("f", 0, &journal, &drops));
+    let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops));
+    assert_eq!(under_way.sealed(), Ok(false));
+    assert_eq!(made.sealed(), Ok(true));
+    assert!(failed.sealed().is_err());
+    assert_eq!(stream.sealed(), Ok(true));
+    assert_eq!(
+        *journal.borrow(),
+        [("u", "sealed"), ("m", "sealed"), ("f", "sealed")]
     );
 }
 
@@ -489,6 +566,7 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
     struct Shared(std::sync::Arc<std::sync::atomic::AtomicU32>);
     impl StreamSocket for Shared {
         type Error = Broken;
+        type Carried = crate::erased_socket::Present;
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,
@@ -544,6 +622,7 @@ struct Other(Probe);
 
 impl StreamSocket for Other {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         self.0.ends()
@@ -570,9 +649,10 @@ impl StreamSocket for Other {
 type Fixed = StackSockets<Port, Probe, NoStream>;
 
 /// A stack's place names the one socket type of each flow it holds, its secure channel's where it
-/// holds no plain stream, and none for streams where it holds both; a union names none, and a
-/// holder of either flow reads no type off any place. Turned red by a stack's place that names a
-/// stream where it holds two, by a union that names one, or by a side read off the other flow.
+/// holds no plain stream, its sealed datagram socket's where it holds no plain one, and none for a
+/// flow where it holds two; a union names none, and a holder of either flow reads no type off any
+/// place. Turned red by a stack's place that names a socket of a flow where it holds two, by a
+/// union that names one, or by a side read off the other flow.
 #[test]
 fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
     type Sealed = StackSockets<Port, NoStream, Probe>;
@@ -581,6 +661,7 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         match one {
             Some(one) if one.is::<Probe>() => "probe",
             Some(one) if one.is::<Port>() => "port",
+            Some(one) if one.is::<SealedPort>() => "sealed",
             Some(_) => "another",
             None => "none",
         }
@@ -600,6 +681,17 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         ),
         ("port", "none"),
         "two streams are read through their tables"
+    );
+    type Paired = StackSockets<Port, Probe, NoStream, SealedPort>;
+    type SealedAlone = StackSockets<NoDatagram, Probe, NoStream, SealedPort>;
+    assert_eq!(
+        (
+            names(<Paired as PlacedSockets>::DATAGRAM),
+            names(<SealedAlone as PlacedSockets>::DATAGRAM),
+            names(<Paired as PlacedSockets>::STREAM)
+        ),
+        ("none", "sealed", "probe"),
+        "two datagram sockets are read through their tables"
     );
     assert_eq!(
         (
@@ -698,4 +790,64 @@ fn a_socket_of_another_type_is_refused_where_its_place_names_one() {
     let _held = ErasedSocket::<Fixed, Cell<bool>, StreamSide>::stream(Other(Probe::new(
         "o", 3, &journal, &drops,
     )));
+}
+
+/// A holder of either flow over a place that names its socket's type keeps that type's drop
+/// alone, so no table of the type is made, and is read through the view of its socket's flow:
+/// each call reaches the socket's own method and each socket is dropped once. A place that names
+/// no type for streams (it holds two) keeps the stream's table, read through the same view.
+/// Turned red by a hold that keeps a drop alone where a view reads a table, or a table where a
+/// view reads the named type (`ErasedSocket::hold`), or by a holder of either flow said to keep a
+/// table where its place names a type (`SideOf::HELD_TABLE`).
+#[test]
+fn a_holder_of_either_flow_is_read_through_its_sockets_flow() {
+    type Both = StackSockets<Port, Probe, Other>;
+    const {
+        assert!(!SideOf::<Fixed, AnySide>::HELD_TABLE);
+        assert!(!SideOf::<Both, AnySide>::HELD_TABLE);
+        assert!(SideOf::<Place, AnySide>::HELD_TABLE);
+        assert!(SideOf::<Fixed, StreamSide>::HELD_TABLE && SideOf::<Both, StreamSide>::HELD_TABLE);
+    }
+
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    {
+        let held_a = ErasedSocket::<Fixed>::stream(Probe::new("a", 3, &journal, &drops));
+        let held_o = ErasedSocket::<Both>::stream(Other(Probe::new("o", 5, &journal, &drops)));
+        let held_p = ErasedSocket::<Fixed>::datagram(port("p", 9, &journal, &drops));
+        // SAFETY: `held_a` and `held_o` hold streams, `held_p` a datagram socket.
+        let (a, o, p) = unsafe {
+            (
+                held_a.as_side::<StreamSide>(),
+                held_o.as_side::<StreamSide>(),
+                held_p.as_side::<DatagramSide>(),
+            )
+        };
+        assert_eq!(
+            (a.flow(), o.flow(), p.flow()),
+            (Flow::Stream, Flow::Stream, Flow::Datagram)
+        );
+        assert_eq!(a.write(b"0123456789"), Ok(3));
+        assert_eq!(o.write(b"0123456789"), Ok(5));
+        let mut buf = [0u8; 4];
+        assert_eq!(o.try_read(&mut buf), Ok(Some(1)));
+        assert_eq!(buf[0], 5);
+        assert_eq!(p.local(), Some(at(9)));
+        assert_eq!(p.send_to(at(1), b"x"), Ok(()));
+        assert_eq!(drops.get(), 0, "held, not dropped");
+    }
+    assert_eq!(
+        drops.get(),
+        3,
+        "each socket dropped once, by the drop its holder kept"
+    );
+    assert_eq!(
+        *journal.borrow(),
+        [
+            ("a", "write"),
+            ("o", "write"),
+            ("o", "try_read"),
+            ("p", "send_to")
+        ]
+    );
 }

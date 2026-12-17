@@ -42,7 +42,7 @@ impl BoxedLinkDriver for StallLink {
         RoomAnswer::at_once(LinkRoom::Free)
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// A session with one face, whose link the returned handle stalls, and whose own session keeps
@@ -164,6 +164,49 @@ async fn a_blocking_put_past_its_deadline_on_a_kept_session_is_refused_and_answe
         shared.publish_all(KEY, payload, &blocking())
     });
     assert_answers_are_deliveries(stalled);
+}
+
+/// The plain lane's put, the first of its two faces stalled past the deadline: the other face is
+/// sent it, so it is answered as sent. The CONTROL is the same put with the stalled face alone,
+/// told expired. Turned red by a lane that answers one face's failure past another that took the
+/// put (`SharedSession::put_plain_to`).
+#[tokio::test]
+async fn a_plain_put_one_face_took_is_sent_though_another_expired() {
+    let params = blocking().plain_put_params();
+    assert_eq!(
+        params.is_some(),
+        wz_session_core::publish_options::SENDS_PLAIN_PUTS,
+        "the build's answer for a plain Put is the build's one answer"
+    );
+    // No plain lane in this build: what the test holds here is that the build says so.
+    let Some(params) = params else {
+        return;
+    };
+    let (shared, face, link) = kept_face().await;
+    let plain = |payload: &[u8]| {
+        shared
+            .put_plain_declared(KEY, 0, payload, &params)
+            .expect("no face stamps what it sends, and no group is joined")
+    };
+    link.stall(true);
+    assert_eq!(
+        plain(b"alone"),
+        Err(FanoutError::Expired),
+        "CONTROL: no other face"
+    );
+    let other = wz_runtime_tokio_test_support::establish_capability_pair_between(
+        9,
+        10,
+        false,
+        false,
+        |_| {},
+    )
+    .await;
+    assert!(shared.face_up(LISTENER_FACE_STRIDE + 2, &other.resp_actions, false));
+    let before = [&face, &other].map(|pair| pair.resp_driver.snapshot().sends.len());
+    assert_eq!(plain(b"both"), Ok(0), "the second face took it");
+    assert_eq!(puts_since(&face, before[0]), Vec::<Vec<u8>>::new());
+    assert_eq!(puts_since(&other, before[1]), [b"both".to_vec()]);
 }
 
 /// The same through a declared key, which each face names by its own alias table. Turned red by

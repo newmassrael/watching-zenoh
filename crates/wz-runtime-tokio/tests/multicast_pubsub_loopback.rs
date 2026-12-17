@@ -101,11 +101,16 @@ fn router_profile(zid: Vec<u8>) -> wz_runtime_tokio::multicast_glue::RouterGroup
             req_id_res: 0x02,
             batch_size: 2_048,
         },
-        join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
         max_sessions: None,
-        policy: wz_session_core::policy::SessionPolicy::of_original(
-            wz_session_core::policy::Original::Zenoh,
-        ),
+        policy: {
+            let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            );
+            policy
+                .select_group_join_rule(wz_session_core::multicast_params::GroupJoinRule::Pico)
+                .expect("zenoh-pico's rule of the JOIN, which every build holds");
+            policy
+        },
         limits: wz_session_core::limits::SessionLimits::BUILD,
     }
 }
@@ -136,11 +141,16 @@ fn mc_params(zid_byte: u8) -> MulticastParams {
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
-        policy: wz_session_core::policy::SessionPolicy::of_original(
-            wz_session_core::policy::Original::Zenoh,
-        ),
+        policy: {
+            let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            );
+            policy
+                .select_group_join_rule(wz_session_core::multicast_params::GroupJoinRule::Pico)
+                .expect("zenoh-pico's rule of the JOIN, which every build holds");
+            policy
+        },
         limits: wz_session_core::limits::SessionLimits::BUILD,
     }
 }
@@ -533,10 +543,15 @@ async fn qos_publisher_refused_by_non_qos_subscriber() {
     let mut link_b =
         MulticastLink::new(|| UdpDriver::bind_multicast(GROUP, REFUSE_PORT, loopback_on()));
     let mut dispatcher_b = MulticastDispatcher::<8>::new(MulticastConfig::new(5_000));
-    let params_b = MulticastParams {
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
-        ..mc_params(0xBB)
-    };
+    let mut params_b = mc_params(0xBB);
+    // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+    if params_b
+        .policy
+        .select_group_join_rule(wz_session_core::multicast_params::GroupJoinRule::Zenoh)
+        .is_err()
+    {
+        return;
+    }
     assert!(
         !params_b.is_qos,
         "node B must be non-qos for the refusal arm"

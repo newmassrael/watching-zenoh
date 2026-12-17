@@ -132,6 +132,18 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "feature of the same name: the keys are read as `link-tls-psk` reads them, and the "
         "engine's leg with it carries puts over such a link",
     ),
+    ("wz-capi-pico", "keyexpr-declare-on-interest"): Exemption(
+        "forward",
+        "the `south-on-interest` value of `key-declaration-demand`, the cooperative engine's and "
+        "the session core's feature of the same name; it adds no door, the engine's leg with it "
+        "runs what a link is told of its keys, and the session core's leg with it runs the forms",
+    ),
+    ("wz-capi-pico", "declaration-sync-lose-link"): Exemption(
+        "forward",
+        "the `lose-link` value of `declaration-sync-timeout`, the cooperative engine's and the "
+        "session core's feature of the same name; it adds no door, the engine's leg with it runs "
+        "what a link whose peer never ends its first sync comes to, and the session core's its deadline",
+    ),
     ("wz-capi-pico", "interface-list-no-heap"): Exemption(
         "forward",
         "the host's interface list read from Linux's routing socket, the host runtime's feature of "

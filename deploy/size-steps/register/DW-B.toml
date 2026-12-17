@@ -1,0 +1,11 @@
+title = "no owned declaration builder: a router forwards lent pieces, tools read the writer's bytes"
+design = "docs/size/steps/one-declaration-writer.md"
+section = "5"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "pp-send-1217"
+after = ["DW-A"]
+# The group's answers to an Interest stay below the face's push (G0): their owned build, which a
+# backing that queues owned messages asks, goes here with the builders it calls.
+deletes = ["build_declare_kexpr", "build_declare_subscriber", "build_declare_queryable", "build_declare_token", "MulticastReply::owned", "DeclarationReply::owned", "build_declare_final_reply", "build_declare_subscriber_reply_with_id", "build_declare_queryable_reply_with_id", "build_token_reply"]

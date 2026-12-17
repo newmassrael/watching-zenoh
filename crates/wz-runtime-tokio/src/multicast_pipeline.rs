@@ -143,6 +143,15 @@ pub(crate) struct Link {
         any(feature = "liveliness-token", feature = "declare-subscriber")
     ))]
     params: MulticastParams,
+    /// The most bytes one datagram of the link carries, which its frames are cut to where the
+    /// group's batch is more.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    datagram: u16,
     /// The lanes the link's transmit task writes, on which the plane queues the JOIN and the
     /// Close and which a tap reads.
     lanes: crate::writer_queue::OutboundTx,
@@ -634,12 +643,14 @@ impl DeferredSender for Shared {
 }
 
 impl Link {
-    /// The pipeline of a group of `params` over `lanes`: its transmit state numbered from 0 and
-    /// framed by the group's limits (`GroupTxLimits::of_group`), sending through the lanes, and
+    /// The pipeline of a group of `params` over `lanes`, whose link's datagram carries
+    /// `datagram` bytes: its transmit state numbered from 0 and framed by the group's limits on it
+    /// (`GroupTxLimits::of_group`), sending through the lanes, and
     /// counting into the partition `counts` lent it, whose group link's cells are its slot.
     fn over(
         lanes: crate::writer_queue::OutboundTx,
         params: &MulticastParams,
+        datagram: u16,
         #[cfg(feature = "transport-stats")] counts: Option<(
             crate::multicast_glue::MulticastTransportStats,
             wz_session_core::stats_registry::TransportMetrics,
@@ -649,9 +660,10 @@ impl Link {
             wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
         >,
     ) -> Self {
-        let sink: Arc<dyn wz_session_core::link::BoxedLinkDriver + Send + Sync> =
-            Arc::new(GroupWriteDriver::new(lanes.clone(), params));
-        let limits = GroupTxLimits::of_group(params);
+        let sink: Arc<dyn wz_session_core::link::BoxedLinkDriver + Send + Sync> = Arc::new(
+            GroupWriteDriver::new(lanes.clone(), params.batch_on(datagram)),
+        );
+        let limits = GroupTxLimits::of_group(params, datagram);
         #[cfg(feature = "transport-stats")]
         let (tx, counts) = match counts {
             Some((counts, partition, slot)) => (
@@ -670,6 +682,13 @@ impl Link {
                 any(feature = "liveliness-token", feature = "declare-subscriber")
             ))]
             params: params.clone(),
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                any(feature = "liveliness-token", feature = "declare-subscriber")
+            ))]
+            datagram,
             lanes,
             tx,
             #[cfg(feature = "transport-stats")]
@@ -790,7 +809,7 @@ impl Link {
         ) else {
             return Ok(None);
         };
-        let datagrams = multicast_tx_frames(&item, &self.params);
+        let datagrams = multicast_tx_frames(&item, &self.params, self.datagram);
         match self.tx.try_reserve(message, datagrams) {
             Ok(Some(room)) => Ok(Some(MulticastTxReservation {
                 link: Arc::clone(self),
@@ -882,8 +901,9 @@ impl Link {
 /// fence holds the Control lane behind what the others hold, as on a unicast link.
 struct GroupWriteDriver {
     lanes: crate::writer_queue::OutboundTx,
-    /// The most bytes one datagram of the group carries: its batch, which every frame the walk cuts
-    /// fits and every member reads into.
+    /// The most bytes one datagram of the group carries: its batch on the link
+    /// (`MulticastParams::batch_on`), which every frame the walk cuts fits and every member reads
+    /// into.
     #[cfg(feature = "runtime-zero-copy")]
     batch: usize,
     #[cfg(feature = "runtime-zero-copy")]
@@ -891,13 +911,13 @@ struct GroupWriteDriver {
 }
 
 impl GroupWriteDriver {
-    fn new(lanes: crate::writer_queue::OutboundTx, params: &MulticastParams) -> Self {
+    fn new(lanes: crate::writer_queue::OutboundTx, batch: u16) -> Self {
         #[cfg(not(feature = "runtime-zero-copy"))]
-        let _ = params;
+        let _ = batch;
         Self {
             lanes,
             #[cfg(feature = "runtime-zero-copy")]
-            batch: usize::from(params.batch_size),
+            batch: usize::from(batch),
             #[cfg(feature = "runtime-zero-copy")]
             lent: Default::default(),
         }
@@ -990,7 +1010,7 @@ impl wz_session_core::link::BoxedLinkDriver for GroupWriteDriver {
     // sender of its lanes lets go.
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// R2929 / R2937 — the drive loop's side of one link's pipeline: the lanes' transmit task and the
@@ -1029,20 +1049,19 @@ impl MulticastTxPlane {
             &wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
         >,
     ) -> Self {
-        // Open-debt item 911 — what the link can carry bounds what is framed for it; the
-        // group's batch, which the JOIN advertises, is left to the drive loop's own params.
-        let framed = params.framed_to(driver.frame_budget());
-        let params = framed.as_ref().unwrap_or(params);
+        // What the link can carry bounds what is framed for it, while the JOIN advertises the
+        // group's batch.
+        let datagram = driver.frame_budget();
+        let batch = usize::from(params.batch_on(datagram));
         let (lanes, mut queued) = pipeline_lanes();
-        // A multicast group sends the configured batch, so the batch the link
-        // sends and the batch a lane is counted in are the same number. A group
+        // The batch the link sends and the batch a lane is counted in are the same number. A group
         // bounds a batch's send by its join interval, as upstream's does
         // (`io/zenoh-transport/src/multicast/link.rs` @
         // `tokio::time::timeout(config.join_interval, link.send_batch(&mut b))`).
         lanes.reshape(params.tx_queue.shape(
             params.is_qos,
-            usize::from(params.batch_size),
-            usize::from(params.batch_size),
+            batch,
+            batch,
             params.join_interval_ms.saturating_mul(1_000),
         ));
         let sender = match driver.datagram_sender() {
@@ -1099,6 +1118,7 @@ impl MulticastTxPlane {
                 Arc::new(Link::over(
                     lanes,
                     params,
+                    datagram,
                     Some((counts.clone(), partition, slot)),
                     #[cfg(feature = "routing-namespace")]
                     namespace,
@@ -1107,6 +1127,7 @@ impl MulticastTxPlane {
             None => Arc::new(Link::over(
                 lanes,
                 params,
+                datagram,
                 None,
                 #[cfg(feature = "routing-namespace")]
                 namespace,
@@ -1116,6 +1137,7 @@ impl MulticastTxPlane {
         let link = Arc::new(Link::over(
             lanes,
             params,
+            datagram,
             #[cfg(feature = "routing-namespace")]
             namespace,
         ));
@@ -1217,6 +1239,7 @@ impl MulticastTxTap {
         let link = Arc::new(Link::over(
             lanes,
             params,
+            params.batch_size,
             #[cfg(feature = "transport-stats")]
             None,
             #[cfg(feature = "routing-namespace")]
@@ -1328,7 +1351,6 @@ mod writer_pacing_tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: LinkRxConf::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -1442,13 +1464,14 @@ mod tests {
                 )
             },
             link_rx: LinkRxConf::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
             ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
+        .under_rule(wz_session_core::multicast_params::GroupJoinRule::Pico)
+        .expect("zenoh-pico's rule of the JOIN, which every build holds")
     }
 
     fn terminal(priority: Priority, congestion: CongestionControl) -> OwnedSend {
@@ -1806,6 +1829,7 @@ mod tests {
         producer.attach(Arc::new(Link::over(
             lanes,
             &group,
+            group.batch_size,
             #[cfg(feature = "transport-stats")]
             None,
             #[cfg(feature = "routing-namespace")]

@@ -197,7 +197,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             None,
             false,
             sink,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            wz_session_core::link_restriction::EntityLinks::ANY,
         ) {
             Ok(queryable) => queryable,
             Err(code) => return code,
@@ -239,14 +239,13 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
                 return;
             };
             // The queryable is declared on this one key, so every query it is handed reaches it.
-            let _ =
-                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-                        &key,
-                        body.as_bytes(),
-                        Some((&EncodingHint::APPLICATION_JSON).into()),
-                    ));
-                });
+            let _ = wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+                    &key,
+                    body.as_bytes(),
+                    Some((&EncodingHint::APPLICATION_JSON).into()),
+                ));
+            });
         },
     );
     PlainQueryable::declare(
@@ -255,7 +254,7 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
         None,
         false,
         sink,
-        wz_session_core::link_restriction::LinkRestriction::Any,
+        wz_session_core::link_restriction::EntityLinks::ANY,
     )
 }
 
@@ -340,7 +339,7 @@ impl Answerer {
         let write =
             |out: &mut dyn PieceOut| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {
-            wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+            wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
                 send_records(out, records);
             })
         });

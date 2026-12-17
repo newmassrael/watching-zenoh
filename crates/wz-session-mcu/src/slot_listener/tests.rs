@@ -44,6 +44,7 @@ impl Queue {
 
 impl DatagramSocket for Queue {
     type Error = ();
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     type Net = ();
 
@@ -316,4 +317,72 @@ fn a_peer_whose_lane_is_given_back_is_read_by_the_listener_again() {
     });
     assert_eq!(pass.admitted, 1, "a's next InitSyn opens a new session");
     drop(socket);
+}
+
+/// A socket of a link's own of another type than the listener's, which reads into the buffer its
+/// link hands it: a sealed dial's beside a sealed port, over one socket below.
+struct Own;
+
+impl DatagramSocket for Own {
+    type Error = ();
+    type Carried = wz_runtime_coop::erased_socket::Present;
+
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
+        Ok(Self)
+    }
+
+    fn local(&self) -> SocketAddr {
+        PORT
+    }
+
+    fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {}
+
+    fn times_out(&self) -> bool {
+        false
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        Ok(None)
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        Ok(None)
+    }
+}
+
+/// An admission taken for a stack whose links of their own hold another socket type is the same
+/// lane: it reads its peer's `InitSyn` from the listener's socket, copied into the buffer its link
+/// holds as that other type's links do, and its hold frees the lane. Turned red by an admission
+/// that is not the listener's lane (`Admission::into_link_beside`), or a lane that lends where
+/// its link's own socket type reads into a buffer (`LaneSocket`'s `LENT_CAPACITY`).
+#[test]
+fn an_admission_beside_another_socket_type_reads_its_lane_into_a_buffer() {
+    let listener = listener::<1>();
+    queue(listener).arrive(INIT_SYN, A);
+    let mut held = Vec::new();
+    let pass = listener.accept_pass(&mut |admission| {
+        held.push(admission.into_link_beside::<Own>());
+        Ok(())
+    });
+    assert_eq!(pass.admitted, 1);
+    let (socket, lane) = held.pop().expect("a's session");
+    assert_eq!(
+        <LaneSocket<Queue, Own> as DatagramSocket>::LENT_CAPACITY,
+        None
+    );
+    let mut buf = [0u8; 8];
+    assert_eq!(
+        socket.try_recv(&mut buf),
+        Ok(Some(Received::whole(1, A))),
+        "the session read its InitSyn off the listener's socket"
+    );
+    assert_eq!(queue(listener).queued(), 0);
+    drop(lane);
+    assert_eq!(listener.in_use(), 0);
 }

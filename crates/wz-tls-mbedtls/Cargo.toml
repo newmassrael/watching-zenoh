@@ -157,11 +157,12 @@ psk = []
 # with the cookie exchange a server holds
 # every client hello to and the window that discards a record received twice
 # (`channel::Session::dial_dtls_psk`, `channel::Session::accept_dtls_psk`, `channel::Cookies`).
-# Every datagram is at most `channel::DTLS_DATAGRAM_MAX` bytes. Off by default, and built for Linux
-# and QNX alone (refused by name elsewhere, src/lib.rs). Needs `vendored` to build that
-# configuration here. A link over such a socket is a `dtls/` link (`wz-runtime-coop`'s `dtls`). A
-# socket's datagram and a port's sessions are held on the heap (`alloc`), off the place a link is.
-dtls = ["psk", "alloc", "wz-runtime-coop/dtls"]
+# Every datagram is at most `channel::DTLS_DATAGRAM_MAX` bytes. Off by default, on any target whose
+# library has DTLS (`csrc/wz_tls.c` refuses one without by name). Needs `vendored` to build that
+# configuration here. A link over such a socket is a `dtls/` link (`wz-runtime-coop`'s `dtls`). It
+# asks nothing of a heap: a dial's session reads its socket itself, and a port serves its peers out
+# of the memory whoever opens it lends it (`datagram::PortMemory`), off the place a link is.
+dtls = ["psk", "wz-runtime-coop/dtls"]
 # A stream session of a pre-shared key on TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256
 # (RFC 4279, RFC 5487) in place of TLS 1.3's exchange of a key with an ephemeral one beside it,
 # for a peer that speaks no other: no forward secrecy, and neither end meets an end of the default.

@@ -1,0 +1,11 @@
+title = "one relation: one declare and undeclare over the per-kind slot tables"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "branch"
+branch = "l3-decl-c"
+change = "Icd0407d13938894ae2c45ce76824cdd46a434516"
+families = ["declare", "matching"]
+cases = ["*"]
+owner = "l3-decl"
+estimate = [500, 1500]
+deletes = ["Session::declare_matching"]

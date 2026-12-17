@@ -63,7 +63,8 @@ use crate::result::Z_EINVAL;
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
-    ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
+    ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 #[cfg(not(feature = "multi-thread"))]
 use crate::result::{
@@ -371,7 +372,6 @@ fn pico_group(
         batch_size: pico_multicast_batch(limits),
         is_qos: false,
         compression: false,
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
     }
 }
 
@@ -941,13 +941,62 @@ pub(crate) enum OnClosed {
     Declare,
 }
 
+/// What a declaration tells its session's links first, which decides what zenoh-pico's client
+/// answers it once its link is lost and its transport cleared
+/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_transport_clear(&zs->_tp);`): every
+/// send then fails (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and the first send the declaration makes is the one
+/// whose failure it answers. A key the session declared whole is sent no more
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_z_declared_keyexpr_is_fully_optimized(keyexpr, _Z_RC_IN_VAL(zs))`); any other key is
+/// declared first, and its declaration's failure answered as it is
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _z_send_declare(zn, &n_msg);`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// A key declaration (`z_declare_keyexpr`): nothing more is sent for a key declared whole.
+    Key,
+    /// A publisher or a querier, whose write filter's Interest is sent next, its failure answered
+    /// as the generic error (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `_Z_ERROR_RETURN(_Z_ERR_GENERIC);`).
+    Filter,
+    /// A subscriber, a queryable or a token, whose own declaration is sent next and its failure
+    /// answered as it is (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `z_result_t res = _z_send_declare(_Z_RC_IN_VAL(zn), &n_msg);`).
+    Declaration,
+    /// A liveliness subscriber, whose Interest is sent next, its failure answered as the failed
+    /// send (`vendor/zenoh-pico/src/net/liveliness.c` @ `res = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    Interest,
+}
+
+impl Told {
+    /// What an entity of the `keyed` kind tells first.
+    pub(crate) const fn of_keyed(keyed: crate::door::KeyedKind) -> Self {
+        match keyed {
+            crate::door::KeyedKind::LivelinessSubscriber => Self::Interest,
+            _ => Self::Declaration,
+        }
+    }
+
+    /// The code the declaration of this kind answers where nothing can be sent, the key declared
+    /// whole on the session where `whole`: `None` for a send it does not make.
+    const fn unsent(self, whole: bool) -> Option<ZResult> {
+        match (self, whole) {
+            (Self::Key, true) => None,
+            (Self::Filter, true) => Some(Z_ERR_GENERIC),
+            (Self::Interest, true) => Some(Z_ERR_TRANSPORT_TX_FAILED),
+            _ => Some(Z_ERR_TRANSPORT_NOT_AVAILABLE),
+        }
+    }
+}
+
 /// The session and the key a door that declares an entity reads before it takes the entity's
 /// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
 /// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
-/// judges it; and, in a build whose closed key set names an entity's set
-/// (`entity-link-table`), the set the entity is declared on: `entity` holds its kind (`None`
-/// for one the key set declares no row of) and the set its door stated, which a door that stated
-/// none finds replaced by the set its own row names
+/// judges it, then a declaration the session cannot tell its links
+/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
+/// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
+/// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
+/// set its door stated, which a door that stated none finds replaced by the set its own row names
 /// ([`crate::link_table::EntitySets::entity_set`]). One body out of line every such door calls
 /// once, so the reads, their order and their codes are not copied into each door, and an entity's
 /// set is read by this one way whatever door declares it.
@@ -959,6 +1008,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
+    told: Told,
     #[cfg(feature = "entity-link-table")] entity: (
         Option<wz_session_core::key_gate::EntityKind>,
         &mut wz_session_core::link_restriction::LinkRestriction,
@@ -969,6 +1019,14 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
+    let engine: &Engine = engine_held(handle);
+    if engine.declaration_unlinked() {
+        let whole = crate::keyexpr::declared_of(keyexpr)
+            .is_some_and(|declared| declared.declared_whole_on(engine));
+        if let Some(code) = told.unsent(whole) {
+            return Err(code);
+        }
+    }
     #[cfg(feature = "entity-link-table")]
     {
         let (kind, set) = entity;
@@ -2002,6 +2060,7 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
             zs,
             keyexpr,
             on_closed,
+            Told::Declaration,
             #[cfg(feature = "entity-link-table")]
             (
                 None,
@@ -5996,14 +6055,9 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // The host's DTLS sessions are links beside its sockets, each made of the key its endpoint
     // states, placed and listened over by the host's stack as its `udp/` links are and waited
     // for as those are. A key the library refuses fails the open, as a `tls/` link's does; an
-    // outbound handshake is timed on the session's clock as an inbound `tls/` one is.
+    // outbound handshake is bounded by the session's opening of its link.
     #[cfg(feature = "link-dtls")]
-    let links: SealedLinks = match crate::coop_host::with_dtls(
-        links,
-        tls,
-        limits.pico_accept_timeout_ms() as u64,
-        clock,
-    ) {
+    let links: SealedLinks = match crate::coop_host::with_dtls(links, tls, clock) {
         Some(links) => links.waited_by_owner(),
         None => return Err(crate::result::Z_EINVAL),
     };
@@ -7216,8 +7270,12 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
 /// session's lookup and the transport check. pico answers a null session as a closed one for all
-/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), and a session with no
-/// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`.
+/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
+/// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
+/// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
+/// closed session, or one whose close has begun, is answered closed as at every write's door: its
+/// close ended its links, where upstream's close leaves the transport standing and its batch doors
+/// go on sending on it.
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session.
@@ -7226,11 +7284,22 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
     guarded(|| match session_handle(zs) {
         Some(handle) => {
             let engine = engine_ref(handle);
+            // Read by the one body every write's door reads the session's life in; a prepared
+            // session holds no transport yet, which the next reading answers.
+            if crate::pubsub::life_refusal(engine) == Z_ERR_SESSION_CLOSED {
+                return Z_ERR_SESSION_CLOSED;
+            }
             if !engine.has_transport() {
                 return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
-            engine.batch_all(step);
-            Z_OK
+            // A client's link that did not write what the step handed it is a send that failed,
+            // as zenoh-pico's client answers a write its blocking socket did not take
+            // (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
+            if engine.batch_step(step).written {
+                Z_OK
+            } else {
+                Z_ERR_TRANSPORT_TX_FAILED
+            }
         }
         None => Z_ERR_SESSION_CLOSED,
     })
@@ -8923,7 +8992,7 @@ mod session_place_tests {
                 prologue_of_no_entity(
                     z_session_loan(&session),
                     core::ptr::null(),
-                    OnClosed::Refuse
+                    OnClosed::Refuse,
                 )
                 .err(),
                 Some(Z_ERR_SESSION_CLOSED)
@@ -8932,7 +9001,7 @@ mod session_place_tests {
                 prologue_of_no_entity(
                     z_session_loan(&session),
                     core::ptr::null(),
-                    OnClosed::Declare
+                    OnClosed::Declare,
                 )
                 .err(),
                 Some(Z_EINVAL)

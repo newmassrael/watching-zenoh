@@ -209,14 +209,17 @@ pub fn __write(level: log::Level, target: &str, args: core::fmt::Arguments<'_>) 
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __diag_log {
-    ($level:ident, target: $target:expr, $($arg:tt)+) => {{
-        let level = $crate::diag::__log::Level::$level;
+    (@at $level:expr, target: $target:expr, $($arg:tt)+) => {{
+        let level: $crate::diag::__log::Level = $level;
         if level <= $crate::diag::__log::STATIC_MAX_LEVEL
             && level <= $crate::diag::__log::max_level()
         {
             $crate::diag::__write(level, $target, ::core::format_args!($($arg)+));
         }
     }};
+    ($level:ident, target: $target:expr, $($arg:tt)+) => {
+        $crate::__diag_log!(@at $crate::diag::__log::Level::$level, target: $target, $($arg)+)
+    };
     ($level:ident, $($arg:tt)+) => {
         $crate::__diag_log!($level, target: $crate::diag::SESSION_TARGET, $($arg)+)
     };
@@ -267,6 +270,38 @@ macro_rules! diag_error {
     ($($arg:tt)+) => {
         $crate::__diag_unused!($($arg)+)
     };
+}
+
+/// An error where `error` holds and a warning where not, read as the record is written: one call
+/// of the facade for a record of either level, with the `log` feature; nothing without it.
+#[cfg(feature = "log")]
+#[macro_export]
+macro_rules! diag_error_or_warn {
+    ($error:expr, target: $target:expr, $($arg:tt)+) => {
+        $crate::__diag_log!(
+            @at if $error {
+                $crate::diag::__log::Level::Error
+            } else {
+                $crate::diag::__log::Level::Warn
+            },
+            target: $target,
+            $($arg)+
+        )
+    };
+    ($error:expr, $($arg:tt)+) => {
+        $crate::diag_error_or_warn!($error, target: $crate::diag::SESSION_TARGET, $($arg)+)
+    };
+}
+
+/// An error where `error` holds and a warning where not: nothing without the `log` feature, its
+/// condition and format checked as [`diag_warn!`](crate::diag_warn)'s are.
+#[cfg(not(feature = "log"))]
+#[macro_export]
+macro_rules! diag_error_or_warn {
+    ($error:expr, $($arg:tt)+) => {{
+        let _: bool = $error;
+        $crate::__diag_unused!($($arg)+)
+    }};
 }
 
 /// A warning: `warn` through the facade with the `log` feature, nothing without it.
@@ -490,6 +525,8 @@ mod tests {
         crate::diag_warn!(target: TARGET, "lost {}", 3);
         crate::diag_debug!(target: TARGET, "{}", Counted(&formatted));
         crate::diag_error!(target: TARGET, "ended {}", "now");
+        crate::diag_error_or_warn!(true, target: TARGET, "named no {}", "kind");
+        crate::diag_error_or_warn!(false, target: TARGET, "not read {}", 7);
         assert_eq!(
             formatted.get(),
             0,
@@ -500,6 +537,8 @@ mod tests {
             [
                 (crate::diag::Level::Warn, String::from("lost 3")),
                 (crate::diag::Level::Error, String::from("ended now")),
+                (crate::diag::Level::Error, String::from("named no kind")),
+                (crate::diag::Level::Warn, String::from("not read 7")),
             ]
         );
 
@@ -543,7 +582,7 @@ mod tests {
         assert_eq!(crate::diag::level(), None);
         crate::diag_error!(target: TARGET, "{}", Counted(&formatted));
         assert_eq!(formatted.get(), 0, "no record is formatted at no level");
-        assert_eq!(kept().len(), 2, "and none is kept");
+        assert_eq!(kept().len(), 4, "and none is kept");
     }
 
     /// With the `log` feature and no level enabled, the facade's own check stands before the

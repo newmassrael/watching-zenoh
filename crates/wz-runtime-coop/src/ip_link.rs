@@ -41,7 +41,7 @@ use crate::stream_link::StreamFlow;
 ))]
 use crate::stream_link::{link_over_in, stream_ends_fit, StreamSocket, STREAM_RX_CAPACITY};
 #[cfg(all(feature = "dtls", feature = "udp-listen"))]
-use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket};
+use crate::udp_link::{datagram_ends_fit, DatagramSocket};
 #[cfg(any(
     feature = "unixpipe",
     feature = "unixsock-stream",
@@ -134,7 +134,7 @@ where
 
 /// A stack that places a stream link a stack wrapping it makes (a `ws/` link, a `unixpipe/` one),
 /// in a cell of the session's table, as one of its own links: its body's stream variant
-/// ([`LinkBody::Stream`]), read as the stack's set reads every link of the stack, so such a link
+/// ([`LinkBody::Flow`]), read as the stack's set reads every link of the stack, so such a link
 /// is no kind of its own. The wrapping stack makes the link where the cell holds it and hands it
 /// to the session as [`Self::opened`] hands it.
 pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
@@ -160,29 +160,12 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
 }
 
-/// A stack that places a datagram link a stack wrapping it makes over a socket of its own (a
-/// `dtls/` link over its sealed socket) as [`PlacesStream`] places a stream link: its body's
-/// datagram variant ([`LinkBody::Datagram`]), in a cell of the session's table, handed to the
-/// session as [`PlacesStream::opened`] hands it.
-#[cfg(all(feature = "dtls", feature = "udp-listen"))]
-pub trait PlacesDatagram<N: CountKind>: PlacesStream<N> {
-    /// The datagram link `make` writes in a cell of `cells`, refused as [`PlacesStream::place`]
-    /// refuses a stream link.
-    fn place_datagram(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(
-            &mut MaybeUninit<DatagramFlow<Self::Place, N::Flag>>,
-        ) -> &mut DatagramFlow<Self::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError>;
-}
-
 /// A stack that listens on a port over a datagram socket a stack wrapping it opens (a `dtls/`
 /// port's socket, which seals each peer's datagrams and hands them up opened, from the address
 /// each came from) as on a `udp/` port of its own: each peer it tells apart a link of its own,
-/// placed as [`PlacesDatagram`] places one.
+/// placed as [`PlacesStream`] places every link, a datagram link being a flow as a stream is.
 #[cfg(all(feature = "dtls", feature = "udp-listen"))]
-pub trait ListensOver<N: CountKind>: PlacesDatagram<N> {
+pub trait ListensOver<N: CountKind>: PlacesStream<N> {
     /// The port over a socket of `Q`.
     type PortOver<Q: DatagramSocket + 'static>: crate::session_drive::LinkListener<Self::Pump, N>
     where
@@ -345,14 +328,14 @@ impl<N: CountKind> WrappedShape<N> {
     where
         S: DatagramSocket + 'static,
         N::Flag: HoldsSocket<S>,
-        T: PlacesDatagram<N>,
+        T: PlacesStream<N>,
     {
         let (rx, tx) = self
             .lent
             .buffers(S::LINK.mtu, self.tx_slots, self.tx_capacity)?;
         let fits = datagram_ends_fit(&socket, Some(peer));
-        let placed = T::place_datagram(&self.cells, fits, |place| {
-            let link = DatagramFlow::with_peer_in(place, socket, Some(peer), rx, tx);
+        let placed = T::place(&self.cells, fits, |place| {
+            let link = StreamFlow::with_peer_in(place, socket, Some(peer), rx, tx);
             if self.owner_waits {
                 link.wait_by_owner();
             }
@@ -408,7 +391,7 @@ macro_rules! places_behind_tables {
                 $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
                     cells,
                     fits,
-                    |place| $crate::link_body::LinkBody::stream_in(place, make),
+                    |place| $crate::link_body::LinkBody::flow_in(place, make),
                 )
             }
 
@@ -654,8 +637,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
-        self.0.write_owed_now();
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        self.0.write_owed_now()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -696,9 +679,14 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         self.0.step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        self.0.sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
