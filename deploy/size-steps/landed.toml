@@ -699,3 +699,9 @@ change = "I89e399e4304911ab88438f43135cbb68de6591e6"
 [[landed]]
 step = "dtls-slot"
 change = "I165450dd648a9b6d5762a527bdc4f9b6d0433815"
+
+[[landed]]
+step = "ADV-3"
+change = "Id575c0e6e126567c1e2f2d6a65113e4b42c4e199"
+commit = "bccfb15a93"
+unmeasured = "landed unfiled with ADV-1 and ADV-2; the three are measured together by the coordinator once the size verdict runs again"
