@@ -1342,7 +1342,7 @@ os_needs = []
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote and request-target. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target and consolidation-numbering. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -12048,6 +12048,38 @@ zenoh-c = "carry"
 zenoh = "carry"
 
 [[policy]]
+id = "consolidation-numbering"
+kind = "choice"
+kconfig = "WZ_POLICY_CONSOLIDATION_NUMBERING"
+choices = ["none-at-zero", "auto-at-zero"]
+default = "none-at-zero"
+capability = "zenoh-session-rules"
+upstream = "Numbers the consolidation field of a Query `Auto` 0 and the modes `None`, `Monotonic` and `Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the consolidation field of a Request carries another byte for one mode.
+wire = "visible"
+since = 2
+help = '''
+How the Request of a get numbers the consolidation mode its asker states.
+`auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
+`monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes
+its own enum, numbers `none`, `monotonic` and `latest` 0 to 2. Neither
+writes the field for a mode left to the default. A peer reads the byte in its
+own numbering, so the sessions of one deployment state the same.
+A build without the zenoh-session-rules capability has only none-at-zero.
+'''
+
+[policy.original_default]
+# zenoh-pico writes its API enum as it is
+# (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+# `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`).
+zenoh-pico = "none-at-zero"
+zenoh-c = "auto-at-zero"
+zenoh = "auto-at-zero"
+
+[[policy]]
 id = "liveliness-interest-keyexprs"
 kind = "choice"
 kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
@@ -12624,6 +12656,7 @@ initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 request-target = "omit"
+consolidation-numbering = "none-at-zero"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -12737,6 +12770,7 @@ initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 request-target = "omit"
+consolidation-numbering = "none-at-zero"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"

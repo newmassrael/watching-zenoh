@@ -323,19 +323,27 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
-/// A get's consolidation goes out in the numbering of the session's wire dialect: `Latest` is 3 in
-/// zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is. The CONTROL is zenoh's
-/// byte. Turned red by an engine that writes a get's parts in zenoh's dialect whatever its config
-/// states (`ask_legs` in `engine.rs`).
+/// A get's consolidation goes out in the numbering the session's `consolidation-numbering`
+/// states: `Latest` is 3 in zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is.
+/// The CONTROL is zenoh's byte. Turned red by an engine that writes a get's consolidation in one
+/// numbering whatever its policy states (the form `ask_legs` in `engine.rs` writes in).
 #[test]
-fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
+fn a_gets_consolidation_goes_out_in_the_sessions_numbering() {
+    use wz_session_core::policy::{ConsolidationNumbering, SessionPolicy};
     use wz_session_core::query_mode::ConsolidationMode;
-    use wz_session_core::wire_dialect::WireDialect;
     each_seed(|seed| {
-        for (dialect, byte) in [(WireDialect::Zenoh, 3), (WireDialect::Pico, 2)] {
+        for (numbering, byte) in [
+            (ConsolidationNumbering::AutoAtZero, 3),
+            (ConsolidationNumbering::NoneAtZero, 2),
+        ] {
             let sim = Sim::new(seed);
-            let config = sim.config().spoken_in(dialect);
-            let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_consolidation_numbering(numbering)
+                .expect("a test build carries the zenoh-session-rules policies");
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_under(sim.config(), policy);
+            settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
             let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
             let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
@@ -343,7 +351,7 @@ fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
             assert_eq!(
                 router.seen(|s| s.consolidations.clone()),
                 vec![Some(byte)],
-                "{dialect:?}"
+                "{numbering:?}"
             );
         }
     });

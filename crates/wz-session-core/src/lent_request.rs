@@ -247,7 +247,7 @@ impl<'a> RequestWriter<'a> {
             header: QUERY_HEADER,
             consolidation: query
                 .consolidation
-                .map(|mode| u64::from(query.dialect.consolidation_byte(mode)))
+                .map(|mode| u64::from(self.form.consolidation.byte(mode)))
                 .into(),
             parameters: parameters.into(),
             extensions: extensions.into(),
@@ -343,6 +343,7 @@ mod tests {
     /// query states, the target among them.
     const FORM: QueryForm = QueryForm {
         target: RequestTarget::Carry,
+        consolidation: crate::policy::ConsolidationNumbering::AutoAtZero,
     };
 
     /// The bytes the owned path writes for `parts`.
@@ -460,32 +461,41 @@ mod tests {
         assert!(compared > 0);
     }
 
-    /// Each preset numbers consolidation as its stock peer does: the zenoh numbering one higher
-    /// than the pico one, which has no AUTO on the wire. The query body is last, so its header
-    /// (consolidation alone) and the mode's byte end the message on both paths.
+    /// A get numbers its consolidation as the writing session's form states
+    /// (`consolidation-numbering`): `auto-at-zero` one higher than `none-at-zero`, which has no
+    /// AUTO on the wire. The query body is last, so its header (consolidation alone) and the mode's
+    /// byte end the message on both paths. Turned red by a writer that numbers in another column
+    /// than its form's, or by the two paths numbering apart.
     #[test]
-    fn a_gets_consolidation_is_written_in_its_dialects_numbering() {
-        use crate::wire_dialect::WireDialect;
+    fn a_gets_consolidation_is_written_in_its_forms_numbering() {
+        use crate::policy::ConsolidationNumbering::{AutoAtZero, NoneAtZero};
         let cases = [
-            (WireDialect::Zenoh, ConsolidationMode::None, 1u8),
-            (WireDialect::Zenoh, ConsolidationMode::Monotonic, 2),
-            (WireDialect::Zenoh, ConsolidationMode::Latest, 3),
-            (WireDialect::Pico, ConsolidationMode::None, 0),
-            (WireDialect::Pico, ConsolidationMode::Monotonic, 1),
-            (WireDialect::Pico, ConsolidationMode::Latest, 2),
+            (AutoAtZero, ConsolidationMode::None, 1u8),
+            (AutoAtZero, ConsolidationMode::Monotonic, 2),
+            (AutoAtZero, ConsolidationMode::Latest, 3),
+            (NoneAtZero, ConsolidationMode::None, 0),
+            (NoneAtZero, ConsolidationMode::Monotonic, 1),
+            (NoneAtZero, ConsolidationMode::Latest, 2),
         ];
-        for (dialect, mode, byte) in cases {
+        for (consolidation, mode, byte) in cases {
             let parts = GetParts {
                 rid: 7,
                 key: WireKey::literal("demo/**").expect("a literal"),
                 query: QueryParts {
                     consolidation: Some(mode),
-                    dialect,
                     ..QueryParts::PLAIN
                 },
             };
-            let lent = lent_bytes(parts).expect("written");
-            assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
+            let form = QueryForm {
+                consolidation,
+                ..FORM
+            };
+            let lent = lent_bytes_in(parts, form).expect("written");
+            assert_eq!(
+                lent,
+                owned_bytes_in(&parts, form).expect("built"),
+                "{parts:?}"
+            );
             assert_eq!(
                 lent.get(lent.len() - 2..),
                 Some(&[0x23, byte][..]),

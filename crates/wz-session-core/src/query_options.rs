@@ -601,10 +601,6 @@ impl<'a> QueryOptionsOf<'a> {
         self
     }
 
-    /// The wire dialect these options are written in: zenoh's. An ABI of another dialect describes
-    /// its query with parts of its own.
-    pub const DIALECT: crate::wire_dialect::WireDialect = crate::wire_dialect::WireDialect::Zenoh;
-
     /// The QoS the query is asked at: the one stated, else the request default
     /// ([`QosLevel::REQUEST`]), which blocks. The Final that ends the query is sent at the query's
     /// QoS, so a query asked at the wire's default (`Drop`) is one whose Final a full link may
@@ -1225,7 +1221,6 @@ impl<'a> QueryOptionsOf<'a> {
             parameters: self.parameters.as_deref().unwrap_or(&[]),
             anyke: self.anyke,
             consolidation: self.wire_consolidation(),
-            dialect: Self::DIALECT,
             target: self.effective_target(),
             timeout_ms: self.effective_timeout_ms(),
             qos: self.effective_qos(),

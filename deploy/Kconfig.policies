@@ -3661,6 +3661,48 @@ config WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_CONSOLIDATION_NUMBERING
+	prompt "consolidation-numbering"
+	default WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  How the Request of a get numbers the consolidation mode its asker states.
+	  `auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
+	  `monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes
+	  its own enum, numbers `none`, `monotonic` and `latest` 0 to 2. Neither
+	  writes the field for a mode left to the default. A peer reads the byte in its
+	  own numbering, so the sessions of one deployment state the same.
+	  A build without the zenoh-session-rules capability has only none-at-zero.
+	  Upstream: Numbers the consolidation field of a Query `Auto` 0 and the modes
+	  `None`, `Monotonic` and `Latest` 1 to 3
+	  (`commons/zenoh-codec/src/zenoh/query.rs` @
+	  `ConsolidationMode::Latest => 3,`).
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	bool "none-at-zero"
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
+	bool "auto-at-zero"
+
+endchoice
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_NONE_AT_ZERO
+	bool "consolidation-numbering allows none-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	default y
+	help
+	  Whether `none-at-zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO
+	bool "consolidation-numbering allows auto-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `auto-at-zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
 	prompt "liveliness-interest-keyexprs"
 	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK

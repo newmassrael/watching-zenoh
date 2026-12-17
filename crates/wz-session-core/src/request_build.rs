@@ -176,7 +176,8 @@ pub fn reliteralize_request(
 /// [`QueryMetadata`](crate::metadata::QueryMetadata) slot onto the fluent
 /// [`RequestQueryBuilder`]; `build()` emits the Query exts in zenoh-pico
 /// body order (value 0x03 -> source_info 0x01 -> attachment 0x05) regardless
-/// of the setter call order.
+/// of the setter call order. Written in `form`, the asking session's: its consolidation in the
+/// form's numbering, and its target only where the form carries one.
 #[cfg(feature = "request-query")]
 pub fn build_request_query_with_meta(
     rid: crate::wire_id::RequestId,
@@ -184,28 +185,8 @@ pub fn build_request_query_with_meta(
     meta: &crate::metadata::QueryMetadata,
     form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
-    build_request_query_written_in(
-        rid,
-        key,
-        meta,
-        crate::wire_dialect::WireDialect::Zenoh,
-        form,
-    )
-}
-
-/// [`build_request_query_with_meta`], its consolidation written in `dialect`'s numbering
-/// ([`QueryBuilder::written_in`]) and its target only where `form` carries one
-/// ([`crate::policy::QueryForm::carries_target`]).
-#[cfg(feature = "request-query")]
-pub fn build_request_query_written_in(
-    rid: crate::wire_id::RequestId,
-    key: WireKey<'_>,
-    meta: &crate::metadata::QueryMetadata,
-    dialect: crate::wire_dialect::WireDialect,
-    form: crate::policy::QueryForm,
-) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
-    builder.query = QueryBuilder::from_meta(meta).written_in(dialect);
+    builder.query = QueryBuilder::from_meta(meta).numbered(form.consolidation);
     if let Some(target) = meta.target.filter(|_| form.carries_target()) {
         builder = builder.request_target(target);
     }
@@ -573,8 +554,9 @@ pub const BUDGET_BITS: u32 = Budget::BITS;
 #[derive(Default)]
 pub struct QueryBuilder {
     consolidation: Option<ConsolidationMode>,
-    /// The numbering the consolidation is written in.
-    dialect: crate::wire_dialect::WireDialect,
+    /// The numbering the consolidation is written in; none, the codec's own
+    /// ([`ConsolidationMode::wire_byte`]).
+    numbering: Option<crate::policy::ConsolidationNumbering>,
     parameters: Option<Vec<u8>>,
     #[cfg(feature = "query-source-info")]
     source_info: Option<crate::sample::SourceInfo>,
@@ -637,10 +619,10 @@ impl QueryBuilder {
         self
     }
 
-    /// Write the consolidation in `dialect`'s numbering
-    /// ([`crate::wire_dialect::WireDialect::consolidation_byte`]); zenoh's until this is called.
-    pub fn written_in(mut self, dialect: crate::wire_dialect::WireDialect) -> Self {
-        self.dialect = dialect;
+    /// Write the consolidation in `numbering`
+    /// ([`crate::policy::ConsolidationNumbering::byte`]); the codec's own until this is called.
+    pub fn numbered(mut self, numbering: crate::policy::ConsolidationNumbering) -> Self {
+        self.numbering = Some(numbering);
         self
     }
 
@@ -742,7 +724,11 @@ impl QueryBuilder {
         };
         if let Some(mode) = self.consolidation {
             query.header |= 0x20;
-            query.consolidation = Some(u64::from(self.dialect.consolidation_byte(mode))).into();
+            let byte = match self.numbering {
+                Some(numbering) => numbering.byte(mode),
+                None => mode.wire_byte(),
+            };
+            query.consolidation = Some(u64::from(byte)).into();
         }
         if let Some(params) = self.parameters {
             query.header |= 0x40;
