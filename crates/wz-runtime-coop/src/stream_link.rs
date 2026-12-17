@@ -738,15 +738,13 @@ pub enum Taken {
 }
 
 impl Taken {
-    /// What an accept that made its link as `made` answers: the link written into `into`, or the
-    /// refusal of its making sorted as an accept's ([`Self::of`]).
+    /// What an accept whose link's making in its place came to `made` answers: [`Self::Link`]
+    /// once the place is written, or the refusal of its making sorted as an accept's
+    /// ([`Self::of`]).
     #[inline(always)]
-    pub fn placed<T>(into: &mut Option<T>, made: Result<T, LinkOpenError>) -> Self {
+    pub fn written(made: Result<(), LinkOpenError>) -> Self {
         match made {
-            Ok(link) => {
-                *into = Some(link);
-                Self::Link
-            }
+            Ok(()) => Self::Link,
             Err(refused) => Self::of(refused),
         }
     }
@@ -5263,11 +5261,11 @@ mod tests {
     use wz_session_core::link::LinkEndpoints;
 
     /// An accept's answer sorts a refusal of a link's making as the port reads it: no room for
-    /// the memory's and the tables' refusals, gone for good for any other; a link made is written
-    /// into the place and a refusal leaves the place empty; and a caller that reads the accept as
-    /// one value is answered the refusal each answer stands for, none for a link or nothing.
-    /// Turned red by a refusal sorted into the other class (a port let go of for a full table, or
-    /// one asked for ever after it broke), and by a made link that is not written.
+    /// the memory's and the tables' refusals, gone for good for any other; a link written in its
+    /// place is answered as one; and a caller that reads the accept as one value is answered the
+    /// refusal each answer stands for, none for a link or nothing. Turned red by a refusal sorted
+    /// into the other class (a port let go of for a full table, or one asked for ever after it
+    /// broke), and by a written link not answered as one.
     #[test]
     fn an_accepts_answer_sorts_a_refusal_and_writes_a_link_made() {
         for refused in [LinkOpenError::Exhausted, LinkOpenError::NoMemory] {
@@ -5281,15 +5279,8 @@ mod tests {
         ] {
             assert_eq!(Taken::of(refused), Taken::Gone, "{refused:?}");
         }
-        let mut into = None;
-        assert_eq!(Taken::placed(&mut into, Ok(7_u8)), Taken::Link);
-        assert_eq!(into, Some(7));
-        let mut into = None::<u8>;
-        assert_eq!(
-            Taken::placed(&mut into, Err(LinkOpenError::NoMemory)),
-            Taken::NoRoom
-        );
-        assert_eq!(into, None);
+        assert_eq!(Taken::written(Ok(())), Taken::Link);
+        assert_eq!(Taken::written(Err(LinkOpenError::NoMemory)), Taken::NoRoom);
         assert_eq!(Taken::Link.refused(), None);
         assert_eq!(Taken::Nothing.refused(), None);
         assert_eq!(Taken::NoRoom.refused(), Some(LinkOpenError::Exhausted));

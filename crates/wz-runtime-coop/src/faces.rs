@@ -13310,7 +13310,8 @@ mod tests {
         }
     }
 
-    /// A port that answers each ask for a connection with `.0`, writing no link.
+    /// A port that answers each ask for a connection with `.0`, writing no link: never `Link`,
+    /// which states its place written.
     #[cfg(feature = "listen")]
     struct AcceptSays(Taken);
 
@@ -13375,22 +13376,17 @@ mod tests {
         faces
     }
 
-    /// A port whose stack answered a link it did not write took nothing: the ask is idle and the
-    /// port stands, as one that found no connection (the CONTROL), and one gone for good is let
-    /// go, its row free for the next port. Turned red by an `accept_at` that answers `Link` for a
-    /// place left empty, which the walk would then take as a connection it does not hold, and by
-    /// a `Gone` that leaves the row held.
+    /// A port whose stack wrote no link took nothing: the ask is idle and the port stands, and one
+    /// gone for good is let go, its row free for the next port. A stack writes its place exactly
+    /// when it answers `Link` (`LinkListener::accept_in`), so no answer of a link unwritten is
+    /// asked here. Turned red by an `accept_at` that answers `Link` or `Broken` for a port that
+    /// found nothing, and by a `Gone` that leaves the row held.
     #[cfg(feature = "listen")]
     #[test]
     fn a_port_that_wrote_no_link_took_nothing_and_one_gone_frees_its_row() {
-        for says in [Taken::Link, Taken::Nothing] {
-            let mut faces = says_port(says);
-            assert!(
-                matches!(faces.accept_at(0), Some(Accepted::Idle)),
-                "{says:?}"
-            );
-            assert!(faces.listens(), "{says:?}: the port stands");
-        }
+        let mut faces = says_port(Taken::Nothing);
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert!(faces.listens(), "the port stands");
         let mut faces = says_port(Taken::Gone);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Broken)));
         assert!(!faces.listens(), "the broken port's row is free");
