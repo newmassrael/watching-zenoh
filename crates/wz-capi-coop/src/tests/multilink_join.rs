@@ -1167,10 +1167,10 @@ fn hold_until_told<'s>(
 /// A joined link lost while a send of the face it joined holds the face's place leaves its parts
 /// owed to that place, and the read goes on: the turns return while the place is held, the row
 /// owes the parts and the table is marked so (`Session::pay_joined`). The row the link left is
-/// given the next link taken, whose placing waits for the parts (`Session::begin_handshake`):
-/// no handshake of it is begun while they are owed. Once the place is let go of, the parts are
-/// paid, the table's mark goes, and the waiting link is placed and joins the face. The listener
-/// holds two faces at most, so the next link is given that row.
+/// not a free place while it owes them (`Session::room_takes_link`): the next link taken is
+/// passed over that row and, the listener holding two faces at most, refused, its handshake never
+/// begun. Once the place is let go of, the parts are paid, the table's mark goes, and the next
+/// dial of that link is given the row and joins the face.
 ///
 /// # Control
 ///
@@ -1178,11 +1178,13 @@ fn hold_until_told<'s>(
 /// it go.
 ///
 /// Turned red by a loss that waits for the held place (the turns never return), one that lets the
-/// parts go while it is held (no row owes them), a placing that empties the owing row (the third
-/// link joins at the client while they are owed), or owed parts never paid (it never joins).
+/// parts go while it is held (no row owes them), a row that owes them given a link (none is passed
+/// over, or the third link joins at the client while they are owed), or owed parts never paid (it
+/// never joins).
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 #[test]
 fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_places_after() {
+    use std::sync::atomic::Ordering;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(
@@ -1223,15 +1225,21 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
                 2,
                 "seed {seed:#x}: the row's face went, the dial role's and the face's walked"
             );
+            let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
             client
                 .attach_face(&endpoint)
                 .expect("the third dial reaches the port");
-            sim.turns_until("the third link to be given the owing row", || {
-                listener.walked_rows() == 3
+            sim.turns_until("the third link to pass over the owing row", || {
+                listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed
             });
             for _ in 0..64 {
                 sim.turn();
             }
+            assert_eq!(
+                listener.walked_rows(),
+                2,
+                "seed {seed:#x}: no row is given the third link while the parts are owed"
+            );
             assert_eq!(
                 client.joined_links(),
                 0,
@@ -1249,14 +1257,13 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
                 "CONTROL: the place was held until let go of"
             );
         });
-        sim.turns_until(
-            "the waiting link to be placed and join at both ends",
+        sim.turns_until("the parts to be paid and the mark let go of", || {
+            listener.rows_owing_joined_parts() == (0, false)
+        });
+        sim.turns_with_time(
+            100,
+            "the third link dialled again to be given the row and join at both ends",
             || client.joined_links() == 1 && listener.joined_links() == 1,
-        );
-        assert_eq!(
-            listener.rows_owing_joined_parts(),
-            (0, false),
-            "seed {seed:#x}: the parts were paid and the mark let go of"
         );
     });
 }

@@ -5418,14 +5418,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Leave the face's send place, whose holder keeps the parts of the row's last link, a tell:
     /// the holder wakes the row's reader as it lets go, and the look that brings is owed whatever
-    /// the life's time (`DirectFace::places_first`), where the work left is made again
+    /// the life's time (`Left::Placing`), where the work left is made again
     /// (`Session::look_input`). Marked before the tell is left: the tell may be made at once, on
     /// this thread, and the look it brings reads the mark.
     #[cfg(wz_place_waits)]
     #[cold]
     #[inline(never)]
     fn leave_to_place(&self) {
-        self.places_first.store(true, Ordering::Relaxed);
+        self.left.set(Left::Placing);
         self.site.tell_reader_or_next();
     }
 
@@ -5490,14 +5490,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn dial_endpoint(&self, state: &mut EngineState<L, C, Abi>, row: usize) -> LinkInput {
         let at = self.at();
-        // A dial that may make its link at once begins only with the row's place for it free:
-        // where the last link's parts are still held by a send, the place is left a tell and the
-        // life stays owed its dial, begun by the look that tell brings (`Session::look_input`).
-        #[cfg(wz_place_waits)]
-        if !self.room_free() {
-            self.leave_to_place();
-            return LinkInput::Tick;
-        }
         let transport = &mut state.engine.transport;
         let peer = DialPeer::in_row(transport.endpoints.dial_text(row), row);
         let begun = match transport.begin_dial(peer, &mut self.room_hold()) {
@@ -7351,7 +7343,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        self.face.dial_row(state, row)
+        #[cfg(wz_place_waits)]
+        {
+            self.engine.dial_in_room(self.face, state, row)
+        }
+        #[cfg(not(wz_place_waits))]
+        {
+            self.face.dial_row(state, row)
+        }
     }
 
     #[cfg(feature = "link-settings")]
@@ -13949,10 +13948,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.next_input(core, now_us)
     }
 
-    /// The dial `face`'s life still owes, whose begin found the parts of the row's last link held
-    /// by a send on another thread and left the place a tell (`DirectFace::dial_endpoint`),
-    /// begun again as the life's dial is (`Self::dial_refused`), at the look that tell brings or
-    /// any look after: what it came to. A dial is begun only with the row's place for its link
+    /// The dial `face`'s life still owes, whose begin found the row's place for its link not free
+    /// (`Self::dial_in_room`), begun again as the life's dial is (`Self::dial_refused`), at the
+    /// look the place's tell or the payment of the row's owed parts brings, or any look after: what
+    /// it came to. A dial is begun only with the row's place for its link
     /// free, so no dial under way ever answers into a place still held. `None` where the life
     /// owes no dial, and in a group's row, whose dial is its join.
     #[cfg(wz_place_waits)]
@@ -13971,8 +13970,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.dials_left.fetch_add(1, Ordering::Relaxed);
         Some(
             self.dial_refused(core, at, row)
-                .unwrap_or_else(|| face.dial_row(core, row)),
+                .unwrap_or_else(|| self.dial_in_room(face, core, row)),
         )
+    }
+
+    /// Dial the endpoint at `row` for `face`, as the life asked, where the row's place may take
+    /// the link the dial may make at once (`Self::room_takes_link`): what the dial came to. Else
+    /// the life stays owed its dial (`Self::dial_left`), the read waiting for no send: where the
+    /// last link's parts are held by a send, the place is left a tell whose look begins it; where
+    /// the row owes a joined link's parts, the look their payment brings does
+    /// (`Self::pay_owed_parts`). Free once, the place stays free until the dial writes it: nothing
+    /// else places a link in the row while its life dials.
+    #[cfg(wz_place_waits)]
+    fn dial_in_room(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        state: &mut EngineState<L, C, Abi>,
+        row: usize,
+    ) -> LinkInput {
+        if self.room_takes_link(face, state) {
+            return face.dial_row(state, row);
+        }
+        #[cfg(wz_joins_apart)]
+        if face.left.get() == Left::JoinedOwed {
+            return LinkInput::Tick;
+        }
+        face.leave_to_place();
+        LinkInput::Tick
+    }
+
+    /// Whether `face`'s row's place may take a link's body now, the one guard every write of a
+    /// link in a row passes (a dial's begin, `Self::dial_in_room`; a taken link's row,
+    /// `Self::row_for`): the parts of a joined link the row lost, which lie in that place while
+    /// the face the link joined may still reach them, paid first (`Self::pay_joined`), and the
+    /// parts of its last link gone (`DirectFace::room_free`).
+    #[cfg(wz_place_waits)]
+    fn room_takes_link(&self, face: &DirectFace<L, C, Abi>, core: &EngineState<L, C, Abi>) -> bool {
+        #[cfg(wz_joins_apart)]
+        if face.left.get() == Left::JoinedOwed && !self.pay_joined(face, core) {
+            return false;
+        }
+        #[cfg(not(wz_joins_apart))]
+        let _ = core;
+        face.room_free()
     }
 
     /// Whether the life of the face at `at` is refused its dial of `row` at once, with no why
@@ -14012,15 +14052,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
     ) -> LinkInput {
-        // A row that owes the parts of a joined link it lost places nothing until they are paid:
-        // they lie in the row's place, which this placing empties, while the face the link joined
-        // may still reach them. Left in the record, the link is placed by the look their payment
-        // brings (`Self::pay_owed_parts`), which the tell the owing left to that face's place
-        // wakes, and nothing else.
+        // The link was written in the row's place only once the parts a joined link left there
+        // were paid (`Self::room_takes_link`), so the row owes none.
         #[cfg(wz_joins_apart)]
-        if face.left.get() == Left::JoinedOwed && !self.pay_joined(face, state) {
-            return LinkInput::Tick;
-        }
+        debug_assert!(
+            face.left.get() != Left::JoinedOwed,
+            "a link is placed in a row that owes a joined link's parts"
+        );
         #[cfg(wz_place_waits)]
         let hold = {
             if placing.is_none() {
@@ -14153,10 +14191,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Pay the parts each row owes of a joined link it lost (`Self::pay_joined`), under the
     /// session's lock `core` at `now_us`, and let go of the table's mark once none owes any. A row
-    /// paid that holds a face is looked at now, and where its record holds a link whose placing
-    /// waited for the parts (`Self::begin_handshake`), that look places it
-    /// (`Self::look_input`): the tell left to the place the row owed is what woke the read for
-    /// it, and nothing else does. Out of line and cold: the session's own entry runs it only while
+    /// paid that holds a face is looked at now, and where its life owes a dial whose begin waited
+    /// for the parts (`Self::dial_in_room`), that look begins it (`Self::dial_left`): the tell
+    /// left to the place the row owed is what woke the read for it, and nothing else does. No
+    /// record of such a row holds a made link: none is written in a row that owes parts
+    /// (`Self::room_takes_link`). Out of line and cold: the session's own entry runs it only while
     /// the table is marked.
     #[cfg(wz_joins_apart)]
     #[cold]
@@ -14170,15 +14209,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.pay_joined(face, core) {
                 owed = true;
                 continue;
-            }
-            if core
-                .engine
-                .transport
-                .links
-                .place_mut(&mut core.faces, face.at())
-                .is_some_and(|place| place.face.opened.is_some())
-            {
-                face.left.set(Left::Placing);
             }
             if face.read.marks.walked_to() {
                 self.direct.set_rests(face, false);
@@ -14519,9 +14549,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The read's row of the face table's free place `at` as a face that would take the place finds
     /// it (`faces_added::RowFor`): made (`Self::make_row`), with its place for a link free where
-    /// the row's state says its last link's parts went, or a try of its send place lets them go
-    /// (`DirectFace::room_free`); else not a free place yet, a send on another thread holding those
-    /// parts.
+    /// the parts of the row's last link went or a try lets them go (`Self::room_takes_link`); else
+    /// not a free place yet, a send on another thread holding those parts.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn row_for(
         &self,
@@ -14536,7 +14565,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return faces_added::RowFor::Unmade;
         };
         #[cfg(wz_place_waits)]
-        if !face.room_free() {
+        if !self.room_takes_link(face, core) {
             #[cfg(test)]
             self.takes.rows_passed_over.fetch_add(1, Ordering::Relaxed);
             return faces_added::RowFor::Held;
