@@ -6,5 +6,5 @@ families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
 owner = "e2e-core-c-1215"
 estimate = [500, 1000]
-deletes = ["HeldRuns::sample", "Held::runs", "advanced_cache::Held", "HeapRecord::held", "held_matches"]
+deletes = ["HeldRuns::sample", "Held::runs", "advanced_cache::Held"]
 after = ["ADV-2"]

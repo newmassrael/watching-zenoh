@@ -349,9 +349,10 @@ column is gone, the walk under way ends at its next borrow).
 ### 4.2 Step ADV-1: one kept sample, one reader
 
 **Deletes.** The record's second forms: the cache's `Held`, the answer's own sample, which
-`QueuedSamples::for_each_held` and the heap's `HeapRecord::held` lay field by field from a
-record; `HeldRuns` and `Held::runs`, the hold-back's wrapper of the same record; and
-`held_matches`' reading of that second form.
+`QueuedSamples::for_each_held` laid field by field from a record (the heap's `HeapRecord::held`
+lays its one-slice view as the walked sample now); and `HeldRuns` and `Held::runs`, the
+hold-back's wrapper of the same record. `held_matches` stays, the answer's one filter, reading
+the walked sample.
 
 **Replaces with.** A kept record is read by one reader, `read_record`, and laid as a sample by
 one body, `RecordRuns::sample`, into the one form a sample over its parts has, `WalkedSample`:
