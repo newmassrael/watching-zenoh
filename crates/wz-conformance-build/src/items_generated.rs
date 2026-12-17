@@ -143,7 +143,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("config-plan", &["core", "pico"]),
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
-    ("keyexpr-declare-on-interest", &["core", "pico"]),
+    ("keyexpr-declare-on-interest", &["core", "pico", "c"]),
     ("declaration-sync-lose-link", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
@@ -1515,6 +1515,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh-c",
+        "south-on-interest",
+    ),
     (
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
         "zenoh",

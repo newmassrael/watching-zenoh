@@ -2823,18 +2823,21 @@ help = "The on-use value of the key-wire-form policy (wz-own): a key expression 
 [[capability]]
 id = "keyexpr-declare-on-interest"
 kconfig = "WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST"
-# Off in a build that names nothing and in the zenoh-pico preset: zenoh-pico declares a key
-# expression to every peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+# Off in a build of the pico ABI that names nothing and in the zenoh-pico preset: zenoh-pico
+# declares a key expression to every peer when the program declares it
+# (`vendor/zenoh-pico/src/net/primitives.c` @
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
 # zenoh tells a face its node stands north of a key expression only where that face asked for key
 # expressions matching it, and names the key whole to it otherwise
 # (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`),
 # and zenoh-c's session is zenoh's: the `south-on-interest` value of the key-declaration-demand
-# policy, which the session core and the cooperative engine carry.
-default = "off"
+# policy, which the session core and the cooperative engine carry. On in a build of the zenoh-c ABI
+# that names nothing, which opens its sessions at zenoh-c's value of the policy.
 os_needs = []
+upstream_on = ["zenoh-c", "zenoh"]
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = ["keyexpr-declare-on-use"]
 help = "The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it."
 
@@ -10796,9 +10799,9 @@ without the keyexpr-declare-on-interest capability has only `every-link`.
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`);
 # zenoh gates a face it stands north of on that face's key Interests
 # (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`).
-# zenoh-c's session is zenoh's, but the capability does not reach the zenoh-c ABI, whose build runs
-# `every-link` alone.
+# zenoh-c's session is zenoh's.
 zenoh-pico = "every-link"
+zenoh-c = "south-on-interest"
 zenoh = "south-on-interest"
 
 [[policy]]
