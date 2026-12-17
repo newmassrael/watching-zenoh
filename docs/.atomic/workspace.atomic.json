@@ -5626,6 +5626,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6066": {
+      "decision_summary": "Repay the multilink red: a stats build compiled the push-run machinery although the core walk never lends repeats there.",
+      "changes_bullets": [
+        "wz-session-core build.rs states walk_repeats and sets cfg wz_walk_repeats; lends_repeats and its tests read that one cfg.",
+        "wz-capi-coop build.rs turns wz_push_runs on only when the core states walk_repeats=1, as interest_answer does.",
+        "dep_statements gains the Nobody row for the new statement."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop (connectivity,listen,transport-multilink,transport-stats) rc0, and with read-team rc0.",
+        "multilink_join:: 16 passed in the leg form and read-team+stats form; session-counts form rc0.",
+        "dep_statements:: 11 passed; clippy wz-session-core --features transport-stats rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "walk red in the listen form: cause not yet found (dial life after an InitAck refusal)."
+      ]
     }
   },
   "inventory_entries": {
