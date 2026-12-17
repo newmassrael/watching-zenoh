@@ -1130,7 +1130,7 @@ impl ChainWriter {
         } else {
             cut
         };
-        Some(cut.min(LARGEST_ROOM).max(1))
+        Some(cut.clamp(1, LARGEST_ROOM))
     }
 
     /// Write `bytes` after the writer's (pico `z_bytes_writer_write_all`): into its last piece
