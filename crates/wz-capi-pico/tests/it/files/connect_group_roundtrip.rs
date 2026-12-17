@@ -115,12 +115,13 @@ mod joined {
     use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
     use wz_capi_pico::{
         z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample,
-        z_closure_sample_move, z_config_loan_mut, z_congestion_control_t, z_declare_subscriber,
-        z_loaned_sample_t, z_open, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_put,
-        z_put_options_default, z_put_options_t, z_sample_payload, z_session_drop, z_session_loan,
-        z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
-        z_slice_move, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
-        z_view_keyexpr_loan, z_view_keyexpr_t, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+        z_closure_sample_move, z_config_loan_mut, z_config_move, z_congestion_control_t,
+        z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_session_t, z_owned_slice_t,
+        z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_sample_payload,
+        z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_slice_data,
+        z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_subscriber_move,
+        z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
     };
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
