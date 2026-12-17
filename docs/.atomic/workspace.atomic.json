@@ -7139,6 +7139,39 @@
       "carry_forward_bullets": [
         "R3a code, then R3b."
       ]
+    },
+    "Round 6152": {
+      "decision_summary": "Replacement query-area steps Q5b to Q5d land as one branch, merged with main.",
+      "changes_bullets": [
+        "Q5b: a row's kept answers are a count in the row and the second store of kept answers goes; Q5c and Q5d as their commits state.",
+        "Merge with main: state_places imports keep QueryPlane, FacePlane, SeatedFaces and FinalHold; fact_owner_gate REPAY_CEILING 153, matching the merged fact_owners sites."
+      ],
+      "verification_bullets": [
+        "check capi-coop default and query,queryable,connectivity rc0; static gates rc0.",
+        "Kind: structural replacement query area, steps Q5b to Q5d."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q6 and AC-3."
+      ]
+    },
+    "Round 6153": {
+      "decision_summary": "Records: WW-H's completion verdict is filed as a fail with its growth attributed, the leftover filed as WW-H3; WS-1's steps are read whole.",
+      "changes_bullets": [
+        "WW-H measured client +240, api +496; WW-H2 filed late unmeasured; WW-H3 not-started, owner ws-conn, estimate 240 to 500, deleting the two walk closures at the rejoin callers.",
+        "WS-1f filed late (api -312); WS-1v reads WS-1 whole (api -1,792, client +0)."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check, static gates and deterministic_test_layer rc0; documents only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-H3 after bx 626 gives the explain report."
+      ]
     }
   },
   "inventory_entries": {

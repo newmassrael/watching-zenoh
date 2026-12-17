@@ -1,4 +1,0 @@
-step = "WW-H2"
-change = "I63b129c6855c095291f37293fb7411615372e5a8"
-commit = "d3414f8b80"
-unmeasured = "read in one verdict with WW-H1 on 49e90ef42c against dd18a6457f, its figure on WW-H: pico-client-coop-nostd +240, pico-api-coop-nostd +496"
