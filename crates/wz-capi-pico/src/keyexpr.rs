@@ -472,9 +472,9 @@ const _: () = assert!(
             == core::mem::offset_of!(z_owned_keyexpr_t, _state)
         && core::mem::size_of::<Option<crate::session::EngineHold>>()
             == core::mem::size_of::<usize>()
-        && core::mem::size_of::<z_loaned_keyexpr_t>() == 4 * core::mem::size_of::<usize>()
+        && core::mem::size_of::<z_loaned_keyexpr_t>() == core::mem::size_of::<[usize; 4]>()
         && core::mem::size_of::<DeclaredKeyexpr>()
-            <= wz_session_core::session_tables::KEY_LOAN_WORDS * core::mem::size_of::<usize>()
+            <= core::mem::size_of::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>()
         && core::mem::align_of::<DeclaredKeyexpr>() <= core::mem::align_of::<usize>()
 );
 
