@@ -726,7 +726,7 @@ mod psk {
 
     /// Two ends of one key and identity finish a TLS 1.2 handshake on the one suite, name no key
     /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.3 or
-    /// offered another suite (`wz_tls_session_open_psk`), or one that asks for a certificate.
+    /// offered another suite (`conf_psk`), or one that asks for a certificate.
     #[test]
     fn two_ends_of_one_key_finish_on_the_psk_suite_and_carry_data() {
         let _library = library();
@@ -961,7 +961,7 @@ mod dtls {
     /// No datagram either end sends, handshake or data, is longer than the link's MTU, a record
     /// carries the MTU less its 37 bytes of header, explicit nonce and tag, and a write one byte
     /// longer is refused whole. Turned red by a session that sets no MTU (`mbedtls_ssl_set_mtu`
-    /// in `wz_tls_dtls_open_psk`), whose records then reach the send buffer's 1,500.
+    /// in `datagrams_ready`), whose records then reach the send buffer's 1,500.
     #[test]
     fn every_datagram_fits_the_mtu_and_a_longer_write_is_refused_whole() {
         let _library = library();
@@ -1050,7 +1050,7 @@ mod dtls {
     }
 
     /// A server is opened only with an address of 1 to `DTLS_PEER_MAX` bytes to bind its cookies
-    /// to. Turned red by the open's bound (`wz_tls_dtls_open_psk`).
+    /// to. Turned red by the open's bound (`opening_refused`).
     #[test]
     fn a_server_of_no_address_or_one_past_its_bound_is_refused() {
         let _library = library();
