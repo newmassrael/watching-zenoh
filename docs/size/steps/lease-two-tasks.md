@@ -226,8 +226,9 @@ The lease's duty read off `EstablishPhase::Established`, which `record_establish
 `stop_lease_monitor` lowers in the steps of the machine that raise and lower `lease_armed` now
 (`sources/session/session_fsm_unicast.scxml`, `Established`'s `onentry` and `onexit`);
 `start_lease_monitor` and `stop_lease_monitor` keep their place in the machine and re-arm the due.
-A reopen lowers the phase before it clears the stamps, as it lowers the flag now. Deletes
-`LinkState::lease_armed` and `set_lease_armed`, `lease_monitored` and `stamps_while`.
+A reopen lowers the phase before it clears the stamps, as it lowered the flag. Deletes the
+`lease_armed` flag, its stores and `LinkState::set_lease_armed`, `lease_monitored` and
+`stamps_while`; `LinkState::lease_armed()` stays, the public read of the phase.
 `drive::lease_deadlines` stays out of line, read by the link's turn, the check and the wake as the
 keep-alive's reader is, and its delete is `WW-E`'s. The declaration watch's deadlines
 (`declaration-sync-watch`, `declaration-sync-lose-link`) keep `LeaseDeadlines` under their
@@ -296,8 +297,9 @@ a table.
 | `LO-2` | `arming_a_running_keepalive_worker_keeps_its_tick` | arming a running worker keeps its tick and deadline; arming a stopped one begins its first tick at the establishment | an arming that writes the first tick over a running one |
 | `LO-2` | `the_keepalive_tick_door_writes_a_tick_that_runs` | a start written runs a tick, `None` over a running tick is its first, `None` where no worker runs starts none, the latest start kept below the worker's states | a door that starts a worker for `None`, or whose start leaves the worker stopped |
 | `LO-2` | `the_first_keepalive_tick_ends_at_the_establishment` (kept), `a_reopen_clears_every_stamp` (and the worker stopped) | the first tick ends at the establishment; a reopen's clear stops the worker | the first tick read as a start stamp; a clear that leaves the worker |
-| `LO-3` | the lease is judged while established only | a session that left `Established` is never told its lease's end, one in it is at `lost_at` | the judge reading `reached_session` instead of `in_established` |
-| `LO-3` | a reopen lowers the lease before its stamps clear | a reopen's judge between the phase's fall and the stamps' clear raises nothing | the phase lowered after the stamps are cleared |
+| `LO-3` | `the_lease_reads_the_stamps_only_while_the_session_is_established` | before the establishment, between a reopen's phase fall and its clear, and after `Established`'s exit the lease reads no deadline; established it does | a reader that does not ask the phase, or `Ended` read as established |
+| `LO-3` | `the_lease_duties_move_the_monitor_with_the_phase` | a start with no establishment runs no monitor; the entry runs it and the exit stops it, each re-arming the due | a duty that leaves the held due, or a stop that leaves the session established |
+| `LO-3` | `a_reopen_clears_every_stamp` (kept) | a reopen lowers the lease with the stamps | a reopen that leaves the phase standing |
 | `LO-4` | the jobs' earliest due passes over a running job | jobs due at 30 and running read 30; all running read `None`; none read `None` | a scan that takes `u64::MAX` as a due |
 
 The existing tests of the lease rule (`policy.rs`, `lost_at`), of the keep-alive's judge

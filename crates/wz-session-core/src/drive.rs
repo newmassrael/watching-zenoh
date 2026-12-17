@@ -2667,7 +2667,7 @@ pub fn check_lease_deadline<R: SessionRuntime, T: TimeSource>(
     // "the wake fired" and "the window elapsed" cannot drift apart.
     match lease_deadlines(actions) {
         Some(deadlines) => judge_lease(actions, engine, now_ms, deadlines),
-        None if lease_monitored(actions) => LeaseCheckOutcome::NoBaseline,
+        None if actions.link.lease_armed() => LeaseCheckOutcome::NoBaseline,
         None => LeaseCheckOutcome::NotMonitored,
     }
 }
@@ -3189,11 +3189,6 @@ impl LeaseDeadlines {
     }
 }
 
-/// Whether the session machine runs the lease monitor of `actions`' link.
-fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
-    actions.link.lease_armed()
-}
-
 /// [`LeaseDeadlines`] of `actions`' link: `None` while the monitor is not running or no baseline
 /// exists. The watch has no deadline without the establishment stamp, which is a baseline itself,
 /// so no watch is lost to a `None`.
@@ -3205,10 +3200,18 @@ fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkAction
 pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<LeaseDeadlines> {
-    use crate::session_actions::{word_stamp, LinkState};
-    let (established, heard) = actions
-        .link
-        .stamps_while(LinkState::lease_armed, LinkState::heard_words)?;
+    use crate::session_actions::word_stamp;
+    // The monitor runs while the session is established, asked before the stamps are read and
+    // after: a reopen lowers the phase before it clears them (`StampWords`), so stamps read in
+    // part after a clear are never answered.
+    let link = &actions.link;
+    if !link.lease_armed() {
+        return None;
+    }
+    let (established, heard) = link.heard_words();
+    if !link.lease_armed() {
+        return None;
+    }
     // A stamp is a reading, which names the millisecond that has begun, and the receipt may have
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where

@@ -9076,7 +9076,6 @@ mod reconnect_tx_tests {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
-        actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
         actions.link.set_keepalive_armed(true);
         actions
