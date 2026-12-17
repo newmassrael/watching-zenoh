@@ -1383,9 +1383,8 @@ mod tests {
         ] {
             let relay = RelayPush::of(routed, form, None, Rewrite::LEAF).expect("a literal key");
             assert!(!relay.is_as_received(), "{case}");
-            let encoded = relay.encode();
-            assert_eq!(encoded.keyexpr(), Some(form), "{case}");
-            assert_eq!(encoded.to_push().expect("read back"), want, "{case}");
+            assert_eq!(relay.encode().to_push().expect("read back"), want, "{case}");
+            assert_eq!(relay.to_push().expect("made"), want, "{case}");
         }
     }
 
