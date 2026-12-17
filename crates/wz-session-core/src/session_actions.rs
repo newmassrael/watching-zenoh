@@ -3004,7 +3004,7 @@ pub enum PushPromise {
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 struct PushWire<'a> {
     named: (crate::wire_id::ExprId, Option<&'a str>),
-    value: &'a [u8],
+    value: &'a crate::byte_run::RunRef<'a>,
     qos: crate::sample::QosLevel,
     form: PushForm<'a>,
 }
@@ -12883,7 +12883,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let frames = {
             let write = PushWire {
                 named: (key.wire().id(), key.wire().suffix()),
-                value: parts.value,
+                value: &parts.value,
                 qos: push_qos(parts.meta.qos),
                 form,
             };
@@ -13987,7 +13987,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         let parts = PushParts {
             kind: crate::sample::SampleKind::Put,
-            value,
+            value: crate::byte_run::RunRef::of(value),
             meta: &meta,
             head: None,
         };
@@ -14135,7 +14135,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // The transport reads the express flag off the Put's own QoS (`TxRoute::send`).
         let SendAs { reliable, priority } = send;
-        let value = parts.value;
+        let value = &parts.value;
         let qos = push_qos(parts.meta.qos);
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         #[cfg(feature = "transport-stats")]
