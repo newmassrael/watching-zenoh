@@ -387,8 +387,16 @@ path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
 [[document]]
+path = "docs/size/steps/one-give-of-objects.md"
+about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
+
+[[document]]
 path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
+
+[[document]]
+path = "docs/size/steps/one-store-of-chunks.md"
+about = "WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders"
 
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
@@ -529,3 +537,11 @@ about = "the wire layers by job against the reference, each job over its bound w
 [[document]]
 path = "docs/size/win-design/win-sessions.md"
 about = "The sessions area won by structure: every job at or under zenoh-pico's same job"
+
+[[document]]
+path = "docs/size/win-design/sessions-one-layer.md"
+about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
+
+[[document]]
+path = "docs/size/steps/one-declaration-writer.md"
+about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"

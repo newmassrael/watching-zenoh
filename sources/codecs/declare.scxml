@@ -60,6 +60,10 @@
   <sce:import src="undecl_subscriber.scxml" kind="codec" as="codec_zenoh_undecl_subscriber"/>
   <sce:import src="undecl_queryable.scxml" kind="codec" as="codec_zenoh_undecl_queryable"/>
   <sce:import src="undecl_token.scxml" kind="codec" as="codec_zenoh_undecl_token"/>
+  <sce:import src="timestamp_ext.scxml" kind="codec" as="codec_zenoh_timestamp_ext"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x1E"/>
@@ -70,7 +74,23 @@
                sce:present-if="header.I"/>
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="2"
                    sce:present-if="header.Z"
-                   terminate-on="entry-flag" entry-flag-name="Z"/>
+                   terminate-on="entry-flag" entry-flag-name="Z"
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x21: `commons/zenoh-protocol/src/network/declare.rs` @
+             `pub type QoS = zextz64!(0x1, false);`
+           0x42: `commons/zenoh-protocol/src/network/declare.rs` @
+             `pub type Timestamp = zextzbuf!(0x2, false);`
+           0x23 mandatory: `commons/zenoh-protocol/src/network/declare.rs` @
+             `pub type NodeId = zextz64!(0x3, true);` -->
+      <sce:known id="0x21" mandatory="false"/>
+      <sce:known id="0x42" mandatory="false" body="codec_zenoh_timestamp_ext"/>
+      <sce:known id="0x23" mandatory="true"/>
+    </sce:tlv-chain>
     <sce:variant tag="peek.mid">
       <sce:peek-byte id="peek" sce:type="uint8">
         <sce:flag name="mid" bit="0" width="5"/>

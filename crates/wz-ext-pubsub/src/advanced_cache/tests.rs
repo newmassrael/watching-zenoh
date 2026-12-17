@@ -916,7 +916,7 @@ fn rows_answered(rows: &CacheRows, span: &mut Span, params: Option<&'static [u8]
 /// another size, a sample counted without its header, or a span sized without its queue's chunk.
 #[test]
 fn a_span_holds_a_queue_and_a_chain_of_chunks_for_each_sample() {
-    use wz_session_core::chunks::LINK_BYTES;
+    use wz_heap::chunks::LINK_BYTES;
     assert_eq!(chunks::CHUNK_BYTES, chunks::SAMPLE_HEAD_BYTES + 16);
     #[cfg(not(feature = "transport-shm"))]
     assert_eq!(chunks::CHUNK_BYTES, 96);

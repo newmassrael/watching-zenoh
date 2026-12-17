@@ -40,6 +40,7 @@
   <sce:feature name="carries-initial-final-every-peer-link"/>
   <sce:feature name="carries-interest-answer"/>
   <sce:feature name="carries-interest-future"/>
+  <sce:feature name="carries-keep-alive-after-send" requires="transport-keepalive"/>
   <sce:feature name="carries-keyexpr-declare-on-interest"/>
   <sce:feature name="carries-link-admission"/>
   <sce:feature name="carries-link-takeover"/>
@@ -107,6 +108,7 @@
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>
+  <sce:feature name="face-listener-rows" requires="alloc"/>
   <sce:feature name="filter-listeners"/>
   <sce:feature name="filter-room"/>
   <sce:feature name="fragment-pacing"/>

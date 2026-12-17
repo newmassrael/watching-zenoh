@@ -504,6 +504,24 @@ where
         on_side!(EitherDial, self, dial => dial.answer_wait())
     }
 
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn input_wait(&self) -> Option<WaitOn> {
+        on_side!(EitherDial, self, dial => dial.input_wait())
+    }
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherDial, self, dial => dial.step_due_ms())
+    }
+
     // Where either stack's dials may name one.
     const NAMES_ANSWER: bool =
         <D as PendingDial<P, N>>::NAMES_ANSWER || <E as PendingDial<P, N>>::NAMES_ANSWER;
@@ -554,7 +572,10 @@ where
         on_side!(EitherListener, self, listener => listener.wake_on_progress(waker));
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         on_side!(EitherListener, self, listener => listener.step_due_ms())
     }
@@ -1083,7 +1104,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A link tagged `tag` as a stack opens it: held by its sink, its one owner, read behind the

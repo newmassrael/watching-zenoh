@@ -24,10 +24,19 @@ use core::sync::atomic::Ordering;
 
 use crate::runtime_cell::WordCell;
 
-#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+// A group's step walks its datagrams by the walk a link's are walked by: built with either session.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 mod walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
-pub use walk::{FaceRead, FaceRx, HandedRx, ReadInput, ThroughInput, Walked};
+pub use walk::HandedRx;
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+pub use walk::{FaceRead, FaceRx, ReadInput, ThroughInput, Walked};
 
 /// What a row of a table of faces holds, as a walk of the rows reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

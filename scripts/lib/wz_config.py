@@ -3714,8 +3714,9 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; `on` of a carried
-    policy only for an original whose ABI the capability reaches (`cap_abis`, each capability's
+    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; a value of a carried
+    policy other than its first, which a build without the capability runs (`built_default`),
+    only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
@@ -3739,9 +3740,9 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
                        "original that runs another states it here")
-        elif ("capability" in pol and value == "on"
+        elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
-            out.append(f"{where}: {original}'s value is on, and capability "
+            out.append(f"{where}: {original}'s value is {value}, and capability "
                        f"{pol['capability']!r} does not reach its ABI ({BASE_ABI[original]})")
     return out
 
@@ -13026,6 +13027,20 @@ Close early.
                        "eager-flush", {**off_eager, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off",
                                                                            "zenoh-c": "on"}},
                        {"a": ["core", "pico"]})))
+    # A choice's value past its first is run only by a build with the capability, as `on` is.
+    carried_choice = {"kind": "choice", "choices": ["every", "asked"], "default": "every",
+                      "capability": "a"}
+    expect("a carried choice's value past its first is an original's own only where its "
+           "capability reaches that original's ABI",
+           original_default_problems(
+               "demand", {**carried_choice, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "every",
+                                                                   "zenoh": "asked"}},
+               {"a": ["core", "pico"]}) == []
+           and any("zenoh-c's value is asked, and capability 'a' does not reach its ABI (c)" in p
+                   for p in original_default_problems(
+                       "demand", {**carried_choice, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "every",
+                                                                           "zenoh-c": "asked"}},
+                       {"a": ["core", "pico"]})))
     orust = emit_rust_policies(odecl)
     brust = emit_rust_policies(bdecl)
     expect("the originals are one enum, and each policy's own value in an original's build is a row "
@@ -14053,8 +14068,10 @@ Close early.
     except ValueError as exc:
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
-    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration",
-           zenoh_build_defaults(load_decl()["limits"]) == {"PICO_UNICAST_BATCH_BYTES": 65535})
+    expect("the declaration's zenoh preset opens upstream's own batch and waits upstream's own "
+           "interest timeout, each read from its configuration",
+           zenoh_build_defaults(load_decl()["limits"])
+           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535})
     # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
     raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
                             'reason = "Nine hold what upstream holds."\n')

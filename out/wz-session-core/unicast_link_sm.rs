@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: b83614350574719bad818d1b1480833da82f6804bfe370e5fd40dc13b907a04e
+// source-hash: 39ec48e4253c7d52054ebd22fc90406c8d706856cc3ab2a49a51e9a6d95b25a9
 // source: unicast_link.scxml
 
 
@@ -3576,6 +3576,8 @@ impl<A: UnicastLinkActions + 'static> ::core::ops::DerefMut for UnicastLinkCompi
 compile_error!("feature `alloc` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "app-link", not(feature = "alloc")))]
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "carries-keep-alive-after-send", not(feature = "transport-keepalive")))]
+compile_error!("feature `carries-keep-alive-after-send` requires `transport-keepalive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
 compile_error!("feature `clock-source` requires `clock-quality`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "close-scope-link", not(feature = "codec-close")))]
@@ -3668,6 +3670,8 @@ compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which th
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "face-listener-rows", not(feature = "alloc")))]
+compile_error!("feature `face-listener-rows` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "group-role", not(feature = "link-dial-walk")))]
 compile_error!("feature `group-role` requires `link-dial-walk`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "growing-chains", not(feature = "alloc")))]

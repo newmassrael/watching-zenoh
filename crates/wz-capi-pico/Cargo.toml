@@ -454,7 +454,7 @@ session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
 # the row. wz's own, which zenoh-pico has not, so off as the reference build is. The session's is the
 # engine's (`wz-capi-coop/commit-rows`), where its tables are placed at the open; memory a program
 # provides is laid whole.
-commit-rows = ["wz-capi-coop?/commit-rows", "wz-session-core/commit-rows"]
+commit-rows = ["wz-capi-coop?/commit-rows", "wz-session-core/commit-rows", "wz-heap/commit-rows"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
 # the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, a debug build's report is the place the panic
@@ -1383,6 +1383,13 @@ reconnect-pace = [
     "wz-capi-coop?/reconnect-pace",
     "wz-session-core/carries-reconnect-pace",
 ]
+# `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
+# `keep-alive-pace` policy's `after-last-send`. Off, as zenoh-pico's keep-alive task sends one at
+# the end of each interval the link was silent in, and no send reads the clock.
+keep-alive-after-send = [
+    "wz-capi-coop?/keep-alive-after-send",
+    "wz-session-core/carries-keep-alive-after-send",
+]
 peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
@@ -1537,7 +1544,7 @@ config-e2e = [
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. The
 # engine reports its faces through the port. Its doors are `core` and
 # `alloc` over the port's lock, so it selects no `std`.
-connectivity = ["unstable-api", "wz-capi-coop?/connectivity"]
+connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/face-listener-rows"]
 # `link-event-cause`: wz's link events listener (`zext_declare_link_events_listener`), handed wz's link
 # event, pico's event and why its link left beside it, with the doors that read, clone and drop it
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
@@ -2009,6 +2016,7 @@ pinning-lock = [
     "handshake-sieve",
     "reconnect-pace",
     "peer-close-final",
+    "keep-alive-after-send",
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
@@ -2339,6 +2347,8 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
 # each policy the build states nothing of, a build that keeps only its defaults included.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
+# The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
+wz-heap = { path = "../wz-heap", default-features = false }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).

@@ -639,3 +639,22 @@ change = "I7242144cca0db38cf87a9d3ab03e99bc49ebaeb4"
 step = "WW-L"
 change = "Icb09b4addc079e539d859e78db7ab4c5b1104bb4"
 commit = "cd204b2f67"
+
+[[landed]]
+step = "WS-1"
+change = "Ic8b7f7f94e9a60c2d97628c51c33c1f5b8bc4ed6"
+
+[[landed]]
+step = "WW-H1"
+change = "Ie42168e3d042850fcf780ecb5ffcce48eb1c8b45"
+
+[[landed]]
+step = "codec-C12"
+change = "I8b9ed815cad8523ab70447a4e888ad956bcafbac"
+commit = "fb57614a125d5623db59717bce91f3ad828506f7"
+unmeasured = "landed in the SCE pin move fb57614a12 before the size verdict tool existed; its bytes are inside that pin move's measurement and cannot be separated"
+
+[[landed]]
+step = "DW-A"
+change = "I608f13357545b42a0d61dfc711277e8299f3d818"
+commit = "e6b816ce4b"
