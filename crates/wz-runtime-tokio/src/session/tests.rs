@@ -6004,6 +6004,7 @@ fn query_wire_branch_with_target_threads_target_through_with_meta() {
                 RequestTarget::Omit => RequestTarget::Carry,
                 RequestTarget::Carry => RequestTarget::Omit,
             },
+            ..form
         };
         let not_written = expected_query_request_bytes_in(other, 0, Some("home/temp"), meta);
         assert_eq!(form.carries_target(), value == RequestTarget::Carry);

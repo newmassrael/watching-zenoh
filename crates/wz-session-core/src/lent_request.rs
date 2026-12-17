@@ -521,11 +521,12 @@ mod tests {
         };
         let omits = QueryForm {
             target: RequestTarget::Omit,
+            ..FORM
         };
         assert_eq!(
-            omits,
-            QueryForm::DEFAULT,
-            "zenoh-pico's form is the default"
+            omits.target,
+            QueryForm::DEFAULT.target,
+            "zenoh-pico's target is the default"
         );
         let plain = lent_bytes_in(get(None), FORM).expect("written");
         assert_eq!(
