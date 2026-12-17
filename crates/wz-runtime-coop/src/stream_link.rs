@@ -2386,7 +2386,10 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     /// [`crate::udp_link::datagram_ends_fit`]), asked before the link is made.
     pub(crate) fn fits(&self) -> bool {
         match &self.flow {
-            OpeningFlow::Stream(_) => self.socket.ends().is_some_and(StreamEnds::fit),
+            // SAFETY: the socket of a stream's opening is a stream (`Self::stream`).
+            OpeningFlow::Stream(_) => unsafe { self.socket.as_side::<StreamSide>() }
+                .ends()
+                .is_some_and(StreamEnds::fit),
             // SAFETY: the socket of a datagram's opening is a datagram socket (`Self::datagram`).
             OpeningFlow::Datagram(peer) => unsafe { self.socket.as_side::<DatagramSide>() }
                 .datagram_ends_fit(*P::Datagrams::held(peer)),
@@ -3804,7 +3807,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let written = if self.stream_socket().completes_from_buffer() {
                     unsafe { self.stream_socket().write_posted(rest) }
                 } else {
-                    self.socket
+                    self.stream_socket()
                         .write_lane(rest, Priority::from_wire(mark))
                         .map(Some)
                 };
@@ -6078,15 +6081,18 @@ mod tests {
         /// The test's socket the link holds, read as the type it was placed as: every test's
         /// link, a datagram socket's too (`crate::udp_link`'s tests).
         pub(crate) fn held<S: 'static>(&self) -> &S {
-            self.socket.peek::<S>()
+            match self.datagram() {
+                Some(_) => self.datagram_socket().peek::<S>(),
+                None => self.stream_socket().peek::<S>(),
+            }
         }
 
         /// What the test's [`Pipe`] the link holds recorded, whether it tries its writes or not
         /// and whether its close resets or not.
         fn pipe(&self) -> &PipeState {
             match (
-                self.socket.writes_now(),
-                self.socket.close_with_unread_resets(),
+                self.stream_socket().writes_now(),
+                self.stream_socket().close_with_unread_resets(),
             ) {
                 (true, true) => &self.held::<Pipe<true>>().0,
                 (false, true) => &self.held::<Pipe<false>>().0,

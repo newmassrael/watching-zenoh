@@ -29,7 +29,10 @@
 //! stack of one datagram socket and one stream does ([`StackSockets`]). A holder of that flow's
 //! socket ([`Side`]) then reads the socket as its type with no table between: each call is the
 //! socket's own method, which the compiler inlines, and no table of the type is made. The calls
-//! mean the same in both forms; only how they are reached differs.
+//! mean the same in both forms; only how they are reached differs. A holder of either flow (a link
+//! that may be of both) keeps no table either where its place names its socket's type: it keeps
+//! that type's drop alone and is read only through the view of its socket's flow
+//! ([`ErasedSocket::as_side`]).
 
 #[cfg(target_has_atomic = "8")]
 use crate::atomic::AtomicBool;
@@ -250,7 +253,8 @@ pub enum DatagramSide {}
 /// A holder of a stream, or of a serial line.
 pub enum StreamSide {}
 
-/// A holder of a socket of either flow, which reads every socket through its table.
+/// A holder of a socket of either flow, read through the view of its socket's flow
+/// ([`ErasedSocket::as_side`]) wherever its place names a socket type.
 pub enum AnySide {}
 
 impl Side for DatagramSide {
@@ -276,6 +280,20 @@ impl<P: PlacedSockets, W: Side> SideOf<P, W> {
         (true, false) => P::DATAGRAM,
         (false, true) => P::STREAM,
         _ => None,
+    };
+
+    /// Whether a holder of side `W` keeps a table wherever its own reads take one off what it
+    /// holds. A holder of one flow does: it keeps the table where its place names no type for that
+    /// flow, and reads the named type's elsewhere. A holder of either flow keeps, for a socket of a
+    /// flow its place names a type for, that type's drop alone (`ErasedSocket::hold`): it keeps a
+    /// table for every socket only where its place names no type for any flow it carries, and is
+    /// read elsewhere through the view of its socket's flow (`ErasedSocket::as_side`).
+    const HELD_TABLE: bool = match (W::DATAGRAMS, W::STREAMS) {
+        (true, true) => {
+            (P::DATAGRAM.is_none() || !<P::Datagrams as Carry>::IS)
+                && (P::STREAM.is_none() || !<P::Streams as Carry>::IS)
+        }
+        _ => true,
     };
 }
 
@@ -435,7 +453,7 @@ pub struct SocketOps {
 }
 
 /// The drop of a socket type: the first field of its table ([`SocketOps`]), and the whole of what a
-/// holder keeps of the type where its place names that type for the holder's flow ([`OneSocket`]).
+/// holder keeps of the type where its place names that type for the socket's flow ([`OneSocket`]).
 #[repr(C)]
 pub struct Dropper {
     drop: unsafe fn(&mut SocketPlace),
@@ -869,9 +887,9 @@ impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 #[repr(C)]
 pub struct ErasedSocket<P, F: CellFlag = Cell<bool>, W = AnySide> {
     place: UnsafeCell<MaybeUninit<P>>,
-    /// The drop of the socket's type: its table, whose first field is the drop, where the holder
-    /// reads one (`Self::table`), the type's drop alone where the place names the type
-    /// ([`OneSocket`]).
+    /// The drop of the socket's type: the type's drop alone where the place names the type for
+    /// the socket's flow ([`OneSocket`]), whatever flows the holder holds; its table, whose first
+    /// field is the drop, elsewhere, where a read of the socket reads it (`Self::table`).
     by: *const Dropper,
     /// Neither moved nor shared between threads, save where the flags' form says so (below).
     held: PhantomData<(F, W, *const ())>,
@@ -929,8 +947,8 @@ impl<P: PlacedSockets, F: CellFlag> ErasedSocket<P, F, AnySide> {
         // out alike. The view reads its socket by its table (`Self::table`): where the place
         // names a type for `V`'s flow, that type's, which the socket is (`Self::hold` checked it
         // against the type named for its own flow, `V`'s by the caller's word); elsewhere the
-        // table this holder keeps, as a holder of every flow keeps its socket's (`SideOf::ONE`
-        // names none for `AnySide`). The view is a reference, so it never drops the socket.
+        // table this holder keeps, which `Self::hold` kept for a socket of a flow its place names
+        // no type for. The view is a reference, so it never drops the socket.
         unsafe { &*core::ptr::from_ref(self).cast::<ErasedSocket<P, F, V>>() }
     }
 }
@@ -942,7 +960,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         F: HoldsSocket<S>,
     {
         const { assert!(W::STREAMS, "a holder of datagram sockets holds no stream") }
-        Self::hold(socket, SocketOps::stream::<S>(), P::STREAM)
+        Self::hold::<S, StreamSide>(socket, SocketOps::stream::<S>())
     }
 
     /// `socket`, a datagram socket, held in the place.
@@ -951,7 +969,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         F: HoldsSocket<S>,
     {
         const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
-        Self::hold(socket, SocketOps::datagram::<S>(), P::DATAGRAM)
+        Self::hold::<S, DatagramSide>(socket, SocketOps::datagram::<S>())
     }
 
     /// `line`, a serial line, held in the place: only in a place that names no one stream type,
@@ -968,14 +986,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
                 "a serial line is held only in a place that names no one stream type"
             )
         }
-        Self::hold(line, SocketOps::line::<S>(), None)
+        Self::hold::<S, StreamSide>(line, SocketOps::line::<S>())
     }
 
-    /// `socket` written into the place, read from here on as the one type the place names for the
-    /// holder's flow, or else by `ops` alone, the table of its type. `named` is the type the
-    /// place names for the socket's own flow, which the socket must be whatever the holder's
-    /// flows: a holder of every flow is read as a holder of the socket's ([`Self::as_side`]).
-    fn hold<S: 'static>(socket: S, ops: &'static SocketOps, named: Option<OneSocket>) -> Self {
+    /// `socket`, of the flow `V`, written into the place, read from here on as the one type the
+    /// place names for that flow, or else by `ops` alone, the table of its type. The socket must
+    /// be the type named whatever the holder's flows: a holder of every flow is read as a holder
+    /// of the socket's ([`Self::as_side`]).
+    fn hold<S: 'static, V: Side>(socket: S, ops: &'static SocketOps) -> Self {
         const {
             assert!(
                 Self::fits::<S>(),
@@ -983,13 +1001,16 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
             );
         }
         // A comparison of two constants, gone from a build whose sockets are the place's.
-        if let Some(one) = named {
+        if let Some(one) = SideOf::<P, V>::ONE {
             assert!(
                 one.is::<S>(),
                 "the socket is not the one type its place holds for its flow"
             );
         }
-        let by = match SideOf::<P, W>::ONE {
+        // The type the place names for the socket's own flow is the one every read of the socket
+        // reads it as, by the holder's own side or through the view of that flow (`as_side`), so
+        // the holder keeps its drop alone and no table of the type is made.
+        let by = match SideOf::<P, V>::ONE {
             Some(one) => core::ptr::from_ref(one.dropper),
             // The table's own address, so the whole table is read back from it (`Self::table`).
             None => core::ptr::from_ref(ops).cast::<Dropper>(),
@@ -1013,10 +1034,19 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     fn table(&self) -> &'static SocketOps {
         match SideOf::<P, W>::ONE {
             Some(one) => one.ops,
-            // SAFETY: a holder whose place names no type for its flow keeps the address of its
-            // socket's table (`Self::hold`), whose first field is the drop (`SocketOps` is
-            // `repr(C)`).
-            None => unsafe { &*self.by.cast::<SocketOps>() },
+            None => {
+                const {
+                    assert!(
+                        SideOf::<P, W>::HELD_TABLE,
+                        "a holder of either flow over a place that names a socket type is read \
+                         through the view of its socket's flow (`as_side`)"
+                    )
+                }
+                // SAFETY: a holder that keeps its socket's table (`SideOf::HELD_TABLE`, checked
+                // above) keeps its address (`Self::hold`), whose first field is the drop
+                // (`SocketOps` is `repr(C)`).
+                unsafe { &*self.by.cast::<SocketOps>() }
+            }
         }
     }
 
