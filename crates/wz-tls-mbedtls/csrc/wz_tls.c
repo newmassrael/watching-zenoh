@@ -87,6 +87,29 @@ int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags, size_t *e
 }
 #endif
 
+#if defined(MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG) && \
+	(defined(MBEDTLS_PSA_BUILTIN_GET_ENTROPY) || defined(MBEDTLS_PSA_DRIVER_GET_ENTROPY))
+/* PSA Crypto's random bytes, read for each request from the operating system's generator through
+ * the platform's entropy source (`wz_tls_crypto_config.h`), which states each byte a full byte of
+ * entropy or fails: a source that reports less has not filled the buffer, and the request fails
+ * rather than hand back bytes it did not write. */
+psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context_t *context,
+					     uint8_t *output, size_t output_size,
+					     size_t *output_length)
+{
+	size_t bits = 0;
+
+	(void)context;
+	if (mbedtls_platform_get_entropy(PSA_DRIVER_GET_ENTROPY_FLAGS_NONE, &bits, output,
+					 output_size) != 0 ||
+	    bits / 8 != output_size) {
+		return PSA_ERROR_INSUFFICIENT_ENTROPY;
+	}
+	*output_length = output_size;
+	return PSA_SUCCESS;
+}
+#endif
+
 int wz_tls_start(unsigned char *arena, size_t len)
 {
 	if (started) {
