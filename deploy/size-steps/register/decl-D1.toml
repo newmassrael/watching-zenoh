@@ -1,0 +1,8 @@
+title = "the declarations of one call leave in one batch"
+design = "docs/design/declarations-one-batch.md"
+section = "3"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "perf-tx"
+after = ["decl-D2"]

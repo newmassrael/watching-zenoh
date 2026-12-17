@@ -1,0 +1,8 @@
+title = "a write filter's verdict written where its row moves, not walked at every let-go"
+design = "docs/design/declarations-one-batch.md"
+section = "2"
+status = "not-started"
+families = ["matching"]
+cases = ["*"]
+owner = "perf-tx"
+deletes = ["Declarations::publish_verdicts_at", "PreparedPuts::forget_all"]
