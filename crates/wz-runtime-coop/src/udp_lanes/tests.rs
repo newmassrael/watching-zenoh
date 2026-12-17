@@ -33,6 +33,9 @@ const B: SocketAddr = SocketAddr::new(
 #[derive(Default)]
 struct Queue {
     inbound: RefCell<VecDeque<(Vec<u8>, SocketAddr)>>,
+    /// The peers the socket was told the links of are gone, in order.
+    #[cfg(feature = "dtls")]
+    forgotten: RefCell<Vec<SocketAddr>>,
 }
 
 impl Queue {
@@ -95,6 +98,11 @@ impl DatagramSocket for Queue {
             self.inbound.borrow_mut().pop_front();
         }
         Ok(true)
+    }
+
+    #[cfg(feature = "dtls")]
+    fn forget_peer(&self, peer: SocketAddr) {
+        self.forgotten.borrow_mut().push(peer);
     }
 }
 
@@ -233,4 +241,118 @@ fn a_lane_is_named_toward_its_peer_and_an_own_socket_as_bound() {
     };
     queue.arrive(b"any", B);
     assert_eq!(taken(&own), Some((b"any".to_vec(), B)));
+}
+
+/// A lane's hold tells the port's socket its peer's link is gone as it frees the lane, once, and a
+/// lane's socket tells it nothing of its own. Turned red by a hold whose drop forgets no peer
+/// (`Drop for LaneHold`), or a lane that forgets its peer as its link goes.
+#[cfg(feature = "dtls")]
+#[test]
+fn a_lanes_hold_tells_the_port_its_peer_is_gone() {
+    let port = port::<2>();
+    let (a_hold, a) = port.reserve(A).expect("a lane for a");
+    let (_b_hold, _b) = port.reserve(B).expect("a lane for b");
+    let queue = port.socket().expect("the port's socket");
+    a.forget_peer(A);
+    drop(a);
+    assert!(
+        queue.forgotten.borrow().is_empty(),
+        "a lane's link forgets nothing"
+    );
+    drop(a_hold);
+    assert_eq!(*queue.forgotten.borrow(), [A]);
+    assert!(!port.holds(A) && port.holds(B));
+}
+
+/// A socket of a link's own of another type than the port's: a sealed dial's, which reads into the
+/// buffer its link hands it, is sealed once its handshake is done and names its timer.
+#[cfg(feature = "dtls")]
+#[derive(Default)]
+struct Sealing {
+    done: core::cell::Cell<bool>,
+    forgotten: RefCell<Vec<SocketAddr>>,
+}
+
+#[cfg(feature = "dtls")]
+impl DatagramSocket for Sealing {
+    type Error = ();
+    type Carried = crate::erased_socket::Present;
+
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
+        Ok(Self::default())
+    }
+
+    fn local(&self) -> SocketAddr {
+        PORT
+    }
+
+    fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {}
+
+    fn times_out(&self) -> bool {
+        false
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        Ok(None)
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        Ok(None)
+    }
+
+    fn sealed(&self) -> Result<bool, ()> {
+        Ok(self.done.get())
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        Some(5)
+    }
+
+    fn forget_peer(&self, peer: SocketAddr) {
+        self.forgotten.borrow_mut().push(peer);
+    }
+}
+
+/// Beside a socket of the link's own of another type, a lane reads the port, copying its peer's
+/// datagram into the link's buffer as that type is read, and is sealed from the start with no
+/// timer of its own; a socket of the link's own answers for itself. Turned red by a lane that
+/// lends where its link's own socket reads into a buffer (`LaneSocket`'s `LENT_CAPACITY`), a lane
+/// whose `sealed`, `step_due_ms` or `forget_peer` are not its own, or an own socket's not
+/// forwarded.
+#[cfg(feature = "dtls")]
+#[test]
+fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_for_itself() {
+    assert_eq!(
+        <LaneSocket<Queue, Sealing> as DatagramSocket>::LENT_CAPACITY,
+        None
+    );
+    let port = port::<1>();
+    let (_hold, lane) = port.reserve_lane(A).expect("a lane for a");
+    let lane = lane.beside::<Sealing>();
+    assert_eq!(lane.sealed(), Ok(true));
+    assert_eq!(lane.step_due_ms(), None);
+    let queue = port.socket().expect("the port's socket");
+    queue.arrive(b"for a", A);
+    let mut buf = [0u8; 8];
+    assert_eq!(lane.try_recv(&mut buf), Ok(Some(Received::whole(5, A))));
+    assert_eq!(&buf[..5], b"for a");
+    lane.forget_peer(A);
+    assert!(queue.forgotten.borrow().is_empty());
+
+    let own = LaneSocket::<Queue, Sealing>::bind(&(), PORT).expect("a socket of its own");
+    assert_eq!(own.sealed(), Ok(false), "its handshake is under way");
+    assert_eq!(own.step_due_ms(), Some(5));
+    let LaneSocket::Own(sealing) = &own else {
+        panic!("a bound socket is the link's own");
+    };
+    sealing.done.set(true);
+    assert_eq!(own.sealed(), Ok(true));
+    own.forget_peer(B);
+    assert_eq!(*sealing.forgotten.borrow(), [B]);
 }

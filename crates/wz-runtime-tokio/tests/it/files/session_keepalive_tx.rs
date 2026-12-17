@@ -182,9 +182,9 @@ mod keepalive_emitter {
     /// The keepalive worker is the machine's duty for `Established` alone:
     /// its exit stops it, so a session in `Closing` sends no KeepAlive after
     /// its Close frame however long the line stays idle, and neither drive
-    /// loop nor the pacer has a wake to arm for one. The transport is still
-    /// available in `Closing` (only `Closed` releases the link), so the
-    /// stopped worker is the only thing that keeps the emit off the wire.
+    /// loop nor the pacer has a wake to arm for one. The Close also shuts the
+    /// link's send gate as it is handed over, so nothing the link writes while
+    /// it drains leaves behind the Close.
     #[test]
     fn keepalive_stops_when_the_session_leaves_established() {
         use wz_runtime_tokio::session_glue::keepalive_wake_deadline;
@@ -203,8 +203,8 @@ mod keepalive_emitter {
             "the exit from Established stops the keepalive worker"
         );
         assert!(
-            actions.link.tx.transport_available.is_open(),
-            "Closing still holds the link, so the transport gate does not stop the emit"
+            !actions.link.tx.transport_available.is_open(),
+            "the Close shut the send gate as it was handed over"
         );
         assert_eq!(
             keepalive_wake_deadline(&actions),
@@ -236,6 +236,7 @@ mod keepalive_emitter {
     fn cadence_uses_adopted_peer_lease_min() {
         let (_rec, actions, mut engine) = recording_setup();
         drive_to_established(&mut engine);
+        end_the_opening_tick(&actions);
         // 2_000 ms past the near-epoch baseline stamps (future-`now_ms`
         // convention, see `idle_window_emits_one_keepalive_then_suppresses`).
         let idle_check = actions.clock.now_monotonic_ms() + 2_000;
@@ -250,6 +251,16 @@ mod keepalive_emitter {
             check_keepalive_deadline(&actions, idle_check),
             KeepAliveCheckOutcome::Emitted,
             "adopted window: 2_000 >= 3_000/3"
+        );
+    }
+
+    /// Judge the opening keepalive tick, which ends at the establishment: the line was silent in
+    /// it, so its KeepAlive goes, and the next tick starts now.
+    fn end_the_opening_tick(actions: &SessionLinkActions) {
+        assert_eq!(
+            check_keepalive_deadline(actions, actions.clock.now_monotonic_ms()),
+            KeepAliveCheckOutcome::Emitted,
+            "CONTROL: the opening tick ends at the establishment"
         );
     }
 
@@ -281,6 +292,7 @@ mod keepalive_emitter {
         use wz_runtime_tokio::session_glue::KeepAliveConf;
 
         let zenoh = established_with(KeepAliveConf::ZENOH);
+        end_the_opening_tick(&zenoh);
         assert_eq!(zenoh.keepalive_interval_ms(), 2_500);
         zenoh.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
         assert_eq!(
@@ -298,6 +310,7 @@ mod keepalive_emitter {
         // Control: the same peer lease under pico's division moves the interval, so the
         // 2_500 above is the basis and not an interval nothing could have moved.
         let pico = established_with(KeepAliveConf::PICO);
+        end_the_opening_tick(&pico);
         assert_eq!(pico.keepalive_interval_ms(), 3_333);
         pico.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
         assert_eq!(pico.keepalive_interval_ms(), 1_000);

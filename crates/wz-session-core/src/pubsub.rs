@@ -7357,13 +7357,7 @@ mod tests {
                 .encode_to_vec();
             let view = wz_codecs::request::RequestView::decode(&mut SceCursor::new(&wire))
                 .expect("the record decodes");
-            let read = RequestRead {
-                // A build that reads no Query keeps nothing of a Request's body.
-                #[cfg(all(feature = "request-query", feature = "storage-profile"))]
-                exts: crate::network_message::RequestExts::walked(&view),
-                view,
-                wire: &wire,
-            };
+            let read = RequestRead { view, wire: &wire };
             let owned = Publication::Request(&read)
                 .owned()
                 .expect("a publication's Request projects to its Push");

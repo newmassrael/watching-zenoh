@@ -146,8 +146,8 @@ Deletes `Slot::lent` and the lent branch of `Slot`'s drop at every pool door. Es
 | step | what | cases | estimate (bytes removed) |
 |---|---|---|---:|
 | `WW-P1` | section 2: one give of a lent place | api | 120 to 220 |
-| `WW-P2` | section 3: one end of a counted value | api, client, peer | 30 to 70 |
-| `WW-P3` | section 4: a slot of a pool and a lent place, two types | api, client, peer | 40 to 150 |
+| `WW-P2` | section 3: one end of a counted value (withdrawn, section 7) | api, client, peer | 30 to 70 |
+| `WW-P3` | section 4: a slot of a pool and a lent place, two types (withdrawn, section 7) | api, client, peer | 40 to 150 |
 
 The steps land in that order, as each is ready. `WW-P3` follows `WW-P1`, whose give the lent type
 drops into. Each step is read on its own. The replacement is judged when the three have landed,
@@ -166,3 +166,24 @@ What is left over zenoh-pico's bytes after this replacement is not in these thre
 | a kept type's end runs before its place goes | an advanced entity whose kept part has an end runs it once as the place goes back | the end passed as none |
 | a boxed and a placed value end alike | a `Shared` of each, let go of last, drops its value once and gives back its memory to where it came from | an end that gives a placed value's arena to the heap |
 | a pool's slot dropped unfilled goes to its pool | a `Slot` taken and dropped before its fill leaves its pool's count as it was | a drop that gives a pool's slot to the heap |
+
+## 7. Read again at step 1: steps 2 and 3 withdrawn
+
+Read on 2026-12-17 in the same explain reports, every area, the bodies each step was to delete:
+
+| step | the bodies it deletes, as the measured images link them | bytes |
+|---|---|---:|
+| `WW-P2` | `last_boxed`, `end_boxed`, `box_head`: none linked in any of the three images, the boxed path removed by the linker; `free_boxed` 5, reached from `SharedClaim`'s drop alone | 5 |
+| `WW-P3` | client and peer: no body of a lent place at all, as `Slot::lent` is a constant where a door makes and drops its slot and the branch folds; api: the lent branch is the entity doors' own give, which `WW-P1` made one body | 0 |
+
+So `WW-P2` would delete 5 bytes and hand each of the four `last_placed` bodies a layout it does not
+use. One `last` for every placed type instead asks the head to carry the drop and the value's
+offset, a word more of RAM in each placed value, and `Kept::last` is the image's memory count's too
+(`image.rs`). `WW-P3` deletes nothing. Both are withdrawn, and the replacement is `WW-P1` alone.
+
+What is left of the three owners after it is not a second way of holding a place but the holding
+itself at its users: a counted value retained and let go where the session is assembled and read
+(452 bytes in api), the doors' takes (349) and the host region with the open's judgement (527).
+None of them is a body a structure of these owners deletes, as each is the call or the count its
+caller asks for. The heap cell's distance from zenoh-pico's 1,521 is the session store of section 0
+and these uses, and no step of this note reaches it.

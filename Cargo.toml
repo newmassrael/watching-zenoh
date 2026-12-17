@@ -246,6 +246,10 @@ members = [
     # policies and the library hands the digest out, so a tester checks the build it talks to
     # against the statement it was given.
     "crates/wz-conformance-build",
+    # The declaration's Rust outputs, made by the build script of the crate that compiles them
+    # (docs/design/generated-output-at-build.md, step 4): read from deploy/wz-config.toml into
+    # OUT_DIR, so no generated Rust file is committed for two lanes to meet in.
+    "crates/wz-decl-build",
     # The front half of the zenoh conformance test suite (ISO/IEC 9646): the
     # conformance requirements, the PICS and PIXIT proformas and wz's PICS answers, read from
     # `conformance/suite/` and held to their formats. It links nothing of the engine.
