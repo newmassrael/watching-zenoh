@@ -392,8 +392,17 @@ default-features = false
 # so without them `build_push_literal_with_meta` silently writes a plain Push
 # and the tracked capture's byte-identity oracle is what would say so. A
 # dev-dependency, so no consumer of this crate is charged for them.
+#
+# The declaration fixtures are written by the session's one writer
+# (`lent_control::LentDeclaration`), whose kinds are those of the planes a build
+# declares: the five planes below give it every kind the fixtures write.
 features = [
     "declare-final",
+    "declare-keyexpr",
+    "declare-subscriber",
+    "declare-queryable",
+    "declare-token",
+    "declare-undeclare",
     "transport-qos",
     "pubsub-qos",
     "pubsub-encoding",
