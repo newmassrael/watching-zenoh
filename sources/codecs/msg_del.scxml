@@ -78,6 +78,10 @@
        sce:kind="codec" sce:default-endian="big" name="msg_del">
   <sce:import src="timestamp.scxml" kind="codec" as="codec_zenoh_timestamp"/>
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
+  <sce:import src="source_info_ext.scxml" kind="codec" as="codec_zenoh_source_info_ext"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x02"/>
@@ -89,6 +93,19 @@
                sce:present-if="header.T"/>
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="2"
                    sce:present-if="header.Z"
-                   terminate-on="entry-flag" entry-flag-name="Z"/>
+                   terminate-on="entry-flag" entry-flag-name="Z"
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x41: `commons/zenoh-protocol/src/zenoh/del.rs` @
+             `pub type SourceInfo = zextzbuf!(0x1, false);`
+           0x42: `commons/zenoh-protocol/src/zenoh/del.rs` @
+             `pub type Attachment = zextzbuf!(0x2, false);` -->
+      <sce:known id="0x41" mandatory="false" keep="source_info" body="codec_zenoh_source_info_ext"/>
+      <sce:known id="0x42" mandatory="false" keep="attachment"/>
+    </sce:tlv-chain>
   </datamodel>
 </scxml>

@@ -3661,6 +3661,7 @@
 "wz-capi-pico:*:24b1f6a5 handshake-sieve" = ""
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
+"wz-capi-pico:*:24b1f6a5 keep-alive-after-send" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
@@ -5245,6 +5246,12 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
+
+# The link a face reports where the build carries wz's own `dtls/` link: pico has no link of that
+# kind, so it keeps the registry's answers (`connectivity`, which compiles `link_properties`).
+"wz-capi-pico:link_properties:::6eaadac3" = "wz-capi-pico|hook|link_properties::|"
+"wz-capi-pico:link_properties:::6eaadac3 connectivity" = ""
+"wz-capi-pico:link_properties:::6eaadac3 link-dtls" = ""
 "wz-capi-pico:link_reads:::381637ad" = "wz-capi-pico|hook|link_reads::|"
 "wz-capi-pico:link_reads:::381637ad keyexpr-on-links" = ""
 "wz-capi-pico:link_reads:::381637ad link-set-reads" = ""
@@ -8748,6 +8755,20 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 keyexpr-declare-on-use" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 storage-profile" = ""
+
+# A link's keep-alive paced after its last send (`keep-alive-pace`'s `after-last-send`, which
+# `carries-keep-alive-after-send` puts in the domain): the judge that reads the last send and
+# the send that stamps it, and the tick's judge beside it in the same build.
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::|"
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb carries-keep-alive-after-send" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-unicast" = ""
+
+# The keep-alive's after-last-send refused by a build without `carries-keep-alive-after-send`,
+# whose domain holds tick alone.
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability|"
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a" = "wz-session-core|hook|session_actions::bundle_tests::lease_expiry::|"
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a session-unicast" = ""
