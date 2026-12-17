@@ -1,10 +1,12 @@
 title = "the release one fetch_sub again, its unreachable underflow a trap"
 design = "docs/design/own-kernel.md"
 section = "7.3"
-status = "not-started"
+status = "branch"
+branch = "own-kernel-ok2"
+change = "Ic03d31874d224fdce50a23304c5b8c60d78d2a73"
 families = ["rest"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "own-kernel-1217"
 estimate = [0, 16]
 after = ["OK-1"]
-deletes = ["the release's compare-and-swap loop"]
+deletes = ["the release's compare-and-swap loop", "the release's debug_assert_ne! at no holder"]
