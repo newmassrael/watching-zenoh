@@ -342,6 +342,9 @@ pub enum PartsForm {
     Canonized,
     /// Only a text that is its own canonical form is a key: concatenation, which rewrites nothing.
     AsGiven,
+    /// Every text is a key as it is written, in canon form or not, as zenoh-pico's owned key
+    /// copies its text unjudged: only the room's bound and UTF-8 are held to it.
+    Verbatim,
 }
 
 /// Why [`canonize_parts_as`] made no key of its parts.
@@ -365,11 +368,34 @@ pub fn canonize_parts_as<'o>(
     dialect: KeyexprDialect,
     form: PartsForm,
 ) -> Result<&'o str, PartsRefusal> {
+    if form == PartsForm::Verbatim {
+        return verbatim_parts(parts, out);
+    }
     let canon = canonize_parts_uninit(parts, out, dialect).map_err(PartsRefusal::Canon)?;
     if form == PartsForm::AsGiven && !spelled_by(parts, canon) {
         return Err(PartsRefusal::NotAsGiven);
     }
     core::str::from_utf8(canon).map_err(|_| PartsRefusal::NotText)
+}
+
+/// The text `parts` make, written one after another into `out` and taken as it is
+/// ([`PartsForm::Verbatim`]): refused for a text longer than `out` holds, as the canonizer refuses
+/// a form past its room, and for one that is not UTF-8.
+fn verbatim_parts<'o>(
+    parts: &[&[u8]],
+    out: &'o mut [MaybeUninit<u8>],
+) -> Result<&'o str, PartsRefusal> {
+    if parts.iter().map(|part| part.len()).sum::<usize>() > out.len() {
+        return Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity));
+    }
+    let mut at = 0;
+    for part in parts {
+        at += write_bytes(&mut out[at..], part);
+    }
+    // SAFETY: the bytes of `out` before `at` were each written above, from its first byte on
+    // with no gap; the slice borrows `out` for as long as it is read.
+    let written = unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), at) };
+    core::str::from_utf8(written).map_err(|_| PartsRefusal::NotText)
 }
 
 /// Whether `form` is the text `parts` make, read part by part where each lies, so the text is
@@ -1420,6 +1446,113 @@ mod tests {
             ),
             Err(PartsRefusal::NotText)
         );
+    }
+
+    /// Under `Verbatim` a key of parts is their text as written, whether or not it is in canon
+    /// form, or has one; it is refused only past the room and where it is not UTF-8. Turned red by
+    /// a `Verbatim` that canonizes, judges the text, or writes a part over the one before it.
+    #[test]
+    fn a_key_of_parts_taken_verbatim_is_their_text() {
+        let mut room = [MaybeUninit::<u8>::uninit(); 32];
+        for (parts, text) in [
+            ([b"a/**".as_slice(), b"/**/b"], "a/**/**/b"),
+            ([b"a/", b"$*"], "a/$*"),
+            ([b"a", b"//b"], "a//b"),
+            ([b"a/b", b"/"], "a/b/"),
+            ([b"a/b", b"/c"], "a/b/c"),
+        ] {
+            assert_eq!(
+                canonize_parts_as(&parts, &mut room, KeyexprDialect::Pico, PartsForm::Verbatim),
+                Ok(text)
+            );
+        }
+        let mut tight = [MaybeUninit::<u8>::uninit(); 4];
+        assert_eq!(
+            canonize_parts_as(
+                &[b"a/b".as_slice(), b"/c"],
+                &mut tight,
+                KeyexprDialect::Pico,
+                PartsForm::Verbatim
+            ),
+            Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity))
+        );
+        assert_eq!(
+            canonize_parts_as(
+                &[b"a/\xff".as_slice()],
+                &mut room,
+                KeyexprDialect::Pico,
+                PartsForm::Verbatim
+            ),
+            Err(PartsRefusal::NotText)
+        );
+    }
+
+    /// The matcher relates a key not in canon form as its canon form: every key of a set of
+    /// probes, literal and wild, is matched, met and covered by the one exactly as by the other,
+    /// so a declaration or a write that names a key as given reaches the set its canon form
+    /// names. A text with no canon form (an empty chunk) meets nothing. Turned red by a relation
+    /// that reads a repeated `**`, a `*` after `**` or a lone `$*` chunk otherwise than the
+    /// chunk the canonizer writes for it.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double",
+        feature = "keyexpr-dollar-star",
+        feature = "keyexpr-includes"
+    ))]
+    #[test]
+    fn a_key_not_in_canon_form_relates_as_its_canon_form() {
+        use crate::keyexpr_match::{keyexpr_includes, keyexpr_intersects, keyexpr_matches};
+        const PROBES: [&str; 16] = [
+            "a", "a/b", "a/x/b", "a/x/y/b", "a/b/c", "x/b", "b", "a/x", "a/*", "a/**", "**",
+            "a/*/b", "@x/b", "a/@x/b", "a/x$*", "*/b",
+        ];
+        for (given, canon) in [
+            ("a/**/**/b", "a/**/b"),
+            ("**/**/b", "**/b"),
+            ("**/*", "*/**"),
+            ("a/**/*", "a/*/**"),
+            ("a/$*", "a/*"),
+            ("a/$*/b", "a/*/b"),
+        ] {
+            let mut text = [0u8; 16];
+            text[..given.len()].copy_from_slice(given.as_bytes());
+            let len =
+                canonize_in_place(&mut text[..given.len()], KeyexprDialect::Pico).expect("a form");
+            assert_eq!(&text[..len], canon.as_bytes(), "{given}");
+            for probe in PROBES {
+                assert_eq!(
+                    keyexpr_intersects(given, probe),
+                    keyexpr_intersects(canon, probe),
+                    "{given} meets {probe}"
+                );
+                assert_eq!(
+                    keyexpr_matches(given, probe),
+                    keyexpr_matches(canon, probe),
+                    "{given} matches {probe}"
+                );
+                assert_eq!(
+                    keyexpr_includes(given, probe),
+                    keyexpr_includes(canon, probe),
+                    "{given} covers {probe}"
+                );
+                assert_eq!(
+                    keyexpr_includes(probe, given),
+                    keyexpr_includes(probe, canon),
+                    "{probe} covers {given}"
+                );
+            }
+        }
+        for given in ["a//b", "a/b/", "/a/b"] {
+            let mut text = [0u8; 16];
+            text[..given.len()].copy_from_slice(given.as_bytes());
+            assert!(
+                canonize_in_place(&mut text[..given.len()], KeyexprDialect::Pico).is_err(),
+                "{given}"
+            );
+            for probe in PROBES {
+                assert!(!keyexpr_intersects(given, probe), "{given} meets {probe}");
+            }
+        }
     }
 
     /// A text longer than any key a bounded profile holds is taken when its form is short: the
