@@ -529,6 +529,9 @@ pub mod payload_decode;
 // [`payload::formats`] where the trait, the map and the dialect are. A caller
 // reads one module.
 mod payload_described;
+// The declared field names of the map in [`payload::formats`], indexed by the key
+// they are declared under.
+mod payload_names;
 // The facts a row's field tree holds that the row also says: a transport
 // header, a declared id, the unnamed extensions and a body's timestamp.
 // Gated on `dissect` because it reads a walked tree.
