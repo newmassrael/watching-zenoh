@@ -164,6 +164,33 @@ mod tests {
         }
     }
 
+    /// The door and the engine take the same listen locators, a port written behind white space or
+    /// a `+` among them where the build reads by zenoh-pico's rule, as its `strtoul` reads one
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `unsigned long port_val = strtoul(port, &endptr, 10);`). Turned red by an engine that reads
+    /// a socket address's port apart from the door (`locator_text`'s `socket_addr` without
+    /// `EndpointView::address_parts`), which refuses at the open what the door took.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn the_door_and_the_engine_take_a_listeners_port_alike() {
+        for text in [
+            "tcp/127.0.0.1:7447",
+            "tcp/127.0.0.1: 7447",
+            "tcp/127.0.0.1:+7447",
+            "tcp/[::1]:\t7447",
+            "tcp/127.0.0.1: 0",
+            "tcp/127.0.0.1:7447 ",
+        ] {
+            let door = checked(text, Side::Listen { port_zero: false }).is_ok();
+            let engine = wz_capi_coop::locator_text::parse_listen_locator(text).is_ok();
+            assert_eq!(door, engine, "{text:?}");
+        }
+        assert_eq!(
+            checked("tcp/127.0.0.1: 7447", Side::Listen { port_zero: false }).is_ok(),
+            picos_rule()
+        );
+    }
+
     /// The text the engine is handed of `written`.
     fn handed(written: &str) -> &str {
         wz_capi_coop::locator_text::endpoint_extent(written).unwrap_or(written)

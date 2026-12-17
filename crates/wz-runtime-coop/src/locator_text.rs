@@ -42,7 +42,7 @@ use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
 #[cfg(feature = "unixsock-stream")]
 use crate::session_drive::{UnixsockLocator, UnixsockPath};
-use wz_session_core::address_text::{read_socket_addr, read_socket_addr_v4};
+use wz_session_core::address_text::{socket_addr_at, socket_addr_v4_at};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
@@ -873,7 +873,6 @@ fn socket_addr<const IPV6: bool>(
     if parts.tail {
         return Err(DialRefused::Unsupported);
     }
-    let rest = parts.address;
     // The address is a socket address's text, as zenoh resolves a locator's address
     // (`io/zenoh-link-commons/src/lib.rs` @ `pub async fn get_ip_addrs(`): `a.b.c.d:port`, or an
     // IPv6 address in brackets, `[x:y::z]:port` with a `%scope` inside them, a number or, where
@@ -884,12 +883,18 @@ fn socket_addr<const IPV6: bool>(
     // A socket address's text is IPv6's when it opens with a bracket and IPv4's otherwise, as
     // `SocketAddr`'s own reader tells them apart: the image's one reader of both reads it, and a
     // stack without IPv6 calls the IPv4 one alone, so it never reaches the bracketed form's.
-    let read = if IPV6 {
-        read_socket_addr(rest.as_bytes())
-    } else if rest.starts_with('[') {
+    // Its host and port are the door's reading of them (`EndpointView::address_parts`), the port
+    // read by the build's rule as zenoh-pico's links read it, for a dial and a listener alike
+    // (`vendor/zenoh-pico/src/link/endpoint.c` @
+    // `unsigned long port_val = strtoul(port, &endptr, 10);`).
+    if !IPV6 && parts.address.starts_with('[') {
         return Err(DialRefused::Unsupported);
+    }
+    let (host, bracketed, port) = parts.address_parts().ok_or(DialRefused::BadAddress)?;
+    let read = if IPV6 {
+        socket_addr_at(host.as_bytes(), bracketed, port)
     } else {
-        read_socket_addr_v4(rest.as_bytes()).map(SocketAddr::V4)
+        socket_addr_v4_at(host.as_bytes(), port).map(SocketAddr::V4)
     };
     let at = read.ok_or(DialRefused::BadAddress)?;
     if at.port() == 0 && !any_port {
@@ -1607,7 +1612,6 @@ mod tests {
             ("udp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1", DialRefused::BadAddress),
             ("udp/127.0.0.1:0", DialRefused::BadAddress),
-            ("udp/127.0.0.1:+80", DialRefused::BadAddress),
             ("udp/127.0.0.256:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1.5:7447", DialRefused::BadAddress),
             ("udp/127.0.0:7447", DialRefused::BadAddress),
@@ -1658,6 +1662,53 @@ mod tests {
         std::assert_eq!(
             parse_listen_locator("udp/10.0.0.1:0"),
             Ok(Locator::udp(at([10, 0, 0, 1], 0)))
+        );
+    }
+
+    /// A port is read by the build's rule wherever an endpoint names a socket address, for a dial
+    /// and a listener alike, as the door reads it (`EndpointView::host_port`): under zenoh-pico's
+    /// rule white space and one `+` before the digits are read past, as its `strtoul` reads them,
+    /// and a 0 so written is no port; under zenoh's the digits alone. Turned red by a socket
+    /// address whose port is read apart from the door's reading (`socket_addr` without
+    /// `EndpointView::address_parts`).
+    #[test]
+    fn a_port_is_read_by_the_builds_rule_for_a_dial_and_a_listener_alike() {
+        let pico = PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
+        let by_rule = |at: SocketAddr| {
+            if pico {
+                Ok(Locator::tcp(at))
+            } else {
+                Err(DialRefused::BadAddress)
+            }
+        };
+        let v4 = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for text in [
+            "tcp/127.0.0.1: 7447",
+            "tcp/127.0.0.1:+7447",
+            "tcp/127.0.0.1:\t +7447",
+        ] {
+            std::assert_eq!(parse_locator(text), by_rule(v4), "{text:?}");
+            std::assert_eq!(parse_listen_locator(text), by_rule(v4), "{text:?}");
+            std::assert_eq!(read_endpoint(text).host_port().is_some(), pico, "{text:?}");
+        }
+        let v6 = SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 1], 7447));
+        std::assert_eq!(parse_locator("tcp/[::1]:+7447"), by_rule(v6));
+        for refused in [
+            "tcp/127.0.0.1: 0",
+            "tcp/127.0.0.1:+0",
+            "tcp/127.0.0.1:++7447",
+            "tcp/127.0.0.1:7447 ",
+            "tcp/127.0.0.1:",
+        ] {
+            std::assert_eq!(
+                parse_listen_locator(refused),
+                Err(DialRefused::BadAddress),
+                "{refused:?}"
+            );
+        }
+        std::assert_eq!(
+            parse_listen_locator("tcp/127.0.0.1:0"),
+            Ok(Locator::tcp(SocketAddr::from(([127, 0, 0, 1], 0))))
         );
     }
 
