@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Size register: a family is read by the calls inlined into a body, and bodies pico reaches only from one family are counted there by their callers; a slot-form clippy red is repaid.
+'''
+changes = '''
+- size_ledger explain adds calls per wz body (depth-one inlined calls by home owner and generic-free name, 64 B and over); schema 6 kept, older reports move nothing.
+- size_register: family key wz_calls ahead of owners, pico_roots, a [[reached]] table; advanced gains doors, language and codec areas and five reached bodies; accept_links, next_accepted and accept_at count in peers where pico's accept task is; run_due_tickers in executor; pico's cache pattern dropped (it caught the session's declaration cache).
+- interest_build.rs imports InterestForm under cfg(alloc).
+'''
+verification = '''
+- size_register --selftest and --check ok; size_ledger --selftest 255/255; static gates rc0; clippy runtime-coop session-slot rc0.
+- Kind: register correction and defect fix (slot clippy red).
+'''
+carry = '''
+- Regenerate the explain on main and refresh the readings; PJ-1 T1.
+'''
