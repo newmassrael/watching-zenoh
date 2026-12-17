@@ -838,6 +838,18 @@ mod tests {
             ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
         ];
+        // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
+        const ZENOH_SESSION_RULES: [&str; 9] = [
+            "join-sn-resolution",
+            "open-initial-sn",
+            "link-lease",
+            "droppable",
+            "fragment-first-after-gap",
+            "stale-sn-chain",
+            "reply-ext-chain",
+            "reply-err-qos",
+            "initial-push-remote",
+        ];
         let opened = wz_open_plan::open_plan::resolve_policy(None, STANDS_IN_FOR);
         for (id, own) in MOVED {
             assert_eq!(original_default(id, STANDS_IN_FOR), Some(own), "{id}");
@@ -848,7 +860,11 @@ mod tests {
                 if id == "tls-empty-roots-refused" {
                     assert!(!opened.tls_empty_roots_refused());
                 } else {
-                    assert!(!cfg!(feature = "zenoh-session-rules"), "{id}");
+                    assert!(
+                        ZENOH_SESSION_RULES.contains(&id) && !cfg!(feature = "zenoh-session-rules"),
+                        "{id}: a row is missing only for a rule of zenoh's session in a build \
+                         without them"
+                    );
                 }
                 continue;
             };
