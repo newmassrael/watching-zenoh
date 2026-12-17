@@ -135,3 +135,45 @@ a second implementation of the graph in Python would drift from it. Stages:
    answers the derived commit or the action that failed (a request to the bx session).
 3. wz: the preflight derives its merge of the item onto main's tip and runs its gates there; step 7
    goes, since a derive that fails is the answer.
+
+### 5.1 Stage 3 on `bx --land-preview`
+
+The seam bx builds (its debt 633): `bx --land-preview <rev> [--json]` runs the target branch's
+`[land] derive` on `<rev>` by the integrator's code path and answers the derived commit, or with
+`--json` each action's result; `cache = true` actions share their keys with the landing, and
+nothing lands, no queue ref is written and nothing is pushed.
+
+What the preflight does with it, in `run_check`:
+
+1. The candidate. The preflight already makes main's tip merged with the item (its item 1, with
+   the merge drivers of bx.toml). It writes that merge as a commit (parents: main's tip, the item)
+   and asks the preview of it, started beside the gates of the head, since it waits on a machine.
+   The merge onto the items ahead (item 2) is not previewed: the integrator derives once at the
+   candidate's end, and an item ahead's own derive is that item's question.
+2. Which gates read the derived commit. The pre-push hook judges the integrator's range, main's
+   tip to the derived candidate. A gate of `TIP_GATES` given a revision (`{base}`, `{range}`,
+   `{head}`) is given that range: 0m, 1c, 1e, 1f, 1h, 1j, `abi`, `size` and `change`. A gate
+   that reads the checkout (`clean`: 1g, 1k, `lanes`, `arms`, `tools`) keeps the head: the
+   derived files are in no checkout, and none of the five reads one today. A gate given a
+   revision whose `reads` meet no derive output may stay on the head; the rule above is the one
+   that needs no table of which gate reads what.
+3. `abi` is `abi_register.py --added <main's tip>..<derived>`: the findings of the filed tree
+   that main has not. On the derived commit the pending records are filed and the generated
+   files are the filing's, so a lane's generated revision files from another register (the
+   returned item that asked this stage) are no finding, and a record the filing refuses is
+   `derive-failed` at `abi-file`, not a gate's finding.
+4. Step 7 goes: `ungenerated`, `kept_result` and the preflight's use of
+   `out_source_hash_gate.py` are removed. A document `regen-codegen` refuses is the preview's
+   `derive-failed` at that action; the command it named to run by hand is not needed.
+5. The refusal. `derive-failed` refuses the item: "the landing's derive fails at
+   [actions.<name>] of bx.toml: <its last lines>; to land it: repair what it names in a commit".
+6. No preview (a bx without the flag, no bx, the fleet unreachable): a note, and the gates given a
+   revision are not run on the head, since their verdict on a tree that is not derived is not the
+   hook's; the integrator judges them. The gates of the checkout run as now.
+7. Time. The preview is waited for to its end, as gate 1j is: what it runs is keyed as the
+   landing's, so its minutes are the landing's minutes spent earlier, not spent twice.
+
+Questions to bx, for the seam: whether `<rev>` may be a commit no ref names; whether the derived
+commit's objects are in the clone when the preview answers (the gates read it with git); and
+whether the preview may take the merge itself (`--onto <target>`), so the merge is made by one
+code path and the preflight's own stays only to name a conflict.
