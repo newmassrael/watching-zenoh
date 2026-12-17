@@ -3633,6 +3633,7 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
+ "wz-own",
  "wz-platform",
  "wz-router-core",
  "wz-routing-graph",

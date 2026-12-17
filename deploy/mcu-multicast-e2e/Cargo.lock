@@ -1031,6 +1031,7 @@ dependencies = [
  "wz-capi-port",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-core",

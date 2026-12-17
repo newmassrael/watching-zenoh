@@ -1037,6 +1037,7 @@ dependencies = [
  "wz-link-quic",
  "wz-node-time",
  "wz-open-plan",
+ "wz-own",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-coop",

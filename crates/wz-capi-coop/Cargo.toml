@@ -38,6 +38,9 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
+# The ownership kernel's retirement of what lies under the engine (`RetiresFirst`), which its last
+# holder runs before the engine goes: no `std`, nothing allocated.
+wz-own = { path = "../wz-own" }
 # The port, without its host half: `std` below asks for it (src/lib.rs, "Where it builds").
 wz-capi-port = { path = "../wz-capi-port", default-features = false }
 # The lock, the mutex, the condition variable and the threads the engine's state is held under, and

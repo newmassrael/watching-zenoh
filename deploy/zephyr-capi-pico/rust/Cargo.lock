@@ -705,6 +705,7 @@ dependencies = [
  "wz-heap",
  "wz-host-sync",
  "wz-node-time",
+ "wz-own",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-coop",
