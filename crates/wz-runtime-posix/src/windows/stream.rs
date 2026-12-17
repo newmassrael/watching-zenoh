@@ -601,6 +601,7 @@ impl Drop for WindowsTcpListener {
 
 impl StreamSocket for WindowsTcpSocket {
     type Error = WindowsNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     fn lost_cause_of(error: &WindowsNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.code().unwrap_or(0))

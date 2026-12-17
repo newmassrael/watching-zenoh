@@ -859,6 +859,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
 
 impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     type Error = QuicError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 

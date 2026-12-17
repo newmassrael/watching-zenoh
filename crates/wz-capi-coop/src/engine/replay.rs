@@ -101,8 +101,7 @@ use wz_session_core::wire_id::EntityId;
 #[cfg(any(
     feature = "interest-answer",
     feature = "group",
-    all(feature = "push", not(wz_told_at_once)),
-    all(wz_send_lock, wz_send_legs, not(wz_in_place)),
+    feature = "push",
     feature = "query"
 ))]
 use wz_session_core::wire_id::ExprId;
@@ -137,7 +136,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
         waits: bool,
     },
     /// Over the link's actions, which the caller holds lent.
-    #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
+    #[cfg(all(wz_send_waits, wz_plans))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
@@ -160,13 +159,14 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             delta,
             push_id,
             #[cfg(not(wz_plans))]
-            waits: matches!(self, Self::Held { waits: true, .. }),
+            ask: (!matches!(self, Self::Held { waits: true, .. }))
+                .then_some(wz_session_core::session_actions::RoomAsk::Tries),
             no_room: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(false),
         };
         let took = match self {
             Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
-            #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
+            #[cfg(all(wz_send_waits, wz_plans))]
             Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
         };
         *ended |= send.ended.get();
@@ -873,16 +873,23 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// the message: zenoh-pico pushes a new peer every declaration before anything names one
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
-    /// The one rule every form's leg reads before it names a declaration on a link
-    /// (`Session::declare_first_on`), and a get's request on each face. A session that keeps
+    /// The one rule a message reads before it names a declaration on a link: a get's request on
+    /// each face, and a put on every face at once (`Self::names_everywhere`). A session that keeps
     /// nothing of what its peers were told (`wz_told_at_once`) holds it only while no face's
     /// replay is under way (`Self::told_every_link`).
-    #[cfg(any(
-        all(feature = "push", not(wz_told_at_once)),
-        all(wz_send_lock, wz_send_legs, not(wz_in_place)),
-        feature = "query"
-    ))]
+    #[cfg(any(all(feature = "push", not(wz_told_at_once)), feature = "query"))]
     fn names_on(&self, at: usize, id: ExprId) -> bool;
+
+    /// Whether a message to every face may name the key expression declaration `id`
+    /// (`Self::names_on` of each): what a put reads, whose one leg is encoded once for all its
+    /// faces, so it names its key by `id` only then and whole otherwise, waiting for no replay. A
+    /// face whose link was told nothing yet holds its peer's reading of the put to the whole key,
+    /// as zenoh names a put on each face by the declaration that face holds
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Its answer for `0`, which
+    /// names no declaration, is not read: such a key goes whole either way.
+    #[cfg(feature = "push")]
+    fn names_everywhere(&self, id: ExprId) -> bool;
 
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
     /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
@@ -1466,14 +1473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }
 
-    #[cfg(all(
-        not(wz_told_at_once),
-        any(
-            feature = "push",
-            all(wz_send_lock, wz_send_legs, not(wz_in_place)),
-            feature = "query"
-        )
-    ))]
+    #[cfg(all(not(wz_told_at_once), any(feature = "push", feature = "query")))]
     fn names_on(&self, at: usize, id: ExprId) -> bool {
         if id == 0 || !self.owes_changes(at) {
             return true;
@@ -1488,6 +1488,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let row = DeclaredRow::of(handle);
         !tables.tells(row, link_sets::face_link(place.row)) || tables.told_to(row).has(at)
+    }
+
+    // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
+    // only ones asked (`Self::owing_changes`).
+    #[cfg(all(feature = "push", not(wz_told_at_once)))]
+    fn names_everywhere(&self, id: ExprId) -> bool {
+        if id == 0 {
+            return true;
+        }
+        let tables = super::tables(&self.app);
+        let mut from = 0;
+        while let Some(at) = tables.next_owing_face(from) {
+            if at >= self.faces.places() {
+                break;
+            }
+            if !self.names_on(at, id) {
+                return false;
+            }
+            from = at.saturating_add(1);
+        }
+        true
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1540,6 +1561,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_told_at_once, feature = "query"))]
     fn names_on(&self, _at: usize, id: ExprId) -> bool {
         id == 0 || self.told_every_link()
+    }
+
+    // The id is not asked: a key named by no declaration goes whole either way.
+    #[cfg(all(wz_told_at_once, feature = "push"))]
+    fn names_everywhere(&self, _id: ExprId) -> bool {
+        self.told_every_link()
     }
 
     // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.
@@ -1619,14 +1646,15 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
-/// or the next operation to write once it has room (`Replays::tell_owed`). One that `waits` is
-/// sent as a message of an operation's own is, waiting for its link's room.
+/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`
+/// is sent as a message of an operation's own is, waiting for its link's room, and one whose wait
+/// was spent before the operation's take asks as such a send (`RoomAsk::Spent`).
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
     /// The interest id the envelope of a declaration carries (`Replay::push_id`).
     push_id: PushId,
     #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
-    waits: bool,
+    ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
 }
@@ -1634,14 +1662,14 @@ struct OwedSend<'d, 't> {
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
-        let waits = self.waits;
+        let ask = self.ask;
         // A change sent as it is made where the reader waits for no room asks once and waits for
         // it itself (`at_once::send`).
         #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
-        let waits = false;
+        let ask = Some(wz_session_core::session_actions::RoomAsk::Tries);
         let before = actions.room_ask();
-        if !waits {
-            actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
+        if let Some(ask) = ask {
+            actions.set_room_ask(ask);
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();

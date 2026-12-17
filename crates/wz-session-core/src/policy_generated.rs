@@ -1399,6 +1399,108 @@ impl Default for KeyWireForm {
     }
 }
 
+/// `declaration-sync-timeout`: What a node does when the peer of a link has not ended its
+/// initial declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up.
+/// `give-up-interest` goes on with the link and counts the sync as given up, as zenoh does.
+/// `lose-link` takes a peer whose first sync made no progress in that time as one that is
+/// not alive: a link this node dialled is lost and dialled again as the session's reconnect
+/// says, and a link it accepted is closed with a Close whose reason is generic. The time is
+/// one with no progress: it is counted from the link's establishment, and each declaration
+/// of the peer's, its end among them, restarts it, so a peer that goes on declaring keeps
+/// its link however long its sync takes. The sync is awaited where the
+/// reliable-gap-reconnect policy awaits it: on a link this node accepted and on one it
+/// dialled to a peer; a link it dialled to a router or a client is settled from its start
+/// and never lost this way. A build without the declaration-sync-lose-link capability has
+/// only `give-up-interest`.
+/// Upstream: zenoh gives up on an Interest its peer has not answered once
+/// routing/interests/timeout passes, ends it as answered and goes on with the link
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`):
+/// `give-up-interest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclarationSyncTimeout {
+    /// `give-up-interest`.
+    GiveUpInterest,
+    /// `lose-link`.
+    LoseLink,
+}
+
+impl DeclarationSyncTimeout {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::GiveUpInterest => "give-up-interest",
+            Self::LoseLink => "lose-link",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["give-up-interest", "lose-link"];
+    const ALL: [Self; 2] = [Self::GiveUpInterest, Self::LoseLink];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::GiveUpInterest)
+    }
+}
+
+impl Default for DeclarationSyncTimeout {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `key-declaration-demand`: Which links a key expression the node declares is told to.
+/// `every-link` tells every link, as zenoh-pico does. `south-on-interest` tells a link to a
+/// node this one stands north of (a router's link to a peer or a client, a peer's link to a
+/// client) a key expression only before the first message that names a key by it, and only
+/// once the peer asked for key expressions matching it (an Interest with key expressions in
+/// it, current and future or future only), as zenoh's and zenoh-c's sessions tell it: until
+/// then that link is sent the key whole, and a token and a get name theirs whole on it. A
+/// link to a node north of this one, or beside it, is told every key expression. The
+/// Interests of a peer this keeps are MAX_INBOUND_KEY_INTERESTS at most, and one past them
+/// is not kept. A build without the keyexpr-declare-on-interest capability has only
+/// `every-link`.
+/// Upstream: zenoh-pico declares a key expression to every peer when the program declares
+/// it (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
+/// `every-link`. zenoh declares one to a face its node stands north of only where that face
+/// asked for key expressions matching it, and names the key whole there otherwise
+/// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyDeclarationDemand {
+    /// `every-link`.
+    EveryLink,
+    /// `south-on-interest`.
+    SouthOnInterest,
+}
+
+impl KeyDeclarationDemand {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::EveryLink => "every-link",
+            Self::SouthOnInterest => "south-on-interest",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["every-link", "south-on-interest"];
+    const ALL: [Self; 2] = [Self::EveryLink, Self::SouthOnInterest];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EveryLink)
+    }
+}
+
+impl Default for KeyDeclarationDemand {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `held-publish-drop`: What a droppable publish is dropped on when it finds the session
 /// held by a send that waits on one of its faces, in a session that holds every face under
 /// one lock. `held-faces` drops it on the faces the send waits on and keeps it, in
@@ -2467,17 +2569,17 @@ impl Default for LinkActivation {
     }
 }
 
-/// `lease-expiry`: When a link whose peer has gone quiet, or a group member that has, is
-/// let go for its lease. `after-last-receipt` is zenoh's: a message received stamps its
-/// time, the lease counts from the later of the establishment and the last message, and
-/// ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease
-/// after the judgment before, the establishment standing for the first one before (for a
-/// group, its first walk of the members), and a judgment keeps a peer heard since the one
-/// before and lets go of one that was not. A message received stamps its time under either
-/// value. So a peer is let go after between one and two leases of quiet. Either way the
-/// lease is the one the two ends adopted, or a member's capped by the group's; under
-/// `once-a-lease` a group judges its members together, the least of their leases apart. The
-/// library is built with one value, which no session or document chooses.
+/// `lease-expiry`: When a link whose peer has gone quiet is let go for its lease.
+/// `after-last-receipt` is zenoh's: a message received stamps its time, the lease counts
+/// from the later of the establishment and the last message, and ends once it has passed.
+/// `once-a-lease` is zenoh-pico's: the lease is judged a lease after the judgment before,
+/// the establishment standing for the first one before, and a judgment keeps a peer heard
+/// since the one before and lets go of one that was not. A message received stamps its time
+/// under either value. So a peer is let go after between one and two leases of quiet.
+/// Either way the lease is the one the two ends adopted. A group member is let go a lease
+/// after it was last heard under either value, its lease bounded as `link-lease` says, so
+/// no member outlives its own. The library is built with one value, which no session or
+/// document chooses.
 /// Upstream: Ends a link whose peer has sent nothing for the lease since the last batch it
 /// read: a link's reader restarts a tracker on each batch, and the tracker, woken at its
 /// last restart plus the lease, finds no restart since and expires the link
@@ -2510,6 +2612,106 @@ impl LeaseExpiry {
 }
 
 impl Default for LeaseExpiry {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `known-peer-mismatch`: What a group does when a member it admitted sends a JOIN whose
+/// terms it can no longer read it by: which terms those are is the group's JOIN rule.
+/// `end-transport` is zenoh's: the group's session ends, its members are released and its
+/// link is closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+/// member is let go, its departure told, and the group runs on; the member's next JOIN
+/// admits it again under the terms it then states. Under zenoh's rule a member's JOIN of
+/// another batch size is heard either way, as zenoh reads a member's batch size only at its
+/// admission. The library is built with one value, which no session or document chooses.
+/// Upstream: Ends the whole group transport when a member's JOIN states another version,
+/// zid, role, resolution, lease or offer of conduits than the one that admitted it: the
+/// JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!("{}", e);`), and
+/// the link's reader that sees the failure deletes its transport
+/// (`io/zenoh-transport/src/multicast/link.rs` @
+/// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownPeerMismatch {
+    /// `end-transport`.
+    EndTransport,
+    /// `forget-peer`.
+    ForgetPeer,
+}
+
+impl KnownPeerMismatch {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::EndTransport => "end-transport",
+            Self::ForgetPeer => "forget-peer",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["end-transport", "forget-peer"];
+    const ALL: [Self; 2] = [Self::EndTransport, Self::ForgetPeer];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::ForgetPeer)
+    }
+}
+
+impl Default for KnownPeerMismatch {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `group-join-rule`: Whose rule a group judges its members' JOINs by. `pico` is
+/// zenoh-pico's: a member's JOIN gives the member its next sequence numbers and its lease,
+/// a member whose resolutions or batch size changed is one the group can no longer read,
+/// and the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh` is
+/// zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of conduits
+/// than its admission's is one the group can no longer read, another node's JOIN at a
+/// member's address replaces the member, a full table turns a new node away before its
+/// terms are read, a node that offers no per-priority conduits ignores a JOIN that does,
+/// and the group sends only its JOINs. What becomes of a member the group can no longer
+/// read is `known-peer-mismatch`. The library is built with one value, which no session or
+/// document chooses.
+/// Upstream: Reads a member's JOIN against the JOIN that admitted it, and another id, role,
+/// lease or offer of conduits than the admission's fails the read
+/// (`io/zenoh-transport/src/multicast/rx.rs` @
+/// `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node that
+/// offers no per-priority conduits ignores a JOIN that does
+/// (`io/zenoh-transport/src/multicast/rx.rs` @
+/// `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group sends
+/// only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+/// `_ = join(last_join, config.join_interval) => {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupJoinRule {
+    /// `zenoh`.
+    Zenoh,
+    /// `pico`.
+    Pico,
+}
+
+impl GroupJoinRule {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Zenoh => "zenoh",
+            Self::Pico => "pico",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["zenoh", "pico"];
+    const ALL: [Self; 2] = [Self::Zenoh, Self::Pico];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_GROUP_JOIN_RULE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Pico)
+    }
+}
+
+impl Default for GroupJoinRule {
     /// The build default; a machine reads the value of the snapshot it is handed instead.
     fn default() -> Self {
         Self::DEFAULT
@@ -2577,6 +2779,16 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
     ("handshake-cookie", Original::Zenoh, "stateless"),
+    (
+        "key-declaration-demand",
+        Original::ZenohC,
+        "south-on-interest",
+    ),
+    (
+        "key-declaration-demand",
+        Original::Zenoh,
+        "south-on-interest",
+    ),
     ("held-publish-drop", Original::ZenohC, "held-faces"),
     ("held-publish-drop", Original::Zenoh, "held-faces"),
     ("querier-matching-includes", Original::ZenohC, "on"),
@@ -2648,6 +2860,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ),
     ("lease-expiry", Original::ZenohC, "after-last-receipt"),
     ("lease-expiry", Original::Zenoh, "after-last-receipt"),
+    ("known-peer-mismatch", Original::ZenohC, "end-transport"),
+    ("known-peer-mismatch", Original::Zenoh, "end-transport"),
+    ("group-join-rule", Original::ZenohC, "zenoh"),
+    ("group-join-rule", Original::Zenoh, "zenoh"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -2844,6 +3060,20 @@ pub struct SessionPolicy {
     /// declared to that peer first, or by the whole key; a peer reads an id only when it
     /// was declared to it, and refuses one it never was.
     key_wire_form: KeyWireFormBound,
+    /// `declaration-sync-timeout`. Upstream: zenoh gives up on an Interest its peer has not
+    /// answered once routing/interests/timeout passes, ends it as answered and goes on with
+    /// the link (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`):
+    /// `give-up-interest`.
+    declaration_sync_timeout: DeclarationSyncTimeoutBound,
+    /// `key-declaration-demand`. Upstream: zenoh-pico declares a key expression to every
+    /// peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
+    /// `every-link`. zenoh declares one to a face its node stands north of only where that
+    /// face asked for key expressions matching it, and names the key whole there otherwise
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`.
+    key_declaration_demand: KeyDeclarationDemandBound,
     /// `held-publish-drop`. Upstream: zenoh gives each transport a transmission queue of
     /// its own, so a droppable message that one transport's full queue drops is still
     /// queued on the session's other transports: `held-faces`. zenoh-pico's peers of one
@@ -3160,6 +3390,24 @@ pub struct SessionPolicy {
     /// expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
     lease_expiry: LeaseExpiryBound,
+    /// `known-peer-mismatch`. Upstream: Ends the whole group transport when a member's JOIN
+    /// states another version, zid, role, resolution, lease or offer of conduits than the
+    /// one that admitted it: the JOIN's read fails
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!("{}", e);`), and the link's
+    /// reader that sees the failure deletes its transport
+    /// (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+    known_peer_mismatch: KnownPeerMismatchBound,
+    /// `group-join-rule`. Upstream: Reads a member's JOIN against the JOIN that admitted
+    /// it, and another id, role, lease or offer of conduits than the admission's fails the
+    /// read (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node
+    /// that offers no per-priority conduits ignores a JOIN that does
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group
+    /// sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `_ = join(last_join, config.join_interval) => {`).
+    group_join_rule: GroupJoinRuleBound,
 }
 
 impl SessionPolicy {
@@ -3209,6 +3457,8 @@ impl SessionPolicy {
             handshake_stray_message: Bound::build_default(),
             handshake_cookie: Bound::build_default(),
             key_wire_form: Bound::build_default(),
+            declaration_sync_timeout: Bound::build_default(),
+            key_declaration_demand: Bound::build_default(),
             held_publish_drop: Bound::build_default(),
             write_filter_scope: Bound::build_default(),
             querier_matching_includes: Bound::build_default(),
@@ -3269,6 +3519,8 @@ impl SessionPolicy {
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
             lease_expiry: Bound::build_default(),
+            known_peer_mismatch: Bound::build_default(),
+            group_join_rule: Bound::build_default(),
         }
     }
 
@@ -3296,6 +3548,7 @@ impl SessionPolicy {
             stale_sn_chain: Bound::inside(StaleSnChain::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
@@ -3330,6 +3583,8 @@ impl SessionPolicy {
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
+            known_peer_mismatch: Bound::inside(KnownPeerMismatch::of_original(original)),
+            group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -3371,6 +3626,11 @@ impl SessionPolicy {
         pick.select(self, Self::select_stale_sn_chain, StaleSnChain::STATED)?;
         pick.select(self, Self::select_crossing_links, CrossingLinks::STATED)?;
         pick.select(self, Self::select_handshake_cookie, HandshakeCookie::STATED)?;
+        pick.select(
+            self,
+            Self::select_key_declaration_demand,
+            KeyDeclarationDemand::STATED,
+        )?;
         pick.select(
             self,
             Self::select_held_publish_drop,
@@ -3471,6 +3731,12 @@ impl SessionPolicy {
             EstablishmentFailure::STATED,
         )?;
         pick.select(self, Self::select_lease_expiry, LeaseExpiry::STATED)?;
+        pick.select(
+            self,
+            Self::select_known_peer_mismatch,
+            KnownPeerMismatch::STATED,
+        )?;
+        pick.select(self, Self::select_group_join_rule, GroupJoinRule::STATED)?;
         Ok(())
     }
 
@@ -4050,6 +4316,34 @@ impl SessionPolicy {
         value: KeyWireForm,
     ) -> Result<(), OutsideDomain<KeyWireForm>> {
         self.key_wire_form = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declaration-sync-timeout` as this snapshot holds it.
+    pub const fn declaration_sync_timeout(&self) -> DeclarationSyncTimeout {
+        self.declaration_sync_timeout.get()
+    }
+
+    /// Selects `declaration-sync-timeout`, when the build's domain holds `value`.
+    pub fn select_declaration_sync_timeout(
+        &mut self,
+        value: DeclarationSyncTimeout,
+    ) -> Result<(), OutsideDomain<DeclarationSyncTimeout>> {
+        self.declaration_sync_timeout = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `key-declaration-demand` as this snapshot holds it.
+    pub const fn key_declaration_demand(&self) -> KeyDeclarationDemand {
+        self.key_declaration_demand.get()
+    }
+
+    /// Selects `key-declaration-demand`, when the build's domain holds `value`.
+    pub fn select_key_declaration_demand(
+        &mut self,
+        value: KeyDeclarationDemand,
+    ) -> Result<(), OutsideDomain<KeyDeclarationDemand>> {
+        self.key_declaration_demand = Bound::select(value)?;
         Ok(())
     }
 
@@ -4884,6 +5178,34 @@ impl SessionPolicy {
         value: LeaseExpiry,
     ) -> Result<(), OutsideDomain<LeaseExpiry>> {
         self.lease_expiry = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `known-peer-mismatch` as this snapshot holds it.
+    pub const fn known_peer_mismatch(&self) -> KnownPeerMismatch {
+        self.known_peer_mismatch.get()
+    }
+
+    /// Selects `known-peer-mismatch`, when the build's domain holds `value`.
+    pub fn select_known_peer_mismatch(
+        &mut self,
+        value: KnownPeerMismatch,
+    ) -> Result<(), OutsideDomain<KnownPeerMismatch>> {
+        self.known_peer_mismatch = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `group-join-rule` as this snapshot holds it.
+    pub const fn group_join_rule(&self) -> GroupJoinRule {
+        self.group_join_rule.get()
+    }
+
+    /// Selects `group-join-rule`, when the build's domain holds `value`.
+    pub fn select_group_join_rule(
+        &mut self,
+        value: GroupJoinRule,
+    ) -> Result<(), OutsideDomain<GroupJoinRule>> {
+        self.group_join_rule = Bound::select(value)?;
         Ok(())
     }
 }
@@ -8552,6 +8874,195 @@ impl PolicyField for KeyWireForm {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.key_wire_form.get()
+    }
+}
+
+/// How `declaration-sync-timeout` is held: in no byte when its domain is one value.
+type DeclarationSyncTimeoutBound = Bound<DeclarationSyncTimeout, { DeclarationSyncTimeout::HELD }>;
+
+impl PolicyValue for DeclarationSyncTimeout {
+    const POLICY: &'static str = "declaration-sync-timeout";
+    const ALL: &'static [Self] = &[Self::GiveUpInterest, Self::LoseLink];
+    const IDS: &'static [&'static str] = &["give-up-interest", "lose-link"];
+    const NAMES: &'static str = "declaration-sync-timeout\0give-up-interest\0lose-link";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_GIVE_UP_INTEREST"),
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_LOSE_LINK"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-declaration-sync-lose-link"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::GiveUpInterest,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DeclarationSyncTimeout {
+    /// The domain the build states of `declaration-sync-timeout`, read as though it carried
+    /// `carries-declaration-sync-lose-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_GIVE_UP_INTEREST"),
+            option_env!("WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_LOSE_LINK"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    DeclarationSyncTimeout::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclarationSyncTimeout>(DeclarationSyncTimeout::DEFAULT as usize),
+    "the default of declaration-sync-timeout is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-declaration-sync-lose-link")]
+impl PolicyField for DeclarationSyncTimeout {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclarationSyncTimeout);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declaration_sync_timeout(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declaration_sync_timeout.get()
+    }
+}
+
+/// How `key-declaration-demand` is held: in no byte when its domain is one value.
+type KeyDeclarationDemandBound = Bound<KeyDeclarationDemand, { KeyDeclarationDemand::HELD }>;
+
+impl PolicyValue for KeyDeclarationDemand {
+    const POLICY: &'static str = "key-declaration-demand";
+    const ALL: &'static [Self] = &[Self::EveryLink, Self::SouthOnInterest];
+    const IDS: &'static [&'static str] = &["every-link", "south-on-interest"];
+    const NAMES: &'static str = "key-declaration-demand\0every-link\0south-on-interest";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_EVERY_LINK"),
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        Self::SouthOnInterest as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        Self::SouthOnInterest as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::EveryLink,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl KeyDeclarationDemand {
+    /// The domain the build states of `key-declaration-demand`, read as though it carried
+    /// `carries-keyexpr-declare-on-interest`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_EVERY_LINK"),
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl KeyDeclarationDemand {
+    /// Whether the build's environment states `key-declaration-demand` (`WZ_POLICY_KEY_DECLARATION_DEMAND`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::SouthOnInterest,
+            Original::Zenoh => Self::SouthOnInterest,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => {
+                option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
+            }
+            Original::Zenoh => {
+                option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
+            }
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    KeyDeclarationDemand::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<KeyDeclarationDemand>(KeyDeclarationDemand::DEFAULT as usize),
+    "the default of key-declaration-demand is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-keyexpr-declare-on-interest")]
+impl PolicyField for KeyDeclarationDemand {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KeyDeclarationDemand);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_key_declaration_demand(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.key_declaration_demand.get()
     }
 }
 
@@ -15990,9 +16501,243 @@ impl PolicyField for LeaseExpiry {
     }
 }
 
+/// How `known-peer-mismatch` is held: in no byte when its domain is one value.
+type KnownPeerMismatchBound = Bound<KnownPeerMismatch, { KnownPeerMismatch::HELD }>;
+
+impl PolicyValue for KnownPeerMismatch {
+    const POLICY: &'static str = "known-peer-mismatch";
+    const ALL: &'static [Self] = &[Self::EndTransport, Self::ForgetPeer];
+    const IDS: &'static [&'static str] = &["end-transport", "forget-peer"];
+    const NAMES: &'static str = "known-peer-mismatch\0end-transport\0forget-peer";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+            option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_FORGET_PEER"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+        Self::EndTransport as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+        Self::EndTransport as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::ForgetPeer,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl KnownPeerMismatch {
+    /// Whether the build's environment states `known-peer-mismatch` (`WZ_POLICY_KNOWN_PEER_MISMATCH`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::EndTransport,
+            Original::Zenoh => Self::EndTransport,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+            Original::Zenoh => option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else the declared default.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::ForgetPeer;
+        };
+        let own = match original {
+            Original::ZenohC => Self::EndTransport,
+            Original::Zenoh => Self::EndTransport,
+            _ => Self::ForgetPeer,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::ForgetPeer
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    KnownPeerMismatch::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<KnownPeerMismatch>(KnownPeerMismatch::DEFAULT as usize),
+    "the default of known-peer-mismatch is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for KnownPeerMismatch {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KnownPeerMismatch);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_known_peer_mismatch(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.known_peer_mismatch.get()
+    }
+}
+
+/// How `group-join-rule` is held: in no byte when its domain is one value.
+type GroupJoinRuleBound = Bound<GroupJoinRule, { GroupJoinRule::HELD }>;
+
+impl PolicyValue for GroupJoinRule {
+    const POLICY: &'static str = "group-join-rule";
+    const ALL: &'static [Self] = &[Self::Zenoh, Self::Pico];
+    const IDS: &'static [&'static str] = &["zenoh", "pico"];
+    const NAMES: &'static str = "group-join-rule\0zenoh\0pico";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+            option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_PICO"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::Pico,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GroupJoinRule {
+    /// Whether the build's environment states `group-join-rule` (`WZ_POLICY_GROUP_JOIN_RULE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_GROUP_JOIN_RULE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Zenoh,
+            Original::Zenoh => Self::Zenoh,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+            Original::Zenoh => option_env!("WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else the declared default.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::Pico;
+        };
+        let own = match original {
+            Original::ZenohC => Self::Zenoh,
+            Original::Zenoh => Self::Zenoh,
+            _ => Self::Pico,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::Pico
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    GroupJoinRule::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GroupJoinRule>(GroupJoinRule::DEFAULT as usize),
+    "the default of group-join-rule is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for GroupJoinRule {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GroupJoinRule);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_group_join_rule(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.group_join_rule.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 47] = [
+const CARRIED: [bool; 49] = [
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -16000,6 +16745,8 @@ const CARRIED: [bool; 47] = [
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-declaration-sync-lose-link"),
+    cfg!(feature = "carries-keyexpr-declare-on-interest"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -16109,6 +16856,10 @@ pub enum SnapshotField {
     HandshakeStrayMessage,
     HandshakeCookie,
     KeyWireForm,
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    DeclarationSyncTimeout,
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    KeyDeclarationDemand,
     HeldPublishDrop,
     WriteFilterScope,
     QuerierMatchingIncludes,
@@ -16209,6 +16960,8 @@ pub enum SnapshotField {
     EstablishmentFailure,
     LinkActivation,
     LeaseExpiry,
+    KnownPeerMismatch,
+    GroupJoinRule,
 }
 
 impl SnapshotField {
@@ -16264,6 +17017,10 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => HandshakeStrayMessage::NAMES,
             Self::HandshakeCookie => HandshakeCookie::NAMES,
             Self::KeyWireForm => KeyWireForm::NAMES,
+            #[cfg(feature = "carries-declaration-sync-lose-link")]
+            Self::DeclarationSyncTimeout => DeclarationSyncTimeout::NAMES,
+            #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+            Self::KeyDeclarationDemand => KeyDeclarationDemand::NAMES,
             Self::HeldPublishDrop => HeldPublishDrop::NAMES,
             Self::WriteFilterScope => WriteFilterScope::NAMES,
             Self::QuerierMatchingIncludes => QuerierMatchingIncludes::NAMES,
@@ -16364,6 +17121,8 @@ impl SnapshotField {
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
             Self::LeaseExpiry => LeaseExpiry::NAMES,
+            Self::KnownPeerMismatch => KnownPeerMismatch::NAMES,
+            Self::GroupJoinRule => GroupJoinRule::NAMES,
         }
     }
 
@@ -16427,6 +17186,10 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(HandshakeStrayMessage, handshake_stray_message),
     field_held!(HandshakeCookie, handshake_cookie),
     field_held!(KeyWireForm, key_wire_form),
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    field_held!(DeclarationSyncTimeout, declaration_sync_timeout),
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    field_held!(KeyDeclarationDemand, key_declaration_demand),
     field_held!(HeldPublishDrop, held_publish_drop),
     field_held!(WriteFilterScope, write_filter_scope),
     field_held!(QuerierMatchingIncludes, querier_matching_includes),
@@ -16527,11 +17290,13 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(EstablishmentFailure, establishment_failure),
     field_held!(LinkActivation, link_activation),
     field_held!(LeaseExpiry, lease_expiry),
+    field_held!(KnownPeerMismatch, known_peer_mismatch),
+    field_held!(GroupJoinRule, group_join_rule),
 ];
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -16585,6 +17350,10 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HandshakeStrayMessage>(),
     PolicyEntry::of::<HandshakeCookie>(),
     PolicyEntry::of::<KeyWireForm>(),
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    PolicyEntry::of::<DeclarationSyncTimeout>(),
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    PolicyEntry::of::<KeyDeclarationDemand>(),
     PolicyEntry::of::<HeldPublishDrop>(),
     PolicyEntry::of::<WriteFilterScope>(),
     PolicyEntry::of::<QuerierMatchingIncludes>(),
@@ -16685,13 +17454,15 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),
     PolicyEntry::of::<LeaseExpiry>(),
+    PolicyEntry::of::<KnownPeerMismatch>(),
+    PolicyEntry::of::<GroupJoinRule>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 100] = [
+pub const STATABLE_POLICY_NAMES: [&str; 102] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -16734,6 +17505,8 @@ pub const STATABLE_POLICY_NAMES: [&str; 100] = [
     HandshakeStrayMessage::NAMES,
     HandshakeCookie::NAMES,
     KeyWireForm::NAMES,
+    DeclarationSyncTimeout::NAMES,
+    KeyDeclarationDemand::NAMES,
     HeldPublishDrop::NAMES,
     WriteFilterScope::NAMES,
     QuerierMatchingIncludes::NAMES,
@@ -16850,6 +17623,10 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "unchecked"),
         Statement::new("key-wire-form", "declared"),
+        #[cfg(feature = "carries-declaration-sync-lose-link")]
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
+        #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
@@ -17009,6 +17786,10 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "unchecked"),
         Statement::new("key-wire-form", "declared"),
+        #[cfg(feature = "carries-declaration-sync-lose-link")]
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
+        #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
@@ -17118,7 +17899,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 102] = [
+const OWN_ZENOH_PICO: [OwnValue; 106] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -17324,6 +18105,16 @@ const OWN_ZENOH_PICO: [OwnValue; 102] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-timeout",
+        "give-up-interest",
+        <DeclarationSyncTimeout as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-declaration-demand",
+        "every-link",
+        <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-publish-drop",
@@ -17625,6 +18416,16 @@ const OWN_ZENOH_PICO: [OwnValue; 102] = [
         "once-a-lease",
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "known-peer-mismatch",
+        "forget-peer",
+        <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-join-rule",
+        "pico",
+        <GroupJoinRule as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -17674,6 +18475,8 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "unchecked"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
@@ -17737,7 +18540,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 102] = [
+const OWN_ZENOH_C: [OwnValue; 106] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -17943,6 +18746,16 @@ const OWN_ZENOH_C: [OwnValue; 102] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-timeout",
+        "give-up-interest",
+        <DeclarationSyncTimeout as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-declaration-demand",
+        "south-on-interest",
+        <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-publish-drop",
@@ -18244,6 +19057,16 @@ const OWN_ZENOH_C: [OwnValue; 102] = [
         "after-last-receipt",
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "known-peer-mismatch",
+        "end-transport",
+        <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-join-rule",
+        "zenoh",
+        <GroupJoinRule as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
@@ -18293,6 +19116,8 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
+        Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "on"),
@@ -18356,7 +19181,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 102] = [
+const OWN_ZENOH: [OwnValue; 106] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18562,6 +19387,16 @@ const OWN_ZENOH: [OwnValue; 102] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-timeout",
+        "give-up-interest",
+        <DeclarationSyncTimeout as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-declaration-demand",
+        "south-on-interest",
+        <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-publish-drop",
@@ -18863,6 +19698,16 @@ const OWN_ZENOH: [OwnValue; 102] = [
         "after-last-receipt",
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "known-peer-mismatch",
+        "end-transport",
+        <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-join-rule",
+        "zenoh",
+        <GroupJoinRule as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
@@ -18912,6 +19757,8 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("declaration-sync-timeout", "give-up-interest"),
+        Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "on"),

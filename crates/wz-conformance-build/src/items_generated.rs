@@ -142,6 +142,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("config-plan", &["core", "pico"]),
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
+    ("keyexpr-declare-on-interest", &["core", "pico"]),
+    ("declaration-sync-lose-link", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
@@ -353,6 +355,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS",
+        16,
+    ),
+    (
+        "MAX_INBOUND_KEY_INTERESTS",
+        "WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS",
         16,
     ),
     (
@@ -582,7 +589,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "DECLARATION_SYNC_INTERVAL_MS",
         "WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS",
-        10,
+        1,
     ),
     (
         "DECLARATION_SYNC_RX_NO_PROGRESS_MS",
@@ -667,7 +674,10 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
 pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
-pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS", 10000),
+    ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
+];
 
 /// The name the session core states by whether it serves the pico ABI alone (`1`) or not (`0`),
 /// as a crate that depends on it directly reads it.
@@ -953,6 +963,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_KEY_WIRE_FORM",
         &["declared", "shared", "literal", "on-use"],
         "declared",
+    ),
+    (
+        "declaration-sync-timeout",
+        "WZ_POLICY_DECLARATION_SYNC_TIMEOUT",
+        &["give-up-interest", "lose-link"],
+        "give-up-interest",
+    ),
+    (
+        "key-declaration-demand",
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        &["every-link", "south-on-interest"],
+        "every-link",
     ),
     (
         "held-publish-drop",
@@ -1321,6 +1343,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["after-last-receipt", "once-a-lease"],
         "once-a-lease",
     ),
+    (
+        "known-peer-mismatch",
+        "WZ_POLICY_KNOWN_PEER_MISMATCH",
+        &["end-transport", "forget-peer"],
+        "forget-peer",
+    ),
+    (
+        "group-join-rule",
+        "WZ_POLICY_GROUP_JOIN_RULE",
+        &["zenoh", "pico"],
+        "pico",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1333,6 +1367,14 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_DROPPABLE", "zenoh-session-rules"),
     ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-session-rules"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-session-rules"),
+    (
+        "WZ_POLICY_DECLARATION_SYNC_TIMEOUT",
+        "declaration-sync-lose-link",
+    ),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "keyexpr-declare-on-interest",
+    ),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),
@@ -1420,6 +1462,16 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh-c",
+        "south-on-interest",
+    ),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh",
+        "south-on-interest",
+    ),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
@@ -1495,6 +1547,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
+    ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh-c", "end-transport"),
+    ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh", "end-transport"),
+    ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh-c", "zenoh"),
+    ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh", "zenoh"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

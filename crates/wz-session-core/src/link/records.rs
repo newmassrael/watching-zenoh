@@ -1179,6 +1179,7 @@ mod tests {
             core::ptr::copy_nonoverlapping(b"kk".as_ptr(), meanwhile.base.add(2), 2);
             core::ptr::copy_nonoverlapping(b"open".as_ptr(), open.base.add(2), 4);
         }
+        assert_eq!(region.byte(meanwhile.grant.slot, 2), Some(b'k'));
         let led = Cell::new(None);
         let head = |bytes: &mut [u8], at: usize, end: usize, leads: bool| {
             led.set(Some(leads));
