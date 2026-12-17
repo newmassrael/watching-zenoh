@@ -25,10 +25,12 @@ owner and written into its row only once the owner agrees. The bytes are api / p
 | WP-1 (l3-readturn-1215) | `AddedFaces::dial_besides` | 1,032 / 1,157 / 0 | registered |
 | WP-1 or l3-W1 (l3-readturn-1215) | `Session::walk` (the face's read step; inlined into `session_turn` in the peer image), `LinkSupervisor::seen` (the read's wait over the faces) | 1,553 / 266 / 0 | proposed |
 | WP-2 (session-open-1215) | `TransportState::listen_row`, `LinkPlan::open_ports`, `LinkPlan::port_refused`, `Ports::settle` | 3,217 / 3,195 / 0 | registered |
-| WP-2 (session-open-1215) | `AddedFaces::hold_ports_while_handshaking`, `OpenHold::listen_rows` (the ports') | 210 / 105 / 0 | proposed |
+| WP-2 (session-open-1215) | `AddedFaces::hold_ports_while_handshaking` (the ports') | 105 / 105 / 0 | proposed |
+| OI-1 (session-open-s1c-1216) | `OpenHold::listen_rows` ("OpenHold and its methods") and `lend_peer_pools` (folded into OI-1's one lend) | 350 / 245 / 0 | registered on OI-1's branch, its owner's answer |
 | OL-8b (readturn) | `Session::engine_of` (the engine made at the open) | 779 / 283 / 410 | registered |
 | OL-8b (readturn) and WW-ROW | `Session::place_link_session`: OL-8b's `deletes` name it; WW-ROW deletes its layers (6.2) and leaves the row's init | 2,826 / 2,452 / 1,913 | registered in OL-8b; to agree with its owner |
-| the open (session-open-1215) | `lend_peer_pools`, `EngineRows::claim` (the session rows' claim), `walk_ended` (the open's refusal) | 581 / 258 / 131 | proposed; family patterns, section 9 |
+| the read's lane (readturn) | `walk_ended` (the refusal a walk over the endpoints ends with; OI-1's owner reads it as the links' open) | 17 / 13 / 131 | proposed; family patterns, section 9 |
+| none: the open's claim of a session row, which OI-1 keeps | `EngineRows::claim` | 319 / 0 / 0 | family patterns, section 9 |
 | WS-4 (ws-adv-1216) | `Session::walk_turn`, `Session::walk_column` (an advanced subscriber's column walk) | 592 / 0 / 0 | proposed; family patterns, section 9 |
 | WW-E (this lane) | `LinkSupervisor::answer_dial`, `LinkSupervisor::end_dial` | 907 / 877 / 341 | registered |
 | none: the dial is not a losing job (section 5) | `put_dial`, `Dial::answer_on`, `Dial::let_go_in`, `SiteFacts::node`, `SiteFacts::tell_node`, `LinkPlan::goes_on_without`, `LinkPlan::rest_unreached` | 624 / 610 / 70 | - |
