@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement DTLS one engine, step 6 follow-up: pico-peer-all is measured like for like and the PSK and DTLS links are named doors with their own size rows.
+'''
+changes = '''
+- host-peer-all turns both links on; pico-peer-all builds without them; two door cases carry their first reading (PSK +25780, DTLS +56817 text).
+- link-dtls and link-tls-psk ask the OS only for what they do themselves.
+'''
+verification = '''
+- capability_cost_gate measure rc0 in the measurement tree, selftest 261 passed; static gates rc0.
+- Kind: structural replacement DTLS one engine, step 6.
+'''
+carry = '''
+- budgets of the two doors await the owner.
+'''

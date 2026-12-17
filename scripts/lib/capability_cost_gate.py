@@ -139,13 +139,17 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
   of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
   checked for its shape on every tree, wherever it is graded.
-- TARGETS. Every case of this gate but `pico-peer-all` is held to WIN as above
+- TARGETS. Every case of this gate but `pico-peer-all` and its doors is held to WIN as above
   (`Case.ceiling_target`), the crate's default among them, which is zenoh-pico's own default build.
   `pico-peer-all` carries every extension and the release DLL whole carries work zenoh-pico
   does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
-  debt and no lock. Each door over the like-for-like library has none either: it is held to a size
-  budget of its own the owner approves, the bytes it adds over that library, by a ratchet at its
-  reading until it is within the budget and then by a lock at the budget; and each of wz's
+  debt and no lock. The extensions of `pico-peer-all` zenoh-pico has no switch of at all are told
+  apart from it (`PEER_ALL_APART`, docs/upstream-parity.md D9 rule 12): the case is built without
+  them, and each is a door of its own over it (`Case.over`), held to the bytes it adds there, read
+  in the same run (`door_bytes`). Each door over the Windows like-for-like library has no win
+  target either: it is held to a size budget of its own the owner approves, the bytes it adds over
+  that library, by a ratchet at its reading until it is within the budget and then by a lock at the
+  budget; and each of wz's
   behaviours over it is a ratchet that only refuses growth, as the release DLL whole is
   (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
@@ -527,6 +531,12 @@ ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # message through links it, and one that ends the link on it, as zenoh-pico's does, calls it from
 # nowhere.
 HANDSHAKE_SIEVE = r"wz_session_core::handshake_sieve::HandshakeSieve>::take"
+# The two links of wz's own over Mbed TLS that zenoh-pico has no switch of, each by the C entry the
+# channel library compiles only where its link is built (`WZ_TLS_PSK` and `WZ_TLS_DTLS`, which
+# crates/wz-tls-mbedtls/build.rs defines from the crate's `psk` and `dtls`): the TLS session of a
+# pre-shared key (`link-tls-psk`) and the DTLS session of one (`link-dtls`).
+PSK_LINK = r"^wz_tls_session_open_psk$"
+DTLS_LINK = r"^wz_tls_dtls_open_psk$"
 # The count of the process pools' takes by size class, kept only where the doors that report the
 # pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
@@ -852,6 +862,11 @@ class Case:
     # profile's (`feature_list` refuses one that is not), so the arm the case names is the one built.
     features_over: tuple[str, ...] = ()
     features_off: tuple[str, ...] = ()
+    # The case whose library this one is with one capability more, an extension zenoh-pico has no
+    # switch of (`PEER_ALL_APART`): a door over it, held to the bytes it adds over that library,
+    # read in the same run (`door_bytes`; its `ceiling_target` is `TARGET_BUDGET`). A run that builds
+    # a door builds the case it is over too (`door_bases`).
+    over: str | None = None
     # What the ceiling holds the case to (docs/upstream-parity.md D9 rule 10): WIN for zenoh-pico's
     # own bundle like for like; a growth-only ratchet for a library that carries work zenoh-pico has
     # no switch of.
@@ -862,6 +877,14 @@ class Case:
     image: str = capi_library_build.HOST_IMAGE
     note: str = field(default="", compare=False)
 
+
+# The extensions of `host-peer-all` zenoh-pico has no switch of whose cost is told apart from the
+# control's (docs/upstream-parity.md D9 rule 12): `pico-peer-all` is built without them, so its row,
+# the ratchet against zenoh-pico built as the same build, holds the same work on both sides and
+# refuses its growth, and each is a door of its own, `pico-peer-all-with-<extension>`, over the
+# control with the extensions before it in this list, so one that rides on another (`link-dtls`
+# implies `link-tls-psk`) is read over the one it rides on and each adds its own bytes alone.
+PEER_ALL_APART = ("link-tls-psk", "link-dtls")
 
 # Budgets are the measured text plus about two percent (`budget_for`). See the module doc.
 CASES: tuple[Case, ...] = (
@@ -1762,8 +1785,9 @@ CASES: tuple[Case, ...] = (
          2_312_400,
          # The tokio engine's planes are in no library of this ABI: the gossip this build runs is
          # the cooperative engine's, over the sans-I/O core, not that engine's plane.
+         # Nor the extensions told apart (`PEER_ALL_APART`), each the door of a case of its own below.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME,
+                 STD_RUNTIME, PSK_LINK, DTLS_LINK,
                  *COOP_REMOVED),
          # A session's limits stated through the key (`config-limits`), read from several threads
          # at once (`concurrent-reads`), fragments rejoined in each face's Router
@@ -1779,14 +1803,41 @@ CASES: tuple[Case, ...] = (
          **NOSTD_FORM,
          # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
          # `scout-storage` (9b30ea9718, an addition), 1225 before.
-         exports=1227, features_from="host-peer-all",
+         exports=1227, features_from="host-peer-all", features_off=PEER_ALL_APART,
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
          note="pico-default's form with the features of the profile that turns every extension "
-              "on, resolved when it is built, and the limits of the ABI's own preset as every "
-              "size case. Its first reading is 1.5038 times zenoh-pico's text with its TLS link, "
-              "held as a ratchet that refuses growth"),
+              "on but the ones told apart, resolved when it is built, and the limits of the ABI's "
+              "own preset as every size case. Its first reading is 1.5038 times zenoh-pico's text "
+              "with its TLS link, held as a ratchet that refuses growth"),
+    # The extensions told apart from the control (`PEER_ALL_APART`, D9 rule 12), each a door over
+    # the case before it: the control's library with that extension more. Each is held to the bytes
+    # it adds there (`TARGET_BUDGET`), a ratchet at its reading until the owner approves a budget.
+    Case("pico-peer-all-with-link-tls-psk", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-17 -- set from its first reading at `c570dbc75f` (GNU ld), 2,229,635, 25,780
+         # over pico-peer-all's 2,203,855 of the same run, by `budget_for`.
+         2_274_300,
+         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
+                 STD_RUNTIME, DTLS_LINK, *COOP_REMOVED),
+         require=(THREADED, COOP_ENGINE, PSK_LINK),
+         **NOSTD_FORM, features_from="host-peer-all", features_off=PEER_ALL_APART[1:],
+         over="pico-peer-all", ceiling_target=TARGET_BUDGET,
+         note="pico-peer-all's form and features with the tls/ link of a pre-shared key. Its first "
+              "reading adds 25,780 bytes of text over pico-peer-all, held as a ratchet until the "
+              "owner approves a budget"),
+    Case("pico-peer-all-with-link-dtls", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-17 -- set from its first reading at `c570dbc75f` (GNU ld), 2,286,452, 56,817
+         # over pico-peer-all-with-link-tls-psk's 2,229,635 of the same run, by `budget_for`.
+         2_332_200,
+         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
+                 STD_RUNTIME, *COOP_REMOVED),
+         require=(THREADED, COOP_ENGINE, PSK_LINK, DTLS_LINK),
+         **NOSTD_FORM, features_from="host-peer-all",
+         over="pico-peer-all-with-link-tls-psk", ceiling_target=TARGET_BUDGET,
+         note="pico-peer-all-with-link-tls-psk's form and features with the dtls/ link, which "
+              "rides on it. Its first reading adds 56,817 bytes of text over that case, held as a "
+              "ratchet until the owner approves a budget"),
     # The C ABI as a node (`router-node`, which implies `peer` and the query and liveliness
     # planes): the router data plane behind a session handle, which no build without the feature
     # links (the forbid of the cases above and of capic-default). 5,735,886 text and 743 exports
@@ -3516,15 +3567,42 @@ def measure_command(case_id: str) -> str:
     return f"`python3 scripts/lib/capability_cost_gate.py --measure {case_id}`"
 
 
-def case_reading(got: Measured, ref: Reference | None, date: str) -> dict | None:
+def case_reading(got: Measured, ref: Reference | None, date: str,
+                 door: int | None = None) -> dict | None:
     """The reading a case is held to its row by, or None when it has none: no reference, or a
     library on either side that holds a build path or was not linked as asked, whose text is no
-    figure (its purity or link finding fails the run instead)."""
+    figure (its purity or link finding fails the run instead). `door` is what a door adds over
+    the case it is over (`door_bytes`), stated in the reading where the run read it."""
     if ref is None or got.leaked or ref.leaked:
         return None
     if link_findings("", got) or link_findings("", ref):
         return None
-    return ceiling_reading(got.text, ref.text, ref.pin, ref.toolchain, date)
+    return ceiling_reading(got.text, ref.text, ref.pin, ref.toolchain, date, door)
+
+
+def door_bases(ids: Iterable[str], cases: Iterable[Case] = CASES) -> list[str]:
+    """The cases the doors among `ids` are over (`Case.over`), and the ones those are over, that
+    `ids` do not name, in the order of `cases`: a run builds them beside the doors, so a door's
+    bytes are read against a library of the same run."""
+    over = {case.id: case.over for case in cases}
+    wanted, seen = set(), set(ids)
+    todo = list(seen)
+    while todo:
+        base = over.get(todo.pop())
+        if base is not None and base not in seen:
+            seen.add(base)
+            wanted.add(base)
+            todo.append(base)
+    return [case.id for case in cases if case.id in wanted]
+
+
+def door_bytes(case: Case, got: Measured, base: Measured | None) -> int | None:
+    """What the door `case` adds over the case it is over, read from `base`, that case's library of
+    the same run; None for a case that is no door, or a base that is no figure (it holds a build
+    path or was not linked as asked)."""
+    if case.over is None or base is None or base.leaked or link_findings("", base):
+        return None
+    return got.text - base.text
 
 
 def shard_cases(shards: int, shard: int, weights: dict[str, int], notes: list[str]) -> list[str]:
@@ -3777,12 +3855,17 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
         print(f"  capability-cost: {e}", file=sys.stderr)
         return 2
     sized = [case if level is None else at_level(case, level) for case in CASES if chosen(case.id)]
+    # The cases the doors of the run are over and the run does not grade: built so that each door's
+    # bytes are read against a library of this run, and graded where they are chosen.
+    bases = [case if level is None else at_level(case, level) for case in CASES
+             if case.id in door_bases([c.id for c in CASES if chosen(c.id)])]
+    built = sized + bases
     stating = [case for case in STATEMENT_CASES if chosen(case.id)]
     try:
-        limits_of = {case.id: case_limits(case) for case in sized}
+        limits_of = {case.id: case_limits(case) for case in built}
         # Resolved here, before any build, so that a profile that does not resolve ends the run
         # with its reason; a build's thread reads the list this resolved (`profile_features`).
-        for case in sized:
+        for case in built:
             feature_list(case)
     except wz_config.PresetError as e:
         print(f"  capability-cost: the limits of an ABI's own preset, or the features of a case's "
@@ -3793,7 +3876,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
         linker = gnu_ld_version(env)
         strip_tool()
         if any(asks_tls(wz_config.pico_reference(wz_config.load_decl(), case_features(case)))
-               for case in sized if case.package == "wz-capi-pico"):
+               for case in built if case.package == "wz-capi-pico"):
             provision_mbedtls(env)
     except RuntimeError as e:
         print(f"  capability-cost: {e}", file=sys.stderr)
@@ -3801,8 +3884,8 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
     print(f"  capability-cost: every library and zenoh-pico reference is linked by {linker} "
           f"(cc {GNU_LD})")
     cores, memory, read_from = granted(os.environ, wz_jobs.cpus(), available_mb())
-    width, jobs = build_width(len(sized) + len(stating), cores, memory)
-    print(f"  capability-cost: {len(sized) + len(stating)} build(s), {width} at a time with {jobs} "
+    width, jobs = build_width(len(built) + len(stating), cores, memory)
+    print(f"  capability-cost: {len(built) + len(stating)} build(s), {width} at a time with {jobs} "
           f"cargo job(s) each ({read_from}; {CASE_BUILD_MB} MB held for a build)")
     table = load_ceiling()
     rows = ceiling_rows(table)
@@ -3816,14 +3899,22 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
     with Builds(concurrent.futures.ThreadPoolExecutor(max_workers=width)) as builds:
         starts: dict[str, Callable[[], SizeRun | StatementRun]] = {
             case.id: functools.partial(run_case, case, env, prefixes, limits_of[case.id], jobs)
-            for case in sized}
+            for case in built}
         starts.update({case.id: functools.partial(run_statement, case, env, jobs)
                        for case in stating})
         for case_id in build_order(list(starts), weights):
             builds.start(case_id, starts[case_id])
+        # Each library a door is read over, by its case: a base's here, a graded case's as it is
+        # graded (`CASES` holds a door after the case it is over).
+        libraries: dict[str, Measured] = {}
+        for case in bases:
+            libraries[case.id] = builds.result(case.id).got
+            print(f"  capability-cost: {case.id}: text {libraries[case.id].text}, built as the case "
+                  f"a door of this run is over, and not graded in it")
         for case in sized:
             run: SizeRun = builds.result(case.id)
             got, ref = run.got, run.ref
+            libraries[case.id] = got
             limits = limits_of[case.id]
             stated = stated_digest(case, case_features(case), limits)
             door = digest_door(case, case_features(case))
@@ -3846,7 +3937,10 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
             for finding in own + ref_findings:
                 print(f"  capability-cost FAIL: {finding}", file=sys.stderr)
                 rc = 1
-            reading = case_reading(got, ref, today)
+            adds = door_bytes(case, got, libraries.get(case.over or ""))
+            if adds is not None:
+                print(f"  capability-cost: {case.id}: {adds} bytes of text over {case.over}")
+            reading = case_reading(got, ref, today, adds)
             row = rows.get(case.id)
             if reading is not None and not off_level(case):
                 debt = row.get("debt") if isinstance(row, dict) else None
@@ -4943,6 +5037,8 @@ def cmd_selftest() -> int:
         (REASSEMBLY_ROUTER, "<wz_session_core::unicast_rx::RouterLend<R, P>>::lend_alone_for"),
         (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"),
         (PORT_SINKS, "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop"),
+        (PSK_LINK, "wz_tls_session_open_psk"),
+        (DTLS_LINK, "wz_tls_dtls_open_psk"),
     )
     # Red if an example is not v0-shaped (a legacy `<impl ..>` segment or hash), a pattern misses
     # its own example, or a pattern a case, a removal or a pending control names has no example.
@@ -5116,6 +5212,13 @@ def cmd_selftest() -> int:
                case_features(by_id["pico-default"]) - case_features(control)
                == {"default", "tables-on-use"}
                and digest_door(control, case_features(control)))
+        built_with = [case_features(by_id[f"pico-peer-all-with-{feature}"])
+                      for feature in PEER_ALL_APART]
+        expect("the profile of the control turns on each extension told apart; the control is built "
+               "without any of them, and each door with the ones up to its own and no other",
+               not set(PEER_ALL_APART) & case_features(control)
+               and all(set(PEER_ALL_APART) & feats == set(PEER_ALL_APART[:n + 1])
+                       for n, feats in enumerate(built_with)))
     expect("only a pico case reads its features from a profile, and it states none of its own",
            all(c.package == "wz-capi-pico" and c.features is None
                for c in CASES if c.features_from is not None))
@@ -5141,6 +5244,33 @@ def cmd_selftest() -> int:
            and (key_interest.package, key_interest.lib, key_interest.cargo_configs,
                 key_interest.image) == (twin.package, twin.lib, twin.cargo_configs, twin.image)
            and key_interest.ceiling_target == TARGET_RATCHET)
+    # The extensions told apart from the control (D9 rule 12): the control is built without them,
+    # and each is a door over the case of the ones before it, read in the control's form.
+    doors = [by_id.get(f"pico-peer-all-with-{feature}") for feature in PEER_ALL_APART]
+    expect("the control is built without the extensions told apart and forbids their links, and "
+           "each is a door of the control's form over the case of the ones before it, which comes "
+           "before it in CASES",
+           control.features_off == PEER_ALL_APART
+           and {PSK_LINK, DTLS_LINK} <= set(control.forbid)
+           and all(door is not None for door in doors)
+           and all(door.features_from == control.features_from
+                   and door.features_off == PEER_ALL_APART[n + 1:]
+                   and door.over == (control.id if n == 0 else doors[n - 1].id)
+                   and door.ceiling_target == TARGET_BUDGET
+                   and (door.package, door.lib, door.profile, door.cargo_configs)
+                   == (control.package, control.lib, control.profile, control.cargo_configs)
+                   and CASES.index(by_id[door.over]) < CASES.index(door)
+                   for n, door in enumerate(doors) if door is not None)
+           and DTLS_LINK in doors[-1].require and PSK_LINK in doors[-1].require
+           and DTLS_LINK in doors[0].forbid and PSK_LINK in doors[0].require
+           and all(c.ceiling_target == TARGET_BUDGET for c in CASES if c.over is not None)
+           and all(c.over in by_id for c in CASES if c.over is not None))
+    chain = (Case("a", "p", "l", None, None), Case("b", "p", "l", None, None, over="a"),
+             Case("c", "p", "l", None, None, over="b"), Case("x", "p", "l", None, None))
+    expect("a run builds the cases its doors are over, and the ones those are over, that it does "
+           "not name, in the order of the cases; a run of no door builds none",
+           door_bases(["c"], chain) == ["a", "b"] and door_bases(["b", "c"], chain) == ["a"]
+           and door_bases(["a", "x"], chain) == [] and door_bases(["c", "a"], chain) == ["b"])
     expect("a case of its own features is built with them, one of the crate's default with none",
            feature_list(Case("t", "p", "l", "a,b", 1)) == "a,b"
            and feature_list(Case("t", "p", "l", None, 1)) is None
@@ -5457,10 +5587,13 @@ def cmd_selftest() -> int:
            and row_findings("t", {**held, "budget": 1}, TARGET_RATCHET) != []
            and row_findings("t", {**ratchet, "budget": 1}, TARGET_WIN) != [])
     ratcheted = {"pico-peer-all", "pico-api-coop-nostd-key-interest"}
+    told_apart = {f"pico-peer-all-with-{feature}" for feature in PEER_ALL_APART}
     expect("pico-peer-all carries every extension and the twin with the key Interests of zenoh's "
            "contract carries a capability zenoh-pico has no switch of, so both are held to a "
-           "growth-only ratchet, the other cases of this gate to WIN, the crate's default among them",
-           all(target == (TARGET_RATCHET if case_id in ratcheted else TARGET_WIN)
+           "growth-only ratchet, each extension told apart from pico-peer-all to a door's budget, "
+           "the other cases of this gate to WIN, the crate's default among them",
+           all(target == (TARGET_RATCHET if case_id in ratcheted
+                          else TARGET_BUDGET if case_id in told_apart else TARGET_WIN)
                for case_id, target in ceiling_cases().items()
                if case_id in {c.id for c in CASES}))
     # A ratio is read only from two libraries that hold no build path.
@@ -5474,6 +5607,17 @@ def cmd_selftest() -> int:
            and case_reading(clean_got, None, "2026-11-20") is None
            and case_reading(held_got, clean_ref, "2026-11-20") is None
            and case_reading(clean_got, held_ref, "2026-11-20") is None)
+    door_case = Case("d", "p", "l", None, None, over="b", ceiling_target=TARGET_BUDGET)
+    base_got = Measured(text=2_500_000, symbols=[], exports=0)
+    expect("a door's bytes are its text over the library of the case it is over, read in the same "
+           "run, and its reading states them; a case that is no door, or a base that holds a build "
+           "path, states none",
+           door_bytes(door_case, clean_got, base_got) == 20_000
+           and case_reading(clean_got, clean_ref, "2026-11-20", 20_000)
+           == {**set_from, "door_bytes": 20_000}
+           and door_bytes(door_case, clean_got, None) is None
+           and door_bytes(door_case, clean_got, held_got) is None
+           and door_bytes(Case("n", "p", "l", None, None), clean_got, base_got) is None)
     unpacked_got = Measured(text=2_520_000, symbols=[], exports=0,
                             link_args=(PACKED_RELOCS_LINK,))
     unpacked_ref = Reference(text=1_000_000, pin="e1ab223a28aa", toolchain="cc 1", refused=(),
