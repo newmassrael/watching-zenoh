@@ -15,7 +15,10 @@ files (`docs/target-build-contract.md` step 7). Read `index.json` first.
   Each invalid case is one of them with one defect.
 - `measured/<platform>[-<node>].json`: manifests of real builds, recorded from a committed tree. Only
   the manifest is kept (the artifacts are megabytes and change with every commit), so they are read for
-  their shape and their values, not for the files.
+  what a manifest alone shows: its shape, its values, the headers its artifacts need and the loader its
+  executables name. A record that
+  holds a pico library lists them; one that holds none (a node's) may be of the form before `headers`,
+  which lacks the key and is valid.
 - `index.json`: every fixture with its origin (`measured` or `synthetic`), its platform and the
   verdict this gate gives it. An invalid case names its `level` and the words of the finding:
   - `shape`: the keys of the manifest, in order, none more;
@@ -31,7 +34,9 @@ files (`docs/target-build-contract.md` step 7). Read `index.json` first.
 
 `wz_package.py --check-fixtures` (run by the entry's selftest, which the pre-push hook runs) remakes
 the synthetic corpus and requires it byte for byte, the index to describe the corpus, every case to be
-judged as indexed, and every measured manifest to have this schema's shape and a committed tree. A
+judged as indexed, and every measured manifest to have this schema's shape, the headers its artifacts
+need, executables that name the loader its platform row states (each the judgement `--verify` makes) and
+a committed tree. A
 change of the manifest's schema or of the declaration it reads therefore shows here as a diff:
 `wz_package.py --write-fixtures` writes the synthetic corpus and the index again, and
 `wz_package.py --record-measured DIR` records a package the entry built and verified.

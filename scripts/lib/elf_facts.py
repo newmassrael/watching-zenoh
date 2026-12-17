@@ -43,6 +43,7 @@ SHT_DYNSYM = 11
 SHT_RELA = 4
 SHT_REL = 9
 SHN_UNDEF = 0
+STB_LOCAL = 0
 STB_WEAK = 2
 SHT_NOBITS = 8
 SHF_ALLOC = 0x2
@@ -412,6 +413,17 @@ def imported_symbols(data: bytes) -> list[str]:
     return sorted(names)
 
 
+def exported_symbols(data: bytes) -> frozenset[str]:
+    """The symbols the file defines for another object: each defined in its dynamic symbol table and
+    not local there, whatever version it has."""
+    read = _dynamic_symbols(data)
+    if read is None:
+        return frozenset()
+    _secs, _table_index, entries, strings = read
+    return frozenset(_cstring(strings, name, "a dynamic symbol name") for name, info, shndx in entries
+                     if name and shndx != SHN_UNDEF and info >> 4 != STB_LOCAL)
+
+
 def unbound_imports(data: bytes) -> list[str]:
     """The strong symbols the file's dynamic symbol table leaves undefined with no version of a
     library it needs, sorted: names no library the file needs defined when it was linked, so a
@@ -741,9 +753,14 @@ def _selftest() -> int:
         expect(f"the {cls}-bit {order} file leaves unbound its strong undefined symbols no version "
                "names, a slot or none, and not a versioned, weak or defined one",
                unbound_imports(mixed) == ["_critical_section_1_0_acquire", "an_unbound_call"])
+        expect(f"the {cls}-bit {order} file exports the symbols it defines and no undefined one",
+               exported_symbols(mixed) == {"wz_export"})
     expect("a file with no symbol versions leaves every strong undefined symbol unbound",
            unbound_imports(build_test_elf(needed=["libc.so.6"], symbols=[("socket", False, True)]))
            == ["socket"])
+    expect("a weak definition is exported, and a file with no dynamic symbol table exports nothing",
+           exported_symbols(build_test_elf(symbols=[("w", True, False, None, True)])) == {"w"}
+           and exported_symbols(build_test_elf(needed=["libc.so.6"])) == frozenset())
     expect("a file with no dynamic symbol table leaves nothing unbound",
            unbound_imports(build_test_elf(needed=["libc.so.6"])) == [])
     code = bytearray(build_elf([(".text", SHT_PROGBITS, b"\x90" * 8, None),

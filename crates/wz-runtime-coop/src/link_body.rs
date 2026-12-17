@@ -18,6 +18,8 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
 use wz_session_core::link::LinkRoom;
+#[cfg(wz_link_parks)]
+use wz_session_core::link::RingRecord;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
@@ -460,6 +462,29 @@ impl<
         priority: Priority,
     ) -> LinkSendOutcome {
         on_flow!(self, flow => flow.tx_slot_send(slot, start, len, reliability, priority))
+    }
+
+    // A stream leaves a batch a window filled in its ring while the ring has room for another, to
+    // write the batches of the window in one write; a datagram socket takes each datagram whole at
+    // its send, and an added link is asked as it is made.
+    #[cfg(wz_link_parks)]
+    fn ring_park(
+        &self,
+        record: RingRecord,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        let grant = record.lent().grant;
+        match self {
+            LinkBody::Stream(flow) => {
+                flow.tx_slot_park(grant.slot, grant.headroom, len, reliability, priority)
+            }
+            LinkBody::Datagram(flow) => {
+                flow.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
+            }
+            LinkBody::Added(link) => link.ring_park(record, len, reliability, priority),
+        }
     }
 
     // A datagram socket takes each datagram whole at its send, so only a stream has a frame to

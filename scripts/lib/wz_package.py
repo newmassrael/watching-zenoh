@@ -190,7 +190,7 @@ TOP_KEYS = ["schema", "catalog_version", "built_from", "platform", "profile", "t
             "bundled", "inputs", "artifacts", "headers"]
 # `headers` (the files under INCLUDE_DIR a program compiles against) was added within schema 1, as
 # `bundled` was: a manifest an entry wrote before it has every other key and is read as one that
-# carries no header, which a package holding a pico library may not (`header_findings`).
+# carries no header, which a package holding a pico library may not (`manifest_header_findings`).
 HEADERLESS_TOP_KEYS = TOP_KEYS[:-1]
 HEADER_KEYS = ["path", "sha256", "size"]
 # Where a package of a pico library carries the headers a C program compiles against it (`-I include`),
@@ -751,23 +751,54 @@ def header_entries(files: dict[str, bytes]) -> list[dict]:
             for path, blob in sorted(files.items()) if path.startswith(INCLUDE_DIR + "/")]
 
 
-def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[str]) -> list[str]:
-    """What is wrong with the headers of the package in `out`: a listed header missing, re-measured
-    otherwise, or outside INCLUDE_DIR; headers with no pico library to compile against; and for a pico
-    library, no headers (a manifest written before them included), one of REQUIRED_HEADERS missing, or a
-    config.h other than the render of the build the manifest records (`library_config_h` of the
-    library's features and `build_limits`). Every header's path joins `listed`."""
+def pico_libraries(decl: dict, manifest: dict) -> list[tuple[dict, dict]]:
+    """The artifacts of `manifest` whose package carries headers (`carries_headers`), each with its
+    declared row."""
+    return [(art, row) for art in manifest["artifacts"] for row in decl["artifacts"]
+            if row["id"] == art["id"] and carries_headers(row)]
+
+
+def header_path_stays(path: str) -> bool:
+    """Whether a listed header's path is a relative one inside INCLUDE_DIR."""
+    return safe_relpath(path) and path.startswith(INCLUDE_DIR + "/")
+
+
+def manifest_header_findings(decl: dict, manifest: dict) -> list[str]:
+    """What is wrong with the headers of a package as its manifest alone says, a manifest of this
+    schema's shape (`shape_findings`) and no file of the package read: paths out of order or repeated, or
+    outside INCLUDE_DIR; headers with no pico library to compile against; and for a pico library, no
+    headers (a manifest written before them included) or one of REQUIRED_HEADERS not listed. The one
+    judgement of both readers: of a package (`header_findings`) and of a measured manifest, which is kept
+    without its files (`measured_findings`)."""
     findings: list[str] = []
-    headers = manifest.get("headers")
-    picos = [(art, row) for art in manifest["artifacts"] for row in decl["artifacts"]
-             if row["id"] == art["id"] and carries_headers(row)]
-    paths = [item["path"] for item in headers or []]
+    paths = [item["path"] for item in manifest.get("headers") or []]
+    picos = pico_libraries(decl, manifest)
     if paths != sorted(set(paths)):
         findings.append(f"headers is {paths}, not one entry per path in path order")
-    for item in headers or []:
+    findings += [f"header {path!r}: not a relative path inside {INCLUDE_DIR}/"
+                 for path in paths if not header_path_stays(path)]
+    if paths and not picos:
+        findings.append("the manifest lists headers and the package carries no pico library to compile against")
+    for art, _ in picos:
+        who = f"artifact {art['id']!r}"
+        if not paths:
+            findings.append(f"{who} is a pico library and the package carries no headers of its build")
+            continue
+        findings += [f"{who} is a pico library and the package carries no {name}"
+                     for name in REQUIRED_HEADERS if name not in paths]
+    return findings
+
+
+def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[str]) -> list[str]:
+    """What is wrong with the headers of the package in `out`: what its manifest alone shows
+    (`manifest_header_findings`), a listed header missing or re-measured otherwise, and for a pico library
+    a config.h other than the render of the build the manifest records (`library_config_h` of the
+    library's features and `build_limits`). The path of every header inside INCLUDE_DIR joins `listed`."""
+    findings = manifest_header_findings(decl, manifest)
+    headers = manifest.get("headers") or []
+    for item in headers:
         who = f"header {item['path']!r}"
-        if not safe_relpath(item["path"]) or not item["path"].startswith(INCLUDE_DIR + "/"):
-            findings.append(f"{who}: not a relative path inside {INCLUDE_DIR}/")
+        if not header_path_stays(item["path"]):
             continue
         listed.add(item["path"])
         file = out / item["path"]
@@ -778,18 +809,10 @@ def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[s
         for key, value in (("sha256", hashlib.sha256(blob).hexdigest()), ("size", len(blob))):
             if item[key] != value:
                 findings.append(f"{who}: {key} is {item[key]!r} in the manifest and {value!r} read now")
-    if paths and not picos:
-        findings.append("the manifest lists headers and the package carries no pico library to compile against")
-    for art, row in picos:
+    if CONFIG_H not in [item["path"] for item in headers] or not (out / CONFIG_H).is_file():
+        return findings
+    for art, row in pico_libraries(decl, manifest):
         who = f"artifact {art['id']!r}"
-        if headers is None or not paths:
-            findings.append(f"{who} is a pico library and the package carries no headers of its build")
-            continue
-        for name in REQUIRED_HEADERS:
-            if name not in paths:
-                findings.append(f"{who} is a pico library and the package carries no {name}")
-        if CONFIG_H not in paths or not (out / CONFIG_H).is_file():
-            continue
         try:
             want = library_config_h(decl, manifest["platform"]["id"], art["features"],
                                     build_limits(decl, row, manifest["profile"]))
@@ -929,39 +952,28 @@ def safe_relpath(path: str) -> bool:
     return bool(path) and not path.startswith("/") and ".." not in path.split("/") and "\\" not in path
 
 
-#: A dynamic loader among a row's `system_assumed`: no file NEEDs it, an executable names it as its
-#: interpreter (PT_INTERP), and a shared library names none.
-LOADER_RE = re.compile(r"^ld-[A-Za-z0-9_.-]*\.so\.\d+$")
-
-
-def assumed_loaders(manifest: dict, row: dict) -> tuple[list[str], list[str]]:
-    """The loaders the row assumes, read from the package's executables alone: (findings, the loaders
-    not measured). An executable's interpreter the row does not assume is a finding, and so is a loader
-    the row assumes that no executable names while some executable names another; a package with no
-    executable measures none, which is said, never passed."""
-    loaders = [n for n in row.get("system_assumed", []) if LOADER_RE.match(n)]
-    named = sorted({pathlib.PurePosixPath(art["elf"]["interpreter"]).name for art in manifest["artifacts"]
-                    if isinstance(art.get("elf"), dict) and art["elf"].get("interpreter")})
-    findings = [f"an executable's interpreter is {name}, which the platform does not assume"
-                for name in named if name not in row.get("system_assumed", [])]
-    unmeasured: list[str] = []
-    for loader in loaders:
-        if not named:
-            unmeasured.append(f"{loader}: no artifact of the package is an executable, and only an "
-                              "executable names its loader (PT_INTERP)")
-        elif loader not in named:
-            findings.append(f"the platform assumes the loader {loader} and the package's executables "
-                            f"name {', '.join(named)}")
-    return findings, unmeasured
+def loader_findings(manifest: dict, row: dict) -> tuple[list[str], list[str]]:
+    """The platform's dynamic loader (the row's `loader`), read from the package's executables alone:
+    (findings, what was not measured). An executable names its loader by path as its interpreter
+    (PT_INTERP) and the kernel starts it by that path, so one that names another is a finding. A shared
+    library names none, so a package with no executable leaves the loader not measured, which is said,
+    never passed."""
+    loader = row["loader"]
+    named = sorted({art["elf"]["interpreter"] for art in manifest["artifacts"] if art["elf"]["interpreter"]})
+    if not named:
+        return [], [f"the loader {loader}: no artifact of the package is an executable, and only an "
+                    "executable names its loader (PT_INTERP)"]
+    return [f"an executable's interpreter is {name}, and the platform's loader is {loader}"
+            for name in named if name != loader], []
 
 
 def unmeasured_assumptions(out: pathlib.Path, decl: dict) -> list[str]:
-    """What `system_assumed` names that the package in `out` cannot measure (`assumed_loaders`); none
-    for a directory `verify_dir` refuses before it reads its platform."""
+    """What the platform row assumes of a device that the package in `out` cannot measure
+    (`loader_findings`); none for a directory `verify_dir` refuses before it reads its platform."""
     try:
         manifest = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
         row = next((p for p in decl["platforms"] if p["id"] == manifest["platform"]["id"]), None)
-        return [] if row is None else assumed_loaders(manifest, row)[1]
+        return [] if row is None else loader_findings(manifest, row)[1]
     except (OSError, ValueError, KeyError, TypeError):
         return []
 
@@ -1123,7 +1135,7 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
         findings.append(f"{name} is needed as bundled and the manifest bundles no {name}")
     for name in sorted(set(names) - asked):
         findings.append(f"{name} is bundled and nothing in the package needs it")
-    findings += assumed_loaders(manifest, row)[0]
+    findings += loader_findings(manifest, row)[0]
     profile = manifest["profile"]
     if profile is not None:
         # A profile is a contract, so it is resolved again from its file, the one the package carries
@@ -1174,6 +1186,8 @@ def rustc_identity() -> tuple[str, str]:
 # The `qcc` variant (its `-V` selector) of each architecture the QNX rows cover: the one the SDP's
 # compiler driver is told to compile C for, which is also the one cc-rs passes for these triples.
 QNX_QCC_VARIANT = {"aarch64": "gcc_ntoaarch64le_cxx"}
+#: The directory of an architecture's libraries under QNX_TARGET.
+QNX_LIBRARY_DIR = {"aarch64": "aarch64le"}
 
 
 def qnx_cc_identity(platform: dict, command: str) -> str | None:
@@ -1379,10 +1393,17 @@ def linker_search_dirs(platform: dict) -> list[str]:
     if not command.strip():
         raise Refusal(f"{variable} is not set, so the SDK's library search cannot be read")
     argv = shlex.split(command)
+    linked_first: list[str] = []
     if platform.get("sdk_kind") == "qnx-sdp":
         variant = QNX_QCC_VARIANT.get(platform["triple"].split("-", 1)[0])
         if variant is None:
             raise Refusal(f"platform {platform['id']}: no qcc variant is known for its architecture")
+        # The io-sock libraries lie in a directory qcc does not search: rustc names it in the link of
+        # that stack's triple, ahead of the driver's own.
+        root = os.environ.get("QNX_TARGET", "")
+        if platform.get("network_stack") == "io-sock" and root:
+            linked_first = [os.path.join(root, QNX_LIBRARY_DIR[platform["triple"].split("-", 1)[0]],
+                                         "io-sock", "lib")]
         with tempfile.TemporaryDirectory(prefix="wz-qcc-link-") as work:
             source = pathlib.Path(work) / "main.c"
             source.write_text("int main(void) { return 0; }\n")
@@ -1397,7 +1418,7 @@ def linker_search_dirs(platform: dict) -> list[str]:
     if not dirs:
         raise Refusal(f"platform {platform['id']}: the linker ({argv[0]}) did not state the directories it "
                       "searches for a library")
-    return dirs
+    return unique(linked_first + dirs)
 
 
 def sdk_library(platform: dict, soname: str) -> pathlib.Path | None:
@@ -1408,6 +1429,30 @@ def sdk_library(platform: dict, soname: str) -> pathlib.Path | None:
         if found.is_file():
             return found
     return None
+
+
+#: The C libraries that give their symbols no versions, so a file linked against one names no version of
+#: what it binds there, and a symbol no library defines looks like any of them: QNX's. The committed
+#: records of real builds show which do (`_selftest_needed_exports`).
+UNVERSIONED_LIBC = frozenset({"nto"})
+
+
+def needed_exports(platform: dict, blob: bytes, locate=None) -> dict[str, frozenset[str] | None] | None:
+    """What each library the built file `blob` needs exports, by SONAME, read from the SDK's file the link
+    took (`sdk_library`), for the judgement of the file's imports (`shipped_names.Rule.exports`): None for
+    a library that is not found or not readable, and None in place of it all for a platform whose C
+    library gives its symbols versions, where the file itself says what it binds."""
+    if platform["libc"] not in UNVERSIONED_LIBC:
+        return None
+    locate = locate or sdk_library
+    exports: dict[str, frozenset[str] | None] = {}
+    for soname in elf_facts.linkage_facts(blob)["needed"]:
+        try:
+            found = locate(platform, soname)
+            exports[soname] = None if found is None else elf_facts.exported_symbols(found.read_bytes())
+        except (Refusal, OSError, elf_facts.ElfError):
+            exports[soname] = None
+    return exports
 
 
 def sdk_bundle_check(platform: dict, locate=None) -> list[str]:
@@ -1511,6 +1556,12 @@ def platform_linker(platform: dict) -> tuple[str, ...]:
     else `cc`, which rustc runs for a GNU/Linux target that names none."""
     command = os.environ.get(linker_variable(platform), "")
     return tuple(shlex.split(command)) if command.strip() else ("cc",)
+
+
+def builds_std(platform: dict, cross: bool) -> bool:
+    """Whether the platform's build compiles the standard library itself: a cross build of a triple
+    that has none prebuilt."""
+    return cross and platform.get("std") == "build-std"
 
 
 @functools.lru_cache(maxsize=None)
@@ -1741,7 +1792,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
         argv += ["--target-dir", str(placed)]
     if cross or own_profile is not None:
         argv += capi_library_build.target_args(platform["triple"])
-    if cross and platform.get("std") == "build-std":
+    if builds_std(platform, cross):
         argv += ["-Z", "build-std=std,panic_abort"]
     return argv + through_dependency(row, extra_args or []) + (["--lib", "--", *laid_out] if laid_out else [])
 
@@ -1960,6 +2011,28 @@ def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path 
                       elf_facts.code_digests(shipped.read_bytes()))
 
 
+def library_ship_rule(platform: dict, cross: bool, row: dict,
+                      remap=build_normalization.ship_remap) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
+    """The ship rule (`build_normalization.ship_remap`) of the C library `row` built for `platform`."""
+    return remap(ROOT / "Cargo.toml", build_package(row), platform["triple"],
+                 target_dir=build_target_dir(row, platform), std_source=builds_std(platform, cross))
+
+
+def shipped_library_findings(platform: dict, row: dict, path: pathlib.Path, root: pathlib.Path,
+                             ship: tuple[pathlib.Path, list[tuple[str, str]], dict],
+                             locate=None) -> tuple[list[str], list[str]]:
+    """What the library at `path` of the package `root`, built by the rule `ship` (`library_ship_rule`),
+    holds that a shipped file must not (`shipped_names.path_findings`), and what of its imports could not
+    be measured (`shipped_names.judged_imports`)."""
+    _, maps, metadata = ship
+    blob = path.read_bytes()
+    rule = shipped_names.Rule(
+        forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
+        internal=shipped_names.internal_names(metadata, build_package(row)), own=(row["file"],),
+        exports=needed_exports(platform, blob, locate))
+    return shipped_names.path_findings(path, rule, root), shipped_names.judged_imports(blob, exports=rule.exports)[1]
+
+
 def keep_frame_descriptions(debug: pathlib.Path, frames: bytes, objcopy: pathlib.Path) -> None:
     """Put `frames` (`unwind_debug_frame.debug_frame_for`) into the debug file `debug` as its
     `.debug_frame`, in place of the one the link wrote and of the routed tables, which `frames`
@@ -2070,9 +2143,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             build = builds[row["id"]]
             # A C library's release build is made by the ship rule and its file held to the check
             # of what it may hold (docs/design/capi-library-shipping.md section 3).
-            ship = (build_normalization.ship_remap(ROOT / "Cargo.toml", build_package(row),
-                                                   platform["triple"],
-                                                   target_dir=build_target_dir(row, platform))
+            ship = (library_ship_rule(platform, cross, row)
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             own = layout.own and row.get("cargo_profile") is not None
             built, features, resolved = cargo_build(
@@ -2121,11 +2192,9 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             # copied without its execute bit is a package that cannot be started.
             shutil.copymode(built, out / sub / want)
             if ship is not None:
-                _, maps, metadata = ship
-                rule = shipped_names.Rule(
-                    forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
-                    internal=shipped_names.internal_names(metadata, build_package(row)), own=(row["file"],))
-                found = shipped_names.path_findings(out / sub / want, rule, out)
+                found, unmeasured = shipped_library_findings(platform, row, out / sub / want, out, ship)
+                for line in unmeasured:
+                    print(f"  wz-package NOT MEASURED: {sub}/{want}: {line}")
                 if found:
                     raise RuntimeError(f"{sub}/{want} holds what a shipped file must not: " + "; ".join(found))
             blob = (out / sub / want).read_bytes()
@@ -2155,7 +2224,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         if findings:
             raise RuntimeError("the manifest just written does not verify: " + "; ".join(findings))
         for line in unmeasured_assumptions(out, decl):
-            print(f"  wz-package NOT MEASURED: system_assumed {line}")
+            print(f"  wz-package NOT MEASURED: {line}")
         if layout.record is not None:
             layout.record.write_text(json.dumps({"layout": "own", "artifacts": shipped}, indent=1, sort_keys=True)
                                      + "\n", encoding="utf-8")
@@ -2409,8 +2478,8 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
     """What is wrong with the corpus: synthetic cases that are not what this entry makes now (byte for
     byte, none missing, none more), an index that does not describe the corpus, a case this gate does
     not judge as the index says (a valid one with a finding, an invalid one without its words, or one
-    whose level is not where the defect is), and a measured manifest whose shape is not this schema's
-    or that was not built from a committed tree."""
+    whose level is not where the defect is), and what is wrong with a measured manifest
+    (`measured_findings`)."""
     findings: list[str] = []
     cases = fixture_corpus(decl)
     stale = "regenerate with wz_package.py --write-fixtures"
@@ -2452,28 +2521,49 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
             if in_shape != (expect["level"] == "shape"):
                 findings.append(f"{case['path']} is indexed at level {expect['level']} and its shape is "
                                 f"{'not ' if not in_shape else ''}what breaks")
-    for path in measured:
+    return findings + measured_findings(decl, root)
+
+
+def measured_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
+    """What is wrong with the measured manifests of the corpus, each kept without its files: a shape that
+    is not this schema's, headers that are not what its artifacts need (`manifest_header_findings`), a
+    platform that is not declared, an executable that names another loader than the platform's
+    (`loader_findings`), or a build of no committed tree."""
+    findings: list[str] = []
+    platforms = {p["id"]: p for p in decl["platforms"]}
+    for path in sorted((root / "measured").glob("*.json")):
         try:
             manifest = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as err:
             findings.append(f"measured/{path.name} is not JSON: {err}")
             continue
-        for problem in shape_findings(manifest):
+        shape = shape_findings(manifest)
+        for problem in shape or manifest_header_findings(decl, manifest):
             findings.append(f"measured/{path.name}: {problem}: record it again from a build "
                             "(wz_package.py --record-measured DIR)")
-        if isinstance(manifest, dict) and manifest.get("schema") != MANIFEST_SCHEMA:
+        if not isinstance(manifest, dict):
+            continue
+        if manifest.get("schema") != MANIFEST_SCHEMA:
             findings.append(f"measured/{path.name} is schema {manifest.get('schema')!r}, this entry writes "
                             f"{MANIFEST_SCHEMA}")
-        if isinstance(manifest, dict) and not (manifest.get("built_from") or {}).get("tree_clean"):
+        if not (manifest.get("built_from") or {}).get("tree_clean"):
             findings.append(f"measured/{path.name} was built from a tree with uncommitted changes")
+        if shape:
+            continue
+        row = platforms.get(manifest["platform"]["id"])
+        if row is None:
+            findings.append(f"measured/{path.name}: the platform `{manifest['platform']['id']}` is not declared")
+        else:
+            findings += [f"measured/{path.name}: {problem} (deploy/wz-config.toml)"
+                         for problem in loader_findings(manifest, row)[0]]
     return findings
 
 
 def record_measured(decl: dict, directory: pathlib.Path, root: pathlib.Path = FIXTURES) -> int:
     """Record a package this entry built and verified as a measured fixture: its manifest, named by
     the platform (and the node, for a node package), from a committed tree only. The files stay out of
-    the tree; the measured fixtures are read for their shape and values, the synthetic ones for every
-    level."""
+    the tree; the measured fixtures are read for their shape, their values and the headers their
+    artifacts need, the synthetic ones for every level."""
     findings = verify_dir(directory, decl)
     if findings:
         raise Refusal(f"{directory} does not verify: " + "; ".join(findings))
@@ -2613,6 +2703,9 @@ def _selftest_cases() -> int:
         manifest_path.write_text(render(manifest), encoding="utf-8")
         expect("the same inputs give the same bytes", render(manifest) == render(copy.deepcopy(manifest)))
         expect("a clean directory verifies", verify_dir(out, decl) == [])
+        expect("an executable that names another loader than the platform's does not verify",
+               any("an executable's interpreter is" in f for f in verify_dir(out, {**decl, "platforms": [
+                   {**p, "loader": "/other/loader"} if p["id"] == host else p for p in decl["platforms"]]})))
         expect("a manifest an entry wrote before the headers has their shape's every other key, and a header "
                "entry of other keys is a shape finding",
                shape_findings({k: v for k, v in manifest.items() if k != "headers"}) == []
@@ -3499,10 +3592,13 @@ def _selftest_cases() -> int:
             os.environ.pop(v, None)
         os.environ.update(saved_y)
     _selftest_multilib(expect, refuses)
-    _selftest_loaders(expect)
+    _selftest_loaders(decl, expect)
+    _selftest_needed_exports(decl, expect)
     _selftest_packed_relocs(decl, expect)
 
     _selftest_bundle(decl, expect, refuses)
+
+    _selftest_measured_headers(decl, expect)
 
     # The fixture corpus: the tracked one is what this entry makes now and is judged as its index says,
     # and the check sees a corpus that drifted, an index that went, and a measured manifest it cannot
@@ -3555,6 +3651,55 @@ def _selftest_cases() -> int:
            all("/" not in a["file"] for a in decl["artifacts"]))
     print("wz-package: selftest OK")
     return 0
+
+
+def _selftest_measured_headers(decl: dict, expect) -> None:
+    """The headers of a manifest kept without its files: each defect the manifest alone shows is found in
+    a measured record as in the package it came from, by one judgement, and a package with no pico library
+    written before `headers` is valid to both."""
+    packages = _fixture_packages(decl)
+    host = packages["host-library-and-executable"][1]
+    node_id, node, node_files = packages["host-declared-node"]
+    older = {key: value for key, value in node.items() if key != "headers"}
+    expect("the form before `headers` is the one of a package with no pico library here",
+           list(older) == HEADERLESS_TOP_KEYS and not pico_libraries(decl, older))
+    with tempfile.TemporaryDirectory(prefix="wz-package-measured-") as work:
+        root = pathlib.Path(work) / "corpus"
+
+        def recorded(manifest: dict) -> list[str]:
+            """What the corpus check finds with `manifest` as its one measured record."""
+            (root / "measured").mkdir(parents=True, exist_ok=True)
+            (root / "measured" / "record.json").write_text(render(manifest), encoding="utf-8")
+            write_fixtures(decl, root)
+            return fixture_findings(decl, root)
+
+        expect("a measured record of a pico library with its headers is clean", recorded(host) == [])
+        for what, words, manifest in (
+                ("of a pico library written before the headers", "carries no headers of its build",
+                 {key: value for key, value in host.items() if key != "headers"}),
+                ("of a pico library with an empty list of headers", "carries no headers of its build",
+                 {**host, "headers": []}),
+                *((f"of a pico library that lists no {name}", f"carries no {name}",
+                   {**host, "headers": [item for item in host["headers"] if item["path"] != name]})
+                  for name in REQUIRED_HEADERS),
+                ("of headers with no pico library", "carries no pico library to compile against",
+                 {**node, "headers": host["headers"]}),
+                ("of headers out of path order", "not one entry per path in path order",
+                 {**host, "headers": host["headers"][::-1]}),
+                ("of a header outside the include directory", f"not a relative path inside {INCLUDE_DIR}/",
+                 {**host, "headers": [*host["headers"], {**host["headers"][0], "path": "lib/zext.h"}]})):
+            found = recorded(manifest)
+            expect(f"a measured record {what} is the one finding, and asks for a build ({found})",
+                   len(found) == 1 and found[0].startswith("measured/record.json: ") and words in found[0]
+                   and "--record-measured" in found[0])
+        expect("a measured record of no pico library written before the headers is clean", recorded(older) == [])
+        _write_case(root, {"path": "older", "files": {**node_files, MANIFEST_NAME: render(older).encode()}})
+        expect("a package of no pico library written before the headers verifies",
+               node_id == older["platform"]["id"] and verify_dir(root / "older", decl) == [])
+    for case in fixture_corpus(decl):
+        if case["expect"].get("level") == "files":
+            expect(f"{case['path']} is a defect no manifest shows",
+                   manifest_header_findings(decl, json.loads(case["files"][MANIFEST_NAME])) == [])
 
 
 def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
@@ -3684,26 +3829,136 @@ def _selftest_multilib(expect, refuses) -> None:
                 os.environ[var] = saved
 
 
-def _selftest_loaders(expect) -> None:
-    """A row's loader is measured from an executable's interpreter alone."""
-    row = {"system_assumed": ["libgcc_s.so.1", "libc.so.6", "ld-linux.so.2"]}
+def _selftest_loaders(decl: dict, expect) -> None:
+    """A platform's loader is measured from an executable's interpreter alone, and the row's is the one
+    the executables built for the platform name: read here from the committed records of real builds, so
+    a row or a judgement that would refuse a platform's package is red with no toolchain of it."""
+    row = {"loader": "/lib/ld-linux.so.2"}
 
     def manifest(*interpreters) -> dict:
         return {"artifacts": [{"elf": {"interpreter": i}} for i in interpreters]}
 
     # Red when a package of shared libraries alone reads as having measured its loader.
     expect("a package with no executable leaves the loader not measured, and finds nothing",
-           assumed_loaders(manifest(None, None), row) == ([], [
-               "ld-linux.so.2: no artifact of the package is an executable, and only an executable names its "
-               "loader (PT_INTERP)"]))
-    expect("an executable whose interpreter is the assumed loader measures it",
-           assumed_loaders(manifest(None, "/lib/ld-linux.so.2"), row) == ([], []))
-    found, unmeasured = assumed_loaders(manifest("/lib64/ld-linux-x86-64.so.2"), row)
-    expect("an executable of another loader is a finding of both the loader it names and the one assumed",
-           unmeasured == [] and len(found) == 2 and "ld-linux-x86-64.so.2, which the platform does not assume" in found[0]
-           and "assumes the loader ld-linux.so.2" in found[1])
-    expect("a row that assumes no loader and a package of shared libraries is neither",
-           assumed_loaders(manifest(None), {"system_assumed": ["libc.so"]}) == ([], []))
+           loader_findings(manifest(None, None), row) == ([], [
+               "the loader /lib/ld-linux.so.2: no artifact of the package is an executable, and only an "
+               "executable names its loader (PT_INTERP)"]))
+    expect("an executable whose interpreter is the platform's loader measures it",
+           loader_findings(manifest(None, "/lib/ld-linux.so.2"), row) == ([], []))
+    expect("an executable of another loader is a finding, beside one of the platform's",
+           loader_findings(manifest("/lib/ld-linux.so.2", "/lib64/ld-linux-x86-64.so.2"), row) == ([
+               "an executable's interpreter is /lib64/ld-linux-x86-64.so.2, and the platform's loader is "
+               "/lib/ld-linux.so.2"], []))
+    expect("a loader of the platform's name at another path is another loader",
+           len(loader_findings(manifest("/opt/lib/ld-linux.so.2"), row)[0]) == 1)
+
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((FIXTURES / "measured").glob("*.json"))]
+    for platform in decl["platforms"]:
+        judged = [loader_findings(record, platform) for record in records
+                  if record["platform"]["id"] == platform["id"]]
+        if platform["lane"] != "none":
+            expect(f"a committed record of a real build measures the loader of {platform['id']}, whose lane is "
+                   f"{platform['lane']}", any(not unmeasured for _, unmeasured in judged))
+        expect(f"the executables built for {platform['id']} name the loader its row states ({judged})",
+               not any(found for found, _ in judged))
+        if judged:
+            other = {**decl, "platforms": [{**p, "loader": "/other/loader"} if p is platform else p
+                                           for p in decl["platforms"]]}
+            expect(f"the corpus check finds a row of {platform['id']} that states another loader",
+                   any(f.startswith(f"measured/{platform['id']}.json: an executable's interpreter is ")
+                       and "/other/loader" in f for f in measured_findings(other)))
+
+
+def _selftest_needed_exports(decl: dict, expect) -> None:
+    """The exports a library's imports are held to are read where the C library has no symbol versions,
+    and only there; which C libraries those are is what the committed records of real builds show."""
+    by_id = {p["id"]: p for p in decl["platforms"]}
+    for path in sorted((FIXTURES / "measured").glob("*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        libc = by_id[record["platform"]["id"]]["libc"]
+        tags = {tag for a in record["artifacts"] for tag in a["elf"]["os_floor"]["symbol_version_tags"]}
+        # A version of glibc is `GLIBC_2.17`, one of bionic `LIBC`; a library's own name is no C library's.
+        versioned = any(tag.startswith(("GLIBC_", "LIBC")) for tag in tags)
+        expect(f"{path.name}: its files bind symbols of {libc} by version exactly when {libc} is not one "
+               f"without versions ({sorted(tags)})", versioned == (libc not in UNVERSIONED_LIBC))
+
+    qnx = by_id["qnx710-iosock-aarch64"]
+    built = elf_facts.build_test_elf(needed=["libsocket.so.4", "libc.so.5", "libm.so.3"],
+                                     symbols=[("malloc", False, True), ("hook", False, True)])
+    with tempfile.TemporaryDirectory(prefix="wz-package-exports-") as work:
+        root = pathlib.Path(work)
+        (root / "libc.so.5").write_bytes(elf_facts.build_test_elf(soname="libc.so.5", symbols=[("malloc", True, False)]))
+        (root / "libm.so.3").write_bytes(b"no ELF")
+
+        def locate(_platform: dict, soname: str) -> pathlib.Path | None:
+            return root / soname if (root / soname).is_file() else None
+
+        read = needed_exports(qnx, built, locate)
+        expect("each needed library's exports are read from the SDK's file, and one absent or unreadable is said so",
+               read == {"libsocket.so.4": None, "libc.so.5": frozenset({"malloc"}), "libm.so.3": None})
+        expect("with libraries unread, the symbol none of the others exports is not measured, not passed",
+               shipped_names.judged_imports(built, exports=read)
+               == ([], ["whether a library it needs defines 'hook': libsocket.so.4, libm.so.3 could not be read"]))
+        for soname in ("libsocket.so.4", "libm.so.3"):
+            (root / soname).write_bytes(elf_facts.build_test_elf(soname=soname, symbols=[("other", True, False)]))
+        expect("with every library read, it is a finding, and the one a library exports is none",
+               shipped_names.judged_imports(built, exports=needed_exports(qnx, built, locate))
+               == ([shipped_names.IMPORT_KIND + ": 'hook'"], []))
+
+        # The same through what the package step asks of the library it built.
+        pico = next(a for a in decl["artifacts"] if a["id"] == "capi-pico")
+        library = root / "lib" / f"lib{pico['file']}.so"
+        library.parent.mkdir()
+        library.write_bytes(built)
+        ship = (root, [("/sdk/src", "_sysroot")], {"packages": [], "resolve": {"nodes": []}, "workspace_members": []})
+        saved = shipped_names.internal_names
+        try:
+            shipped_names.internal_names = lambda _metadata, _root: ()
+            hook = f"lib/{library.name}: {shipped_names.IMPORT_KIND}: 'hook'"
+            expect("the package step refuses a QNX library that leaves a symbol no library it needs exports",
+                   shipped_library_findings(qnx, pico, library, root, ship, locate) == ([hook], []))
+            (root / "libm.so.3").unlink()
+            expect("and says what it could not measure where a library it needs is not found",
+                   shipped_library_findings(qnx, pico, library, root, ship, locate)
+                   == ([], ["whether a library it needs defines 'hook': libm.so.3 could not be read"]))
+            expect("and holds the same file to its versions on a platform whose C library has them",
+                   len(shipped_library_findings(by_id["android-arm64"], pico, library, root, ship, locate)[0]) == 2)
+        finally:
+            shipped_names.internal_names = saved
+
+        # qcc's own search, and the directory of the io-sock stack before it on that stack alone.
+        driver = root / "qcc"
+        driver.write_text("#!/bin/sh\necho '/s/bin/x-ld -L/t/aarch64le/lib -lc'\n")
+        driver.chmod(0o755)
+        names = {linker_variable(by_id[i]): str(driver) for i in ("qnx710-iosock-aarch64", "qnx710-iopkt-aarch64")}
+        names["QNX_TARGET"] = "/t"
+        before = {name: os.environ.get(name) for name in names}
+        try:
+            os.environ.update(names)
+            expect("the io-sock libraries are looked for where rustc's link of that stack looks first",
+                   linker_search_dirs(qnx) == ["/t/aarch64le/io-sock/lib", "/t/aarch64le/lib"]
+                   and linker_search_dirs(by_id["qnx710-iopkt-aarch64"]) == ["/t/aarch64le/lib"])
+        finally:
+            for name, value in before.items():
+                os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
+
+    def no_sdk(_platform: dict, _soname: str):
+        raise Refusal("no SDK")
+
+    expect("with no SDK every library is unread, so nothing passes by it",
+           set(needed_exports(qnx, built, no_sdk).values()) == {None})
+    expect("a platform whose C library has versions reads no SDK file, and keeps the rule of versions",
+           [needed_exports(p, built, no_sdk) for p in decl["platforms"] if p["libc"] not in UNVERSIONED_LIBC]
+           == [None] * sum(p["libc"] not in UNVERSIONED_LIBC for p in decl["platforms"]))
+    asked = {p["id"]: library_ship_rule(p, True, next(a for a in decl["artifacts"] if a["id"] == "capi-pico"),
+                                        lambda *_args, **named: named["std_source"])
+             for p in decl["platforms"] if p["os"] in ("linux", "android", "nto")}
+    expect(f"the ship rule names the standard library's source where the build compiles it, and there alone ({asked})",
+           asked == {i: by_id[i].get("std") == "build-std" for i in asked} and len(set(asked.values())) == 2)
+    expect("the standard library is compiled from its source for the rows that say so, in a cross build alone",
+           {p["id"] for p in decl["platforms"] if builds_std(p, True)}
+           == {p["id"] for p in decl["platforms"] if p.get("std") == "build-std"} != set()
+           and not any(builds_std(p, False) for p in decl["platforms"]))
 
 
 def _selftest_packed_relocs(decl: dict, expect) -> None:
@@ -4098,7 +4353,7 @@ def by_words(argv: list[str]) -> int:
         if not findings:
             unmeasured = unmeasured_assumptions(pathlib.Path(argv[1]), decl)
             for line in unmeasured:
-                print(f"  wz-package NOT MEASURED: system_assumed {line}")
+                print(f"  wz-package NOT MEASURED: {line}")
             print(f"  wz-package: {argv[1]} verifies"
                   + (f", {len(unmeasured)} assumption(s) not measured" if unmeasured else ""))
         return 1 if findings else 0
