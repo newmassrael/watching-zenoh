@@ -82,8 +82,8 @@ A link's life is told an input only where the input happens, and the read looks 
    keep-alive, a handshake's or a dial's bound, a redial's pace) is a timer entry of the row. The pass serves
    the entries that came and carries `LinkInput::Tick` for each. A row whose entry did not come is not
    looked at.
-3. **A program's ask at its call.** The open carries `LinkInput::Open` itself (today `LookOf::Open` through
-   the look). A close, or anything else the program asks of a link, is a word on the row that the next pass
+3. **A program's ask at its call.** The open's input is read off the life: a life at `Idle` while the open
+   is not over is owed `LinkInput::Open`, as a group's life reads it (L3). A close, or anything else the program asks of a link, is a word on the row that the next pass
    carries, as the room word is.
 4. **The session's own work as entries and marks.** The carry sets a mark where it leaves work for the session:
    the tokens of a lost link to retract, the gets it ended, the matching to tell, the endpoints owed a dial.
@@ -111,7 +111,7 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 | L0 | explain reading of the bodies of section 1 on both sides (section 6) | - | - |
 | L1 | the loss carried at the step | the look after the step and its due armed at once | a batch whose last message is the peer's Close is answered as a loss by the same read; a pass over a silent link that is up takes the session's lock zero times |
 | L2 | the life's due an entry of the row | the look at the life's due in `row_turn` and its first look | a lease that expires is carried by the pass its entry came in, and a pass before it carries nothing |
-| L3 | the open carries its own input | `LookOf`, `LinkTurn`, `face_look`, `look_input`, `begin_look`, `step_look` | the open's first dial and its refusal codes, as the existing open tests read them |
+| L3 | the open's input read off the life, as a group's is: a life at `Idle` while the open is not over is owed the open | `LookOf`, `face_look` (`LinkTurn`, `begin_look` and `step_look` went before L1; `look_input` stays, the one read of a face's and a group's input) | a look after an open that left the life at `Idle` opens nothing; the open's first dial and its refusal codes, as the existing open tests read them |
 | L4 | the session's own work split into marks and entries | `session_turn`, the per-pass `tell_found` | a lost link's tokens retracted and its gets ended in the pass that carried the loss; an accept made by the listen row's step |
 
 ## 5. The estimate
