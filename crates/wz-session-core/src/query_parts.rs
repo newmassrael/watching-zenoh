@@ -181,7 +181,9 @@ impl<'a> QueryAsk<'a> {
         self
     }
 
-    /// What the query states of its links: its set, read by its rule where the build reads one.
+    /// What the query states of its links: its set, read by its rule where the build reads one. A
+    /// build whose rows keep no set reads [`Self::links`] alone, which no engine of it honours.
+    #[cfg(feature = "link-sets")]
     pub const fn link_statement(&self) -> crate::link_restriction::EntityLinks {
         #[cfg(feature = "entity-link-rules")]
         {

@@ -42,7 +42,7 @@ impl DoorLinks {
     }
 
     /// What a declaring door's `links` and `link_rule` admitted together
-    /// (`crate::link_sets::stated_on`), or the code either was refused with.
+    /// (`crate::link_sets::stated_in`), or the code either was refused with.
     #[cfg(feature = "entity-link-rules")]
     pub(crate) const fn ruled(stated: Result<EntityLinks, ZResult>) -> Self {
         Self { stated }
