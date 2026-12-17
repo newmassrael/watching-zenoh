@@ -136,6 +136,49 @@ impl Default for TcpKeepalive {
     }
 }
 
+/// `udp-interface-bind`: Where a UDP socket whose endpoint names an interface (#iface=) is
+/// bound. `address`, as zenoh-pico does, binds a dial's socket to the interface's address
+/// and sends its multicast out of it, on a stack whose zenoh-pico port reads the name, and
+/// binds a listener's socket as one that names none. `device`, as zenoh does, binds the
+/// socket of a dial and of a listener to the interface itself where the system can
+/// (SO_BINDTODEVICE on Linux and Android), and passes the name over where it cannot.
+/// Upstream: Binds a UDP socket whose endpoint names an interface to that device by its
+/// name, a dial's socket bound on the unspecified address first, on Linux and Android, and
+/// passes the name over on other systems; a listener's socket is bound to it as a dial's
+/// is. zenoh and zenoh-c do so (`device`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UdpInterfaceBind {
+    /// `address`.
+    Address,
+    /// `device`.
+    Device,
+}
+
+impl UdpInterfaceBind {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Device => "device",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["address", "device"];
+    const ALL: [Self; 2] = [Self::Address, Self::Device];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_UDP_INTERFACE_BIND");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Address)
+    }
+}
+
+impl Default for UdpInterfaceBind {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `send-without-link`: What a client's write tells its program where its link failed it: a
 /// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
 /// the flush or the stop of a batch window whose link failed what it held, where no other
@@ -3113,6 +3156,8 @@ const SERVED_ALONE: Option<Original> = match (
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tcp-keepalive", Original::ZenohC, "os-default"),
     ("tcp-keepalive", Original::Zenoh, "os-default"),
+    ("udp-interface-bind", Original::ZenohC, "device"),
+    ("udp-interface-bind", Original::Zenoh, "device"),
     ("tx-expiry-keeps-session", Original::ZenohC, "off"),
     ("tx-expiry-keeps-session", Original::Zenoh, "off"),
     ("send-without-link", Original::ZenohC, "accept"),
@@ -3259,6 +3304,11 @@ pub struct SessionPolicy {
     /// on or accepts. zenoh and zenoh-c keep the operating system's setting there
     /// (`os-default`).
     tcp_keepalive: TcpKeepaliveBound,
+    /// `udp-interface-bind`. Upstream: Binds a UDP socket whose endpoint names an interface
+    /// to that device by its name, a dial's socket bound on the unspecified address first,
+    /// on Linux and Android, and passes the name over on other systems; a listener's socket
+    /// is bound to it as a dial's is. zenoh and zenoh-c do so (`device`).
+    udp_interface_bind: UdpInterfaceBindBound,
     /// `tx-no-progress-deadline`. Upstream: Gives a blocking message one wait_before_close
     /// for the whole of it, however many fragments go out: its deadline has no cap to
     /// extend by, so a fragment out leaves the deadline where it is.
@@ -3845,6 +3895,7 @@ impl SessionPolicy {
         Self {
             multicast_loopback: Bound::build_default(),
             tcp_keepalive: Bound::build_default(),
+            udp_interface_bind: Bound::build_default(),
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
             send_without_link: Bound::build_default(),
@@ -3974,6 +4025,7 @@ impl SessionPolicy {
     pub const fn of_original(original: Original) -> Self {
         Self {
             tcp_keepalive: Bound::inside(TcpKeepalive::of_original(original)),
+            udp_interface_bind: Bound::inside(UdpInterfaceBind::of_original(original)),
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             send_without_link: Bound::inside(SendWithoutLink::of_original(original)),
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
@@ -4046,6 +4098,11 @@ impl SessionPolicy {
         pick: &mut impl super::OriginalPick,
     ) -> Result<(), &'static str> {
         pick.select(self, Self::select_tcp_keepalive, TcpKeepalive::STATED)?;
+        pick.select(
+            self,
+            Self::select_udp_interface_bind,
+            UdpInterfaceBind::STATED,
+        )?;
         pick.select(
             self,
             Self::select_tx_expiry_keeps_session,
@@ -4243,6 +4300,20 @@ impl SessionPolicy {
         value: TcpKeepalive,
     ) -> Result<(), OutsideDomain<TcpKeepalive>> {
         self.tcp_keepalive = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `udp-interface-bind` as this snapshot holds it.
+    pub const fn udp_interface_bind(&self) -> UdpInterfaceBind {
+        self.udp_interface_bind.get()
+    }
+
+    /// Selects `udp-interface-bind`, when the build's domain holds `value`.
+    pub fn select_udp_interface_bind(
+        &mut self,
+        value: UdpInterfaceBind,
+    ) -> Result<(), OutsideDomain<UdpInterfaceBind>> {
+        self.udp_interface_bind = Bound::select(value)?;
         Ok(())
     }
 
@@ -5981,6 +6052,102 @@ impl PolicyField for TcpKeepalive {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tcp_keepalive.get()
+    }
+}
+
+/// How `udp-interface-bind` is held: in no byte when its domain is one value.
+type UdpInterfaceBindBound = Bound<UdpInterfaceBind, { UdpInterfaceBind::HELD }>;
+
+impl PolicyValue for UdpInterfaceBind {
+    const POLICY: &'static str = "udp-interface-bind";
+    const ALL: &'static [Self] = &[Self::Address, Self::Device];
+    const IDS: &'static [&'static str] = &["address", "device"];
+    const NAMES: &'static str = "udp-interface-bind\0address\0device";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_ADDRESS"),
+            option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+        Self::Device as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+        Self::Device as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Address,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl UdpInterfaceBind {
+    /// Whether the build's environment states `udp-interface-bind` (`WZ_POLICY_UDP_INTERFACE_BIND`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_UDP_INTERFACE_BIND").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Device,
+            Original::Zenoh => Self::Device,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+            Original::Zenoh => option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    UdpInterfaceBind::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<UdpInterfaceBind>(UdpInterfaceBind::DEFAULT as usize),
+    "the default of udp-interface-bind is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for UdpInterfaceBind {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::UdpInterfaceBind);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_udp_interface_bind(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.udp_interface_bind.get()
     }
 }
 
@@ -18538,6 +18705,7 @@ const fn count_set(flags: &[bool]) -> usize {
 pub enum SnapshotField {
     MulticastLoopback,
     TcpKeepalive,
+    UdpInterfaceBind,
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
     SendWithoutLink,
@@ -18714,6 +18882,7 @@ impl SnapshotField {
         match self {
             Self::MulticastLoopback => MulticastLoopback::NAMES,
             Self::TcpKeepalive => TcpKeepalive::NAMES,
+            Self::UdpInterfaceBind => UdpInterfaceBind::NAMES,
             Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
             Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
             Self::SendWithoutLink => SendWithoutLink::NAMES,
@@ -18898,6 +19067,7 @@ impl SnapshotField {
 static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(MulticastLoopback, multicast_loopback),
     field_held!(TcpKeepalive, tcp_keepalive),
+    field_held!(UdpInterfaceBind, udp_interface_bind),
     field_held!(TxNoProgressDeadline, tx_no_progress_deadline),
     field_held!(TxExpiryKeepsSession, tx_expiry_keeps_session),
     field_held!(SendWithoutLink, send_without_link),
@@ -19070,13 +19240,14 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 62 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 63 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
 pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<MulticastLoopback>(),
     PolicyEntry::of::<TcpKeepalive>(),
+    PolicyEntry::of::<UdpInterfaceBind>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
     PolicyEntry::of::<SendWithoutLink>(),
@@ -19251,9 +19422,10 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 111] = [
+pub const STATABLE_POLICY_NAMES: [&str; 112] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
+    UdpInterfaceBind::NAMES,
     TxNoProgressDeadline::NAMES,
     TxExpiryKeepsSession::NAMES,
     SendWithoutLink::NAMES,
@@ -19374,6 +19546,7 @@ const PROFILE_STANDARD: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
+        Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("send-without-link", "refuse"),
@@ -19541,7 +19714,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 57 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 58 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -19551,6 +19724,7 @@ const PROFILE_EXTENDED: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
+        Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("send-without-link", "refuse"),
@@ -19718,14 +19892,14 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 57 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 116] = [
+const OWN_ZENOH_PICO: [OwnValue; 117] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19735,6 +19909,11 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
         "tcp-keepalive",
         "on",
         <TcpKeepalive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "udp-interface-bind",
+        "address",
+        <UdpInterfaceBind as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-no-progress-deadline",
@@ -20311,6 +20490,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
+        Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("send-without-link", "refuse"),
@@ -20425,7 +20605,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 116] = [
+const OWN_ZENOH_C: [OwnValue; 117] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20435,6 +20615,11 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
         "tcp-keepalive",
         "os-default",
         <TcpKeepalive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "udp-interface-bind",
+        "device",
+        <UdpInterfaceBind as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-no-progress-deadline",
@@ -21011,6 +21196,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "os-default"),
+        Statement::new("udp-interface-bind", "device"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("send-without-link", "accept"),
@@ -21125,7 +21311,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 116] = [
+const OWN_ZENOH: [OwnValue; 117] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21135,6 +21321,11 @@ const OWN_ZENOH: [OwnValue; 116] = [
         "tcp-keepalive",
         "os-default",
         <TcpKeepalive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "udp-interface-bind",
+        "device",
+        <UdpInterfaceBind as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-no-progress-deadline",
@@ -21711,6 +21902,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "os-default"),
+        Statement::new("udp-interface-bind", "device"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("send-without-link", "accept"),

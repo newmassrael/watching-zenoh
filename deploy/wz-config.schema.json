@@ -50,6 +50,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
+            "udp-interface-bind": {
+              "description": "Where a UDP socket whose endpoint names an interface (#iface=) is bound.",
+              "enum": [
+                "address",
+                "device"
+              ],
+              "default": "address",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "tx-no-progress-deadline": {
               "description": "Whether a blocking message gets a second bound beside its total wait: the wait with no progress.",
               "enum": [

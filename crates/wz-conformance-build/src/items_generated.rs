@@ -727,6 +727,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "udp-interface-bind",
+        "WZ_POLICY_UDP_INTERFACE_BIND",
+        &["address", "device"],
+        "address",
+    ),
+    (
         "tx-no-progress-deadline",
         "WZ_POLICY_TX_NO_PROGRESS_DEADLINE",
         &["off", "on"],
@@ -1509,6 +1515,8 @@ pub const ORIGINALS: &[(&str, &str)] =
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh-c", "os-default"),
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh", "os-default"),
+    ("WZ_POLICY_UDP_INTERFACE_BIND", "zenoh-c", "device"),
+    ("WZ_POLICY_UDP_INTERFACE_BIND", "zenoh", "device"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
     ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh-c", "accept"),
