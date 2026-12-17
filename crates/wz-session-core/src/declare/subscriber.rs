@@ -2058,19 +2058,16 @@ mod tests {
     #[cfg(feature = "declare-final")]
     #[test]
     fn only_the_initial_interests_final_ends_the_peers_first_declarations() {
-        use crate::declare_build::{build_declare_final, build_declare_final_reply};
         let mut reg = RemoteSubscriberRegistry::new();
         assert!(!reg.peer().initial_declarations_final());
 
         let others =
             vec![
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(
-                    crate::policy::DeclareQosExt::Stamped,
+                NetworkMessage::Declare(Box::new(fx::stamped(fx::answering(
+                    fx::declare(fx::decl_final()),
                     7,
-                ))),
-                NetworkMessage::Declare(Box::new(build_declare_final(
-                    crate::policy::DeclareQosExt::Stamped,
-                ))),
+                )))),
+                NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(fx::decl_final())))),
                 NetworkMessage::Declare(Box::new(declare_envelope_decl_subscriber(
                     decl_subscriber(1, 0, Some("a")),
                 ))),
@@ -2081,12 +2078,12 @@ mod tests {
             "a final of another interest, an unsolicited one and a declaration end nothing"
         );
 
-        let initial = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(
-                crate::policy::DeclareQosExt::Stamped,
+        let initial = vec![NetworkMessage::Declare(Box::new(fx::stamped(
+            fx::answering(
+                fx::declare(fx::decl_final()),
                 crate::extbound::INITIAL_INTEREST_ID,
             ),
-        ))];
+        )))];
         reg.dispatch_messages(&initial, &HashMap::new());
         assert!(reg.peer().initial_declarations_final());
 
@@ -2108,19 +2105,18 @@ mod tests {
     #[test]
     fn a_peer_that_answers_no_interest_is_read_by_intersection_under_an_aggregated_rule() {
         use crate::declare::remote::KeyRule;
-        use crate::declare_build::{build_declare_final_reply, build_declare_subscriber};
-        let form = crate::policy::DeclareQosExt::Stamped;
-        let pushed = || {
-            vec![
-                NetworkMessage::Declare(Box::new(
-                    build_declare_subscriber(form, 1, 0, Some("home/**")).expect("build"),
-                )),
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(
-                    form,
-                    crate::extbound::INITIAL_INTEREST_ID,
-                ))),
-            ]
-        };
+        let pushed =
+            || {
+                vec![
+                    NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(
+                        fx::decl_subscriber(1, 0, Some("home/**")),
+                    )))),
+                    NetworkMessage::Declare(Box::new(fx::stamped(fx::answering(
+                        fx::declare(fx::decl_final()),
+                        crate::extbound::INITIAL_INTEREST_ID,
+                    )))),
+                ]
+            };
         let mut reg = RemoteSubscriberRegistry::new();
         reg.dispatch_messages(&pushed(), &HashMap::new());
         assert!(
@@ -2132,9 +2128,9 @@ mod tests {
             "a peer that only pushed is read by intersection"
         );
 
-        let answer = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(form, 7),
-        ))];
+        let answer = vec![NetworkMessage::Declare(Box::new(fx::stamped(
+            fx::answering(fx::declare(fx::decl_final()), 7),
+        )))];
         reg.dispatch_messages(&answer, &HashMap::new());
         assert!(
             !reg.peer().has_by("home/temp", KeyRule::Aggregated),
@@ -2163,16 +2159,15 @@ mod tests {
     ))]
     #[test]
     fn the_kind_forms_end_the_first_declarations_once_and_a_link_loss_clears_it() {
-        use crate::declare_build::build_declare_final_reply;
         use core::sync::atomic::Ordering::Acquire;
         let mut reg = RemoteSubscriberRegistry::new();
         let counter = reg.peer().epoch();
-        let initial = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(
-                crate::policy::DeclareQosExt::Stamped,
+        let initial = vec![NetworkMessage::Declare(Box::new(fx::stamped(
+            fx::answering(
+                fx::declare(fx::decl_final()),
                 crate::extbound::INITIAL_INTEREST_ID,
             ),
-        ))];
+        )))];
         let start = counter.load(Acquire);
 
         reg.table.dispatch_messages_of_kind(

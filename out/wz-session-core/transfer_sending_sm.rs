@@ -234,33 +234,33 @@ pub const TRANSFER_SENDING_TABLES: ::sce_rust_runtime::DocumentTables<'static> =
     };
     DocumentTables {
         states: &[
-            // 0: Gathering
+            // Gathering
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Moving
+            // Moving
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Releasing
+            // Releasing
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Over
+            // Over
             StateRow::new(None, StateKind::Final, StateId(3), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Gathering, transition 0
+            // Gathering, transition at 59:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Gathering, transition 1
+            // Gathering, transition at 60:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(3)), false, false),
-            // 2: Moving, transition 0
+            // Moving, transition at 67:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 3: Moving, transition 1
+            // Moving, transition at 68:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 4: Moving, transition 2
+            // Moving, transition at 69:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 5: Releasing, transition 0
+            // Releasing, transition at 76:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // 6: Releasing, transition 1
+            // Releasing, transition at 77:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 7: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -269,15 +269,15 @@ pub const TRANSFER_SENDING_TABLES: ::sce_rust_runtime::DocumentTables<'static> =
         null_event: ::sce_rust_runtime::EventId(4),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(6), EntryRow::at(2), EntryRow::at(6), EntryRow::at(2), EntryRow::at(6)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Gathering, transition at 59:5 */ EntryRow::at(0), /* Gathering, transition at 60:5 */ EntryRow::at(2), /* Moving, transition at 67:5 */ EntryRow::at(4), /* Moving, transition at 68:5 */ EntryRow::at(6), /* Moving, transition at 69:5 */ EntryRow::at(2), /* Releasing, transition at 76:5 */ EntryRow::at(6), /* Releasing, transition at 77:5 */ EntryRow::at(2), /* the document's initial transition */ EntryRow::at(6)],
+        entry_paths: &[/* entering Moving */ EntryStep::count(1), /* Moving */ EntryStep::new(StateId(1), false), /* entering Over */ EntryStep::count(1), /* Over */ EntryStep::new(StateId(3), false), /* entering Releasing */ EntryStep::count(1), /* Releasing */ EntryStep::new(StateId(2), false), /* entering Gathering */ EntryStep::count(1), /* Gathering */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 2, 5, 7, 7],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(2), 2), CandidateCell::new(EventId(0), 4), CandidateCell::new(EventId(1), 6), CandidateCell::new(EventId(3), 8), CandidateCell::new(EventId(0), 10), CandidateCell::new(EventId(3), 12)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(5))],
+            first_cell: &[/* Gathering */ 0, /* Moving */ 2, /* Releasing */ 5, /* Over */ 7, /* end */ 7],
+            cells: &[/* Gathering on message.over */ CandidateCell::new(EventId(0), 0), /* Gathering on receivers.ready */ CandidateCell::new(EventId(2), 2), /* Moving on message.over */ CandidateCell::new(EventId(0), 4), /* Moving on pieces.sent */ CandidateCell::new(EventId(1), 6), /* Moving on transfer.next */ CandidateCell::new(EventId(3), 8), /* Releasing on message.over */ CandidateCell::new(EventId(0), 10), /* Releasing on transfer.next */ CandidateCell::new(EventId(3), 12)],
+            candidates: &[/* Gathering, transition at 60:5 */ Candidate::count(1), /* Gathering, transition at 60:5 */ Candidate::new(TransitionId(1)), /* Gathering, transition at 59:5 */ Candidate::count(1), /* Gathering, transition at 59:5 */ Candidate::new(TransitionId(0)), /* Moving, transition at 69:5 */ Candidate::count(1), /* Moving, transition at 69:5 */ Candidate::new(TransitionId(4)), /* Moving, transition at 67:5 */ Candidate::count(1), /* Moving, transition at 67:5 */ Candidate::new(TransitionId(2)), /* Moving, transition at 68:5 */ Candidate::count(1), /* Moving, transition at 68:5 */ Candidate::new(TransitionId(3)), /* Releasing, transition at 77:5 */ Candidate::count(1), /* Releasing, transition at 77:5 */ Candidate::new(TransitionId(6)), /* Releasing, transition at 76:5 */ Candidate::count(1), /* Releasing, transition at 76:5 */ Candidate::new(TransitionId(5))],
         }),
     }
 };
@@ -637,13 +637,15 @@ impl<A: TransferSendingActions + 'static> StatePolicy for TransferSendingPolicy<
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => TransferSendingState::Gathering,
-            1 => TransferSendingState::Moving,
-            2 => TransferSendingState::Releasing,
-            3 => TransferSendingState::Over,
+        match id {
+            TransferSendingState::ID_Gathering => TransferSendingState::Gathering,
+            TransferSendingState::ID_Moving => TransferSendingState::Moving,
+            TransferSendingState::ID_Releasing => TransferSendingState::Releasing,
+            TransferSendingState::ID_Over => TransferSendingState::Over,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -655,12 +657,12 @@ impl<A: TransferSendingActions + 'static> StatePolicy for TransferSendingPolicy<
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => TransferSendingEvent::MessageOver,
-            1 => TransferSendingEvent::PiecesSent,
-            2 => TransferSendingEvent::ReceiversReady,
-            3 => TransferSendingEvent::TransferNext,
-            4 => TransferSendingEvent::Null,
+        match id {
+            TransferSendingEvent::ID_MessageOver => TransferSendingEvent::MessageOver,
+            TransferSendingEvent::ID_PiecesSent => TransferSendingEvent::PiecesSent,
+            TransferSendingEvent::ID_ReceiversReady => TransferSendingEvent::ReceiversReady,
+            TransferSendingEvent::ID_TransferNext => TransferSendingEvent::TransferNext,
+            TransferSendingEvent::ID_Null => TransferSendingEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1024,7 +1026,7 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_3();
+        self.sce_effect_141ce93fbb625b93();
         Ok(())
     }
 
@@ -1082,12 +1084,12 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
             TransferSendingState::Gathering => match event {
                 TransferSendingEvent::MessageOver => {
                     self.run.observe(TransferSendingState::Gathering, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_4ebd4eb3d56c8303();
                     return;
                 }
                 TransferSendingEvent::ReceiversReady => {
                     self.run.observe(TransferSendingState::Gathering, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_0106f7427374bc03();
                     return;
                 }
                 _ => {}
@@ -1095,17 +1097,17 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
             TransferSendingState::Moving => match event {
                 TransferSendingEvent::MessageOver => {
                     self.run.observe(TransferSendingState::Moving, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_4ebd4eb3d56c8303();
                     return;
                 }
                 TransferSendingEvent::PiecesSent => {
                     self.run.observe(TransferSendingState::Moving, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_e3a29a1a45f46ae9();
                     return;
                 }
                 TransferSendingEvent::TransferNext => {
                     self.run.observe(TransferSendingState::Moving, 1);
-                    self.sce_effect_3();
+                    self.sce_effect_141ce93fbb625b93();
                     return;
                 }
                 _ => {}
@@ -1113,12 +1115,12 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
             TransferSendingState::Releasing => match event {
                 TransferSendingEvent::MessageOver => {
                     self.run.observe(TransferSendingState::Releasing, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_4ebd4eb3d56c8303();
                     return;
                 }
                 TransferSendingEvent::TransferNext => {
                     self.run.observe(TransferSendingState::Releasing, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_141ce93fbb625b93();
                     return;
                 }
                 _ => {}
@@ -1140,41 +1142,45 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
+    // exits [], runs [], enters [Moving (enter true, initial false, invokes false)], is in Moving
+    fn sce_effect_0106f7427374bc03(&mut self) {
+        self.sce_entries_6981c1568ea3a4be();
+        self.run.enter(TransferSendingState::Moving);
+    }
+
+    // exits [], runs [], enters [Gathering (enter true, initial false, invokes false)], is in Gathering
+    fn sce_effect_141ce93fbb625b93(&mut self) {
+        self.sce_entries_ab3833c59be01a26();
+        self.run.enter(TransferSendingState::Gathering);
+    }
+
+    // exits [], runs [], enters [Over (enter true, initial false, invokes false)], is in Over, ends, exits []
+    fn sce_effect_4ebd4eb3d56c8303(&mut self) {
+        self.sce_entries_a9c81b3e821cfe2c();
         self.run.enter(TransferSendingState::Over);
         self.run.end_in(TransferSendingState::Over);
         self.run.exit();
     }
 
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(TransferSendingState::Moving);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_2();
+    // exits [], runs [], enters [Releasing (enter true, initial false, invokes false)], is in Releasing
+    fn sce_effect_e3a29a1a45f46ae9(&mut self) {
+        self.sce_entries_4d88bdadab551c44();
         self.run.enter(TransferSendingState::Releasing);
     }
 
-    fn sce_effect_3(&mut self) {
-        self.sce_entries_3();
-        self.run.enter(TransferSendingState::Gathering);
-    }
-
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_1(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_2(&mut self) {
+    fn sce_entries_4d88bdadab551c44(&mut self) {
         self.policy.sce_enter_2();
     }
 
-    fn sce_entries_3(&mut self) {
+    fn sce_entries_6981c1568ea3a4be(&mut self) {
+        self.policy.sce_enter_1();
+    }
+
+    fn sce_entries_a9c81b3e821cfe2c(&mut self) {
+        self.policy.sce_enter_3();
+    }
+
+    fn sce_entries_ab3833c59be01a26(&mut self) {
         self.policy.sce_enter_0();
     }
 }

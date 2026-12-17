@@ -21,14 +21,14 @@
 //! namespaced, but the LIVE original was not.
 //!
 //! This drives the actions seam directly (a recording link driver, no socket):
-//! install a namespace, `send_declare_keyexpr(5, "zenoh/alias")`, and assert the
+//! make the session in a namespace, `send_declare_keyexpr(5, "zenoh/alias")`, and assert the
 //! emitted wire `DeclareKeyExpr` carries the NAMESPACED keyexpr. It fails (bare
 //! keyexpr) if the live alias-definition egress is absent.
 
 use std::sync::Arc;
 
 use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_glue::new_session_actions;
+use wz_runtime_tokio::session_glue::{new_session_actions_made_in, MadeIn};
 use wz_runtime_tokio_test_support::{fixture_params_with_zid, LifecycleRecordingDriver};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 
@@ -39,18 +39,19 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 #[test]
 fn live_keyexpr_alias_definition_ships_namespaced() {
     let driver = Arc::new(LifecycleRecordingDriver::default());
-    let actions = new_session_actions(
+    // The session is made in the namespace, which it keeps for its life (a reconnect reuses the
+    // actions bundle).
+    let actions = new_session_actions_made_in(
         driver.clone(),
         fixture_params_with_zid(0x01),
         TokioTime::new(),
+        MadeIn::new(Some(wz_session_core::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+        ))),
     )
     .expect("the heap has room");
     actions.enter_established();
-
-    actions.set_namespace(wz_session_core::namespace::Namespace::with_keys(
-        OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
-        wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
-    ));
 
     // Declare a keyexpr alias as the aliased high-level API requires the app to.
     actions

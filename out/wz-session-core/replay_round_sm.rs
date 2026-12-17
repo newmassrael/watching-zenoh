@@ -228,47 +228,47 @@ pub const REPLAY_ROUND_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Idle
+            // Idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Asking
+            // Asking
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Answering
+            // Answering
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Abandoned
+            // Abandoned
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
-            // 4: Live
+            // Live
             StateRow::new(None, StateKind::Atomic, StateId(4), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Idle, transition 0
+            // Idle, transition at 71:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Idle, transition 1
+            // Idle, transition at 72:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, false),
-            // 2: Idle, transition 2
+            // Idle, transition at 73:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, false),
-            // 3: Asking, transition 0
+            // Asking, transition at 80:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 4: Asking, transition 1
+            // Asking, transition at 81:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
-            // 5: Asking, transition 2
+            // Asking, transition at 82:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 6: Asking, transition 3
+            // Asking, transition at 83:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 7: Answering, transition 0
+            // Answering, transition at 91:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(2)), false, false),
-            // 8: Answering, transition 1
+            // Answering, transition at 92:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, false),
-            // 9: Answering, transition 2
+            // Answering, transition at 93:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 10: Answering, transition 3
+            // Answering, transition at 94:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 11: Abandoned, transition 0
+            // Abandoned, transition at 101:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, false),
-            // 12: Live, transition 0
+            // Live, transition at 108:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(1)), false, false),
-            // 13: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -277,15 +277,15 @@ pub const REPLAY_ROUND_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(5),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(2), EntryRow::at(4), EntryRow::at(2), EntryRow::at(6), EntryRow::at(6), EntryRow::at(4), EntryRow::at(2), EntryRow::at(6), EntryRow::at(6), EntryRow::at(0), EntryRow::at(0), EntryRow::at(8)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Idle, transition at 71:5 */ EntryRow::at(0), /* Idle, transition at 72:5 */ EntryRow::at(2), /* Idle, transition at 73:5 */ EntryRow::at(2), /* Asking, transition at 80:5 */ EntryRow::at(4), /* Asking, transition at 81:5 */ EntryRow::at(2), /* Asking, transition at 82:5 */ EntryRow::at(6), /* Asking, transition at 83:5 */ EntryRow::at(6), /* Answering, transition at 91:5 */ EntryRow::at(4), /* Answering, transition at 92:5 */ EntryRow::at(2), /* Answering, transition at 93:5 */ EntryRow::at(6), /* Answering, transition at 94:5 */ EntryRow::at(6), /* Abandoned, transition at 101:5 */ EntryRow::at(0), /* Live, transition at 108:5 */ EntryRow::at(0), /* the document's initial transition */ EntryRow::at(8)],
+        entry_paths: &[/* entering Asking */ EntryStep::count(1), /* Asking */ EntryStep::new(StateId(1), false), /* entering Live */ EntryStep::count(1), /* Live */ EntryStep::new(StateId(4), false), /* entering Answering */ EntryStep::count(1), /* Answering */ EntryStep::new(StateId(2), false), /* entering Abandoned */ EntryStep::count(1), /* Abandoned */ EntryStep::new(StateId(3), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 3, 7, 11, 12, 13],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(1), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(0), 6), CandidateCell::new(EventId(1), 8), CandidateCell::new(EventId(3), 10), CandidateCell::new(EventId(4), 12), CandidateCell::new(EventId(0), 14), CandidateCell::new(EventId(1), 16), CandidateCell::new(EventId(3), 18), CandidateCell::new(EventId(4), 20), CandidateCell::new(EventId(2), 22), CandidateCell::new(EventId(2), 24)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(12))],
+            first_cell: &[/* Idle */ 0, /* Asking */ 3, /* Answering */ 7, /* Abandoned */ 11, /* Live */ 12, /* end */ 13],
+            cells: &[/* Idle on deadline.passed */ CandidateCell::new(EventId(0), 0), /* Idle on hold.full */ CandidateCell::new(EventId(1), 2), /* Idle on publisher.appeared */ CandidateCell::new(EventId(2), 4), /* Asking on deadline.passed */ CandidateCell::new(EventId(0), 6), /* Asking on hold.full */ CandidateCell::new(EventId(1), 8), /* Asking on queries.done */ CandidateCell::new(EventId(3), 10), /* Asking on reply.arrived */ CandidateCell::new(EventId(4), 12), /* Answering on deadline.passed */ CandidateCell::new(EventId(0), 14), /* Answering on hold.full */ CandidateCell::new(EventId(1), 16), /* Answering on queries.done */ CandidateCell::new(EventId(3), 18), /* Answering on reply.arrived */ CandidateCell::new(EventId(4), 20), /* Abandoned on publisher.appeared */ CandidateCell::new(EventId(2), 22), /* Live on publisher.appeared */ CandidateCell::new(EventId(2), 24)],
+            candidates: &[/* Idle, transition at 72:5 */ Candidate::count(1), /* Idle, transition at 72:5 */ Candidate::new(TransitionId(1)), /* Idle, transition at 73:5 */ Candidate::count(1), /* Idle, transition at 73:5 */ Candidate::new(TransitionId(2)), /* Idle, transition at 71:5 */ Candidate::count(1), /* Idle, transition at 71:5 */ Candidate::new(TransitionId(0)), /* Asking, transition at 82:5 */ Candidate::count(1), /* Asking, transition at 82:5 */ Candidate::new(TransitionId(5)), /* Asking, transition at 83:5 */ Candidate::count(1), /* Asking, transition at 83:5 */ Candidate::new(TransitionId(6)), /* Asking, transition at 81:5 */ Candidate::count(1), /* Asking, transition at 81:5 */ Candidate::new(TransitionId(4)), /* Asking, transition at 80:5 */ Candidate::count(1), /* Asking, transition at 80:5 */ Candidate::new(TransitionId(3)), /* Answering, transition at 93:5 */ Candidate::count(1), /* Answering, transition at 93:5 */ Candidate::new(TransitionId(9)), /* Answering, transition at 94:5 */ Candidate::count(1), /* Answering, transition at 94:5 */ Candidate::new(TransitionId(10)), /* Answering, transition at 92:5 */ Candidate::count(1), /* Answering, transition at 92:5 */ Candidate::new(TransitionId(8)), /* Answering, transition at 91:5 */ Candidate::count(1), /* Answering, transition at 91:5 */ Candidate::new(TransitionId(7)), /* Abandoned, transition at 101:5 */ Candidate::count(1), /* Abandoned, transition at 101:5 */ Candidate::new(TransitionId(11)), /* Live, transition at 108:5 */ Candidate::count(1), /* Live, transition at 108:5 */ Candidate::new(TransitionId(12))],
         }),
     }
 };
@@ -648,14 +648,16 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => ReplayRoundState::Idle,
-            1 => ReplayRoundState::Asking,
-            2 => ReplayRoundState::Answering,
-            3 => ReplayRoundState::Abandoned,
-            4 => ReplayRoundState::Live,
+        match id {
+            ReplayRoundState::ID_Idle => ReplayRoundState::Idle,
+            ReplayRoundState::ID_Asking => ReplayRoundState::Asking,
+            ReplayRoundState::ID_Answering => ReplayRoundState::Answering,
+            ReplayRoundState::ID_Abandoned => ReplayRoundState::Abandoned,
+            ReplayRoundState::ID_Live => ReplayRoundState::Live,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -667,13 +669,13 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => ReplayRoundEvent::DeadlinePassed,
-            1 => ReplayRoundEvent::HoldFull,
-            2 => ReplayRoundEvent::PublisherAppeared,
-            3 => ReplayRoundEvent::QueriesDone,
-            4 => ReplayRoundEvent::ReplyArrived,
-            5 => ReplayRoundEvent::Null,
+        match id {
+            ReplayRoundEvent::ID_DeadlinePassed => ReplayRoundEvent::DeadlinePassed,
+            ReplayRoundEvent::ID_HoldFull => ReplayRoundEvent::HoldFull,
+            ReplayRoundEvent::ID_PublisherAppeared => ReplayRoundEvent::PublisherAppeared,
+            ReplayRoundEvent::ID_QueriesDone => ReplayRoundEvent::QueriesDone,
+            ReplayRoundEvent::ID_ReplyArrived => ReplayRoundEvent::ReplyArrived,
+            ReplayRoundEvent::ID_Null => ReplayRoundEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1041,7 +1043,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_4();
+        self.sce_effect_8559222810956a7c();
         Ok(())
     }
 
@@ -1099,17 +1101,17 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             ReplayRoundState::Idle => match event {
                 ReplayRoundEvent::DeadlinePassed => {
                     self.run.observe(ReplayRoundState::Idle, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_c6ac6d1704bcd7c4();
                     return;
                 }
                 ReplayRoundEvent::HoldFull => {
                     self.run.observe(ReplayRoundState::Idle, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_c6ac6d1704bcd7c4();
                     return;
                 }
                 ReplayRoundEvent::PublisherAppeared => {
                     self.run.observe(ReplayRoundState::Idle, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c9236e4cb0e03732();
                     return;
                 }
                 _ => {}
@@ -1117,22 +1119,22 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             ReplayRoundState::Asking => match event {
                 ReplayRoundEvent::DeadlinePassed => {
                     self.run.observe(ReplayRoundState::Asking, 2);
-                    self.sce_effect_2();
+                    self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::HoldFull => {
                     self.run.observe(ReplayRoundState::Asking, 3);
-                    self.sce_effect_2();
+                    self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::QueriesDone => {
                     self.run.observe(ReplayRoundState::Asking, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_c6ac6d1704bcd7c4();
                     return;
                 }
                 ReplayRoundEvent::ReplyArrived => {
                     self.run.observe(ReplayRoundState::Asking, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_9add76d964670c65();
                     return;
                 }
                 _ => {}
@@ -1140,22 +1142,22 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             ReplayRoundState::Answering => match event {
                 ReplayRoundEvent::DeadlinePassed => {
                     self.run.observe(ReplayRoundState::Answering, 2);
-                    self.sce_effect_2();
+                    self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::HoldFull => {
                     self.run.observe(ReplayRoundState::Answering, 3);
-                    self.sce_effect_2();
+                    self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::QueriesDone => {
                     self.run.observe(ReplayRoundState::Answering, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_c6ac6d1704bcd7c4();
                     return;
                 }
                 ReplayRoundEvent::ReplyArrived => {
                     self.run.observe(ReplayRoundState::Answering, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_9add76d964670c65();
                     return;
                 }
                 _ => {}
@@ -1163,7 +1165,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             ReplayRoundState::Abandoned => match event {
                 ReplayRoundEvent::PublisherAppeared => {
                     self.run.observe(ReplayRoundState::Abandoned, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c9236e4cb0e03732();
                     return;
                 }
                 _ => {}
@@ -1171,7 +1173,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             ReplayRoundState::Live => match event {
                 ReplayRoundEvent::PublisherAppeared => {
                     self.run.observe(ReplayRoundState::Live, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c9236e4cb0e03732();
                     return;
                 }
                 _ => {}
@@ -1193,43 +1195,48 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(ReplayRoundState::Live);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(ReplayRoundState::Asking);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_2();
-        self.run.enter(ReplayRoundState::Abandoned);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.sce_entries_3();
-        self.run.enter(ReplayRoundState::Answering);
-    }
-
-    fn sce_effect_4(&mut self) {
+    // exits [], runs [], enters [], is in Idle
+    fn sce_effect_8559222810956a7c(&mut self) {
         self.run.enter(ReplayRoundState::Idle);
     }
 
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_4();
+    // exits [], runs [], enters [Answering (enter true, initial false, invokes false)], is in Answering
+    fn sce_effect_9add76d964670c65(&mut self) {
+        self.sce_entries_e14f1030876ca572();
+        self.run.enter(ReplayRoundState::Answering);
     }
 
-    fn sce_entries_1(&mut self) {
+    // exits [], runs [], enters [Abandoned (enter true, initial false, invokes false)], is in Abandoned
+    fn sce_effect_be0e334d30835565(&mut self) {
+        self.sce_entries_b60f2a7aa5c30e6e();
+        self.run.enter(ReplayRoundState::Abandoned);
+    }
+
+    // exits [], runs [], enters [Live (enter true, initial false, invokes false)], is in Live
+    fn sce_effect_c6ac6d1704bcd7c4(&mut self) {
+        self.sce_entries_90b66a7ec5542df6();
+        self.run.enter(ReplayRoundState::Live);
+    }
+
+    // exits [], runs [], enters [Asking (enter true, initial false, invokes false)], is in Asking
+    fn sce_effect_c9236e4cb0e03732(&mut self) {
+        self.sce_entries_3bfdcf05a8b75c45();
+        self.run.enter(ReplayRoundState::Asking);
+    }
+
+    fn sce_entries_3bfdcf05a8b75c45(&mut self) {
         self.policy.sce_enter_1();
     }
 
-    fn sce_entries_2(&mut self) {
+    fn sce_entries_90b66a7ec5542df6(&mut self) {
+        self.policy.sce_enter_4();
+    }
+
+    fn sce_entries_b60f2a7aa5c30e6e(&mut self) {
         self.policy.sce_enter_3();
     }
 
-    fn sce_entries_3(&mut self) {
+    fn sce_entries_e14f1030876ca572(&mut self) {
         self.policy.sce_enter_2();
     }
 }

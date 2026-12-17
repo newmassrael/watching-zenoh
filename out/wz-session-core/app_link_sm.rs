@@ -240,57 +240,57 @@ pub const APP_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Opening
+            // Opening
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Open
+            // Open
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Blocked
+            // Blocked
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Closing
+            // Closing
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
-            // 4: Closed
+            // Closed
             StateRow::new(None, StateKind::Atomic, StateId(4), None),
-            // 5: Withdrawing
+            // Withdrawing
             StateRow::new(None, StateKind::Atomic, StateId(5), None),
-            // 6: Refused
+            // Refused
             StateRow::new(None, StateKind::Atomic, StateId(6), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Opening, transition 0
+            // Opening, transition at 75:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Opening, transition 1
+            // Opening, transition at 76:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 2: Opening, transition 2
+            // Opening, transition at 77:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, false),
-            // 3: Opening, transition 3
+            // Opening, transition at 78:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(5)), false, false),
-            // 4: Open, transition 0
+            // Open, transition at 85:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 5: Open, transition 1
+            // Open, transition at 86:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
-            // 6: Open, transition 2
+            // Open, transition at 87:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
-            // 7: Open, transition 3
+            // Open, transition at 88:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
-            // 8: Open, transition 4
+            // Open, transition at 89:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 9: Blocked, transition 0
+            // Blocked, transition at 94:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(1)), false, false),
-            // 10: Blocked, transition 1
+            // Blocked, transition at 95:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, false),
-            // 11: Blocked, transition 2
+            // Blocked, transition at 96:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 12: Closing, transition 0
+            // Closing, transition at 103:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // 13: Closing, transition 1
+            // Closing, transition at 104:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // 14: Withdrawing, transition 0
+            // Withdrawing, transition at 119:5
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 15: Withdrawing, transition 1
+            // Withdrawing, transition at 120:5
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 16: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -299,15 +299,15 @@ pub const APP_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(9),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(6), EntryRow::at(8), EntryRow::at(8), EntryRow::at(8), EntryRow::at(10), EntryRow::at(0), EntryRow::at(8), EntryRow::at(10), EntryRow::at(8), EntryRow::at(8), EntryRow::at(2), EntryRow::at(2), EntryRow::at(12)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Opening, transition at 75:5 */ EntryRow::at(0), /* Opening, transition at 76:5 */ EntryRow::at(0), /* Opening, transition at 77:5 */ EntryRow::at(2), /* Opening, transition at 78:5 */ EntryRow::at(4), /* Open, transition at 85:5 */ EntryRow::at(6), /* Open, transition at 86:5 */ EntryRow::at(8), /* Open, transition at 87:5 */ EntryRow::at(8), /* Open, transition at 88:5 */ EntryRow::at(8), /* Open, transition at 89:5 */ EntryRow::at(10), /* Blocked, transition at 94:5 */ EntryRow::at(0), /* Blocked, transition at 95:5 */ EntryRow::at(8), /* Blocked, transition at 96:5 */ EntryRow::at(10), /* Closing, transition at 103:5 */ EntryRow::at(8), /* Closing, transition at 104:5 */ EntryRow::at(8), /* Withdrawing, transition at 119:5 */ EntryRow::at(2), /* Withdrawing, transition at 120:5 */ EntryRow::at(2), /* the document's initial transition */ EntryRow::at(12)],
+        entry_paths: &[/* entering Open */ EntryStep::count(1), /* Open */ EntryStep::new(StateId(1), false), /* entering Refused */ EntryStep::count(1), /* Refused */ EntryStep::new(StateId(6), false), /* entering Withdrawing */ EntryStep::count(1), /* Withdrawing */ EntryStep::new(StateId(5), false), /* entering Blocked */ EntryStep::count(1), /* Blocked */ EntryStep::new(StateId(2), false), /* entering Closed */ EntryStep::count(1), /* Closed */ EntryStep::new(StateId(4), false), /* entering Closing */ EntryStep::count(1), /* Closing */ EntryStep::new(StateId(3), false), /* entering Opening */ EntryStep::count(1), /* Opening */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 4, 9, 12, 14, 14, 16, 16],
-            cells: &[CandidateCell::new(EventId(1), 0), CandidateCell::new(EventId(2), 2), CandidateCell::new(EventId(3), 4), CandidateCell::new(EventId(8), 6), CandidateCell::new(EventId(2), 8), CandidateCell::new(EventId(5), 10), CandidateCell::new(EventId(6), 12), CandidateCell::new(EventId(7), 14), CandidateCell::new(EventId(8), 16), CandidateCell::new(EventId(2), 18), CandidateCell::new(EventId(4), 20), CandidateCell::new(EventId(8), 22), CandidateCell::new(EventId(0), 24), CandidateCell::new(EventId(2), 26), CandidateCell::new(EventId(0), 28), CandidateCell::new(EventId(2), 30)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(15))],
+            first_cell: &[/* Opening */ 0, /* Open */ 4, /* Blocked */ 9, /* Closing */ 12, /* Closed */ 14, /* Withdrawing */ 14, /* Refused */ 16, /* end */ 16],
+            cells: &[/* Opening on link.accepted */ CandidateCell::new(EventId(1), 0), /* Opening on link.closed */ CandidateCell::new(EventId(2), 2), /* Opening on link.connected */ CandidateCell::new(EventId(3), 4), /* Opening on session.close */ CandidateCell::new(EventId(8), 6), /* Open on link.closed */ CandidateCell::new(EventId(2), 8), /* Open on send.blocked */ CandidateCell::new(EventId(5), 10), /* Open on send.closed */ CandidateCell::new(EventId(6), 12), /* Open on send.failed */ CandidateCell::new(EventId(7), 14), /* Open on session.close */ CandidateCell::new(EventId(8), 16), /* Blocked on link.closed */ CandidateCell::new(EventId(2), 18), /* Blocked on link.writable */ CandidateCell::new(EventId(4), 20), /* Blocked on session.close */ CandidateCell::new(EventId(8), 22), /* Closing on close.done */ CandidateCell::new(EventId(0), 24), /* Closing on link.closed */ CandidateCell::new(EventId(2), 26), /* Withdrawing on close.done */ CandidateCell::new(EventId(0), 28), /* Withdrawing on link.closed */ CandidateCell::new(EventId(2), 30)],
+            candidates: &[/* Opening, transition at 76:5 */ Candidate::count(1), /* Opening, transition at 76:5 */ Candidate::new(TransitionId(1)), /* Opening, transition at 77:5 */ Candidate::count(1), /* Opening, transition at 77:5 */ Candidate::new(TransitionId(2)), /* Opening, transition at 75:5 */ Candidate::count(1), /* Opening, transition at 75:5 */ Candidate::new(TransitionId(0)), /* Opening, transition at 78:5 */ Candidate::count(1), /* Opening, transition at 78:5 */ Candidate::new(TransitionId(3)), /* Open, transition at 88:5 */ Candidate::count(1), /* Open, transition at 88:5 */ Candidate::new(TransitionId(7)), /* Open, transition at 85:5 */ Candidate::count(1), /* Open, transition at 85:5 */ Candidate::new(TransitionId(4)), /* Open, transition at 86:5 */ Candidate::count(1), /* Open, transition at 86:5 */ Candidate::new(TransitionId(5)), /* Open, transition at 87:5 */ Candidate::count(1), /* Open, transition at 87:5 */ Candidate::new(TransitionId(6)), /* Open, transition at 89:5 */ Candidate::count(1), /* Open, transition at 89:5 */ Candidate::new(TransitionId(8)), /* Blocked, transition at 95:5 */ Candidate::count(1), /* Blocked, transition at 95:5 */ Candidate::new(TransitionId(10)), /* Blocked, transition at 94:5 */ Candidate::count(1), /* Blocked, transition at 94:5 */ Candidate::new(TransitionId(9)), /* Blocked, transition at 96:5 */ Candidate::count(1), /* Blocked, transition at 96:5 */ Candidate::new(TransitionId(11)), /* Closing, transition at 103:5 */ Candidate::count(1), /* Closing, transition at 103:5 */ Candidate::new(TransitionId(12)), /* Closing, transition at 104:5 */ Candidate::count(1), /* Closing, transition at 104:5 */ Candidate::new(TransitionId(13)), /* Withdrawing, transition at 119:5 */ Candidate::count(1), /* Withdrawing, transition at 119:5 */ Candidate::new(TransitionId(14)), /* Withdrawing, transition at 120:5 */ Candidate::count(1), /* Withdrawing, transition at 120:5 */ Candidate::new(TransitionId(15))],
         }),
     }
 };
@@ -678,16 +678,18 @@ impl<A: AppLinkActions + 'static> StatePolicy for AppLinkPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => AppLinkState::Opening,
-            1 => AppLinkState::Open,
-            2 => AppLinkState::Blocked,
-            3 => AppLinkState::Closing,
-            4 => AppLinkState::Closed,
-            5 => AppLinkState::Withdrawing,
-            6 => AppLinkState::Refused,
+        match id {
+            AppLinkState::ID_Opening => AppLinkState::Opening,
+            AppLinkState::ID_Open => AppLinkState::Open,
+            AppLinkState::ID_Blocked => AppLinkState::Blocked,
+            AppLinkState::ID_Closing => AppLinkState::Closing,
+            AppLinkState::ID_Closed => AppLinkState::Closed,
+            AppLinkState::ID_Withdrawing => AppLinkState::Withdrawing,
+            AppLinkState::ID_Refused => AppLinkState::Refused,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -699,17 +701,17 @@ impl<A: AppLinkActions + 'static> StatePolicy for AppLinkPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => AppLinkEvent::CloseDone,
-            1 => AppLinkEvent::LinkAccepted,
-            2 => AppLinkEvent::LinkClosed,
-            3 => AppLinkEvent::LinkConnected,
-            4 => AppLinkEvent::LinkWritable,
-            5 => AppLinkEvent::SendBlocked,
-            6 => AppLinkEvent::SendClosed,
-            7 => AppLinkEvent::SendFailed,
-            8 => AppLinkEvent::SessionClose,
-            9 => AppLinkEvent::Null,
+        match id {
+            AppLinkEvent::ID_CloseDone => AppLinkEvent::CloseDone,
+            AppLinkEvent::ID_LinkAccepted => AppLinkEvent::LinkAccepted,
+            AppLinkEvent::ID_LinkClosed => AppLinkEvent::LinkClosed,
+            AppLinkEvent::ID_LinkConnected => AppLinkEvent::LinkConnected,
+            AppLinkEvent::ID_LinkWritable => AppLinkEvent::LinkWritable,
+            AppLinkEvent::ID_SendBlocked => AppLinkEvent::SendBlocked,
+            AppLinkEvent::ID_SendClosed => AppLinkEvent::SendClosed,
+            AppLinkEvent::ID_SendFailed => AppLinkEvent::SendFailed,
+            AppLinkEvent::ID_SessionClose => AppLinkEvent::SessionClose,
+            AppLinkEvent::ID_Null => AppLinkEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1113,7 +1115,7 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_6();
+        self.sce_effect_e7f6b18a054bb1d8();
         Ok(())
     }
 
@@ -1171,22 +1173,22 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
             AppLinkState::Opening => match event {
                 AppLinkEvent::LinkAccepted => {
                     self.run.observe(AppLinkState::Opening, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_21045ddad82cf691();
                     return;
                 }
                 AppLinkEvent::LinkClosed => {
                     self.run.observe(AppLinkState::Opening, 2);
-                    self.sce_effect_1();
+                    self.sce_effect_4a38e547b197ebaa();
                     return;
                 }
                 AppLinkEvent::LinkConnected => {
                     self.run.observe(AppLinkState::Opening, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_21045ddad82cf691();
                     return;
                 }
                 AppLinkEvent::SessionClose => {
                     self.run.observe(AppLinkState::Opening, 3);
-                    self.sce_effect_2();
+                    self.sce_effect_5c86e26d737b5281();
                     return;
                 }
                 _ => {}
@@ -1194,27 +1196,27 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
             AppLinkState::Open => match event {
                 AppLinkEvent::LinkClosed => {
                     self.run.observe(AppLinkState::Open, 3);
-                    self.sce_effect_3();
+                    self.sce_effect_607f9210604312f1();
                     return;
                 }
                 AppLinkEvent::SendBlocked => {
                     self.run.observe(AppLinkState::Open, 0);
-                    self.sce_effect_4();
+                    self.sce_effect_367f4aeddac8a588();
                     return;
                 }
                 AppLinkEvent::SendClosed => {
                     self.run.observe(AppLinkState::Open, 1);
-                    self.sce_effect_3();
+                    self.sce_effect_607f9210604312f1();
                     return;
                 }
                 AppLinkEvent::SendFailed => {
                     self.run.observe(AppLinkState::Open, 2);
-                    self.sce_effect_3();
+                    self.sce_effect_607f9210604312f1();
                     return;
                 }
                 AppLinkEvent::SessionClose => {
                     self.run.observe(AppLinkState::Open, 4);
-                    self.sce_effect_5();
+                    self.sce_effect_6b5a5d45a666ccf1();
                     return;
                 }
                 _ => {}
@@ -1222,17 +1224,17 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
             AppLinkState::Blocked => match event {
                 AppLinkEvent::LinkClosed => {
                     self.run.observe(AppLinkState::Blocked, 1);
-                    self.sce_effect_3();
+                    self.sce_effect_607f9210604312f1();
                     return;
                 }
                 AppLinkEvent::LinkWritable => {
                     self.run.observe(AppLinkState::Blocked, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_21045ddad82cf691();
                     return;
                 }
                 AppLinkEvent::SessionClose => {
                     self.run.observe(AppLinkState::Blocked, 2);
-                    self.sce_effect_5();
+                    self.sce_effect_6b5a5d45a666ccf1();
                     return;
                 }
                 _ => {}
@@ -1240,12 +1242,12 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
             AppLinkState::Closing => match event {
                 AppLinkEvent::CloseDone => {
                     self.run.observe(AppLinkState::Closing, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_607f9210604312f1();
                     return;
                 }
                 AppLinkEvent::LinkClosed => {
                     self.run.observe(AppLinkState::Closing, 1);
-                    self.sce_effect_3();
+                    self.sce_effect_607f9210604312f1();
                     return;
                 }
                 _ => {}
@@ -1253,12 +1255,12 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
             AppLinkState::Withdrawing => match event {
                 AppLinkEvent::CloseDone => {
                     self.run.observe(AppLinkState::Withdrawing, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_4a38e547b197ebaa();
                     return;
                 }
                 AppLinkEvent::LinkClosed => {
                     self.run.observe(AppLinkState::Withdrawing, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_4a38e547b197ebaa();
                     return;
                 }
                 _ => {}
@@ -1280,57 +1282,64 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
+    // exits [], runs [], enters [Open (enter true, initial false, invokes false)], is in Open
+    fn sce_effect_21045ddad82cf691(&mut self) {
+        self.sce_entries_80c737c01c5e149d();
         self.run.enter(AppLinkState::Open);
     }
 
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(AppLinkState::Refused);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_2();
-        self.run.enter(AppLinkState::Withdrawing);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.sce_entries_3();
-        self.run.enter(AppLinkState::Closed);
-    }
-
-    fn sce_effect_4(&mut self) {
+    // exits [], runs [], enters [], is in Blocked
+    fn sce_effect_367f4aeddac8a588(&mut self) {
         self.run.enter(AppLinkState::Blocked);
     }
 
-    fn sce_effect_5(&mut self) {
-        self.sce_entries_4();
+    // exits [], runs [], enters [Refused (enter true, initial false, invokes false)], is in Refused
+    fn sce_effect_4a38e547b197ebaa(&mut self) {
+        self.sce_entries_a994380f336210ea();
+        self.run.enter(AppLinkState::Refused);
+    }
+
+    // exits [], runs [], enters [Withdrawing (enter true, initial false, invokes false)], is in Withdrawing
+    fn sce_effect_5c86e26d737b5281(&mut self) {
+        self.sce_entries_49ce0b18c0d1abdf();
+        self.run.enter(AppLinkState::Withdrawing);
+    }
+
+    // exits [], runs [], enters [Closed (enter true, initial false, invokes false)], is in Closed
+    fn sce_effect_607f9210604312f1(&mut self) {
+        self.sce_entries_b920caa8047f72fb();
+        self.run.enter(AppLinkState::Closed);
+    }
+
+    // exits [], runs [], enters [Closing (enter true, initial false, invokes false)], is in Closing
+    fn sce_effect_6b5a5d45a666ccf1(&mut self) {
+        self.sce_entries_2c2684a6b77c06aa();
         self.run.enter(AppLinkState::Closing);
     }
 
-    fn sce_effect_6(&mut self) {
+    // exits [], runs [], enters [], is in Opening
+    fn sce_effect_e7f6b18a054bb1d8(&mut self) {
         self.run.enter(AppLinkState::Opening);
     }
 
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_1();
+    fn sce_entries_2c2684a6b77c06aa(&mut self) {
+        self.policy.sce_enter_3();
     }
 
-    fn sce_entries_1(&mut self) {
-        self.policy.sce_enter_6();
-    }
-
-    fn sce_entries_2(&mut self) {
+    fn sce_entries_49ce0b18c0d1abdf(&mut self) {
         self.policy.sce_enter_5();
     }
 
-    fn sce_entries_3(&mut self) {
-        self.policy.sce_enter_4();
+    fn sce_entries_80c737c01c5e149d(&mut self) {
+        self.policy.sce_enter_1();
     }
 
-    fn sce_entries_4(&mut self) {
-        self.policy.sce_enter_3();
+    fn sce_entries_a994380f336210ea(&mut self) {
+        self.policy.sce_enter_6();
+    }
+
+    fn sce_entries_b920caa8047f72fb(&mut self) {
+        self.policy.sce_enter_4();
     }
 }
 

@@ -181,6 +181,8 @@ capabilities! {
     176 "declaration-sync-lose-link"
     177 "keyexpr-declare-on-interest"
     178 "keep-alive-after-send"
+    179 "connect-joins-group"
+    180 "link-tls-psk-legacy-suite"
 }
 
 retired_capabilities! {

@@ -25,7 +25,6 @@ use super::peer_differential_tests::{decode, make, zid, Mode, NodeSession, Seen,
 use super::test_session::{recording_actions, RecordingLinkDriver};
 use super::*;
 use std::collections::BTreeMap;
-use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::network_message::parse_frame_payload;
@@ -304,25 +303,29 @@ impl Network {
                 self.declarations += 1;
                 self.declared
                     .insert((*name, keyexpr, "subscriber"), self.declarations);
-                let declare = build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    self.declarations,
-                    0,
-                    Some(keyexpr),
-                )
+                let declare = wz_session_core::lent_control::LentDeclaration::Subscriber {
+                    id: self.declarations,
+                    mapping_id: 0,
+                    suffix: Some(keyexpr),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("declare");
                 self.inject(*name, NetworkMessage::Declare(Box::new(declare)));
             }
             NetStep::Unsubscribe(name, keyexpr) => {
                 // The retraction carries the id AND the key, as zenoh-pico sends it.
                 let declared = self.declared_id(*name, keyexpr, "subscriber");
-                let undeclare = wz_session_core::declare_build::build_undeclare_subscriber_on_wire(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    declared,
-                    0,
-                    keyexpr,
-                )
-                .expect("undeclare");
+                let undeclare =
+                    wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+                        id: declared,
+                        key: Some(
+                            wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext(),
+                        ),
+                    }
+                    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                    .read_back()
+                    .expect("undeclare");
                 self.inject(*name, NetworkMessage::Declare(Box::new(undeclare)));
             }
             NetStep::Interest(name, id, kinds, current, future, keyexpr) => {
@@ -346,24 +349,25 @@ impl Network {
                 self.declarations += 1;
                 self.declared
                     .insert((*name, keyexpr, "token"), self.declarations);
-                let declare = wz_session_core::declare_build::build_declare_token(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    self.declarations,
-                    0,
-                    Some(keyexpr),
-                )
+                let declare = wz_session_core::lent_control::LentDeclaration::Token {
+                    id: self.declarations,
+                    mapping_id: 0,
+                    suffix: Some(keyexpr),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("declare token");
                 self.inject(*name, NetworkMessage::Declare(Box::new(declare)));
             }
             #[cfg(feature = "routing-token-tables")]
             NetStep::Untoken(name, keyexpr) => {
                 let declared = self.declared_id(*name, keyexpr, "token");
-                let undeclare = wz_session_core::declare_build::build_undeclare_token_on_wire(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    declared,
-                    0,
-                    keyexpr,
-                )
+                let undeclare = wz_session_core::lent_control::LentDeclaration::UndeclareToken {
+                    id: declared,
+                    key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("undeclare token");
                 self.inject(*name, NetworkMessage::Declare(Box::new(undeclare)));
             }

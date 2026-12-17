@@ -78,6 +78,8 @@ use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, Key
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
+use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
+use crate::policy_binding::{Bound, PolicyValue};
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
@@ -901,7 +903,7 @@ pub trait PeerDeclarations {
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 
     /// [`Self::declares`] as a matching listener on a key counts the peers' entities
-    /// (`SessionTables::declare_matching_listener_on`): the same answer unless the session reads
+    /// (`SessionTables::declare_matching`): the same answer unless the session reads
     /// a matching status by another rule than the one its writes are sent by (the
     /// `querier-matching-includes` policy). A write filter of an entity asks
     /// [`Self::declares`], which is where its put or its get goes.
@@ -1109,7 +1111,7 @@ pub type KeyexprHolds = u16;
 
 /// Where a key expression declaration stands toward the peers: the one state of its life on the
 /// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
-/// says ([`SessionTables::rule_keyexprs`]); the first entity named on a `Local` one moves it
+/// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
 /// `OnWire` ([`SessionTables::tell_keyexpr`]); its last holder's going removes it, or keeps an
 /// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
 /// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
@@ -1126,34 +1128,76 @@ pub enum KeyexprStage {
 }
 
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
-/// ([`KeyexprStage`]): upstream's at all zero bytes, as tables told nothing are.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
+/// build fixes to a value is held in no byte and read as a constant, and the branches of its other
+/// values are not built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyexprRules {
-    /// `declared-key-announce` `at-first-entity`: a new declaration is made `Local`.
-    local_until_entity: bool,
-    /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
-    retire_at_close: bool,
+    /// `declared-key-announce`: `at-first-entity` makes a new declaration `Local`.
+    announce: Bound<DeclaredKeyAnnounce, { DeclaredKeyAnnounce::HELD }>,
+    /// `declared-key-retire`: `at-close` retires a told declaration at its last holder's going.
+    retire: Bound<DeclaredKeyRetire, { DeclaredKeyRetire::HELD }>,
     /// The program's close has begun undeclaring the session's entities
     /// ([`SessionTables::begin_close_undeclarations`]): a told declaration's last holder retires
     /// it whatever `declared-key-retire` says, for the close that follows takes it with the links.
     close_begun: bool,
-    /// `redeclared-key-announce` `again`: a told declaration held once more is told again.
-    again: bool,
+    /// `redeclared-key-announce`: `again` tells a told declaration held once more again.
+    redeclared: Bound<RedeclaredKeyAnnounce, { RedeclaredKeyAnnounce::HELD }>,
+}
+
+impl Default for KeyexprRules {
+    fn default() -> Self {
+        Self::UNRULED
+    }
 }
 
 impl KeyexprRules {
+    /// The rules of tables no open has ruled yet ([`SessionTables::rule`]): upstream's, each
+    /// where the build's domain holds it, as the tables' zero bytes are.
+    const UNRULED: Self = Self {
+        announce: Bound::or_build_default(
+            DeclaredKeyAnnounce::AtDeclare,
+            DeclaredKeyAnnounce::AtDeclare as usize,
+        ),
+        retire: Bound::or_build_default(
+            DeclaredKeyRetire::AtUndeclare,
+            DeclaredKeyRetire::AtUndeclare as usize,
+        ),
+        close_begun: false,
+        redeclared: Bound::or_build_default(
+            RedeclaredKeyAnnounce::Once,
+            RedeclaredKeyAnnounce::Once as usize,
+        ),
+    };
+
+    /// The rules `policy` states, `begun` the close's mark. Each value is one the policy holds,
+    /// so inside the build's domain.
+    fn of(policy: &SessionPolicy, begun: bool) -> Self {
+        Self {
+            announce: Bound::inside(policy.declared_key_announce()),
+            retire: Bound::inside(policy.declared_key_retire()),
+            close_begun: begun,
+            redeclared: Bound::inside(policy.redeclared_key_announce()),
+        }
+    }
+
     /// The stage a new declaration is made in.
     fn made(self) -> KeyexprStage {
-        if self.local_until_entity {
+        if self.announce.get() == DeclaredKeyAnnounce::AtFirstEntity {
             KeyexprStage::Local
         } else {
             KeyexprStage::OnWire
         }
     }
 
-    /// Whether a told declaration whose last holder goes is kept, `Retired`.
+    /// Whether a told declaration's last holder retires it rather than retracting it.
     fn retires(self) -> bool {
-        self.retire_at_close || self.close_begun
+        self.retire.get() == DeclaredKeyRetire::AtClose || self.close_begun
+    }
+
+    /// Whether a told declaration held once more is told again.
+    fn again(self) -> bool {
+        self.redeclared.get() == RedeclaredKeyAnnounce::Again
     }
 }
 
@@ -3887,6 +3931,22 @@ impl<Key: KeyBacking> Retracting<Key> {
     }
 }
 
+/// Where a matching listener is declared ([`SessionTables::declare_matching`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchingOn<'k> {
+    /// On the write filter of an entity that stands.
+    Filter(WriteFilterHandle),
+    /// On `key`, of what `plane` counts, with a write filter of its own: counting the session's
+    /// own entities where `count_local`, and the peers' declarations by an Interest of its own
+    /// where `peers`.
+    Key {
+        plane: Plane,
+        key: &'k str,
+        count_local: bool,
+        peers: bool,
+    },
+}
+
 /// A write filter or a matching listener declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watching<K> {
@@ -4043,9 +4103,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// first.
     next_expr: ExprId,
     /// What the session's policies say of its declarations' life on the wire
-    /// ([`Self::rule_keyexprs`]).
+    /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
-    /// What the session's policies rule of its own declarations ([`Self::rule_declarations`]).
+    /// What the session's policies rule of its own declarations ([`Self::rule`]).
     declare_rules: own_key::DeclareRules,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
@@ -5257,20 +5317,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         );
     }
 
-    /// State what the session's policies say of its declarations' life on the wire
-    /// ([`KeyexprStage`]): at its open, before anything is declared.
-    pub fn rule_keyexprs(
-        &mut self,
-        announce: crate::policy::DeclaredKeyAnnounce,
-        retire: crate::policy::DeclaredKeyRetire,
-        redeclared: crate::policy::RedeclaredKeyAnnounce,
-    ) {
-        self.keyexpr_rules = KeyexprRules {
-            local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
-            retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
-            close_begun: self.keyexpr_rules.close_begun,
-            again: redeclared == crate::policy::RedeclaredKeyAnnounce::Again,
-        };
+    /// Rule the session's declarations by its policies, `policy`, at its open, before anything is
+    /// declared: their life on the wire ([`KeyexprStage`]) and what each declaration of the
+    /// session's own is asked and refused ([`SessionTables::declare`]). The tables read each
+    /// policy as `policy` holds it, a copy of no other form.
+    pub fn rule(&mut self, policy: &SessionPolicy) {
+        self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
+        self.declare_rules = own_key::DeclareRules::of(policy);
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -5282,12 +5335,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// A declaration kept so stays one under its id after a close that stopped.
     pub fn begin_close_undeclarations(&mut self, begun: bool) {
         self.keyexpr_rules.close_begun = begun;
-    }
-
-    /// State what the session's policies rule of its own declarations, before anything is
-    /// declared ([`SessionTables::declare`]).
-    pub fn rule_declarations(&mut self, rules: own_key::DeclareRules) {
-        self.declare_rules = rules;
     }
 
     /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named
@@ -6471,40 +6518,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(declared.handle.tag())
     }
 
-    /// Declare a matching listener of what `plane` counts on `key`, with no entity's write filter:
-    /// it owns a filter of its own, whose Interest names `key` whole ([`InterestName::whole`]),
-    /// whatever is open on the same key and kind, and starts as not matching, as one on a filter
-    /// does. Refused, the callback handed back and nothing held, when its table or the key
+    /// Declare a matching listener `on` a write filter or a key, its callback `callback`: the one
+    /// declaration of every matching listener. One on a filter reads the filter's kind, key and
+    /// Interest and goes with it, asking the peers nothing of its own
+    /// ([`Self::declare_matching_listener`]). One on a key owns a filter of its own, whose
+    /// Interest names `key` whole ([`InterestName::whole`]) where it counts the peers, and which
+    /// asks nothing and takes no id where it counts the session's own entities alone, as zenoh's
+    /// status of an entity that sends to its own session alone reads that session's subscribers
+    /// and queryables (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). Either starts
+    /// as not matching: the first [`Self::next_matching_change`] tells it otherwise where it
+    /// matches. Refused, the callback handed back and nothing held, where its table or the key
     /// listeners' filters have no room, the key arena none for its key, or no id is left for its
-    /// Interest. Only a build that keeps such listeners has it (`key-matching-listener`).
-    #[cfg(feature = "key-matching-listener")]
-    pub fn declare_matching_listener_on(
+    /// Interest; a build that keeps no filter of a listener on a key (`key-matching-listener`)
+    /// has no room for one.
+    pub fn declare_matching(
         &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
+        on: MatchingOn<'_>,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, true, callback)
-    }
-
-    /// Declare a matching listener of what `plane` counts on `key` among the session's own
-    /// entities alone, whatever their origin ([`Self::local_matches`]), with `count_local`, and of
-    /// nothing without it: it owns a filter of its own that holds no Interest and counts no peer's
-    /// declaration, as zenoh's status of an entity
-    /// that sends to its own session alone reads that session's subscribers and queryables
-    /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). It starts as not matching, as
-    /// [`Self::declare_matching_listener_on`]'s does, and is refused as that one is, but for an id,
-    /// which it takes none of.
-    #[cfg(feature = "key-matching-listener")]
-    pub fn declare_local_matching_listener_on(
-        &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
-        callback: F::Matching,
-    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, false, callback)
+        match on {
+            MatchingOn::Filter(filter) => {
+                self.declare_matching_listener(filter, callback)
+                    .map(|handle| Watching {
+                        handle,
+                        interest: None,
+                    })
+            }
+            #[cfg(feature = "key-matching-listener")]
+            MatchingOn::Key {
+                plane,
+                key,
+                count_local,
+                peers,
+            } => self.declare_key_listener(plane, key, count_local, peers, callback),
+            #[cfg(not(feature = "key-matching-listener"))]
+            MatchingOn::Key { .. } => Err(Refused::new(RegisterError::TableFull, callback)),
+        }
     }
 
     /// The body of both listeners on a key: one that counts the peers (`peers`) asks them by an
@@ -8551,8 +8600,9 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1,
-// the declarations' rules of zero are two `false`s, upstream's (`KeyexprRules`),
+// first, a zero expression id is minted as 1, the declarations' rules of zero are each policy's
+// first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
+// `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);

@@ -144,8 +144,7 @@ mod tests {
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::session_drive::{
-        Dialled, LinkListener, NoWaits, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks,
-        UnixsockPath,
+        Dialled, LinkListener, NoWaits, OpenedLink, SessionDatagramLink, SessionLinks, UnixsockPath,
     };
     use crate::sock_stream_link::SockStream;
 
@@ -248,21 +247,30 @@ mod tests {
     }
 
     impl SessionLinks for NoLinks {
+        type Body = crate::session_drive::HeapBody;
         type Pump = OwnedHeapLink;
-        type Dial = Dialled<OwnedHeapLink>;
+        type Dial = Dialled<crate::session_drive::HeapBody>;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+        type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {
             NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }

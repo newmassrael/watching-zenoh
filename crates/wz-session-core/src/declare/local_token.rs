@@ -77,16 +77,6 @@ use crate::keyexpr_match::keyexpr_intersects;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 
-// R311ho — borrowed codec types for the single-source reply builders
-// ([`build_token_reply`] / [`build_final_reply`]). These are the no-heap
-// (`encode<S: SceSink>`) borrowed projections; `liveliness-token` (this
-// module's gate) implies `codec-declare`, so they are always available
-// here without `alloc`.
-use wz_codecs::lent::{
-    DeclFinal, DeclToken, Declare, DeclareVariant, Wireexpr, WireexprLocal, WireexprVariant,
-};
-use wz_codecs::wire_const;
-
 #[cfg(feature = "alloc")]
 use alloc::string::String;
 // R311y739 -- the wire-dispatch params take `impl Into<MappingSpaces>` now,
@@ -478,63 +468,6 @@ fn token_matches(token_keyexpr: &str, pattern: Option<&str>) -> bool {
     match pattern {
         Some(p) => keyexpr_intersects(token_keyexpr, p),
         None => true,
-    }
-}
-
-/// R311ho — build the borrowed `Declare(DeclToken)` interest-response for
-/// one matching held token: the `I`-flagged outer `Declare` carrying the
-/// peer's `interest_id`, wrapping a `DeclToken` whose keyexpr is inline
-/// (mapping_id 0 / `WireexprLocal`).
-///
-/// This is the **single source** of the interest-response wire shape (the
-/// MID/flag bits + the inline-keyexpr `WireexprLocal` form). Both emit
-/// profiles funnel through it: the AP sink derives its owned form via
-/// `Declare::into_owned`; an MCU sink encodes this borrowed value
-/// directly through a `SliceSink` (`encode<S: SceSink>`, no heap). The
-/// returned `Declare` borrows `keyexpr` for its lifetime. `LengthOutOfRange`
-/// for a keyexpr past the protocol's `u16` length, which is not answered.
-pub fn build_token_reply(
-    token_id: u64,
-    keyexpr: &str,
-    interest_id: u64,
-) -> Result<Declare<'_>, sce_forge_runtime::codec::CodecError> {
-    Ok(Declare {
-        header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
-        interest_id: Some(interest_id).into(),
-        extensions: Default::default(),
-        body: DeclareVariant::CodecZenohDeclToken(DeclToken {
-            header: wire_const::D_MID_TOKEN | wire_const::FLAG_D_N,
-            id: token_id,
-            keyexpr: Wireexpr {
-                body: WireexprVariant::WireexprLocal(WireexprLocal {
-                    id: 0,
-                    suffix_len: Some(keyexpr.len() as u64).into(),
-                    suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?).into(),
-                }),
-            },
-            // R311y804: Z=0 — the reply's bytes are unchanged; the body's ext
-            // chain exists so an INBOUND Z-flagged DeclToken is consumed.
-            extensions: Default::default(),
-        }),
-    })
-}
-
-/// R311ho — build the borrowed `Declare(DeclFinal)` that terminates the
-/// interest-response chain for `interest_id`. Single source shared by the
-/// AP (`into_owned`) and MCU (`SliceSink` encode) emit paths. The value
-/// borrows nothing — R311y804 gave `DeclFinal` a lifetime parameter for its
-/// inbound ext chain, but this builder leaves the chain absent, so the
-/// parameter is free and the result is still `'static`.
-pub fn build_final_reply(interest_id: u64) -> Declare<'static> {
-    Declare {
-        header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
-        interest_id: Some(interest_id).into(),
-        extensions: Default::default(),
-        body: DeclareVariant::CodecZenohDeclFinal(DeclFinal {
-            header: wire_const::D_MID_FINAL,
-            // R311y804: Z=0 — the bare one-byte Final both upstreams write.
-            extensions: Default::default(),
-        }),
     }
 }
 
@@ -1120,18 +1053,5 @@ mod tests {
             "with no own space an M=0 alias must refuse -- never fall back to \
              the peer's table (which would have replayed `theirs/tok`)",
         );
-    }
-
-    /// A token reply whose keyexpr is past the protocol's `u16` length is refused
-    /// with `LengthOutOfRange`, and one at the bound is built.
-    #[test]
-    fn a_token_reply_past_the_keyexpr_bound_is_refused() {
-        let past = "k".repeat(usize::from(u16::MAX) + 1);
-        let at = "k".repeat(usize::from(u16::MAX));
-        assert_eq!(
-            build_token_reply(1, &past, 2).err(),
-            Some(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
-        );
-        assert!(build_token_reply(1, &at, 2).is_ok());
     }
 }

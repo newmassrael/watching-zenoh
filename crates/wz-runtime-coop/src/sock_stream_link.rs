@@ -24,7 +24,7 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    LinkListener, ListenerBeside, Locator, OpenedLink, SessionLinks, WaitOn,
+    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, SessionLinks, WaitOn,
 };
 use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket};
 
@@ -202,7 +202,7 @@ pub struct SockStreamListener<F: SockFamilyOpen, T, N: CountKind> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<F, T, N> LinkListener<T::Pump, N> for SockStreamListener<F, T, N>
+impl<F, T, N> LinkListener<T::Body, N> for SockStreamListener<F, T, N>
 where
     F: SockFamilyOpen,
     F::Socket: 'static,
@@ -214,19 +214,23 @@ where
         F::locator(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
         let Some(socket) = self.listener.accept()? else {
-            return Ok(None);
+            return Ok(false);
         };
         let Some(ends) = self.family.accepted(self.at, &socket) else {
-            return Ok(None);
+            return Ok(false);
         };
         let stream = SockStream {
             socket,
             family: F::FAMILY,
             ends,
         };
-        self.shape.link::<_, T>(stream).map(Some)
+        self.shape.link::<_, T>(stream, place).map(|()| true)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -299,15 +303,16 @@ where
     F::Socket: 'static,
     <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
 {
-    /// The link to the listener `at` names, its connection made and its ends named by the family.
-    fn dial(&self, at: F::At) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    /// The link to the listener `at` names, its connection made and its ends named by the family,
+    /// written in `place`.
+    fn dial(&self, at: F::At, place: &mut dyn BodyPlace<S::Body>) -> Result<(), LinkOpenError> {
         let (socket, ends) = self.family.connect(at)?;
         let stream = SockStream {
             socket,
             family: F::FAMILY,
             ends,
         };
-        self.shape.link::<_, S>(stream)
+        self.shape.link::<_, S>(stream, place)
     }
 }
 
@@ -320,6 +325,8 @@ where
     <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
 {
     // A link of the family is one of the wrapped stack's own stream links, placed by it.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     // A connection of the family is made when it is asked for, so the dial is the stack's own
@@ -359,14 +366,22 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match F::at(to) {
-            Some(at) => self.dial(at),
-            None => self.links.open_initiator(to),
+            Some(at) => self.dial(at, place),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -386,6 +401,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // The table of queues, where the stack it wraps keeps one.
@@ -449,18 +468,23 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
     }
 
     fn begin_initiator_for(
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match F::at(to) {
-            Some(at) => self.dial(at).map(S::Dial::from),
-            None => self.links.begin_initiator_for(to, peer),
+            Some(at) => self.dial(at, place).map(|()| DialBegun::Made),
+            None => self.links.begin_initiator_for(to, peer, place),
         }
     }
 
@@ -516,19 +540,15 @@ where
     N: CountKind,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }

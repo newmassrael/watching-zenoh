@@ -1,0 +1,41 @@
+title = "a declaration and an undeclaration one body each in the tables, the engine one door each"
+design = "docs/design/l3-sessions-1215.md"
+section = "4"
+status = "not-started"
+families = ["declare", "matching"]
+cases = ["*"]
+owner = "l3-decl-1216"
+# Its steps land as they are ready; the step that deletes the last body below files it.
+# The engine's half of the declarations, read 2026-12-15: client 5,983 B, api 12,749 B.
+estimate = [10000, 12749]
+deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNaming", "Declarations::remove_row"]
+# (b1) b3dc494687: StatedNaming, KeyNaming, OwnKey, refused_at and RowOrder::retraction deleted;
+# (b2): FilterAsk and RowMade deleted.
+# (b3): RowOrder deleted; each door hands DeclareOrder and RowAsk.
+# (b4): RowAsk's routed and named and entity_table deleted; Made answers the name.
+# (b3)+(b4) measured together against 04cee3cfa4: nostd +1,564, pdef +1,784,
+# api +1,772, RAM +0 on each; ship not measured. SessionTables::declare +1,349.
+# (b5): the take's listener, hosted, subscribed, asks_now and aggregate reads deleted.
+# (b3) to (b5) against 04cee3cfa4: nostd +1,660, pdef +1,784, api +1,948, RAM +0;
+# SessionTables::declare +989 on nostd with name_key (208) out of line.
+# declare_matching (+782 nostd, +968 pdef, +880 api) is the matching listener's door
+# body moved out of declare_filter_matching_listener (-714, -830, -769): net +68, +138, +111.
+# Left, each step deleting its old bodies whole (nostd estimates, 12-15 sizes):
+# (b6) one door: Session::declare_row, declare_entity, declare_filtered and order_of become
+#   the closing check, the lock, SessionTables::declare and the sends read off Made;
+#   about -2,600.
+# (b7) a matching listener is a RowAsk of SessionTables::declare: the engine's
+#   declare_matching body and the tables' declare_matching entries go; about -600.
+# (c1) SessionTables::undeclare one body, a refusal's give_back the undeclaration of a
+#   half-made row: remove_row, unwatch_filter, undeclare_row_as, unwatch, release_keyexpr,
+#   give_back_refused, let_go_of_keyexpr, retract_keyexpr, take_entity, give_back_named
+#   and untell_named go; about -2,000.
+# (c2) the key step and the admission one body each in L3: declare_keyexpr_on, admit_key,
+#   declare_own, name_key, key, acquire_keyexpr_on_links; admit_listener, write_listener,
+#   number_and_hold; about -1,300.
+# Done when: every image at or below 04cee3cfa4 and the sessions area at the acceptance
+# of section 4 (client -5,000, on-use -5,000, api -10,000): F1 (declare and matching)
+# client at most 12,351 of 17,351 and api at most 19,472 of 29,472, the engine's half one
+# door each; so (b6) to (c2) owe nostd -6,660, pdef -6,784 and api -11,948 from (b5).
+# The estimates sum to -6,500 on nostd: the rest is read by line at (c2).
+# Its deltas are recorded here once measured.

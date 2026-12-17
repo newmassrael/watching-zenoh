@@ -20,8 +20,6 @@ use alloc::vec::Vec;
 
 use sce_forge_runtime::codec::CodecError;
 use wz_routing_graph::{LinkId, LinkstateNetwork, WhatAmI, Zid};
-#[cfg(test)]
-use wz_session_core::declare_build::build_declare_queryable;
 use wz_session_core::declare_routing_context::set_declare_source;
 use wz_session_core::keyexpr_canon::keyexpr_includes_as_canon;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
@@ -965,12 +963,14 @@ mod tests {
             |interest_id, ke, value| {
                 assert_eq!(interest_id, 7, "each reply answers the interest");
                 built.push((String::from(ke), value));
-                build_declare_queryable(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    0,
-                    0,
-                    Some(ke),
-                )
+                wz_session_core::lent_control::LentDeclaration::Queryable {
+                    id: 0,
+                    mapping_id: 0,
+                    suffix: Some(ke),
+                    info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
             },
             |_| sent += 1,
         );

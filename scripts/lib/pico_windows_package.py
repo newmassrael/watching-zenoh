@@ -10278,9 +10278,9 @@ def selftest() -> int:
                 return path
 
             def limits_of(plan: dict) -> tuple[str | None, str | None]:
-                return plan["env"].get("WZ_LIMIT_HELD_SAMPLES"), plan["env"].get("WZ_LIMIT_HELD_WRITERS")
+                return plan["env"].get("WZ_LIMIT_HELD_SAMPLES"), plan["env"].get("WZ_LIMIT_HELD_HELLOS")
 
-            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_HELD_SAMPLES=100", "CONFIG_WZ_LIMIT_HELD_WRITERS=7")
+            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_HELD_SAMPLES=100", "CONFIG_WZ_LIMIT_HELD_HELLOS=7")
             more = fragment("more", "CONFIG_WZ_LIMIT_HELD_SAMPLES=200")
             merged = resolve_profile_file(decl, kept, (fewer, more))
             turned = resolve_profile_file(decl, kept, (more, fewer))

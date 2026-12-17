@@ -2,9 +2,10 @@
 
 Two link extensions of wz past its presets, each a switch that is off by default
 (`deploy/wz-config.toml`): a `tls/` endpoint whose two ends prove one pre-shared key in place of
-certificates (`link-tls-psk`, RFC 4279), and a datagram link sealed by DTLS 1.2 (`link-dtls`,
-RFC 6347). Neither changes a byte of a default build: every line of each is behind its feature,
-in the Rust and in the Mbed TLS configuration (`WZ_TLS_PSK`).
+certificates (`link-tls-psk`, TLS 1.3's external key, RFC 8446), and a datagram link sealed by
+DTLS 1.2 (`link-dtls`, RFC 6347). Neither changes a byte of a default build: every line of each
+is behind its feature, in the Rust and in the Mbed TLS configuration (`WZ_TLS_PSK`,
+`WZ_TLS_DTLS`).
 
 Upstream check (2026-12-16): `rg -i '\bpsk\b|psk_identity|dtls'` over zenoh 1.10.2's `io/` and
 `commons/`, and over zenoh-pico's `src/` and `include/` at the submodule pin, finds no key,
@@ -48,11 +49,16 @@ are keys the link does not know, which end the locator's reading as an unknown k
 
 ### 1.3 The session
 
-A link of a key is TLS 1.2 with the one suite TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 5487) and the
-extended master secret (RFC 7627); no certificate is asked for, sent or verified. The
-certificate sessions of the same build stay TLS 1.3 alone, each pinned to its version. A peer of
-another key fails the handshake at its Finished; a client naming another identity is refused by
-the listener. The stream offers no credential zid, so the session takes the zid the peer states,
+A link of a key is TLS 1.3 with its external pre-shared key (RFC 8446 section 2.2) and the
+ephemeral exchange beside it (`psk_dhe_ke`, section 4.2.9) as its one mode, on the suite the
+certificate sessions take, TLS_AES_128_GCM_SHA256; no certificate is asked for, sent or
+verified. The ephemeral exchange is what keeps a session recorded today closed after its key
+leaks (forward secrecy), so the key alone (`psk_ke`) is neither offered nor taken: a listener
+refuses a hello of it before reading its binder, and a session of a key never falls back to a
+certificate's. No TLS 1.2 is built for this link: a build of keys without `link-dtls` carries
+none of it, and that is held by reading the library's symbols. A peer of another key fails the
+handshake at its binder (section 4.2.11); a client naming another identity is refused by the
+listener. The stream offers no credential zid, so the session takes the zid the peer states,
 as a chain-verified link does: the key is the proof.
 
 ## 2. `link-dtls`
@@ -74,7 +80,12 @@ rule to the session's protocol; its peer is any end of the standard protocol tha
 
 The version is 1.2 because the library carries no DTLS 1.3: a configuration of 1.3 alone over
 datagrams is refused (`vendor/mbedtls/library/ssl_tls.c` @ `"DTLS 1.3 is not yet supported."`).
-A library that carries 1.3 moves the link to it with no change to the scheme or its keys.
+That limit is the one reason TLS 1.2 is built at all: a `tls/` link of a key is TLS 1.3 (1.3),
+and TLS 1.2's key exchange of a key (RFC 4279), its suite TLS_PSK_WITH_AES_128_GCM_SHA256
+(RFC 5487), the extended master secret (RFC 7627) and its PRF are built only with `link-dtls`
+(`WZ_TLS_DTLS`), for its sessions alone; no session of a stream is offered or takes 1.2. A
+library that carries 1.3 moves the link to it with no change to the scheme or its keys, and
+takes TLS 1.2 out of the build with it.
 
 ### 2.2 The keys and what is refused
 

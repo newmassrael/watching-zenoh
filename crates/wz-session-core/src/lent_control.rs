@@ -2,86 +2,81 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Control messages written from the caller's own text, with nothing built on a
-//! heap: a `Declare` as the codec's BORROWED view, and an `Interest` or a
-//! `ResponseFinal` as the codec's parts, over the keyexpr the caller holds, ready to
-//! be encoded straight into the slot its link lends (fixed-memory step S9d).
+//! heap: a declaration by its one writer (`LentDeclaration`), and an `Interest` or a
+//! `ResponseFinal` as the codec's parts, over the keyexpr the caller holds, ready to be
+//! encoded straight into the slot its link lends (fixed-memory step S9d).
 //!
-//! # What this replaces
+//! # One writer of a declaration
 //!
-//! The `build_*` families (`crate::declare_build`, [`crate::interest_build`],
-//! `crate::response_final_build`) make the codec's OWNED mirror of each message:
-//! a `DeclareOwned` whose keyexpr suffix is a `String`, whose envelope extension
-//! chain is a `Vec`, which is then encoded and dropped. That is one to four
-//! allocations per control message sent, measured by
-//! `wz-session-lwip`'s `slot_control_records`, and it is built for the one purpose
-//! of being turned back into the borrowed view that owns `encode`
-//! (`try_as_borrowed`). A Put has been written the short way since step S4
-//! (`send_push_literal`, under `tx-lend-only`): the borrowed `Push` is composed in
-//! place over the caller's `&str` and `&[u8]`. This module is that, for the control
-//! plane, and it is the writer side of what step S9d did for the reader side
-//! (`driver_loop::InPlaceRecord` lends the control records a peer sends).
+//! Every declaration a session, a group or a node sends is written by `LentDeclaration`. A
+//! sender that needs the owned record (a router's egress, a tool) reads it back from the bytes
+//! the writer writes (`WrittenDeclaration::read_back`), so no second body builds one. An
+//! Interest and a `ResponseFinal` keep their owned builders as well
+//! ([`crate::interest_build`], `crate::response_final_build`), for the senders that hold the
+//! owned message; the writers here are the ones a send uses where it lends its slot.
 //!
 //! # One definition of every byte
 //!
-//! A writer here and the owned builder it mirrors must put the same bytes on the
-//! wire for every input, and nothing but a test can say so, so each constant that
-//! both read is shared rather than restated: the Declare envelope header
-//! (`crate::declare_build`), the `Interest` and `InterestBody` header composition
-//! ([`crate::interest_build`]), the `ext_qos` entry and the declare QoS
-//! ([`crate::declare_ext_qos`]), the queryable-info packing
-//! (`crate::queryable_info`) and the `ext_keyexpr` inner header
-//! (`crate::declare_ext_keyexpr`). What is restated is only what the owned
-//! builders themselves state inline (the `N` flag on a declaration with a suffix,
-//! the message ids), and the `lent_control` tests hold every writer byte-equal to
-//! its builder across the inputs the builders accept.
+//! Each constant a writer here shares with another writer or reader of the same bytes is shared
+//! rather than restated: the Declare envelope header, the `ext_qos` entry and the declare QoS
+//! ([`crate::declare_ext_qos`]), the `Interest` and `InterestBody` header composition
+//! ([`crate::interest_build`]), the queryable-info packing (`crate::queryable_info`) and the
+//! `ext_keyexpr` inner header (`crate::declare_ext_keyexpr`). The tests hold every declaration
+//! to a peer's, built apart from the writer, and to zenoh-pico's bytes, and every Interest and
+//! `ResponseFinal` to its builder's.
 //!
 //! # What a caller owns
 //!
-//! A writer returns a value that borrows the caller's text for its lifetime `'a`
-//! and holds its (fixed) extension chain inline; it is encoded with
-//! `encode(sink)` and carries `MAX_ENCODED_BYTES` like every borrowed codec. The
-//! one writer that needs a buffer of its own is the retraction that NAMES its
-//! keyexpr (`NamedKeyexpr`): the extension's
-//! body is `[inner header | VLE id |
-//! suffix]`, bytes that are not contiguous in anything the caller holds, so the
-//! caller makes the body first, in an array on its stack, and the writer borrows
-//! it.
+//! A writer borrows the caller's text for its lifetime `'a` and holds its (fixed) extension
+//! chain inline. The one declaration that needs a buffer of its own is the retraction that
+//! NAMES its keyexpr (`NamedKeyexpr`): the extension's body is `[inner header | VLE id |
+//! suffix]`, bytes that are not contiguous in anything the caller holds, so the caller makes the
+//! body first, where it keeps it, and the writer borrows it.
 //!
 //! # Refusals
 //!
 //! Nothing here allocates, truncates or falls back. A keyexpr longer than the
-//! link's lent slot is refused by the ENCODE (`CodecError::BufferOverflow` from
+//! link's lent slot is refused by the write (`CodecError::BufferOverflow` from
 //! the lent sink), which the session counts; a keyexpr longer than the
 //! session's `MAX_KEYEXPR_BYTES` is refused by the constructor of
-//! `NamedKeyexpr` (`CodecError::BufferOverflow`). The writers that mirror a
-//! builder with an `assert!` on a zero mapping id take an id that is not zero by its
-//! type instead, for the same reason the builder refuses it (id `0` is the
-//! literal-keyexpr sentinel, and a declaration of it
-//! has no meaning).
+//! `NamedKeyexpr` (`CodecError::BufferOverflow`). A keyexpr is declared by an id that is not
+//! zero by its type: id `0` is the literal-keyexpr sentinel, and a declaration of it has no
+//! meaning.
 
-use sce_forge_runtime::codec::{Bounded, CodecError, Maybe};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{Bytes, FromEntries};
+use sce_forge_runtime::codec::Bytes;
+use sce_forge_runtime::codec::{Bounded, CodecError, FrameText, FrameTextRun, Maybe};
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-#[cfg(feature = "codec-declare")]
-use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::ext_zint::ExtZintParts;
 use wz_codecs::interest::InterestParts;
 use wz_codecs::interest_body::InterestBodyParts;
-#[cfg(feature = "codec-declare")]
-use wz_codecs::lent::{ExtEntry, ExtEntryVariant, Wireexpr, WireexprLocal, WireexprVariant};
 use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
 
-#[cfg(feature = "codec-declare")]
+#[cfg(all(
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
 use crate::policy::DeclareQosExt;
-#[cfg(feature = "declare-final")]
-use wz_codecs::lent::DeclFinal;
-#[cfg(feature = "codec-declare")]
-use wz_codecs::lent::{
-    DeclKexpr, DeclQueryable, DeclSubscriber, DeclToken, Declare, DeclareVariant, ExtZbuf,
-    UndeclKexpr, UndeclQueryable, UndeclSubscriber, UndeclToken, WireexprNonlocal,
-};
-#[cfg(feature = "codec-declare")]
+#[cfg(all(
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
 use wz_codecs::wire_const;
 
 use crate::declare_ext_qos::{QOS_DECLARE, QOS_EXT_HEADER};
@@ -91,29 +86,6 @@ use crate::interest_build::{
 use crate::sample::QosLevel;
 
 use crate::lent_layout::Layout;
-
-#[cfg(feature = "codec-declare")]
-/// The chain a control message carries when it carries one extension: the one
-/// entry, in the codec's own fixed-capacity list of eight. The build checks that
-/// the list and the chain's bounds hold one entry.
-fn chain_of<'a, L: FromEntries<ExtEntry<'a>>, const MAX: usize, const MIN: usize>(
-    entry: ExtEntry<'a>,
-) -> Bounded<L, MAX, MIN> {
-    Bounded::one(entry)
-}
-
-/// An `ext_qos` entry carrying `qos`: `zextz64!(0x1, false)`, terminal (no
-/// chain-continuation bit, since it is the only entry). The borrowed twin of
-/// [`crate::declare_ext_qos::qos_ext`].
-#[cfg(feature = "codec-declare")]
-pub(crate) fn qos_entry<'a>(qos: QosLevel) -> ExtEntry<'a> {
-    ExtEntry {
-        header: QOS_EXT_HEADER,
-        body: ExtEntryVariant::CodecZenohExtZint(ExtZint {
-            value: u64::from(qos.raw),
-        }),
-    }
-}
 
 /// What the `Z` bit of a message header says about its chain: set when the
 /// message carries one. The same rule as
@@ -127,7 +99,7 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 /// The body of an `ext_keyexpr` extension, written where its caller keeps it:
 /// `[inner header | VLE(mapping id) | suffix]`, the bytes
 /// `crate::declare_ext_keyexpr::build_ext_wireexpr` makes in a `Vec`. A
-/// retraction that NAMES the key it retracts (`undeclare_*_naming`) borrows it.
+/// retraction that NAMES the key it retracts borrows it.
 ///
 /// The head is laid out over the session's one sink (`lent_layout::Layout`),
 /// whose VLE is the one every generated codec writes through it and not a second
@@ -237,20 +209,6 @@ impl NamedKeyexpr {
         Self::new(0, keyexpr, limit)
     }
 
-    /// The extension entry, borrowing this body. The borrowed twin of the entry
-    /// [`crate::declare_ext_keyexpr::build_ext_wireexpr`] makes.
-    fn entry(&self) -> ExtEntry<'_> {
-        let value = self.body.as_bytes();
-        ExtEntry {
-            header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
-            body: ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
-                value_len: value.len() as u64,
-                // A zbuf's bound is past any length a slice has, so every body is within it.
-                value: Bounded::try_from(value).unwrap_or_default(),
-            }),
-        }
-    }
-
     /// The body as a retraction names its key by, borrowed.
     pub fn ext(&self) -> KeyexprExt<'_> {
         KeyexprExt {
@@ -280,12 +238,17 @@ impl<'a> KeyexprExt<'a> {
     pub fn parts_entry<'v>(
         value: &'v Bytes<'v, 4294967295>,
     ) -> wz_codecs::ext_entry::ExtEntryParts<'v> {
+        Self::run_entry(Bounded::lent(value))
+    }
+
+    /// The extension entry whose value is the run `value`, its pieces written one after the other.
+    fn run_entry(
+        value: Bounded<sce_forge_runtime::codec::FrameRun<'_>, 4294967295>,
+    ) -> wz_codecs::ext_entry::ExtEntryParts<'_> {
         wz_codecs::ext_entry::ExtEntryParts {
             header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
             body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZbuf(
-                wz_codecs::ext_zbuf::ExtZbufParts {
-                    value: Bounded::lent(value),
-                },
+                wz_codecs::ext_zbuf::ExtZbufParts { value },
             ),
         }
     }
@@ -315,27 +278,21 @@ impl LiteralKeyexpr {
     }
 }
 
-/// The `Declare` envelope of `form` around `body`: the header every `declare_build` builder
-/// emits (`N_MID_DECLARE`, `Z` when `form` stamps the `ext_qos`, plus `I` when it answers an
-/// interest) and the `ext_qos` entry of [`QOS_DECLARE`] when it is stamped.
-#[cfg(feature = "codec-declare")]
-fn envelope<'a>(
-    form: DeclareQosExt,
-    interest_id: Option<u64>,
-    body: DeclareVariant<'a>,
-) -> Declare<'a> {
-    Declare {
-        header: envelope_header(form, interest_id),
-        interest_id: interest_id.into(),
-        extensions: envelope_chain(form),
-        body,
-    }
-}
-
 /// The `Declare` envelope's header under `form`
 /// ([`crate::declare_ext_qos::declare_envelope_header`]), plus `I` when it answers the interest
 /// `interest_id`.
-#[cfg(feature = "codec-declare")]
+#[cfg(all(
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
 fn envelope_header(form: DeclareQosExt, interest_id: Option<u64>) -> u8 {
     let mut header = crate::declare_ext_qos::declare_envelope_header(form);
     if interest_id.is_some() {
@@ -344,565 +301,182 @@ fn envelope_header(form: DeclareQosExt, interest_id: Option<u64>) -> u8 {
     header
 }
 
-/// The `ext_qos` entry of [`QOS_DECLARE`] a `stamped` envelope carries, and nothing under
-/// `implied`.
-#[cfg(feature = "codec-declare")]
-fn envelope_chain<'a, L: FromEntries<ExtEntry<'a>>>(
-    form: DeclareQosExt,
-) -> Maybe<Bounded<L, { usize::MAX }, 1>> {
-    match crate::declare_ext_qos::written_form(form) {
-        DeclareQosExt::Stamped => Maybe::some(chain_of(qos_entry(QOS_DECLARE))),
-        DeclareQosExt::Implied => Maybe::none(),
-    }
-}
-
-/// The `Local`-arm wireexpr every id-based declaration, and every restricted
-/// interest, names its keyexpr with. `LengthOutOfRange` for a suffix past its
-/// `u16` length ([`crate::codec_owned::sent_suffix`]), and so for every composer
-/// below that names a key.
-#[cfg(feature = "codec-declare")]
-pub(crate) fn local<'a>(
+/// The `Local`-arm wireexpr as the codec's parts: the key a declaration and an Interest laid out
+/// from their parts name (`LentDeclaration`, [`interest`]). Its suffix is the run of `suffix`'s
+/// pieces under one length ([`KeyPieces`]); `LengthOutOfRange` where they hold more than its
+/// `u16` length. The parts lend the pieces where the caller holds them.
+fn local_parts<'a>(
     mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&'a str>,
-) -> Result<Wireexpr<'a>, CodecError> {
-    Ok(Wireexpr {
-        body: WireexprVariant::WireexprLocal(WireexprLocal {
-            id: mapping_id,
-            suffix_len: suffix.map(|s| s.len() as u64).into(),
-            suffix: suffix
-                .map(crate::codec_owned::sent_suffix)
-                .transpose()?
-                .into(),
-        }),
-    })
-}
-
-/// [`local`] as the codec's parts, refused as it is: the key a declaration and an Interest laid
-/// out from their parts name (`LentDeclaration`, [`interest`]).
-fn local_parts(
-    mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&str>,
-) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'_>, CodecError> {
+    suffix: Option<&'a [FrameText<'a>]>,
+) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'a>, CodecError> {
     Ok(wz_codecs::wireexpr_local::WireexprLocalParts {
         id: mapping_id,
         suffix: suffix
-            .map(crate::codec_owned::sent_suffix)
+            .map(|pieces| Bounded::try_from(FrameTextRun::new(pieces)))
             .transpose()?
             .into(),
     })
 }
 
-/// The `Nonlocal`-arm wireexpr, which names an id of the PEER's table, refused as
-/// [`local`] is.
-#[cfg(feature = "codec-declare")]
-fn nonlocal<'a>(
-    mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&'a str>,
-) -> Result<Wireexpr<'a>, CodecError> {
-    Ok(Wireexpr {
-        body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
-            id: mapping_id,
-            suffix_len: suffix.map(|s| s.len() as u64).into(),
-            suffix: suffix
-                .map(crate::codec_owned::sent_suffix)
-                .transpose()?
-                .into(),
-        }),
-    })
+/// The namespace a declaration's literal key is written under ([`WrittenDeclaration::under_namespace`]):
+/// none where it is written as it is held.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+type KeyNamespace<'n> = Option<&'n str>;
+
+/// A build that writes no key under a namespace holds none.
+#[cfg(all(
+    not(feature = "routing-namespace"),
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+type KeyNamespace<'n> = core::marker::PhantomData<&'n str>;
+
+/// The pieces the suffix of a declaration's key is written from, held where its parts lend them:
+/// the declaration's suffix, or, for a literal key (id `0`) written under a namespace, the
+/// namespace, `/` and the suffix one after the other under one length, the key upstream's egress
+/// makes a text of its own (`zenoh/src/net/routing/namespace.rs` @
+/// `fn handle_namespace_egress(&self, key_expr: &mut WireExpr, new_keyexpr_declare: bool) {`).
+/// A key named by an alias passes as it is: its declaration carried the namespace.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+struct KeyPieces<'k> {
+    pieces: [FrameText<'k>; 3],
+    held: usize,
 }
 
-/// The `N` flag of a declaration header: a suffix follows the id.
-#[cfg(feature = "codec-declare")]
-const fn n_flag(suffix: Option<&str>) -> u8 {
-    if suffix.is_some() {
-        wire_const::FLAG_D_N
-    } else {
-        0
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+impl<'k> KeyPieces<'k> {
+    fn of(
+        namespace: KeyNamespace<'k>,
+        mapping_id: crate::wire_id::ExprId,
+        suffix: Option<&'k str>,
+    ) -> Self {
+        const NONE: FrameText<'static> = FrameText::new("");
+        let rest = suffix.filter(|rest| !rest.is_empty());
+        match (namespace.filter(|_| mapping_id == 0), rest) {
+            (Some(namespace), Some(rest)) => Self {
+                pieces: [
+                    FrameText::new(namespace),
+                    FrameText::new("/"),
+                    FrameText::new(rest),
+                ],
+                held: 3,
+            },
+            // The namespace alone is the key where it prefixes an empty one.
+            (Some(namespace), None) => Self {
+                pieces: [FrameText::new(namespace), NONE, NONE],
+                held: 1,
+            },
+            (None, _) => Self {
+                pieces: [suffix.map_or(NONE, FrameText::new), NONE, NONE],
+                held: usize::from(suffix.is_some()),
+            },
+        }
+    }
+
+    /// The pieces the suffix is written from, `None` for a key with no suffix.
+    fn held(&self) -> Option<&[FrameText<'k>]> {
+        self.pieces.get(..self.held).filter(|held| !held.is_empty())
     }
 }
 
-/// `Declare(DeclKexpr)`: bind `mapping_id` to `suffix` in the peer's table.
-/// `crate::declare_build::build_declare_kexpr`, written in place.
-///
-/// The id is not zero by its type: id zero is the literal-keyexpr sentinel and a declaration of
-/// it has no table semantics, which the owned builder refuses at run time.
-#[cfg(feature = "codec-declare")]
-pub fn declare_kexpr(
-    form: DeclareQosExt,
-    mapping_id: core::num::NonZero<crate::wire_id::ExprId>,
-    suffix: &str,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclKexpr(kexpr_body(mapping_id, suffix)?),
-    ))
-}
-
-/// The body of [`declare_kexpr`].
-#[cfg(feature = "codec-declare")]
-fn kexpr_body(
-    mapping_id: core::num::NonZero<crate::wire_id::ExprId>,
-    suffix: &str,
-) -> Result<DeclKexpr<'_>, CodecError> {
-    Ok(DeclKexpr {
-        header: wire_const::D_MID_KEXPR | wire_const::FLAG_D_N,
-        id: u64::from(mapping_id.get()),
-        keyexpr: local(0, Some(suffix))?,
-        extensions: Maybe::none(),
-    })
-}
-
-/// `Declare(DeclSubscriber)` on `(keyexpr_mapping_id, keyexpr_suffix)`.
-/// `crate::declare_build::build_declare_subscriber`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn declare_subscriber(
-    form: DeclareQosExt,
-    subscriber_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclSubscriber(subscriber_body(
-            subscriber_id,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-        )?),
-    ))
-}
-
-/// The body of [`declare_subscriber`].
-#[cfg(feature = "codec-declare")]
-fn subscriber_body(
-    subscriber_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<DeclSubscriber<'_>, CodecError> {
-    Ok(DeclSubscriber {
-        header: wire_const::D_MID_SUBSCRIBER | n_flag(keyexpr_suffix),
-        id: subscriber_id,
-        keyexpr: local(keyexpr_mapping_id, keyexpr_suffix)?,
-        extensions: Maybe::none(),
-    })
-}
-
-/// `Declare(DeclQueryable)` on `(keyexpr_mapping_id, keyexpr_suffix)`, carrying
-/// `info` as the `ext_info` extension when it is not the default (the
-/// omit-on-default rule of `crate::queryable_info::set_queryable_info`).
-/// `crate::declare_build::build_declare_queryable` followed by
-/// `crate::declare_build::set_declare_queryable_info`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn declare_queryable(
-    form: DeclareQosExt,
-    queryable_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-    info: crate::queryable_info::QueryableInfo,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclQueryable(queryable_body(
-            queryable_id,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-            info,
-        )?),
-    ))
-}
-
-/// The body of [`declare_queryable`].
-#[cfg(feature = "codec-declare")]
-fn queryable_body(
-    queryable_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-    info: crate::queryable_info::QueryableInfo,
-) -> Result<DeclQueryable<'_>, CodecError> {
-    let mut header = wire_const::D_MID_QUERYABLE | n_flag(keyexpr_suffix);
-    let packed = crate::queryable_info::pack(info);
-    let extensions = (packed != 0).then(|| {
-        header = with_z(header);
-        chain_of(ExtEntry {
-            header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
-            body: ExtEntryVariant::CodecZenohExtZint(ExtZint { value: packed }),
-        })
-    });
-    Ok(DeclQueryable {
-        header,
-        id: queryable_id,
-        keyexpr: local(keyexpr_mapping_id, keyexpr_suffix)?,
-        extensions: extensions.into(),
-    })
-}
-
-/// `Declare(DeclToken)` on `(keyexpr_mapping_id, keyexpr_suffix)`.
-/// `crate::declare_build::build_declare_token`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn declare_token(
-    form: DeclareQosExt,
-    token_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclToken(token_body(
-            token_id,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-        )?),
-    ))
-}
-
-/// The body of [`declare_token`].
-#[cfg(feature = "codec-declare")]
-fn token_body(
-    token_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<DeclToken<'_>, CodecError> {
-    Ok(DeclToken {
-        header: wire_const::D_MID_TOKEN | n_flag(keyexpr_suffix),
-        id: token_id,
-        keyexpr: local(keyexpr_mapping_id, keyexpr_suffix)?,
-        extensions: Maybe::none(),
-    })
-}
-
-/// `Declare(DeclSubscriber)` naming an id of the PEER's table (the `Nonlocal`
-/// arm). `crate::declare_build::build_declare_subscriber_nonlocal`, written in
-/// place; panics on a zero mapping id as the builder does.
-#[cfg(feature = "codec-declare")]
-pub fn declare_subscriber_nonlocal(
-    form: DeclareQosExt,
-    subscriber_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<Declare<'_>, CodecError> {
-    assert!(
-        keyexpr_mapping_id != 0,
-        "declare_subscriber_nonlocal requires a non-zero mapping id",
-    );
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriber {
-            header: wire_const::D_MID_SUBSCRIBER | n_flag(keyexpr_suffix),
-            id: subscriber_id,
-            keyexpr: nonlocal(keyexpr_mapping_id, keyexpr_suffix)?,
-            extensions: Maybe::none(),
-        }),
-    ))
-}
-
-/// `Declare(DeclQueryable)` naming an id of the peer's table.
-/// `crate::declare_build::build_declare_queryable_nonlocal`, written in place;
-/// panics on a zero mapping id as the builder does.
-#[cfg(feature = "codec-declare")]
-pub fn declare_queryable_nonlocal(
-    form: DeclareQosExt,
-    queryable_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<Declare<'_>, CodecError> {
-    assert!(
-        keyexpr_mapping_id != 0,
-        "declare_queryable_nonlocal requires a non-zero mapping id",
-    );
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclQueryable(DeclQueryable {
-            header: wire_const::D_MID_QUERYABLE | n_flag(keyexpr_suffix),
-            id: queryable_id,
-            keyexpr: nonlocal(keyexpr_mapping_id, keyexpr_suffix)?,
-            extensions: Maybe::none(),
-        }),
-    ))
-}
-
-/// `Declare(DeclToken)` naming an id of the peer's table.
-/// `crate::declare_build::build_declare_token_nonlocal`, written in place;
-/// panics on a zero mapping id as the builder does.
-#[cfg(feature = "codec-declare")]
-pub fn declare_token_nonlocal(
-    form: DeclareQosExt,
-    token_id: u64,
-    keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<Declare<'_>, CodecError> {
-    assert!(
-        keyexpr_mapping_id != 0,
-        "declare_token_nonlocal requires a non-zero mapping id",
-    );
-    Ok(envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclToken(DeclToken {
-            header: wire_const::D_MID_TOKEN | n_flag(keyexpr_suffix),
-            id: token_id,
-            keyexpr: nonlocal(keyexpr_mapping_id, keyexpr_suffix)?,
-            extensions: Maybe::none(),
-        }),
-    ))
-}
-
-/// `Declare(UndeclKexpr)`: drop `mapping_id` from the peer's table.
-/// `crate::declare_build::build_undeclare_kexpr`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_kexpr<'a>(form: DeclareQosExt, mapping_id: crate::wire_id::ExprId) -> Declare<'a> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclKexpr(UndeclKexpr {
-            header: wire_const::D_MID_UNDECL_KEXPR,
-            id: u64::from(mapping_id),
-            extensions: Maybe::none(),
-        }),
+/// The suffix of a declaration's key, held where its parts lend it: a build that writes no key
+/// under a namespace writes the suffix alone.
+#[cfg(all(
+    not(feature = "routing-namespace"),
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
+))]
+struct KeyPieces<'k> {
+    suffix: Option<FrameText<'k>>,
 }
 
-/// `Declare(UndeclSubscriber)` of `subscriber_id`.
-/// `crate::declare_build::build_undeclare_subscriber`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_subscriber<'a>(form: DeclareQosExt, subscriber_id: u64) -> Declare<'a> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriber {
-            header: wire_const::D_MID_UNDECL_SUBSCRIBER,
-            id: subscriber_id,
-            extensions: Maybe::none(),
-        }),
+#[cfg(all(
+    not(feature = "routing-namespace"),
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
-}
-
-/// `Declare(UndeclQueryable)` of `queryable_id`.
-/// `crate::declare_build::build_undeclare_queryable`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_queryable<'a>(form: DeclareQosExt, queryable_id: u64) -> Declare<'a> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclQueryable(UndeclQueryable {
-            header: wire_const::D_MID_UNDECL_QUERYABLE,
-            id: queryable_id,
-            extensions: Maybe::none(),
-        }),
-    )
-}
-
-/// `Declare(UndeclToken)` of `token_id`.
-/// `crate::declare_build::build_undeclare_token`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_token<'a>(form: DeclareQosExt, token_id: u64) -> Declare<'a> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclToken(UndeclToken {
-            header: wire_const::D_MID_UNDECL_TOKEN,
-            id: token_id,
-            extensions: Maybe::none(),
-        }),
-    )
-}
-
-/// `Declare(UndeclSubscriber)` of `subscriber_id` that also NAMES the key it was
-/// held on, as `ext_keyexpr` (`key`). With `id == 0` and
-/// [`NamedKeyexpr::literal`] it is the sourced retraction of
-/// `crate::declare_build::build_undeclare_subscriber_with_keyexpr`; with a real
-/// id and [`NamedKeyexpr::new`] it is
-/// `crate::declare_build::build_undeclare_subscriber_on_wire`.
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_subscriber_naming(
-    form: DeclareQosExt,
-    subscriber_id: u64,
-    key: &NamedKeyexpr,
-) -> Declare<'_> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriber {
-            header: with_z(wire_const::D_MID_UNDECL_SUBSCRIBER),
-            id: subscriber_id,
-            extensions: Maybe::some(chain_of(key.entry())),
-        }),
-    )
-}
-
-/// `Declare(UndeclQueryable)` that also names its key; see
-/// [`undeclare_subscriber_naming`].
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_queryable_naming(
-    form: DeclareQosExt,
-    queryable_id: u64,
-    key: &NamedKeyexpr,
-) -> Declare<'_> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclQueryable(UndeclQueryable {
-            header: with_z(wire_const::D_MID_UNDECL_QUERYABLE),
-            id: queryable_id,
-            extensions: Maybe::some(chain_of(key.entry())),
-        }),
-    )
-}
-
-/// `Declare(UndeclToken)` that also names its key; see
-/// [`undeclare_subscriber_naming`].
-#[cfg(feature = "codec-declare")]
-pub fn undeclare_token_naming(
-    form: DeclareQosExt,
-    token_id: u64,
-    key: &NamedKeyexpr,
-) -> Declare<'_> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohUndeclToken(UndeclToken {
-            header: with_z(wire_const::D_MID_UNDECL_TOKEN),
-            id: token_id,
-            extensions: Maybe::some(chain_of(key.entry())),
-        }),
-    )
-}
-
-/// `Declare(DeclFinal)`, the terminator of a declaration burst.
-/// `crate::declare_build::build_declare_final`, written in place.
-#[cfg(feature = "declare-final")]
-pub fn declare_final<'a>(form: DeclareQosExt) -> Declare<'a> {
-    envelope(
-        form,
-        None,
-        DeclareVariant::CodecZenohDeclFinal(final_body()),
-    )
-}
-
-/// The body of [`declare_final`].
-#[cfg(feature = "declare-final")]
-fn final_body<'a>() -> DeclFinal<'a> {
-    DeclFinal {
-        header: wire_const::D_MID_FINAL,
-        extensions: Maybe::none(),
+))]
+impl<'k> KeyPieces<'k> {
+    fn of(
+        namespace: KeyNamespace<'k>,
+        mapping_id: crate::wire_id::ExprId,
+        suffix: Option<&'k str>,
+    ) -> Self {
+        let _ = (namespace, mapping_id);
+        Self {
+            suffix: suffix.map(FrameText::new),
+        }
     }
-}
 
-/// Stamp `declare` as the answer to the interest `interest_id`: the `I` flag and
-/// the id. `crate::declare_build`'s private stamp, over the borrowed form.
-#[cfg(feature = "codec-declare")]
-pub fn answering(mut declare: Declare<'_>, interest_id: u64) -> Declare<'_> {
-    declare.header |= wire_const::FLAG_N_DECLARE_I;
-    declare.interest_id.set(interest_id);
-    declare
-}
-
-/// The reply to a liveliness-token interest for one held token: a `DeclToken` of
-/// id `0` on the literal `keyexpr`, answering `interest_id`.
-/// `crate::declare_build::build_declare_token_reply`, written in place.
-#[cfg(feature = "codec-declare")]
-pub fn declare_token_reply(
-    form: DeclareQosExt,
-    interest_id: u64,
-    keyexpr: &str,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(answering(
-        declare_token(form, 0, 0, Some(keyexpr))?,
-        interest_id,
-    ))
-}
-
-/// [`declare_token_reply`] with a non-zero token id, the id a later FUTURE push of
-/// the same keyexpr reuses. `crate::declare_build::build_declare_token_reply_with_id`.
-#[cfg(feature = "codec-declare")]
-pub fn declare_token_reply_with_id(
-    form: DeclareQosExt,
-    interest_id: u64,
-    token_id: u64,
-    keyexpr: &str,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(answering(
-        declare_token(form, token_id, 0, Some(keyexpr))?,
-        interest_id,
-    ))
-}
-
-/// The reply to a subscriber interest: a `DeclSubscriber` of id `0` on the literal
-/// `keyexpr`. `crate::declare_build::build_declare_subscriber_reply`.
-#[cfg(feature = "codec-declare")]
-pub fn declare_subscriber_reply(
-    form: DeclareQosExt,
-    interest_id: u64,
-    keyexpr: &str,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(answering(
-        declare_subscriber(form, 0, 0, Some(keyexpr))?,
-        interest_id,
-    ))
-}
-
-/// [`declare_subscriber_reply`] with a non-zero id.
-/// `crate::declare_build::build_declare_subscriber_reply_with_id`.
-#[cfg(feature = "codec-declare")]
-pub fn declare_subscriber_reply_with_id(
-    form: DeclareQosExt,
-    interest_id: u64,
-    subscriber_id: u64,
-    keyexpr: &str,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(answering(
-        declare_subscriber(form, subscriber_id, 0, Some(keyexpr))?,
-        interest_id,
-    ))
-}
-
-/// The reply to a queryable interest: a `DeclQueryable` of id `0` on the literal
-/// `keyexpr`, carrying the queryable's `info`.
-/// `crate::declare_build::build_declare_queryable_reply`.
-#[cfg(feature = "codec-declare")]
-pub fn declare_queryable_reply(
-    form: DeclareQosExt,
-    interest_id: u64,
-    keyexpr: &str,
-    info: crate::queryable_info::QueryableInfo,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(answering(
-        declare_queryable(form, 0, 0, Some(keyexpr), info)?,
-        interest_id,
-    ))
-}
-
-/// [`declare_queryable_reply`] with a non-zero id.
-/// `crate::declare_build::build_declare_queryable_reply_with_id`.
-#[cfg(feature = "codec-declare")]
-pub fn declare_queryable_reply_with_id(
-    form: DeclareQosExt,
-    interest_id: u64,
-    queryable_id: u64,
-    keyexpr: &str,
-    info: crate::queryable_info::QueryableInfo,
-) -> Result<Declare<'_>, CodecError> {
-    Ok(answering(
-        declare_queryable(form, queryable_id, 0, Some(keyexpr), info)?,
-        interest_id,
-    ))
-}
-
-/// The terminator of an interest response: a `DeclFinal` answering `interest_id`.
-/// `crate::declare_build::build_declare_final_reply`, written in place.
-#[cfg(feature = "declare-final")]
-pub fn declare_final_reply<'a>(form: DeclareQosExt, interest_id: u64) -> Declare<'a> {
-    answering(declare_final(form), interest_id)
+    /// The suffix, `None` for a key with no suffix.
+    fn held(&self) -> Option<&[FrameText<'k>]> {
+        self.suffix.as_ref().map(core::slice::from_ref)
+    }
 }
 
 // ── Interest ─────────────────────────────────────────────────────────────────
 
-/// [`qos_entry`] as the codec's parts: the one entry of the chain an Interest and a
-/// `ResponseFinal` carry, laid out by the one entry writer every message laid out from its parts
+/// The `ext_qos` entry carrying `qos` as the codec's parts: the one entry of the chain an
+/// Interest and a `ResponseFinal` carry, laid out by the one entry writer every message laid out from its parts
 /// shares.
 const fn qos_entry_parts(qos: QosLevel) -> ExtEntryParts<'static> {
     ExtEntryParts {
@@ -919,12 +493,15 @@ static DECLARE_QOS_CHAIN: [ExtEntryParts<'static>; 1] = [qos_entry_parts(QOS_DEC
 
 /// The `Local`-arm wireexpr as the codec's parts ([`local_parts`]): the key an Interest that
 /// names one is asked on.
-fn local_wireexpr(
+fn local_wireexpr<'a>(
     mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&str>,
-) -> Result<WireexprParts<'_>, CodecError> {
+    suffix: Option<&'a FrameText<'a>>,
+) -> Result<WireexprParts<'a>, CodecError> {
     Ok(WireexprParts {
-        body: WireexprPartsBody::WireexprLocal(local_parts(mapping_id, suffix)?),
+        body: WireexprPartsBody::WireexprLocal(local_parts(
+            mapping_id,
+            suffix.map(core::slice::from_ref),
+        )?),
     })
 }
 
@@ -933,6 +510,7 @@ fn local_wireexpr(
 /// `crate::interest_build::build_interest_kinds_with_aggregate`, written in
 /// place; with the three flags it is every `build_interest_*` that asks a keyexpr
 /// (`subscribers`, `queryables`, the liveliness `get` and `subscriber`, `kinds`).
+/// The suffix is the caller's to hold: the parts lend it where it lies.
 pub fn interest<'a>(
     interest_id: u64,
     kinds: InterestKinds,
@@ -940,7 +518,7 @@ pub fn interest<'a>(
     future: bool,
     aggregate: bool,
     keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&'a str>,
+    keyexpr_suffix: Option<&'a FrameText<'a>>,
 ) -> Result<InterestParts<'a>, CodecError> {
     // Neither CURRENT nor FUTURE is the Final form, which asks for nothing and holds no body.
     if !(current || future) {
@@ -968,7 +546,7 @@ pub fn interest_or_final<'a>(
     future: bool,
     aggregate: bool,
     keyexpr_mapping_id: crate::wire_id::ExprId,
-    keyexpr_suffix: Option<&'a str>,
+    keyexpr_suffix: Option<&'a FrameText<'a>>,
 ) -> Result<InterestParts<'a>, CodecError> {
     Ok(InterestParts {
         header: interest_header(current, future),
@@ -1035,7 +613,7 @@ pub fn interest_exact<'a>(
     kinds: InterestKinds,
     current: bool,
     future: bool,
-    keyexpr: Option<(crate::wire_id::ExprId, Option<&'a str>)>,
+    keyexpr: Option<(crate::wire_id::ExprId, Option<&'a FrameText<'a>>)>,
 ) -> Result<InterestParts<'a>, CodecError> {
     let body = InterestBodyParts {
         header: interest_body_header(kinds, keyexpr.map(|(_, suffix)| suffix.is_some()), false),
@@ -1232,8 +810,7 @@ pub enum LentDeclaration<'a> {
         keyexpr: &'a str,
     },
     /// The answer to an interest in liveliness tokens for one held token, written as the token
-    /// responder's borrowed reply (`declare::local_token::build_token_reply`): its envelope
-    /// carries no `ext_qos`.
+    /// responder answers: its envelope carries no `ext_qos` in either form.
     #[cfg(feature = "liveliness-token")]
     TokenReply {
         /// The held token's id.
@@ -1285,6 +862,7 @@ pub enum LentDeclaration<'a> {
     /// A keyexpr declared as `mapping_id`.
     #[cfg(any(
         feature = "declare-keyexpr",
+        feature = "declare-relay",
         all(feature = "session-multicast", feature = "alloc")
     ))]
     Keyexpr {
@@ -1374,14 +952,19 @@ impl LentDeclaration<'_> {
     /// runs, and no second measure of the kind is compiled.
     #[inline(never)]
     pub fn encoded_len(&self, form: DeclareQosExt) -> usize {
-        self.encoded_len_in(form, None)
+        self.encoded_len_in(form, None, KeyNamespace::default())
     }
 
     /// [`Self::encoded_len`] of the declaration written in the envelope of `interest`.
     #[inline(never)]
-    fn encoded_len_in(&self, form: DeclareQosExt, interest: Option<u64>) -> usize {
+    fn encoded_len_in(
+        &self,
+        form: DeclareQosExt,
+        interest: Option<u64>,
+        namespace: KeyNamespace<'_>,
+    ) -> usize {
         let mut out = Layout::count();
-        self.lay(form, interest, &mut out)
+        self.lay(form, interest, namespace, &mut out)
             .map_or(0, |()| out.counted())
     }
 
@@ -1392,6 +975,7 @@ impl LentDeclaration<'_> {
         WrittenDeclaration {
             form,
             interest: None,
+            namespace: KeyNamespace::default(),
             declaration: self,
         }
     }
@@ -1405,11 +989,13 @@ impl LentDeclaration<'_> {
     #[inline(never)]
     /// `interest` is the interest the envelope of a declaration that answers none of its own
     /// names (`Self::Subscriber`, `Self::Queryable`, `Self::Token`, `Self::Keyexpr`); an
-    /// answer's envelope names its own, and a retraction's none.
+    /// answer's envelope names its own, and a retraction's none. `namespace` is the one its
+    /// literal keys are written under ([`KeyPieces`]).
     fn lay(
         &self,
         form: DeclareQosExt,
         interest: Option<u64>,
+        namespace: KeyNamespace<'_>,
         out: &mut Layout<'_>,
     ) -> Result<(), CodecError> {
         use wz_codecs::declare::{DeclareEnvelopeParts, DeclareWire};
@@ -1417,6 +1003,8 @@ impl LentDeclaration<'_> {
         let form = crate::declare_ext_qos::written_form(form);
         // A build of answers and retractions alone writes no envelope of its own interest.
         let _ = interest;
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = namespace;
         let envelope = |interest_id: Option<u64>| DeclareEnvelopeParts {
             header: envelope_header(form, interest_id),
             interest_id: interest_id.into(),
@@ -1448,7 +1036,8 @@ impl LentDeclaration<'_> {
                 subscriber_id,
                 keyexpr,
             } => {
-                let key = local_parts(0, Some(keyexpr))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1486,7 +1075,8 @@ impl LentDeclaration<'_> {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
                     body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
-                let key = local_parts(0, Some(keyexpr))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1514,7 +1104,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 keyexpr,
             } => {
-                let key = local_parts(0, Some(keyexpr))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1542,7 +1133,8 @@ impl LentDeclaration<'_> {
                     interest_id: Some(interest_id).into(),
                     extensions: Maybe::none(),
                 };
-                let key = local_parts(0, Some(keyexpr))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1560,7 +1152,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 suffix,
             } => {
-                let key = local_parts(mapping_id, suffix)?;
+                let pieces = KeyPieces::of(namespace, mapping_id, suffix);
+                let key = local_parts(mapping_id, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1592,7 +1185,8 @@ impl LentDeclaration<'_> {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
                     body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
-                let key = local_parts(mapping_id, suffix)?;
+                let pieces = KeyPieces::of(namespace, mapping_id, suffix);
+                let key = local_parts(mapping_id, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1621,7 +1215,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 suffix,
             } => {
-                let key = local_parts(mapping_id, suffix)?;
+                let pieces = KeyPieces::of(namespace, mapping_id, suffix);
+                let key = local_parts(mapping_id, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1636,10 +1231,12 @@ impl LentDeclaration<'_> {
             }
             #[cfg(any(
                 feature = "declare-keyexpr",
+                feature = "declare-relay",
                 all(feature = "session-multicast", feature = "alloc")
             ))]
             Self::Keyexpr { mapping_id, suffix } => {
-                let key = local_parts(0, Some(suffix))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(suffix));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1701,6 +1298,36 @@ impl LentDeclaration<'_> {
             ))]
             Self::UndeclareQueryable { id, key } => {
                 let value = key.map(KeyexprExt::value).transpose()?;
+                // Of the retractions, upstream prefixes only the literal key a queryable's names
+                // (`zenoh/src/net/routing/namespace.rs` @
+                // `DeclareBody::UndeclareQueryable(m) => {`): its inner header and id `0`, then
+                // the namespace, `/` and the key, one value.
+                #[cfg(feature = "routing-namespace")]
+                let pieces = key
+                    .map(|key| key.body)
+                    .filter(|body| {
+                        matches!(body, [head, 0, ..]
+                            if head & crate::declare_ext_keyexpr::INNER_HAS_SUFFIX != 0)
+                    })
+                    .zip(namespace)
+                    .map(|(body, namespace)| {
+                        use sce_forge_runtime::codec::FrameBytes;
+                        [
+                            FrameBytes::new(body.get(..2).unwrap_or_default()),
+                            FrameBytes::new(namespace.as_bytes()),
+                            FrameBytes::new(b"/"),
+                            FrameBytes::new(body.get(2..).unwrap_or_default()),
+                        ]
+                    });
+                #[cfg(feature = "routing-namespace")]
+                let named = match pieces.as_ref() {
+                    Some(pieces) => Some(KeyexprExt::run_entry(
+                        Bounded::new(sce_forge_runtime::codec::FrameRun::new(pieces))
+                            .ok_or(CodecError::LengthOutOfRange)?,
+                    )),
+                    None => value.as_ref().map(KeyexprExt::parts_entry),
+                };
+                #[cfg(not(feature = "routing-namespace"))]
                 let named = value.as_ref().map(KeyexprExt::parts_entry);
                 let body = wz_codecs::undecl_queryable::UndeclQueryableParts {
                     header: wire_const::D_MID_UNDECL_QUERYABLE,
@@ -1759,6 +1386,7 @@ impl LentDeclaration<'_> {
 pub struct WrittenDeclaration<'d, 'a> {
     form: DeclareQosExt,
     interest: Option<u64>,
+    namespace: KeyNamespace<'d>,
     declaration: &'d LentDeclaration<'a>,
 }
 
@@ -1774,7 +1402,16 @@ pub struct WrittenDeclaration<'d, 'a> {
         feature = "declare-relay"
     )
 ))]
-impl WrittenDeclaration<'_, '_> {
+impl<'d> WrittenDeclaration<'d, '_> {
+    /// The declaration with its literal keys written under `namespace`, as a session whose keys
+    /// carry one writes every declaration it makes: the namespace, `/` and the key are one key
+    /// ([`KeyPieces`]), and a queryable's retraction names it so. A key named by an alias, and
+    /// `None`, are written as they are held.
+    #[cfg(feature = "routing-namespace")]
+    pub fn under_namespace(self, namespace: Option<&'d str>) -> Self {
+        Self { namespace, ..self }
+    }
+
     /// The QoS the declaration is framed and sent at, as its owned `Declare` is read
     /// (`declare_ext_qos::read_declare_qos`): the declare QoS, which a `stamped` envelope
     /// carries and an `implied` one means. A token reply's envelope carries no `ext_qos` in
@@ -1790,7 +1427,8 @@ impl WrittenDeclaration<'_, '_> {
     /// The bytes the declaration encodes to in its form and envelope
     /// ([`LentDeclaration::encoded_len`]).
     pub fn encoded_len(&self) -> usize {
-        self.declaration.encoded_len_in(self.form, self.interest)
+        self.declaration
+            .encoded_len_in(self.form, self.interest, self.namespace)
     }
 
     /// The declaration written in the envelope of the interest `interest` names, as the
@@ -1801,17 +1439,26 @@ impl WrittenDeclaration<'_, '_> {
         Self { interest, ..self }
     }
 
+    /// Write the `Declare` record whole into the front of `into`, a buffer the caller holds:
+    /// how many bytes it took, or `BufferOverflow` where they do not fit.
+    pub fn write_into(&self, into: &mut [u8]) -> Result<usize, CodecError> {
+        let len = self.encoded_len();
+        let mut out = Layout::window(into.get_mut(..len).ok_or(CodecError::BufferOverflow)?);
+        self.declaration
+            .lay(self.form, self.interest, self.namespace, &mut out)?;
+        match out.left() {
+            Some(0) => Ok(len),
+            _ => Err(CodecError::BufferOverflow),
+        }
+    }
+
     /// The bytes the one writer writes for the declaration, the `Declare` record whole: what a
     /// sender that keeps or inspects a declaration holds, and a fixture puts on a wire.
     #[cfg(feature = "alloc")]
     pub fn to_vec(&self) -> Result<alloc::vec::Vec<u8>, CodecError> {
         let mut bytes = alloc::vec![0; self.encoded_len()];
-        let mut out = Layout::window(&mut bytes);
-        self.declaration.lay(self.form, self.interest, &mut out)?;
-        match out.left() {
-            Some(0) => Ok(bytes),
-            _ => Err(CodecError::BufferOverflow),
-        }
+        self.write_into(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// The declaration as a receiver reads the bytes [`Self::to_vec`] writes: the owned record a
@@ -1847,16 +1494,18 @@ impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
         // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
         // is written in turn.
         crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            self.declaration.lay(self.form, self.interest, out)
+            self.declaration
+                .lay(self.form, self.interest, self.namespace, out)
         })
     }
 }
 
-/// Every writer against the builder it mirrors: the same bytes for every input the
-/// builder takes, decoded back to the record the builder made, and the refusals.
-/// Each comparison is also pinned to a non-empty, non-trivial subject (the matrix
-/// is asserted to have run), so a writer that always returned the same message
-/// would be caught by the first row that differs and not pass an empty loop.
+/// Every writer against a second source: a declaration against a peer's, built apart from the
+/// writer (`wz-session-core-test-support`), and against zenoh-pico's bytes; an Interest and a
+/// `ResponseFinal` against their owned builders. The same bytes for every input, decoded back
+/// to the record, and the refusals. Each comparison is also pinned to a non-empty, non-trivial
+/// subject (the matrix is asserted to have run), so a writer that always returned the same
+/// message would be caught by the first row that differs and not pass an empty loop.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -1866,14 +1515,16 @@ impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
 ))]
 mod tests {
     use super::*;
-    use crate::declare_build as owned;
     use crate::interest_build as ibuild;
-    use crate::queryable_info::QueryableInfo;
-    use crate::transport_profile::owned::{DeclareOwned, InterestOwned};
+    use crate::transport_profile::owned::InterestOwned;
     use alloc::vec::Vec;
 
     /// The bytes of an owned `Declare`, through the borrowed view that owns encode.
-    fn owned_declare(declare: &DeclareOwned) -> Vec<u8> {
+    #[cfg(any(
+        feature = "declare-subscriber",
+        all(feature = "declare-relay", feature = "codec-frame")
+    ))]
+    fn owned_declare(declare: &crate::transport_profile::owned::DeclareOwned) -> Vec<u8> {
         declare.try_as_borrowed().expect("a view").encode_to_vec()
     }
 
@@ -1926,9 +1577,39 @@ mod tests {
         ]
     }
 
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token",
+        any(
+            feature = "session-multicast",
+            all(
+                feature = "declare-keyexpr",
+                feature = "declare-token",
+                feature = "declare-undeclare"
+            )
+        )
+    ))]
     const IDS: [u64; 4] = [0, 1, 127, 1 << 40];
 
-    fn infos() -> [QueryableInfo; 3] {
+    #[cfg(any(
+        all(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "liveliness-token",
+            any(
+                feature = "session-multicast",
+                all(
+                    feature = "declare-keyexpr",
+                    feature = "declare-token",
+                    feature = "declare-undeclare"
+                )
+            )
+        ),
+        all(feature = "declare-relay", feature = "codec-frame")
+    ))]
+    fn infos() -> [crate::queryable_info::QueryableInfo; 3] {
+        use crate::queryable_info::QueryableInfo;
         [
             QueryableInfo::DEFAULT,
             QueryableInfo::local(true),
@@ -1937,6 +1618,42 @@ mod tests {
                 distance: 9,
             },
         ]
+    }
+
+    /// The bytes of `body` in the `Declare` a peer writes, answering `interest` when it holds
+    /// one, and carrying the declare QoS where the session's `form` writes it: the second source
+    /// the one writer is held to, built apart from it.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        all(feature = "declare-relay", feature = "codec-frame")
+    ))]
+    fn peer_in(
+        form: DeclareQosExt,
+        interest: Option<u64>,
+        body: impl fx::DeclarationBody,
+    ) -> Vec<u8> {
+        let declare = fx::declare(body);
+        let declare = match interest {
+            Some(interest_id) => fx::answering(declare, interest_id),
+            None => declare,
+        };
+        owned_declare(&fx::stamped_if(
+            crate::declare_ext_qos::written_form(form) == DeclareQosExt::Stamped,
+            declare,
+        ))
+    }
+
+    /// A peer's answer to the interest `interest_id` declaring the token `token_id` on `keyexpr`,
+    /// inline: what a token responder's reply is held to, with no `ext_qos` in either form.
+    #[cfg(feature = "liveliness-token")]
+    fn peer_token_reply(token_id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
+        fx::answering(
+            fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
+            interest_id,
+        )
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec()
     }
 
     /// The bytes the one writer lays out for a declaration, which its count counts, and the arm
@@ -1956,6 +1673,7 @@ mod tests {
     ))]
     fn one_kind(declaration: &LentDeclaration<'_>) -> (Vec<u8>, u8) {
         use wz_codecs::declare::DeclareWire;
+        use wz_codecs::lent::Declare;
         let bytes = written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written");
         assert_eq!(
             declaration.encoded_len(DeclareQosExt::Stamped),
@@ -1996,8 +1714,8 @@ mod tests {
         refusal
     }
 
-    /// A declaration's envelope is the lent `Declare`'s: the declare QoS entry and the interest it
-    /// answers. Turned red by an entry other than the declare QoS, or by an interest id or `I`
+    /// A declaration's envelope is the one a peer writes: the declare QoS entry and the interest
+    /// it answers. Turned red by an entry other than the declare QoS, or by an interest id or `I`
     /// flag the envelope does not say.
     #[cfg(all(
         feature = "declare-subscriber",
@@ -2013,18 +1731,18 @@ mod tests {
         )
     ))]
     #[test]
-    fn a_declarations_envelope_is_the_lent_declares() {
+    fn a_declarations_envelope_is_a_peers() {
         for interest_id in [0, 1, 1 << 40] {
             let (written, _) = one_kind(&LentDeclaration::FinalReply { interest_id });
             assert_eq!(
                 written,
-                declare_final_reply(DeclareQosExt::Stamped, interest_id).encode_to_vec(),
+                peer_in(DeclareQosExt::Stamped, Some(interest_id), fx::decl_final()),
                 "{interest_id}"
             );
         }
     }
 
-    /// A declaration of one kind is the lent `Declare` of that kind, byte for byte, and
+    /// A declaration of one kind is a peer's declaration of that kind, byte for byte, and
     /// presents that kind's arm: the subscriber's, the queryable's and the token's, each with and
     /// without the interest it answers, and the final of an interest's answer.
     #[cfg(all(
@@ -2041,7 +1759,7 @@ mod tests {
         )
     ))]
     #[test]
-    fn a_declaration_of_one_kind_is_written_as_the_declare_of_it() {
+    fn a_declaration_of_one_kind_is_written_as_a_peer_writes_it() {
         const SUBSCRIBER: u8 = 2;
         const QUERYABLE: u8 = 4;
         const TOKEN: u8 = 6;
@@ -2056,9 +1774,11 @@ mod tests {
                         suffix
                     }),
                     (
-                        declare_subscriber(DeclareQosExt::Stamped, id, mapping_id, suffix)
-                            .unwrap()
-                            .encode_to_vec(),
+                        peer_in(
+                            DeclareQosExt::Stamped,
+                            None,
+                            fx::decl_subscriber(id, mapping_id, suffix)
+                        ),
                         SUBSCRIBER
                     ),
                     "subscriber {id} {mapping_id} {suffix:?}"
@@ -2070,9 +1790,11 @@ mod tests {
                         suffix
                     }),
                     (
-                        declare_token(DeclareQosExt::Stamped, id, mapping_id, suffix)
-                            .unwrap()
-                            .encode_to_vec(),
+                        peer_in(
+                            DeclareQosExt::Stamped,
+                            None,
+                            fx::decl_token(id, mapping_id, suffix)
+                        ),
                         TOKEN
                     ),
                     "token {id} {mapping_id} {suffix:?}"
@@ -2086,9 +1808,17 @@ mod tests {
                             info
                         }),
                         (
-                            declare_queryable(DeclareQosExt::Stamped, id, mapping_id, suffix, info)
-                                .unwrap()
-                                .encode_to_vec(),
+                            peer_in(
+                                DeclareQosExt::Stamped,
+                                None,
+                                fx::decl_queryable_with_info(
+                                    id,
+                                    mapping_id,
+                                    suffix,
+                                    info.complete,
+                                    info.distance
+                                )
+                            ),
                             QUERYABLE
                         ),
                         "queryable {id} {mapping_id} {suffix:?} {info:?}"
@@ -2105,9 +1835,11 @@ mod tests {
                         keyexpr
                     }),
                     (
-                        declare_subscriber_reply_with_id(DeclareQosExt::Stamped, 9, id, keyexpr)
-                            .unwrap()
-                            .encode_to_vec(),
+                        peer_in(
+                            DeclareQosExt::Stamped,
+                            Some(9),
+                            fx::decl_subscriber(id, 0, Some(keyexpr))
+                        ),
                         SUBSCRIBER
                     ),
                     "subscriber reply {id} {keyexpr:?}"
@@ -2117,7 +1849,7 @@ mod tests {
             assert_eq!(
                 one_kind(&LentDeclaration::FinalReply { interest_id: id }),
                 (
-                    declare_final_reply(DeclareQosExt::Stamped, id).encode_to_vec(),
+                    peer_in(DeclareQosExt::Stamped, Some(id), fx::decl_final()),
                     FINAL
                 ),
                 "final reply {id}"
@@ -2148,8 +1880,7 @@ mod tests {
         )
     ))]
     #[test]
-    fn a_token_reply_of_one_kind_is_the_borrowed_reply_of_the_responder() {
-        use crate::declare::local_token::build_token_reply;
+    fn a_token_reply_of_one_kind_is_a_peers_reply() {
         const TOKEN: u8 = 6;
         let mut compared = 0usize;
         for token_id in IDS {
@@ -2161,12 +1892,7 @@ mod tests {
                             keyexpr,
                             interest_id
                         }),
-                        (
-                            build_token_reply(token_id, keyexpr, interest_id)
-                                .unwrap()
-                                .encode_to_vec(),
-                            TOKEN
-                        ),
+                        (peer_token_reply(token_id, keyexpr, interest_id), TOKEN),
                         "token reply {token_id} {keyexpr:?} {interest_id}"
                     );
                     compared += 1;
@@ -2180,12 +1906,11 @@ mod tests {
             keyexpr: &past,
             interest_id: 2,
         };
-        assert_eq!(refused(&reply), build_token_reply(1, &past, 2).err());
         assert_eq!(refused(&reply), Some(CodecError::LengthOutOfRange));
     }
 
-    /// A suffix past the protocol's `u16` length is refused by the one writer of each kind as by
-    /// the `Declare` of it, and counted as nothing.
+    /// A suffix past the protocol's `u16` length is refused by the one writer of each kind, and
+    /// counted as nothing.
     #[cfg(all(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -2200,7 +1925,7 @@ mod tests {
         )
     ))]
     #[test]
-    fn a_declaration_of_one_kind_refuses_what_the_declare_refuses() {
+    fn a_declaration_of_one_kind_refuses_a_key_past_the_protocols_length() {
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let suffix = Some(past.as_str());
         assert_eq!(
@@ -2209,14 +1934,14 @@ mod tests {
                 mapping_id: 0,
                 suffix
             }),
-            declare_subscriber(DeclareQosExt::Stamped, 1, 0, suffix).err()
+            Some(CodecError::LengthOutOfRange)
         );
         assert_eq!(
             refused(&LentDeclaration::Queryable {
                 id: 1,
                 mapping_id: 0,
                 suffix,
-                info: QueryableInfo::DEFAULT
+                info: crate::queryable_info::QueryableInfo::DEFAULT
             }),
             Some(CodecError::LengthOutOfRange)
         );
@@ -2238,11 +1963,11 @@ mod tests {
         );
     }
 
-    /// The kinds a lend-only session writes from its parts beside the four above, each as a
-    /// declaration of that one kind: the key expression and its retraction, the retraction of a
-    /// subscriber, a queryable and a token by its id alone and naming its key, and a queryable's
-    /// answer to an interest. Each is the bytes of the owned builder a heap session sends, and
-    /// presents that builder's arm.
+    /// The kinds a lend-only session writes beside the four above, each as a declaration of that
+    /// one kind: the key expression and its retraction, the retraction of a subscriber, a
+    /// queryable and a token by its id alone and naming its key, and a queryable's answer to an
+    /// interest. Each is a peer's declaration of that kind, byte for byte, and presents that kind's
+    /// arm.
     #[cfg(all(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -2257,10 +1982,12 @@ mod tests {
         )
     ))]
     #[test]
-    fn the_lend_only_kinds_are_written_as_their_owned_builders_write_them() {
+    fn the_lend_only_kinds_are_written_as_a_peer_writes_them() {
         use wz_codecs::declare::DeclareWire;
-        let owned_of =
-            |declare: &DeclareOwned| (owned_declare(declare), DeclareWire::tag_of(declare));
+        let peer = |declare: crate::transport_profile::owned::DeclareOwned| {
+            let declare = fx::stamped(declare);
+            (owned_declare(&declare), DeclareWire::tag_of(&declare))
+        };
         let named: [(crate::wire_id::ExprId, &str); 5] = [
             (0, "a/b"),
             (5, ""),
@@ -2273,10 +2000,7 @@ mod tests {
             if let Some(mapping_id) = core::num::NonZero::new(mapping) {
                 assert_eq!(
                     one_kind(&LentDeclaration::Keyexpr { mapping_id, suffix }),
-                    owned_of(
-                        &owned::build_declare_kexpr(DeclareQosExt::Stamped, mapping, suffix)
-                            .unwrap()
-                    ),
+                    peer(fx::declare(fx::decl_kexpr(u64::from(mapping), suffix))),
                     "keyexpr {mapping} {suffix:?}"
                 );
                 compared += 1;
@@ -2285,10 +2009,7 @@ mod tests {
                 one_kind(&LentDeclaration::UndeclareKeyexpr {
                     mapping_id: mapping
                 }),
-                owned_of(&owned::build_undeclare_kexpr(
-                    DeclareQosExt::Stamped,
-                    mapping
-                )),
+                peer(fx::declare(fx::undecl_kexpr(u64::from(mapping)))),
                 "keyexpr retraction {mapping}"
             );
             compared += 1;
@@ -2296,23 +2017,17 @@ mod tests {
         for id in IDS {
             assert_eq!(
                 one_kind(&LentDeclaration::UndeclareSubscriber { id, key: None }),
-                owned_of(&owned::build_undeclare_subscriber(
-                    DeclareQosExt::Stamped,
-                    id
-                )),
+                peer(fx::declare(fx::undecl_subscriber(id))),
                 "subscriber retraction {id}"
             );
             assert_eq!(
                 one_kind(&LentDeclaration::UndeclareQueryable { id, key: None }),
-                owned_of(&owned::build_undeclare_queryable(
-                    DeclareQosExt::Stamped,
-                    id
-                )),
+                peer(fx::declare(fx::undecl_queryable(id))),
                 "queryable retraction {id}"
             );
             assert_eq!(
                 one_kind(&LentDeclaration::UndeclareToken { id, key: None }),
-                owned_of(&owned::build_undeclare_token(DeclareQosExt::Stamped, id)),
+                peer(fx::declare(fx::undecl_token(id))),
                 "token retraction {id}"
             );
             compared += 3;
@@ -2323,15 +2038,9 @@ mod tests {
                         id,
                         key: Some(key.ext())
                     }),
-                    owned_of(
-                        &owned::build_undeclare_subscriber_on_wire(
-                            DeclareQosExt::Stamped,
-                            id,
-                            mapping,
-                            suffix
-                        )
-                        .unwrap()
-                    ),
+                    peer(fx::declare(fx::undecl_subscriber_naming(
+                        id, mapping, suffix
+                    ))),
                     "subscriber retraction {id} naming {mapping} {suffix:?}"
                 );
                 assert_eq!(
@@ -2339,15 +2048,9 @@ mod tests {
                         id,
                         key: Some(key.ext())
                     }),
-                    owned_of(
-                        &owned::build_undeclare_queryable_on_wire(
-                            DeclareQosExt::Stamped,
-                            id,
-                            mapping,
-                            suffix
-                        )
-                        .unwrap()
-                    ),
+                    peer(fx::declare(fx::undecl_queryable_naming(
+                        id, mapping, suffix
+                    ))),
                     "queryable retraction {id} naming {mapping} {suffix:?}"
                 );
                 assert_eq!(
@@ -2355,15 +2058,7 @@ mod tests {
                         id,
                         key: Some(key.ext())
                     }),
-                    owned_of(
-                        &owned::build_undeclare_token_on_wire(
-                            DeclareQosExt::Stamped,
-                            id,
-                            mapping,
-                            suffix
-                        )
-                        .unwrap()
-                    ),
+                    peer(fx::declare(fx::undecl_token_naming(id, mapping, suffix))),
                     "token retraction {id} naming {mapping} {suffix:?}"
                 );
                 compared += 3;
@@ -2377,16 +2072,16 @@ mod tests {
                             keyexpr,
                             complete
                         }),
-                        owned_of(
-                            &owned::build_declare_queryable_reply_with_id(
-                                DeclareQosExt::Stamped,
-                                9,
+                        peer(fx::answering(
+                            fx::declare(fx::decl_queryable_with_info(
                                 id,
-                                keyexpr,
-                                QueryableInfo::local(complete)
-                            )
-                            .unwrap()
-                        ),
+                                0,
+                                Some(keyexpr),
+                                complete,
+                                0
+                            )),
+                            9
+                        )),
                         "queryable reply {id} {keyexpr:?} {complete}"
                     );
                     compared += 1;
@@ -2396,25 +2091,227 @@ mod tests {
         assert_eq!(compared, 4 + 5 + IDS.len() * (3 + 3 * 5 + 2 * 2));
     }
 
-    /// The entry of a named key lends the whole body the key was written into, and says
-    /// its length, and its parts lend the same body: for an id of each VLE width and for a key
-    /// with no suffix. Turned red by a head laid out with another id, another inner header, or a
-    /// length that leaves out a byte of the id's VLE or takes one past it.
+    /// zenoh-pico's bytes of each declaration the one writer writes
+    /// (`vendor/zenoh-pico/src/protocol/codec/declarations.c` @
+    /// `z_result_t _z_declaration_encode(`), behind the envelope zenoh stamps on every one (the `Z` flag and the declare QoS `0x21 0x08`, which zenoh-pico leaves out):
+    /// the `N` flag for a suffix, the `M` flag for a key of the sender's own table, each id as a
+    /// VLE, a retraction's key as the keyexpr extension, and an answer's interest id after the
+    /// envelope's header. Turned red by a writer that derives a flag otherwise, or writes an id, a
+    /// key or an extension in other bytes.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token",
+        any(
+            feature = "session-multicast",
+            all(
+                feature = "declare-keyexpr",
+                feature = "declare-token",
+                feature = "declare-undeclare"
+            )
+        )
+    ))]
+    #[test]
+    fn the_one_writer_writes_zenoh_picos_bytes() {
+        fn stamped(body: &[u8], text: &str) -> Vec<u8> {
+            let mut bytes = alloc::vec![0x9E, 0x21, 0x08];
+            bytes.extend_from_slice(body);
+            bytes.extend_from_slice(text.as_bytes());
+            bytes
+        }
+        let named = |mapping_id: crate::wire_id::ExprId, suffix: &str| {
+            NamedKeyexpr::new(mapping_id, suffix, build_keys()).expect("a short key")
+        };
+        let (sub, qbl, tok, aliased) = (
+            named(0, "demo/sub"),
+            named(0, "demo/qbl"),
+            named(0, "live/tok"),
+            named(7, "/**"),
+        );
+        let none = crate::queryable_info::QueryableInfo::DEFAULT;
+        let cases = [
+            (
+                LentDeclaration::Keyexpr {
+                    mapping_id: core::num::NonZero::new(7).expect("a keyexpr id"),
+                    suffix: "demo/test",
+                },
+                stamped(&[0x20, 0x07, 0x00, 0x09], "demo/test"),
+            ),
+            (
+                LentDeclaration::Subscriber {
+                    id: 5,
+                    mapping_id: 7,
+                    suffix: None,
+                },
+                stamped(&[0x42, 0x05, 0x07], ""),
+            ),
+            (
+                LentDeclaration::Subscriber {
+                    id: 5,
+                    mapping_id: 7,
+                    suffix: Some("abc"),
+                },
+                stamped(&[0x62, 0x05, 0x07, 0x03], "abc"),
+            ),
+            (
+                LentDeclaration::Subscriber {
+                    id: 5,
+                    mapping_id: 0,
+                    suffix: Some("demo/test"),
+                },
+                stamped(&[0x62, 0x05, 0x00, 0x09], "demo/test"),
+            ),
+            (
+                LentDeclaration::Queryable {
+                    id: 9,
+                    mapping_id: 7,
+                    suffix: None,
+                    info: none,
+                },
+                stamped(&[0x44, 0x09, 0x07], ""),
+            ),
+            (
+                LentDeclaration::Queryable {
+                    id: 9,
+                    mapping_id: 7,
+                    suffix: Some("abc"),
+                    info: none,
+                },
+                stamped(&[0x64, 0x09, 0x07, 0x03], "abc"),
+            ),
+            (
+                LentDeclaration::Queryable {
+                    id: 9,
+                    mapping_id: 0,
+                    suffix: Some("demo/test"),
+                    info: none,
+                },
+                stamped(&[0x64, 0x09, 0x00, 0x09], "demo/test"),
+            ),
+            (
+                LentDeclaration::Token {
+                    id: 11,
+                    mapping_id: 7,
+                    suffix: None,
+                },
+                stamped(&[0x46, 0x0B, 0x07], ""),
+            ),
+            (
+                LentDeclaration::Token {
+                    id: 11,
+                    mapping_id: 7,
+                    suffix: Some("abc"),
+                },
+                stamped(&[0x66, 0x0B, 0x07, 0x03], "abc"),
+            ),
+            (
+                LentDeclaration::Token {
+                    id: 11,
+                    mapping_id: 0,
+                    suffix: Some("demo/test"),
+                },
+                stamped(&[0x66, 0x0B, 0x00, 0x09], "demo/test"),
+            ),
+            (
+                LentDeclaration::UndeclareKeyexpr { mapping_id: 42 },
+                stamped(&[0x01, 0x2A], ""),
+            ),
+            (
+                LentDeclaration::UndeclareKeyexpr { mapping_id: 200 },
+                stamped(&[0x01, 0xC8, 0x01], ""),
+            ),
+            (
+                LentDeclaration::UndeclareSubscriber { id: 42, key: None },
+                stamped(&[0x03, 0x2A], ""),
+            ),
+            (
+                LentDeclaration::UndeclareSubscriber { id: 200, key: None },
+                stamped(&[0x03, 0xC8, 0x01], ""),
+            ),
+            (
+                LentDeclaration::UndeclareQueryable { id: 42, key: None },
+                stamped(&[0x05, 0x2A], ""),
+            ),
+            (
+                LentDeclaration::UndeclareQueryable { id: 200, key: None },
+                stamped(&[0x05, 0xC8, 0x01], ""),
+            ),
+            (
+                LentDeclaration::UndeclareToken { id: 42, key: None },
+                stamped(&[0x07, 0x2A], ""),
+            ),
+            (
+                LentDeclaration::UndeclareToken { id: 200, key: None },
+                stamped(&[0x07, 0xC8, 0x01], ""),
+            ),
+            (
+                LentDeclaration::UndeclareSubscriber {
+                    id: 0,
+                    key: Some(sub.ext()),
+                },
+                stamped(&[0x83, 0x00, 0x5F, 0x0A, 0x03, 0x00], "demo/sub"),
+            ),
+            (
+                LentDeclaration::UndeclareQueryable {
+                    id: 0,
+                    key: Some(qbl.ext()),
+                },
+                stamped(&[0x85, 0x00, 0x5F, 0x0A, 0x03, 0x00], "demo/qbl"),
+            ),
+            (
+                LentDeclaration::UndeclareToken {
+                    id: 0,
+                    key: Some(tok.ext()),
+                },
+                stamped(&[0x87, 0x00, 0x5F, 0x0A, 0x03, 0x00], "live/tok"),
+            ),
+            (
+                LentDeclaration::UndeclareSubscriber {
+                    id: 5,
+                    key: Some(aliased.ext()),
+                },
+                stamped(&[0x83, 0x05, 0x5F, 0x05, 0x03, 0x07], "/**"),
+            ),
+        ];
+        let written = |declaration: &LentDeclaration<'_>| {
+            declaration
+                .written_as(DeclareQosExt::Stamped)
+                .to_vec()
+                .expect("written")
+        };
+        for (declaration, expected) in &cases {
+            assert_eq!(&written(declaration), expected);
+        }
+        assert_eq!(
+            written(&LentDeclaration::FinalReply { interest_id: 9 }),
+            [0xBE, 0x09, 0x21, 0x08, 0x1A]
+        );
+        let mut subscriber = alloc::vec![0xBE, 0x05, 0x21, 0x08, 0x62, 0x00, 0x00, 0x08];
+        subscriber.extend_from_slice(b"demo/key");
+        assert_eq!(
+            written(&LentDeclaration::SubscriberReply {
+                interest_id: 5,
+                subscriber_id: 0,
+                keyexpr: "demo/key"
+            }),
+            subscriber
+        );
+    }
+
+    /// A named key lends the whole body the key was written into, and the entry of its parts names
+    /// it as the keyexpr extension: for an id of each VLE width and for a key with no suffix.
+    /// Turned red by a head laid out with another id, another inner header, or a length that
+    /// leaves out a byte of the id's VLE or takes one past it.
     #[test]
     fn a_named_keyexprs_entry_is_its_body() {
         for (id, suffix) in [(7, "x/y/**"), (300, "x/y/**"), (u16::MAX, "a"), (9, "")] {
             let body = crate::declare_ext_keyexpr::ext_wireexpr_body(id, suffix);
             let key = NamedKeyexpr::new(id, suffix, build_keys()).unwrap();
-            match key.entry().body {
-                ExtEntryVariant::CodecZenohExtZbuf(zbuf) => {
-                    assert_eq!(zbuf.value_len, body.len() as u64, "{id} {suffix:?}");
-                    assert_eq!(*zbuf.value, body.as_slice(), "{id} {suffix:?}");
-                }
-                _ => panic!("an ext_keyexpr entry is a ZBuf"),
-            }
+            let value = key.ext().value().expect("a body within its bound");
+            assert_eq!(*value, body.as_slice(), "{id} {suffix:?}");
             assert_eq!(
-                *key.ext().value().expect("a body within its bound"),
-                body.as_slice(),
+                KeyexprExt::parts_entry(&value).header,
+                crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
                 "{id} {suffix:?}"
             );
         }
@@ -2472,10 +2369,10 @@ mod tests {
         );
     }
 
-    /// The declaration of a keyexpr that answers an interest is the owned reply's bytes and
-    /// presents its arm, and a suffix past the protocol's `u16` length is refused as the
+    /// The declaration of a keyexpr that answers an interest is a peer's answer, byte for byte,
+    /// and presents its arm, and a suffix past the protocol's `u16` length is refused as the
     /// keyexpr's own declaration refuses it. Turned red by a writer that answers with another
-    /// header, interest id, mapping id or key than `build_declare_kexpr_reply`.
+    /// header, interest id, mapping id or key.
     #[cfg(all(
         feature = "session-multicast",
         feature = "declare-subscriber",
@@ -2491,7 +2388,7 @@ mod tests {
         )
     ))]
     #[test]
-    fn a_keyexpr_answering_an_interest_is_written_as_its_builder_writes_it() {
+    fn a_keyexpr_answering_an_interest_is_written_as_a_peer_writes_it() {
         use wz_codecs::declare::DeclareWire;
         let named: [(crate::wire_id::ExprId, &str); 4] = [
             (1, "a/b"),
@@ -2503,13 +2400,10 @@ mod tests {
         for interest_id in IDS {
             for (mapping, keyexpr) in named {
                 let mapping_id = core::num::NonZero::new(mapping).expect("a declared id");
-                let owned = owned::build_declare_kexpr_reply(
-                    DeclareQosExt::Stamped,
+                let owned = fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(u64::from(mapping), keyexpr)),
                     interest_id,
-                    mapping,
-                    keyexpr,
-                )
-                .unwrap();
+                ));
                 assert_eq!(
                     one_kind(&LentDeclaration::KeyexprReply {
                         interest_id,
@@ -2535,348 +2429,6 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_is_written_as_its_builder_writes_it() {
-        let mut compared = 0usize;
-        for id in IDS {
-            for (mapping, suffix) in keys() {
-                assert_eq!(
-                    declare_subscriber(DeclareQosExt::Stamped, id, mapping, suffix)
-                        .unwrap()
-                        .encode_to_vec(),
-                    owned_declare(
-                        &owned::build_declare_subscriber(
-                            DeclareQosExt::Stamped,
-                            id,
-                            mapping,
-                            suffix
-                        )
-                        .unwrap()
-                    ),
-                    "subscriber {id} {mapping} {suffix:?}"
-                );
-                assert_eq!(
-                    declare_token(DeclareQosExt::Stamped, id, mapping, suffix)
-                        .unwrap()
-                        .encode_to_vec(),
-                    owned_declare(
-                        &owned::build_declare_token(DeclareQosExt::Stamped, id, mapping, suffix)
-                            .unwrap()
-                    ),
-                    "token {id} {mapping} {suffix:?}"
-                );
-                for info in infos() {
-                    let mut built =
-                        owned::build_declare_queryable(DeclareQosExt::Stamped, id, mapping, suffix)
-                            .unwrap();
-                    owned::set_declare_queryable_info(&mut built, info).expect("within the bound");
-                    assert_eq!(
-                        declare_queryable(DeclareQosExt::Stamped, id, mapping, suffix, info)
-                            .unwrap()
-                            .encode_to_vec(),
-                        owned_declare(&built),
-                        "queryable {id} {mapping} {suffix:?} {info:?}"
-                    );
-                    compared += 1;
-                }
-                if mapping != 0 {
-                    assert_eq!(
-                        declare_subscriber_nonlocal(DeclareQosExt::Stamped, id, mapping, suffix)
-                            .unwrap()
-                            .encode_to_vec(),
-                        owned_declare(
-                            &owned::build_declare_subscriber_nonlocal(
-                                DeclareQosExt::Stamped,
-                                id,
-                                mapping,
-                                suffix
-                            )
-                            .unwrap()
-                        ),
-                        "nonlocal subscriber {id} {mapping} {suffix:?}"
-                    );
-                    assert_eq!(
-                        declare_queryable_nonlocal(DeclareQosExt::Stamped, id, mapping, suffix)
-                            .unwrap()
-                            .encode_to_vec(),
-                        owned_declare(
-                            &owned::build_declare_queryable_nonlocal(
-                                DeclareQosExt::Stamped,
-                                id,
-                                mapping,
-                                suffix
-                            )
-                            .unwrap()
-                        ),
-                        "nonlocal queryable {id} {mapping} {suffix:?}"
-                    );
-                    assert_eq!(
-                        declare_token_nonlocal(DeclareQosExt::Stamped, id, mapping, suffix)
-                            .unwrap()
-                            .encode_to_vec(),
-                        owned_declare(
-                            &owned::build_declare_token_nonlocal(
-                                DeclareQosExt::Stamped,
-                                id,
-                                mapping,
-                                suffix
-                            )
-                            .unwrap()
-                        ),
-                        "nonlocal token {id} {mapping} {suffix:?}"
-                    );
-                }
-                compared += 2;
-            }
-            assert_eq!(
-                undeclare_subscriber(DeclareQosExt::Stamped, id).encode_to_vec(),
-                owned_declare(&owned::build_undeclare_subscriber(
-                    DeclareQosExt::Stamped,
-                    id
-                ))
-            );
-            assert_eq!(
-                undeclare_queryable(DeclareQosExt::Stamped, id).encode_to_vec(),
-                owned_declare(&owned::build_undeclare_queryable(
-                    DeclareQosExt::Stamped,
-                    id
-                ))
-            );
-            assert_eq!(
-                undeclare_token(DeclareQosExt::Stamped, id).encode_to_vec(),
-                owned_declare(&owned::build_undeclare_token(DeclareQosExt::Stamped, id))
-            );
-            compared += 3;
-            if id != 0 {
-                // A keyexpr's id is an `ExprId`; the entity id past its width
-                // stands for the widest one.
-                let kexpr =
-                    crate::wire_id::ExprId::try_from(id).unwrap_or(crate::wire_id::ExprId::MAX);
-                for suffix in ["a/b", "", "x/y/z/w"] {
-                    assert_eq!(
-                        declare_kexpr(
-                            DeclareQosExt::Stamped,
-                            core::num::NonZero::new(kexpr).unwrap(),
-                            suffix
-                        )
-                        .unwrap()
-                        .encode_to_vec(),
-                        owned_declare(
-                            &owned::build_declare_kexpr(DeclareQosExt::Stamped, kexpr, suffix)
-                                .unwrap()
-                        ),
-                        "kexpr {kexpr} {suffix:?}"
-                    );
-                    compared += 1;
-                }
-                assert_eq!(
-                    undeclare_kexpr(DeclareQosExt::Stamped, kexpr).encode_to_vec(),
-                    owned_declare(&owned::build_undeclare_kexpr(DeclareQosExt::Stamped, kexpr))
-                );
-                compared += 1;
-            }
-        }
-        assert_eq!(
-            declare_final(DeclareQosExt::Stamped).encode_to_vec(),
-            owned_declare(&owned::build_declare_final(DeclareQosExt::Stamped))
-        );
-        assert!(compared > 100, "the matrix ran: {compared} comparisons");
-    }
-
-    #[test]
-    fn an_answer_to_an_interest_is_written_as_its_builder_writes_it() {
-        for interest_id in [0u64, 1, 4242] {
-            assert_eq!(
-                declare_token_reply(DeclareQosExt::Stamped, interest_id, "live/a")
-                    .unwrap()
-                    .encode_to_vec(),
-                owned_declare(
-                    &owned::build_declare_token_reply(
-                        DeclareQosExt::Stamped,
-                        interest_id,
-                        "live/a"
-                    )
-                    .unwrap()
-                )
-            );
-            assert_eq!(
-                declare_token_reply_with_id(DeclareQosExt::Stamped, interest_id, 9, "live/a")
-                    .unwrap()
-                    .encode_to_vec(),
-                owned_declare(
-                    &owned::build_declare_token_reply_with_id(
-                        DeclareQosExt::Stamped,
-                        interest_id,
-                        9,
-                        "live/a"
-                    )
-                    .unwrap()
-                )
-            );
-            assert_eq!(
-                declare_subscriber_reply(DeclareQosExt::Stamped, interest_id, "s/a")
-                    .unwrap()
-                    .encode_to_vec(),
-                owned_declare(
-                    &owned::build_declare_subscriber_reply(
-                        DeclareQosExt::Stamped,
-                        interest_id,
-                        "s/a"
-                    )
-                    .unwrap()
-                )
-            );
-            assert_eq!(
-                declare_subscriber_reply_with_id(DeclareQosExt::Stamped, interest_id, 3, "s/a")
-                    .unwrap()
-                    .encode_to_vec(),
-                owned_declare(
-                    &owned::build_declare_subscriber_reply_with_id(
-                        DeclareQosExt::Stamped,
-                        interest_id,
-                        3,
-                        "s/a"
-                    )
-                    .unwrap()
-                )
-            );
-            for info in infos() {
-                assert_eq!(
-                    declare_queryable_reply(DeclareQosExt::Stamped, interest_id, "q/a", info)
-                        .unwrap()
-                        .encode_to_vec(),
-                    owned_declare(
-                        &owned::build_declare_queryable_reply(
-                            DeclareQosExt::Stamped,
-                            interest_id,
-                            "q/a",
-                            info
-                        )
-                        .unwrap()
-                    ),
-                    "{info:?}"
-                );
-                assert_eq!(
-                    declare_queryable_reply_with_id(
-                        DeclareQosExt::Stamped,
-                        interest_id,
-                        6,
-                        "q/a",
-                        info
-                    )
-                    .unwrap()
-                    .encode_to_vec(),
-                    owned_declare(
-                        &owned::build_declare_queryable_reply_with_id(
-                            DeclareQosExt::Stamped,
-                            interest_id,
-                            6,
-                            "q/a",
-                            info
-                        )
-                        .unwrap()
-                    ),
-                    "{info:?}"
-                );
-            }
-            assert_eq!(
-                declare_final_reply(DeclareQosExt::Stamped, interest_id).encode_to_vec(),
-                owned_declare(&owned::build_declare_final_reply(
-                    DeclareQosExt::Stamped,
-                    interest_id
-                ))
-            );
-        }
-        // The I flag and the id are what the stamp adds, and they are on the wire.
-        let bytes = declare_final_reply(DeclareQosExt::Stamped, 77).encode_to_vec();
-        assert_eq!(
-            bytes[0] & wire_const::FLAG_N_DECLARE_I,
-            wire_const::FLAG_N_DECLARE_I
-        );
-        assert_ne!(bytes, declare_final(DeclareQosExt::Stamped).encode_to_vec());
-    }
-
-    #[test]
-    fn a_retraction_that_names_its_key_is_written_as_its_builder_writes_it() {
-        for keyexpr in ["demo/data", "a", "x/y/z/**"] {
-            let key = NamedKeyexpr::literal(keyexpr, build_keys()).unwrap();
-            assert_eq!(
-                undeclare_subscriber_naming(DeclareQosExt::Stamped, 0, &key).encode_to_vec(),
-                owned_declare(
-                    &owned::build_undeclare_subscriber_with_keyexpr(
-                        DeclareQosExt::Stamped,
-                        keyexpr
-                    )
-                    .unwrap()
-                ),
-                "{keyexpr}"
-            );
-            assert_eq!(
-                undeclare_queryable_naming(DeclareQosExt::Stamped, 0, &key).encode_to_vec(),
-                owned_declare(
-                    &owned::build_undeclare_queryable_with_keyexpr(DeclareQosExt::Stamped, keyexpr)
-                        .unwrap()
-                ),
-                "{keyexpr}"
-            );
-            assert_eq!(
-                undeclare_token_naming(DeclareQosExt::Stamped, 0, &key).encode_to_vec(),
-                owned_declare(
-                    &owned::build_undeclare_token_with_keyexpr(DeclareQosExt::Stamped, keyexpr)
-                        .unwrap()
-                ),
-                "{keyexpr}"
-            );
-        }
-        for (id, mapping, suffix) in [
-            (1u64, 7u16, "tail"),
-            (9, 7, ""),
-            (1 << 33, 300, "k/l"),
-            (5, crate::wire_id::ExprId::MAX, "z"),
-        ] {
-            let key = NamedKeyexpr::new(mapping, suffix, build_keys()).unwrap();
-            assert_eq!(
-                undeclare_subscriber_naming(DeclareQosExt::Stamped, id, &key).encode_to_vec(),
-                owned_declare(
-                    &owned::build_undeclare_subscriber_on_wire(
-                        DeclareQosExt::Stamped,
-                        id,
-                        mapping,
-                        suffix
-                    )
-                    .unwrap()
-                ),
-                "{id} {mapping} {suffix:?}"
-            );
-            assert_eq!(
-                undeclare_queryable_naming(DeclareQosExt::Stamped, id, &key).encode_to_vec(),
-                owned_declare(
-                    &owned::build_undeclare_queryable_on_wire(
-                        DeclareQosExt::Stamped,
-                        id,
-                        mapping,
-                        suffix
-                    )
-                    .unwrap()
-                ),
-                "{id} {mapping} {suffix:?}"
-            );
-            assert_eq!(
-                undeclare_token_naming(DeclareQosExt::Stamped, id, &key).encode_to_vec(),
-                owned_declare(
-                    &owned::build_undeclare_token_on_wire(
-                        DeclareQosExt::Stamped,
-                        id,
-                        mapping,
-                        suffix
-                    )
-                    .unwrap()
-                ),
-                "{id} {mapping} {suffix:?}"
-            );
-        }
-    }
-
-    #[test]
     fn a_key_past_what_a_named_keyexpr_holds_is_refused_and_one_at_the_bound_is_not() {
         let at_bound = "k".repeat(crate::caps::MAX_KEYEXPR_BYTES);
         let past_bound = "k".repeat(crate::caps::MAX_KEYEXPR_BYTES + 1);
@@ -2884,10 +2436,33 @@ mod tests {
         let widest = crate::wire_id::ExprId::MAX;
         let key = NamedKeyexpr::new(widest, &at_bound, build_keys()).expect("at the bound");
         assert_eq!(
-            undeclare_token_naming(DeclareQosExt::Stamped, 1, &key).encode_to_vec(),
-            owned_declare(
-                &owned::build_undeclare_token_on_wire(DeclareQosExt::Stamped, 1, widest, &at_bound)
-                    .unwrap()
+            key.ext().value().map(|value| value.len()),
+            Ok(crate::declare_ext_keyexpr::ext_wireexpr_body(widest, &at_bound).len()),
+            "the key at the bound is named whole"
+        );
+        #[cfg(all(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "liveliness-token",
+            any(
+                feature = "session-multicast",
+                all(
+                    feature = "declare-keyexpr",
+                    feature = "declare-token",
+                    feature = "declare-undeclare"
+                )
+            )
+        ))]
+        assert_eq!(
+            one_kind(&LentDeclaration::UndeclareToken {
+                id: 1,
+                key: Some(key.ext())
+            })
+            .0,
+            peer_in(
+                DeclareQosExt::Stamped,
+                None,
+                fx::undecl_token_naming(1, widest, &at_bound)
             )
         );
         assert_eq!(
@@ -2904,6 +2479,7 @@ mod tests {
     /// Turned red by a writer that writes the Final form as an interest with a body.
     #[test]
     fn a_lent_interest_that_asks_for_nothing_is_refused() {
+        let key = FrameText::new("demo/key");
         let refused = interest(
             1,
             crate::interest_build::InterestKinds::SUBSCRIBERS,
@@ -2911,7 +2487,7 @@ mod tests {
             false,
             false,
             0,
-            Some("demo/key"),
+            Some(&key),
         );
         assert_eq!(refused.err(), Some(CodecError::PresentIfMismatch));
     }
@@ -2929,7 +2505,14 @@ mod tests {
                 keyexprs.push(None);
                 for keyexpr in keyexprs {
                     let built = ibuild::build_interest_exact(7, kinds, current, future, keyexpr);
-                    let lent = interest_exact(7, kinds, current, future, keyexpr);
+                    let suffix = keyexpr.and_then(|(_, suffix)| suffix).map(FrameText::new);
+                    let lent = interest_exact(
+                        7,
+                        kinds,
+                        current,
+                        future,
+                        keyexpr.map(|(mapping_id, _)| (mapping_id, suffix.as_ref())),
+                    );
                     if !current && !future {
                         assert_eq!(built.err(), Some(CodecError::PresentIfMismatch));
                         assert_eq!(lent.err(), Some(CodecError::PresentIfMismatch));
@@ -2979,6 +2562,7 @@ mod tests {
                                     assert_eq!(built.err(), Some(CodecError::PresentIfMismatch));
                                     continue;
                                 }
+                                let text = suffix.map(FrameText::new);
                                 let lent = interest(
                                     interest_id,
                                     kind,
@@ -2986,7 +2570,7 @@ mod tests {
                                     future,
                                     aggregate,
                                     mapping,
-                                    suffix,
+                                    text.as_ref(),
                                 )
                                 .unwrap()
                                 .encode_to_vec();
@@ -3013,7 +2597,7 @@ mod tests {
                                     current_future,
                                     aggregate,
                                     4,
-                                    Some("p/**")
+                                    Some(&FrameText::new("p/**"))
                                 )
                                 .unwrap()
                             )
@@ -3063,7 +2647,7 @@ mod tests {
                             true,
                             false,
                             0,
-                            Some("live/**")
+                            Some(&FrameText::new("live/**"))
                         )
                         .unwrap()
                     )
@@ -3088,7 +2672,7 @@ mod tests {
                     false,
                     false,
                     0,
-                    Some("live/**")
+                    Some(&FrameText::new("live/**"))
                 )
                 .unwrap()
                 .encode_to_vec(),
@@ -3155,6 +2739,7 @@ mod tests {
     /// The two forms of a Declare's envelope: `ext_qos` `0x21 0x08` under `stamped`, nothing
     /// under `implied`, as zenoh-pico writes one, where the build's domain holds it; a build
     /// whose domain holds only `stamped` writes that whatever form it is asked.
+    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn final_reply_forms() -> [(DeclareQosExt, &'static [u8]); 2] {
         use crate::policy_binding::PolicyValue;
         const STAMPED: &[u8] = &[0xBE, 0x00, 0x21, 0x08, 0x1A];
@@ -3168,21 +2753,6 @@ mod tests {
             (DeclareQosExt::Stamped, STAMPED),
             (DeclareQosExt::Implied, implied),
         ]
-    }
-
-    /// A session of the `implied` form writes a Declare as zenoh-pico does, with no `ext_qos` and
-    /// no `Z` bit: the final of an interest is `3e 00 1a`; the `stamped` form keeps `ext_qos`
-    /// `0x21 0x08`. Turned red by an envelope that stamps under `implied`
-    /// (`declare_ext_qos::declare_envelope_header`).
-    #[test]
-    fn an_implied_final_is_written_as_zenoh_picos() {
-        for (form, expected) in final_reply_forms() {
-            assert_eq!(
-                declare_final_reply(form, 0).encode_to_vec(),
-                expected,
-                "{form:?}"
-            );
-        }
     }
 
     /// The lent declaration a session or a group writes is the owned one's bytes in
@@ -3255,8 +2825,14 @@ mod tests {
         for interest in [
             interest_final(7),
             interest_final_propagated(1 << 20),
-            interest_exact(9, InterestKinds::TOKENS, true, true, Some((5, Some("a/b"))))
-                .expect("a short key"),
+            interest_exact(
+                9,
+                InterestKinds::TOKENS,
+                true,
+                true,
+                Some((5, Some(&FrameText::new("a/b")))),
+            )
+            .expect("a short key"),
         ] {
             let bytes = written_by(&InterestOf(&interest)).expect("written");
             assert_eq!(bytes, interest.encode_to_vec());
@@ -3286,7 +2862,7 @@ mod tests {
         let cases = [
             (
                 LentDeclaration::FinalReply { interest_id: 42 },
-                declare_final_reply(DeclareQosExt::Stamped, 42).encode_to_vec(),
+                peer_in(DeclareQosExt::Stamped, Some(42), fx::decl_final()),
             ),
             (
                 LentDeclaration::SubscriberReply {
@@ -3294,9 +2870,11 @@ mod tests {
                     subscriber_id: 9,
                     keyexpr: "demo/s",
                 },
-                declare_subscriber_reply_with_id(DeclareQosExt::Stamped, 1 << 40, 9, "demo/s")
-                    .unwrap()
-                    .encode_to_vec(),
+                peer_in(
+                    DeclareQosExt::Stamped,
+                    Some(1 << 40),
+                    fx::decl_subscriber(9, 0, Some("demo/s")),
+                ),
             ),
             (
                 LentDeclaration::Subscriber {
@@ -3304,9 +2882,11 @@ mod tests {
                     mapping_id: 5,
                     suffix: Some("demo/s"),
                 },
-                declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some("demo/s"))
-                    .unwrap()
-                    .encode_to_vec(),
+                peer_in(
+                    DeclareQosExt::Stamped,
+                    None,
+                    fx::decl_subscriber(300, 5, Some("demo/s")),
+                ),
             ),
         ];
         for (declaration, expected) in &cases {
@@ -3328,9 +2908,7 @@ mod tests {
             };
             assert_eq!(
                 written_by(&reply.written_as(DeclareQosExt::Stamped)).expect("written"),
-                crate::declare::local_token::build_token_reply(3, "demo/t", 42)
-                    .unwrap()
-                    .encode_to_vec()
+                peer_token_reply(3, "demo/t", 42)
             );
             assert_eq!(
                 reply.written_as(DeclareQosExt::Stamped).qos(),
@@ -3385,10 +2963,9 @@ mod tests {
     }
 
     /// A declaration written in the envelope of an interest carries its id with the `I` flag, as
-    /// the borrowed form stamped by `answering` and the owned form stamped by
-    /// `declare_build::in_envelope_of` do, its count counting it; an answer's envelope keeps its
-    /// own whatever it is asked. Turned red by a declaration arm of the one writer whose envelope
-    /// is `envelope(None)` again, or a count that leaves the id out.
+    /// a peer's answer does, its count counting it; an answer's envelope
+    /// keeps its own whatever it is asked. Turned red by a declaration arm of the one writer whose
+    /// envelope is `envelope(None)` again, or a count that leaves the id out.
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
@@ -3407,27 +2984,13 @@ mod tests {
         let bytes = written_by(&marked).expect("written");
         assert_eq!(
             bytes,
-            answering(
-                declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some("demo/s")).unwrap(),
-                0
+            peer_in(
+                DeclareQosExt::Stamped,
+                Some(0),
+                fx::decl_subscriber(300, 5, Some("demo/s"))
             )
-            .encode_to_vec()
         );
         assert_eq!(marked.encoded_len(), bytes.len(), "the count");
-        #[cfg(all(
-            feature = "storage-profile",
-            feature = "session-unicast",
-            feature = "routing-namespace"
-        ))]
-        assert_eq!(
-            owned_declare(&owned::in_envelope_of(
-                owned::build_declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some("demo/s"))
-                    .unwrap(),
-                Some(0)
-            )),
-            bytes,
-            "the owned form"
-        );
         assert_ne!(
             written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written"),
             bytes,
@@ -3447,49 +3010,54 @@ mod tests {
     }
 
     /// What is written decodes to the message it describes, field by field, and
-    /// not merely to the same bytes as the builder: the id, the keyexpr the peer
+    /// not merely to the same bytes as a second source: the id, the keyexpr the peer
     /// resolves, the completeness it reads off the info extension, and the QoS of
     /// the envelope.
     #[test]
     fn what_is_written_decodes_to_the_message_it_describes() {
-        use wz_codecs::declare::DeclareOwnedVariant;
-        use wz_codecs::lent::{Declare as DeclareView, Interest as InterestView};
-        let declare = declare_queryable(
-            DeclareQosExt::Stamped,
-            4,
-            9,
-            Some("q/k"),
-            QueryableInfo::local(true),
-        )
-        .unwrap();
-        let bytes = declare.encode_to_vec();
-        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&bytes);
-        let decoded = DeclareView::decode(&mut cursor)
-            .expect("decodes")
-            .try_into_owned_in::<crate::transport_profile::TransportStorage>()
-            .expect("owns");
-        assert_eq!(decoded.interest_id, Default::default());
-        assert_eq!(
-            crate::declare_ext_qos::read_declare_qos(&decoded, DeclareQosExt::Stamped),
-            QOS_DECLARE,
-            "the envelope carries the declare QoS"
-        );
-        let DeclareOwnedVariant::CodecZenohDeclQueryable(queryable) = &decoded.body else {
-            panic!("a DeclQueryable, got {:?}", decoded.body);
-        };
-        assert_eq!(queryable.id, 4);
-        assert_eq!(
-            crate::wireexpr_resolve::id_and_suffix(&queryable.keyexpr.body),
-            (9, Some("q/k"))
-        );
-        assert!(
-            crate::queryable_info::read_queryable_info(crate::held_list::HeldList::entries(
-                &queryable.extensions
-            ))
-            .complete,
-            "the completeness rides the info extension"
-        );
+        #[cfg(any(feature = "declare-queryable", feature = "declare-relay"))]
+        {
+            use wz_codecs::declare::DeclareOwnedVariant;
+            use wz_codecs::lent::Declare as DeclareView;
+            let bytes = LentDeclaration::Queryable {
+                id: 4,
+                mapping_id: 9,
+                suffix: Some("q/k"),
+                info: crate::queryable_info::QueryableInfo::local(true),
+            }
+            .written_as(DeclareQosExt::Stamped)
+            .to_vec()
+            .expect("written");
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(&bytes);
+            let decoded = DeclareView::decode(&mut cursor)
+                .expect("decodes")
+                .try_into_owned_in::<crate::transport_profile::TransportStorage>()
+                .expect("owns");
+            assert_eq!(decoded.interest_id, Default::default());
+            assert_eq!(
+                crate::declare_ext_qos::read_declare_qos(&decoded, DeclareQosExt::Stamped),
+                QOS_DECLARE,
+                "the envelope carries the declare QoS"
+            );
+            let DeclareOwnedVariant::CodecZenohDeclQueryable(queryable) = &decoded.body else {
+                panic!("a DeclQueryable, got {:?}", decoded.body);
+            };
+            assert_eq!(queryable.id, 4);
+            assert_eq!(
+                crate::wireexpr_resolve::id_and_suffix(&queryable.keyexpr.body),
+                (9, Some("q/k"))
+            );
+            assert!(
+                crate::queryable_info::read_queryable_info(crate::held_list::HeldList::entries(
+                    &queryable.extensions
+                ))
+                .complete,
+                "the completeness rides the info extension"
+            );
+        }
+        use wz_codecs::lent::Interest as InterestView;
 
+        let key = FrameText::new("i/**");
         let interest = interest_propagated(
             interest(
                 8,
@@ -3498,7 +3066,7 @@ mod tests {
                 true,
                 false,
                 2,
-                Some("i/**"),
+                Some(&key),
             )
             .unwrap(),
         );
@@ -3524,50 +3092,42 @@ mod tests {
         );
     }
 
-    /// A suffix past the protocol's `u16` length is refused by every composer that
-    /// names a key, and one at the bound is written.
+    /// A suffix past the protocol's `u16` length is refused by every writer that names a key, and
+    /// one at the bound is written: a declaration's and an Interest's alike.
     #[test]
     fn a_suffix_past_its_protocol_bound_is_refused_and_one_at_the_bound_is_not() {
         let at_bound = "k".repeat(usize::from(u16::MAX));
         let past_bound = "k".repeat(usize::from(u16::MAX) + 1);
-        assert!(declare_subscriber(DeclareQosExt::Stamped, 1, 0, Some(&at_bound)).is_ok());
-        let refused = Some(CodecError::LengthOutOfRange);
-        assert_eq!(
-            declare_subscriber(DeclareQosExt::Stamped, 1, 0, Some(&past_bound)).err(),
-            refused
-        );
-        assert_eq!(
-            declare_queryable(
-                DeclareQosExt::Stamped,
-                1,
-                0,
-                Some(&past_bound),
-                QueryableInfo::DEFAULT
-            )
-            .err(),
-            refused
-        );
-        assert_eq!(
-            declare_token(DeclareQosExt::Stamped, 1, 0, Some(&past_bound)).err(),
-            refused
-        );
-        assert_eq!(
-            declare_kexpr(
-                DeclareQosExt::Stamped,
-                core::num::NonZero::<crate::wire_id::ExprId>::MIN,
-                &past_bound
-            )
-            .err(),
-            refused
-        );
-        assert_eq!(
-            declare_token_nonlocal(DeclareQosExt::Stamped, 1, 3, Some(&past_bound)).err(),
-            refused
-        );
-        assert_eq!(
-            declare_token_reply(DeclareQosExt::Stamped, 1, &past_bound).err(),
-            refused
-        );
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-relay"))]
+        {
+            let subscriber = |mapping_id, suffix: Option<&str>| {
+                LentDeclaration::Subscriber {
+                    id: 1,
+                    mapping_id,
+                    suffix,
+                }
+                .written_as(DeclareQosExt::Stamped)
+                .to_vec()
+                .err()
+            };
+            assert_eq!(subscriber(0, Some(&at_bound)), None);
+            assert_eq!(
+                subscriber(0, Some(&past_bound)),
+                Some(CodecError::LengthOutOfRange)
+            );
+            // No suffix at all is not a refusal.
+            assert_eq!(subscriber(5, None), None);
+        }
+        assert!(interest(
+            1,
+            InterestKinds::TOKENS,
+            true,
+            false,
+            false,
+            0,
+            Some(&FrameText::new(&at_bound))
+        )
+        .is_ok());
         assert_eq!(
             interest(
                 1,
@@ -3576,13 +3136,11 @@ mod tests {
                 false,
                 false,
                 0,
-                Some(&past_bound)
+                Some(&FrameText::new(&past_bound))
             )
             .err(),
-            refused
+            Some(CodecError::LengthOutOfRange)
         );
-        // No suffix at all is not a refusal.
-        assert!(declare_subscriber(DeclareQosExt::Stamped, 1, 5, None).is_ok());
     }
 
     /// The bytes the one writer writes are the record whole, and the owned record a reader
@@ -3604,14 +3162,11 @@ mod tests {
             let written = declaration.written_as(form).in_interest(interest);
             let bytes = written.to_vec().expect("a subscriber is written");
             assert_eq!(bytes.len(), written.encoded_len(), "{form:?} {interest:?}");
-            let owned = match interest {
-                Some(interest_id) => {
-                    owned::build_declare_subscriber_reply_with_id(form, interest_id, 3, "demo/a")
-                }
-                None => owned::build_declare_subscriber(form, 3, 0, Some("demo/a")),
-            }
-            .expect("the owned subscriber");
-            assert_eq!(bytes, owned_declare(&owned), "{form:?} {interest:?}");
+            assert_eq!(
+                bytes,
+                peer_in(form, interest, fx::decl_subscriber(3, 0, Some("demo/a"))),
+                "{form:?} {interest:?}"
+            );
             let read = written.read_back().expect("the bytes read back");
             assert_eq!(
                 read.interest_id,
@@ -3634,13 +3189,13 @@ mod tests {
         );
     }
     /// Every declaration a node relays for others, written by the one writer and read back, is
-    /// the owned record the node's builders make, byte for byte, in both forms, answering an
+    /// the record of a peer's declaration of it, byte for byte, in both forms, answering an
     /// interest or none: a key longer than any session's bound included, which a retraction
     /// names on the heap. Turned red by a queryable that drops its distance, a reply whose
     /// envelope loses its interest or its `ext_qos`, or a retraction whose key is cut short.
     #[cfg(all(feature = "declare-relay", feature = "codec-frame"))]
     #[test]
-    fn a_relayed_declaration_reads_back_as_the_record_its_builder_makes() {
+    fn a_relayed_declaration_reads_back_as_a_peers_record() {
         fn read(
             declaration: &LentDeclaration<'_>,
             form: DeclareQosExt,
@@ -3665,16 +3220,9 @@ mod tests {
                             mapping_id: 0,
                             suffix: Some(keyexpr),
                         };
-                        let owned_subscriber = match interest {
-                            Some(i) => {
-                                owned::build_declare_subscriber_reply_with_id(form, i, id, keyexpr)
-                            }
-                            None => owned::build_declare_subscriber(form, id, 0, Some(keyexpr)),
-                        }
-                        .expect("the owned subscriber");
                         assert_eq!(
                             read(&subscriber, form, interest),
-                            owned_declare(&owned_subscriber),
+                            peer_in(form, interest, fx::decl_subscriber(id, 0, Some(keyexpr))),
                             "subscriber {form:?} {id} {interest:?}"
                         );
                         for info in infos() {
@@ -3684,20 +3232,19 @@ mod tests {
                                 suffix: Some(keyexpr),
                                 info,
                             };
-                            let owned_queryable = match interest {
-                                Some(i) => owned::build_declare_queryable_reply_with_id(
-                                    form, i, id, keyexpr, info,
-                                ),
-                                None => owned::build_declare_queryable(form, id, 0, Some(keyexpr))
-                                    .and_then(|mut declare| {
-                                        owned::set_declare_queryable_info(&mut declare, info)
-                                            .map(|_| declare)
-                                    }),
-                            }
-                            .expect("the owned queryable");
                             assert_eq!(
                                 read(&queryable, form, interest),
-                                owned_declare(&owned_queryable),
+                                peer_in(
+                                    form,
+                                    interest,
+                                    fx::decl_queryable_with_info(
+                                        id,
+                                        0,
+                                        Some(keyexpr),
+                                        info.complete,
+                                        info.distance
+                                    )
+                                ),
                                 "queryable {form:?} {id} {interest:?} {info:?}"
                             );
                         }
@@ -3706,16 +3253,9 @@ mod tests {
                             mapping_id: 0,
                             suffix: Some(keyexpr),
                         };
-                        let owned_token = match interest {
-                            Some(i) => {
-                                owned::build_declare_token_reply_with_id(form, i, id, keyexpr)
-                            }
-                            None => owned::build_declare_token(form, id, 0, Some(keyexpr)),
-                        }
-                        .expect("the owned token");
                         assert_eq!(
                             read(&token, form, interest),
-                            owned_declare(&owned_token),
+                            peer_in(form, interest, fx::decl_token(id, 0, Some(keyexpr))),
                             "token {form:?} {id} {interest:?}"
                         );
                         compared += 2 + infos().len();
@@ -3726,7 +3266,7 @@ mod tests {
                             form,
                             None
                         ),
-                        owned_declare(&owned::build_undeclare_subscriber(form, id)),
+                        peer_in(form, None, fx::undecl_subscriber(id)),
                         "subscriber retraction {form:?} {id}"
                     );
                     assert_eq!(
@@ -3735,7 +3275,7 @@ mod tests {
                             form,
                             None
                         ),
-                        owned_declare(&owned::build_undeclare_queryable(form, id)),
+                        peer_in(form, None, fx::undecl_queryable(id)),
                         "queryable retraction {form:?} {id}"
                     );
                     assert_eq!(
@@ -3744,7 +3284,7 @@ mod tests {
                             form,
                             None
                         ),
-                        owned_declare(&owned::build_undeclare_token(form, id)),
+                        peer_in(form, None, fx::undecl_token(id)),
                         "token retraction {form:?} {id}"
                     );
                     compared += 3;
@@ -3759,10 +3299,7 @@ mod tests {
                         form,
                         None
                     ),
-                    owned_declare(
-                        &owned::build_undeclare_subscriber_with_keyexpr(form, keyexpr)
-                            .expect("the owned retraction")
-                    ),
+                    peer_in(form, None, fx::undecl_subscriber_naming(0, 0, keyexpr)),
                     "sourced subscriber retraction {form:?}"
                 );
                 assert_eq!(
@@ -3774,10 +3311,7 @@ mod tests {
                         form,
                         None
                     ),
-                    owned_declare(
-                        &owned::build_undeclare_queryable_with_keyexpr(form, keyexpr)
-                            .expect("the owned retraction")
-                    ),
+                    peer_in(form, None, fx::undecl_queryable_naming(0, 0, keyexpr)),
                     "sourced queryable retraction {form:?}"
                 );
                 assert_eq!(
@@ -3789,10 +3323,7 @@ mod tests {
                         form,
                         None
                     ),
-                    owned_declare(
-                        &owned::build_undeclare_token_with_keyexpr(form, keyexpr)
-                            .expect("the owned retraction")
-                    ),
+                    peer_in(form, None, fx::undecl_token_naming(0, 0, keyexpr)),
                     "sourced token retraction {form:?}"
                 );
                 compared += 3;
@@ -3800,7 +3331,7 @@ mod tests {
             for interest_id in [0, 4, 1 << 40] {
                 assert_eq!(
                     read(&LentDeclaration::FinalReply { interest_id }, form, None),
-                    owned_declare(&owned::build_declare_final_reply(form, interest_id)),
+                    peer_in(form, Some(interest_id), fx::decl_final()),
                     "final reply {form:?} {interest_id}"
                 );
                 compared += 1;
@@ -3813,6 +3344,169 @@ mod tests {
         assert!(
             NamedKeyexpr::literal(&long, build_keys()).is_err(),
             "the long key is past every session's bound, so only the heap's body names it"
+        );
+    }
+
+    /// Every declaration written under a namespace is, byte for byte, the one written bare and
+    /// then decorated as upstream's egress decorates it (`crate::namespace::apply_egress_declare`):
+    /// a literal key under it, the namespace alone for an empty one, a keyexpr's definition
+    /// always, a queryable's retraction naming a literal key; an aliased key and the other
+    /// retractions as they are. Its count is its bytes, and the send's writer writes them. The
+    /// CONTROL is the bare writing, which differs exactly where a key is literal. Turned red by a
+    /// writer that prefixes an aliased key, drops the `/`, or leaves a queryable's retraction bare.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-frame",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn a_declaration_under_a_namespace_is_the_bare_one_the_namespace_decorates() {
+        use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+        use crate::policy_binding::PolicyValue;
+        use crate::queryable_info::QueryableInfo;
+
+        let namespace = OwnedNonWildKeyExpr::new("myns").expect("a namespace");
+        let literal = NamedKeyexpr::literal("a/b", build_keys()).expect("a key");
+        let aliased = NamedKeyexpr::new(5, "x/y", build_keys()).expect("a key");
+        let declared = core::num::NonZero::new(6).expect("a declared id");
+        let mut declarations = alloc::vec![
+            LentDeclaration::FinalReply { interest_id: 3 },
+            LentDeclaration::SubscriberReply {
+                interest_id: 3,
+                subscriber_id: 4,
+                keyexpr: "a/b",
+            },
+            LentDeclaration::QueryableReply {
+                interest_id: 3,
+                queryable_id: 4,
+                keyexpr: "a/b",
+                complete: true,
+            },
+            LentDeclaration::TokenReply {
+                token_id: 4,
+                keyexpr: "a/b",
+                interest_id: 3,
+            },
+            LentDeclaration::Keyexpr {
+                mapping_id: declared,
+                suffix: "a/b",
+            },
+            LentDeclaration::Keyexpr {
+                mapping_id: declared,
+                suffix: "",
+            },
+            LentDeclaration::UndeclareKeyexpr { mapping_id: 6 },
+        ];
+        for (mapping_id, suffix) in keys() {
+            declarations.push(LentDeclaration::Subscriber {
+                id: 1,
+                mapping_id,
+                suffix,
+            });
+            declarations.push(LentDeclaration::Queryable {
+                id: 2,
+                mapping_id,
+                suffix,
+                info: QueryableInfo::local(true),
+            });
+            declarations.push(LentDeclaration::Token {
+                id: 3,
+                mapping_id,
+                suffix,
+            });
+        }
+        for key in [None, Some(literal.ext()), Some(aliased.ext())] {
+            declarations.push(LentDeclaration::UndeclareSubscriber { id: 1, key });
+            declarations.push(LentDeclaration::UndeclareQueryable { id: 2, key });
+            declarations.push(LentDeclaration::UndeclareToken { id: 3, key });
+        }
+        let forms = [DeclareQosExt::Stamped, DeclareQosExt::Implied]
+            .into_iter()
+            .filter(|form| <DeclareQosExt as PolicyValue>::DOMAIN.contains(*form));
+        let (mut compared, mut prefixed, mut written_forms) = (0usize, 0usize, 0usize);
+        for form in forms {
+            written_forms += 1;
+            for (at, declaration) in declarations.iter().enumerate() {
+                let bare = declaration.written_as(form);
+                let mut decorated = bare.read_back().expect("the bare declaration reads back");
+                crate::namespace::apply_egress_declare(&namespace, &mut decorated)
+                    .expect("the namespace decorates it");
+                let under = bare.under_namespace(Some(namespace.as_str()));
+                let bytes = under.to_vec().expect("written under the namespace");
+                assert_eq!(
+                    bytes,
+                    owned_declare(&decorated),
+                    "{form:?} declaration {at}"
+                );
+                assert_eq!(written_by(&under).as_ref(), Ok(&bytes), "{form:?} {at}");
+                assert_eq!(under.encoded_len(), bytes.len(), "{form:?} {at}");
+                assert_eq!(
+                    bare.under_namespace(None).to_vec(),
+                    bare.to_vec(),
+                    "{form:?} {at}: no namespace writes it bare"
+                );
+                prefixed += usize::from(bytes != bare.to_vec().expect("written bare"));
+                compared += 1;
+            }
+        }
+        assert!(
+            written_forms > 0,
+            "CONTROL: the build's domain holds a form"
+        );
+        assert_eq!(compared, written_forms * declarations.len());
+        // Per form: the three answers that name a key, the two keyexpr definitions, the two
+        // literal keys of `keys()` for each of the three entity kinds, and the queryable's
+        // retraction naming a literal.
+        assert_eq!(prefixed, written_forms * (3 + 2 + 2 * 3 + 1));
+    }
+
+    /// A key that fits alone but not under the namespace is refused under it, as one past the
+    /// protocol's `u16` length is, and counts nothing; written bare it is the CONTROL. The same
+    /// key aliased is written as it is. Turned red by a writer that bounds the suffix alone, or
+    /// cuts the prefixed key short.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "declare-subscriber",
+        feature = "declare-keyexpr"
+    ))]
+    #[test]
+    fn a_key_that_fits_only_without_the_namespace_is_refused_under_it() {
+        let at_bound = "k".repeat(usize::from(u16::MAX));
+        let subscriber = LentDeclaration::Subscriber {
+            id: 1,
+            mapping_id: 0,
+            suffix: Some(&at_bound),
+        };
+        let keyexpr = LentDeclaration::Keyexpr {
+            mapping_id: core::num::NonZero::new(6).expect("a declared id"),
+            suffix: &at_bound,
+        };
+        for declaration in [subscriber, keyexpr] {
+            let bare = declaration.written_as(DeclareQosExt::Stamped);
+            assert!(
+                bare.to_vec().is_ok(),
+                "CONTROL: the key at the bound fits alone"
+            );
+            let under = bare.under_namespace(Some("ns"));
+            assert_eq!(under.to_vec().err(), Some(CodecError::LengthOutOfRange));
+            assert_eq!(written_by(&under).err(), Some(CodecError::LengthOutOfRange));
+            assert_eq!(under.encoded_len(), 0);
+        }
+        let aliased = LentDeclaration::Subscriber {
+            id: 1,
+            mapping_id: 5,
+            suffix: Some(&at_bound),
+        };
+        let aliased = aliased.written_as(DeclareQosExt::Stamped);
+        assert_eq!(
+            aliased.under_namespace(Some("ns")).to_vec(),
+            aliased.to_vec(),
+            "an aliased key is written as it is"
         );
     }
 }
