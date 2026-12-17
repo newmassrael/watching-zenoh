@@ -237,10 +237,6 @@ use crate::parse_error::InboundParseError;
 use crate::metadata::{PushMetadata, QueryMetadata};
 
 // handshake encoders consumed by the wire-emit action bodies
-// (`encode_close` is the heap form the lend-only profile replaces with
-// `write_close` over a lent slot, so it is named only where it is called.)
-#[cfg(all(feature = "codec-close", not(feature = "tx-lend-only")))]
-use crate::handshake_encode::encode_close;
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
 use crate::handshake_encode::encode_init_with_caps;
 #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
@@ -6164,8 +6160,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Hand this link the Close of `reason` as `message` says, its S flag derived
-    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack,
-    /// and the link copies them in behind what it holds: the session lends nothing for them.
+    /// ([`Self::close_scope_is_session`]).
     #[cfg(feature = "codec-close")]
     // Out of line: the session machine's close and a link taken down at once both reach it, and
     // each inlined the encode and the hand-over whole.
@@ -6175,25 +6170,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // link drains, and a message sent then would leave behind the Close, to a peer that let
         // the link go as it read it. An aggregate's sends go over the links that stand.
         self.link.tx.transport_available.close();
-        #[cfg(not(feature = "tx-lend-only"))]
+        self.send_close_bytes(reason, self.close_scope_is_session(), message);
+    }
+
+    /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
+    /// `message` says: its two bytes are copied in behind what the link holds, so no build keeps
+    /// a block of the heap for them, the close a lost link owes its peer included.
+    #[cfg(feature = "codec-close")]
+    fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
+        let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
+        let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
+        if crate::handshake_encode::write_close(
+            &mut crate::tx_buf::TxSink::new(&mut buf),
+            reason,
+            session,
+        )
+        .is_ok()
         {
-            let bytes = encode_close(reason, self.close_scope_is_session());
-            self.route().send_unframed(&bytes, message);
-        }
-        #[cfg(feature = "tx-lend-only")]
-        {
-            let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
-            let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-            if crate::handshake_encode::write_close(
-                &mut crate::tx_buf::TxSink::new(&mut buf),
-                reason,
-                self.close_scope_is_session(),
-            )
-            .is_ok()
-            {
-                self.route()
-                    .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
-            }
+            self.route()
+                .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
         }
     }
 
@@ -8155,9 +8150,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// dropped.
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
-        let bytes = crate::handshake_encode::encode_close(reason, /*session=*/ false);
-        self.route()
-            .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
+        self.send_close_bytes(
+            reason,
+            /*session=*/ false,
+            crate::transport_tx::Unframed::Close,
+        );
     }
 
     /// R311y839 — the SCOPE a teardown on THIS link should announce: `true` for a
