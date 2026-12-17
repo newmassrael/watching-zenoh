@@ -3637,7 +3637,8 @@ mod record_view_tests {
                 &wire,
             ))
             .expect("the Push decodes where it lies"),
-            ..PushRead::default()
+            #[cfg(wz_relay_wire)]
+            tail: &[],
         };
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&push),

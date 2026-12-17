@@ -415,7 +415,10 @@ fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
         assert_eq!(entries.len(), 1, "one entry for the one face: {entries:?}");
         assert_eq!(
             (entries[0].1, entries[0].2),
-            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Sent),
+            (
+                super::config_zid(super::ROUTER_ZID).map(|zid| zid.zid()),
+                LinkOutcome::Sent
+            ),
             "the face named by its peer, its send taken"
         );
         assert_eq!(reported.past_room(), 0);
@@ -447,7 +450,10 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
         assert_eq!(entries.len(), 2, "the one face, then no face: {entries:?}");
         assert_eq!(
             (entries[0].1, entries[0].2),
-            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Dropped),
+            (
+                super::config_zid(super::ROUTER_ZID).map(|zid| zid.zid()),
+                LinkOutcome::Dropped
+            ),
             "the face's link is up and was handed nothing"
         );
         assert_eq!(entries[1], (None, None, LinkOutcome::NoRoute));

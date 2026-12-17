@@ -4949,12 +4949,12 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
         .expect("one peer was asked nothing");
     assert_eq!(
         of(|outcome| matches!(outcome, LinkOutcome::Refused(_))),
-        vec![config_zid(ids[refused_peer])],
+        vec![config_zid(ids[refused_peer]).map(|zid| zid.zid())],
         "the refusing link, by its peer"
     );
     assert_eq!(
         of(|outcome| *outcome == LinkOutcome::Sent),
-        vec![config_zid(ids[1 - refused_peer])],
+        vec![config_zid(ids[1 - refused_peer]).map(|zid| zid.zid())],
         "the link that took the send, by its peer"
     );
 }
