@@ -77,7 +77,6 @@ pub fn spawn_session<C, F>(
     local: &CoopLocalSet<C>,
     link: LwipLinkParts<C>,
     entropy: SessionEntropy,
-    clock: CoopTime<C>,
     config: SessionDriveConfig,
     on_event: F,
 ) -> CoopLocalJoinHandle<DriverOutcome>
@@ -85,7 +84,7 @@ where
     C: ClockSource + 'static,
     F: FnMut(IterationEvent<'_, '_>) + 'static,
 {
-    spawn_owned_session(local, link, entropy, clock, config, on_event)
+    spawn_owned_session(local, link, entropy, config, on_event)
 }
 
 // The tests build sessions with `Rc` handles and sockets, the form every profile
@@ -207,14 +206,12 @@ mod tests {
     fn run_owned(
         runtime: &CoopRuntime<FrozenClock>,
         parts: LwipLinkParts<FrozenClock>,
-        clock: &CoopTime<FrozenClock>,
         config: SessionDriveConfig,
     ) -> DriverOutcome {
         let mut pump = wz_runtime_coop::owned_session::OwnedPump::try_new(
             runtime.clone(),
             parts,
             SessionEntropy::try_new(Dry).expect("the heap has room"),
-            clock.clone(),
             config,
         )
         .expect("the heap has room");
@@ -268,13 +265,12 @@ mod tests {
             let (_key, parts) = session_actions(
                 links.open_acceptor(7451).expect("bind the session's port"),
                 test_params(),
-                clock.clone(),
+                clock,
             )
             .expect("the heap has room");
             let outcome = run_owned(
                 &runtime,
                 parts,
-                &clock,
                 SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -391,13 +387,12 @@ mod tests {
                     .open_acceptor(7452)
                     .expect("bind the session's port"),
                 test_params(),
-                clock.clone(),
+                clock,
             )
             .expect("the heap has room");
             run_owned(
                 &runtime,
                 parts,
-                &clock,
                 SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -414,7 +409,7 @@ mod tests {
                 .open_acceptor(7453)
                 .expect("bind the session's port"),
             test_params(),
-            clock.clone(),
+            clock,
         )
         .expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
@@ -437,7 +432,6 @@ mod tests {
             &local,
             parts,
             SessionEntropy::try_new(Dry).expect("the heap has room"),
-            clock,
             SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
                 role: SessionRole::Acceptor,

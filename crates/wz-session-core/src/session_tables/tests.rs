@@ -3263,8 +3263,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
             8,
         )
         .unwrap();
-    assert_ne!(first.request, second.request);
-    let (found, row) = tables.pending_get(first.request).unwrap();
+    assert_ne!(first.request(), second.request());
+    let (found, row) = tables.pending_get(first.request()).unwrap();
     assert_eq!(found, first.handle);
     assert_eq!(
         (
@@ -3284,7 +3284,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     assert_eq!(
         tables
-            .pending_get(second.request)
+            .pending_get(second.request())
             .map(|(_, row)| row.gate()),
         Some(None),
         "a get that takes any key keeps none"
@@ -3339,7 +3339,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback().into_callback(), 7),
         _ => panic!("a get no call runs on is handed back at once"),
     }
-    assert!(tables.pending_get(first.request).is_none());
+    assert!(tables.pending_get(first.request()).is_none());
 }
 
 /// A get its deadline ended is handed zenoh's timeout reply when it is told by reply, and nothing
@@ -3368,7 +3368,7 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
     let answered = begin(DeadlineTold::Reply);
     assert_eq!(
         tables
-            .pending_get(silent.request)
+            .pending_get(silent.request())
             .map(|(_, row)| row.deadline_told()),
         Some(DeadlineTold::Silent)
     );
@@ -3382,7 +3382,7 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
     let told = tables
         .timeout_reply_of(replied.handle)
         .expect("a get told by reply is handed the timeout");
-    assert_eq!(told.rid, replied.request);
+    assert_eq!(told.rid, replied.request());
     assert_eq!(told.payload, b"Timeout");
     assert!(
         tables.timeout_reply_of(silent.handle).is_none(),
@@ -3479,7 +3479,7 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
     assert_eq!(tables.answer_leg(get.handle, 0), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Over));
     assert_eq!(
-        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        tables.pending_get(get.request()).map(|(_, row)| row.end()),
         Some(GetEnd::Answered)
     );
 }
@@ -3572,12 +3572,12 @@ fn a_gets_gate_admits_its_key_and_every_err() {
             2,
         )
         .unwrap();
-    let gated = tables.pending_get(gated.request).unwrap().1;
+    let gated = tables.pending_get(gated.request()).unwrap().1;
     assert!(gated.admits(&reply("a/b", ReplyKind::Put)));
     assert!(gated.admits(&reply("a/b", ReplyKind::Del)));
     assert!(!gated.admits(&reply("c/d", ReplyKind::Put)));
     assert!(gated.admits(&reply("c/d", ReplyKind::Err)));
-    let any = tables.pending_get(any.request).unwrap().1;
+    let any = tables.pending_get(any.request()).unwrap().1;
     assert!(any.admits(&reply("c/d", ReplyKind::Put)));
 }
 
@@ -3598,8 +3598,8 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
             1,
         )
         .unwrap();
-    assert_eq!(first.request, request_of(first.handle));
-    assert_ne!(first.request, 0, "no get is asked under id 0");
+    assert_eq!(first.request(), request_of(first.handle));
+    assert_ne!(first.request(), 0, "no get is asked under id 0");
     match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback().into_callback(), 1),
         _ => panic!("a get no call runs on is handed back at once"),
@@ -3621,13 +3621,15 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
         first.handle.place(),
         "the freed row is held again"
     );
-    assert_ne!(again.request, first.request, "under another id");
+    assert_ne!(again.request(), first.request(), "under another id");
     assert!(
-        tables.pending_get(first.request).is_none(),
+        tables.pending_get(first.request()).is_none(),
         "the earlier id names no get"
     );
     assert_eq!(
-        tables.pending_get(again.request).map(|(handle, _)| handle),
+        tables
+            .pending_get(again.request())
+            .map(|(handle, _)| handle),
         Some(again.handle)
     );
     assert!(tables.pending_get(0).is_none(), "id 0 names no get");
@@ -4444,8 +4446,8 @@ fn a_responses_id_names_its_query() {
             1,
         )
         .unwrap();
-    assert_eq!(tables.pending_query(query.request), Some(query.handle));
-    let stale = query.request ^ (1 << 16);
+    assert_eq!(tables.pending_query(query.request()), Some(query.handle));
+    let stale = query.request() ^ (1 << 16);
     assert_eq!(tables.pending_query(stale), None, "another generation");
     assert_eq!(tables.pending_query(0), None);
 }
@@ -4471,12 +4473,12 @@ fn a_responses_id_never_names_a_snapshot() {
         .unwrap();
     assert_eq!(
         tables
-            .pending_get(snapshot.request)
+            .pending_get(snapshot.request())
             .map(|(handle, _)| handle),
         Some(snapshot.handle),
         "CONTROL: the snapshot's id names its row"
     );
-    assert_eq!(tables.pending_query(snapshot.request), None);
+    assert_eq!(tables.pending_query(snapshot.request()), None);
 }
 
 /// A reply is admitted by one look at the row its id names: the handle is read off the id with no
@@ -4518,7 +4520,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
         )
         .unwrap();
     assert!(tables.owe_leg(snapshot.handle, ASKED_AT, crate::get_legs::LegOwes::Final,));
-    assert_eq!(get_of_request(query.request), Some(query.handle));
+    assert_eq!(get_of_request(query.request()), Some(query.handle));
     assert_eq!(get_of_request(0), None, "no handle makes the id zero");
     match tables.admit_reply(
         query.handle,
@@ -4558,7 +4560,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
         }
         _ => panic!("a token passes to the snapshot's row, its call begun"),
     }
-    let stale = query.request ^ (1 << 16);
+    let stale = query.request() ^ (1 << 16);
     assert!(
         get_of_request(stale).is_none_or(|handle| matches!(
             tables.admit_reply(handle, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
@@ -5740,8 +5742,10 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "CONTROL: the snapshot stands for its face's Final"
     );
     assert_eq!(
-        tables.snapshot_get(snapshot_interest_of(snapshot)),
-        Ok(snapshot),
+        tables
+            .snapshot_interest(snapshot)
+            .and_then(|id| tables.snapshot_get(id)),
+        Some(snapshot),
         "its Interest's id names it"
     );
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
@@ -12946,7 +12950,7 @@ fn a_groups_leg_is_owed_again_the_members_its_write_counts() {
     assert!(tables.owe_leg(get.handle, group, LegOwes::Members(2)));
     assert_eq!(
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| owed_finals(row.owed())),
         Some(2),
         "the members the write counts"
@@ -12978,7 +12982,7 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
     assert!(tables.owe_leg(get.handle, second, LegOwes::Members(3)));
     assert_eq!(
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| owed_finals(row.owed())),
         Some(6),
         "the link's one Final and each member's"
@@ -13039,7 +13043,7 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
     );
     assert_eq!(
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| owed_finals(row.owed())),
         Some(2)
     );
@@ -13052,7 +13056,7 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
     );
     assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
     assert_eq!(
-        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        tables.pending_get(get.request()).map(|(_, row)| row.end()),
         Some(GetEnd::Answered)
     );
     assert!(
@@ -13084,7 +13088,7 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
     assert!(tables.owe_leg(get.handle, 4, LegOwes::Final));
     let legs = |tables: &Tables| {
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| owed_finals(row.owed()))
     };
     assert_eq!(legs(&tables), Some(6));
@@ -13099,7 +13103,7 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
     assert_eq!(tables.answer_leg(get.handle, 9), None, "past its members");
     assert!(
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .is_some_and(|(_, row)| row.owed().group_finals(11) == 3 && !row.owed().owes(9)),
         "the other group's count is its own"
     );
@@ -13114,7 +13118,7 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "taken back once"
     );
     assert_eq!(
-        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        tables.pending_get(get.request()).map(|(_, row)| row.end()),
         Some(GetEnd::Standing),
         "a take-back ends nothing"
     );
@@ -13139,7 +13143,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     let get = begun_get(&mut tables, GetKind::Query, 1);
     let legs = |tables: &Tables| {
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| owed_finals(row.owed()))
     };
     // Faces 1, 3 and 5, and a bit past the one word of the column.
@@ -13164,7 +13168,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         "the last leg taken back, the end read in the same write"
     );
     assert_eq!(
-        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        tables.pending_get(get.request()).map(|(_, row)| row.end()),
         Some(GetEnd::Answered)
     );
     assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
@@ -13233,7 +13237,7 @@ fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
     assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
     assert_eq!(
-        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        tables.pending_get(get.request()).map(|(_, row)| row.end()),
         Some(GetEnd::Standing),
         "CONTROL: one Final is still owed"
     );
@@ -13260,11 +13264,12 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     assert!(tables.owe_leg(two.handle, 6, LegOwes::Members(3)));
     assert!(tables.owe_leg(two.handle, 7, LegOwes::Members(2)));
     tables.lose_face_legs(3);
-    let end =
-        |tables: &Tables, get: &GetBegun| tables.pending_get(get.request).map(|(_, row)| row.end());
+    let end = |tables: &Tables, get: &GetBegun| {
+        tables.pending_get(get.request()).map(|(_, row)| row.end())
+    };
     let legs = |tables: &Tables, get: &GetBegun| {
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| owed_finals(row.owed()))
     };
     assert_eq!(
@@ -13287,7 +13292,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     tables.forget_face_legs(8);
     assert!(
         tables
-            .pending_get(three.request)
+            .pending_get(three.request())
             .is_some_and(|(_, row)| !row.owed().owes(8)),
         "the bit is forgotten"
     );
@@ -13311,7 +13316,7 @@ fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owe
     tables.lose_face_legs(3);
     let row = |tables: &Tables, get: &GetBegun| {
         tables
-            .pending_get(get.request)
+            .pending_get(get.request())
             .map(|(_, row)| (row.end(), row.owed().owes(3), row.owed().owes(5)))
     };
     assert_eq!(
@@ -13332,63 +13337,88 @@ fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owe
     assert_eq!(tables.answer_leg(owed.handle, 5), Some(LegEnded::Over));
 }
 
-/// A snapshot's Interest id is a bijection of its get's slot and generation: a live get's id
-/// maps back to it, two live gets' ids differ, an id whose get was retired, or whose slot a later
-/// get holds, is stale, and an id below the snapshots' range is no snapshot's. Turned red by an
-/// id that drops the generation (the slot's later get answers the old id), or by
+/// A snapshot's Interest id is the next of the session's entity ids, which the session's other
+/// Interests take theirs from: a live get's id names it, two live gets' ids differ from each other
+/// and from an entity's taken before them, a retired get's id names nothing, and no later get is
+/// asked under it. A query's row is asked under none and spends no id. Turned red by a snapshot
+/// id drawn from a count of its own (the first snapshot and the first entity then share id 1),
+/// by one read off the row's place (a later get in the row answers the old id), or by
 /// `snapshot_get` reading a query's row as a snapshot.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
+fn a_snapshots_interest_id_is_an_entity_id_of_its_own() {
     let mut tables = of_build::<Calls>();
+    let entity = tables.take_entity_id().expect("an entity id");
     let first = begun_get(&mut tables, GetKind::Snapshot, 1);
     let second = begun_get(&mut tables, GetKind::Snapshot, 2);
-    let (one, two) = (
-        snapshot_interest_of(first.handle),
-        snapshot_interest_of(second.handle),
-    );
-    assert_ne!(one, two, "two live gets, two ids");
-    assert_ne!(one & SNAPSHOT_INTERESTS, 0);
-    assert_eq!(tables.snapshot_get(one), Ok(first.handle));
-    assert_eq!(tables.snapshot_get(two), Ok(second.handle));
+    let one = tables
+        .snapshot_interest(first.handle)
+        .expect("a snapshot's id");
+    let two = tables
+        .snapshot_interest(second.handle)
+        .expect("a snapshot's id");
     assert_eq!(
-        tables.snapshot_get(one & !SNAPSHOT_INTERESTS),
-        Err(NotPending::NotOurs)
+        (entity, one, two),
+        (1, 2, 3),
+        "one count for entities and snapshots"
+    );
+    assert_eq!(tables.snapshot_get(one), Some(first.handle));
+    assert_eq!(tables.snapshot_get(two), Some(second.handle));
+    assert_eq!(
+        tables.snapshot_get(entity),
+        None,
+        "an entity's id names no snapshot"
     );
     assert!(matches!(
         tables.cancel_get(first.handle, |_| {}),
         Some(Removal::Taken(_))
     ));
-    assert_eq!(
-        tables.snapshot_get(one),
-        Err(NotPending::Stale),
-        "a retired get"
-    );
+    assert_eq!(tables.snapshot_get(one), None, "a retired get");
+    assert_eq!(tables.snapshot_interest(first.handle), None);
     let later = begun_get(&mut tables, GetKind::Snapshot, 3);
-    assert_ne!(
-        snapshot_interest_of(later.handle),
-        one,
-        "the slot's next get, another id"
-    );
-    assert_eq!(
-        tables.snapshot_get(one),
-        Err(NotPending::Stale),
-        "the old id stays stale"
-    );
-    assert_eq!(
-        tables.snapshot_get(snapshot_interest_of(later.handle)),
-        Ok(later.handle)
-    );
-    assert!(matches!(
-        tables.cancel_get(later.handle, |_| {}),
-        Some(Removal::Taken(_))
-    ));
+    assert_eq!(tables.snapshot_interest(later.handle), Some(4), "a new id");
+    assert_eq!(tables.snapshot_get(one), None, "the old id stays retired");
+    assert_eq!(tables.snapshot_get(4), Some(later.handle));
     let query = begun_get(&mut tables, GetKind::Query, 4);
     assert_eq!(
-        tables.snapshot_get(snapshot_interest_of(query.handle)),
-        Err(NotPending::Stale),
-        "a query's row answers no snapshot"
+        tables.snapshot_interest(query.handle),
+        None,
+        "a query's row is asked under no Interest"
     );
+    assert_eq!(tables.next_entity_id(), Some(5), "a query spends no id");
+}
+
+/// A session whose entity ids are spent refuses a snapshot whole, its callback handed back and no
+/// row held, as it refuses an entity; a query, which takes no id, is still held. The CONTROL is the
+/// snapshot begun while the last id is free. Turned red by a snapshot that wraps or reuses an id
+/// once the count is spent.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_snapshot_is_refused_once_the_entity_ids_are_spent() {
+    let mut tables = of_build::<Calls>();
+    tables.entity_ids_from(Some(u32::MAX));
+    let last = begun_get(&mut tables, GetKind::Snapshot, 1);
+    assert_eq!(
+        tables.snapshot_interest(last.handle),
+        Some(u32::MAX),
+        "CONTROL: the last id is free"
+    );
+    let refused = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
+            2,
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::IdsExhausted);
+    assert_eq!(refused.callback, 2);
+    let query = begun_get(&mut tables, GetKind::Query, 3);
+    assert_eq!(tables.snapshot_interest(query.handle), None);
 }
 
 /// The tables' one-call reads (`keyexpr`, `subscriber`, `write_filter`, `matching_listener`)
