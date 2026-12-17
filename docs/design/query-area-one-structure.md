@@ -305,7 +305,9 @@ refused, as one past the column's count is today. Deleted: `KeptAnswers`, `NoKee
 `KeptRow`, `KeptRows`, `FinalHolds::put_row`'s and `take_row`'s second store and
 `unput_row`.
 
-**Q5c, the parameters read once (register step F5-5).** The marshal a queryable is handed carries the reading
+**Q5c, the parameters read once (register step F5-5), withdrawn:** no road brings the reading to
+the door for less than the parse it would delete, as the register row's reason lists. What was
+written of it: The marshal a queryable is handed carries the reading
 the session made as the query arrived (`Session::accepts`, the row's `ANY_KEY`), and
 `z_query_accepts_replies` reads it, as zenoh-pico reads `_anyke`. Deleted: the door's second
 parse (`parameters_has_anyke` in `lent_query.rs`).
