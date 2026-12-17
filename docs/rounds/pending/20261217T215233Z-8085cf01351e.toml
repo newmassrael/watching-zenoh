@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay wz-capi-coop check reds: each cfg of a face set, a kept Vec and a test seat matches the cfg of what reads it.
+'''
+changes = '''
+- FACE_SLOT_WORDS sized wherever a get names its faces; wz_face_set_reads on only with get-legs-by-face; kept.rs collects into alloc::vec::Vec; SeatMark::new under all(test, std).
+'''
+verification = '''
+- check --tests rc0 in four forms; clippy std,listen,query,queryable --all-targets rc0; static gates rc0.
+- Kind: defect fix (attributed to 2dfac42d8a, 00044cc16b, 479b3153e7, 6041393bd8).
+'''
+carry = '''
+- test counters of Takes under the one predicate their readers use.
+'''
