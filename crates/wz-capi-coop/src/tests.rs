@@ -6814,42 +6814,39 @@ fn a_derived_zid_is_the_listeners_address_and_ports_then_the_sources_bytes() {
         "udp/10.77.0.5:28001".to_string(),
         "tcp/10.77.0.5:28000".to_string(),
     ];
-    let zid = derived_zid(&listen, None, &mut Seeded(0x31)).expect("a listener names the node");
+    let listens = |each: &mut dyn FnMut(&str)| listen.iter().for_each(|text| each(text));
+    let zid = derived_zid(listens, None, &mut Seeded(0x31)).expect("a listener names the node");
     let expected: [u8; 16] = [
         10, 77, 0, 5, 0x60, 0x6D, 0x61, 0x6D, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     ];
     assert_eq!(zid.to_vec(), expected.to_vec());
     assert_eq!(
-        derived_zid(&["tcp/0.0.0.0:28000".to_string()], None, &mut Seeded(1)),
+        derived_zid(|each| each("tcp/0.0.0.0:28000"), None, &mut Seeded(1)),
         Err(OpenError::ZidDerivation(ZidDerivationError::NoAddress))
     );
     assert_eq!(
-        derived_zid(&listen, None, &mut Failing),
+        derived_zid(listens, None, &mut Failing),
         Err(OpenError::EntropyUnavailable)
     );
 
     // A node that only dials has no listener: the address its config states heads the zid, both
     // port fields are 0, as the address-ports rule writes them for a node with no listener of
     // either protocol, and the source's bytes follow.
-    let zid = derived_zid(
-        std::iter::empty::<&str>(),
-        Some([127, 0, 0, 1]),
-        &mut Seeded(0x31),
-    )
-    .expect("the stated address names the node");
+    let zid = derived_zid(|_| (), Some([127, 0, 0, 1]), &mut Seeded(0x31))
+        .expect("the stated address names the node");
     let expected: [u8; 16] = [
         127, 0, 0, 1, 0, 0, 0, 0, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     ];
     assert_eq!(zid.to_vec(), expected.to_vec());
     // The stated address heads the zid over a listener's, whose ports follow it.
-    let zid = derived_zid(&listen, Some([192, 0, 2, 7]), &mut Seeded(0x31))
+    let zid = derived_zid(listens, Some([192, 0, 2, 7]), &mut Seeded(0x31))
         .expect("the stated address names the node");
     let expected: [u8; 16] = [
         192, 0, 2, 7, 0x60, 0x6D, 0x61, 0x6D, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     ];
     assert_eq!(zid.to_vec(), expected.to_vec());
     assert_eq!(
-        derived_zid(std::iter::empty::<&str>(), None, &mut Seeded(1)),
+        derived_zid(|_| (), None, &mut Seeded(1)),
         Err(OpenError::ZidDerivation(ZidDerivationError::NoAddress)),
         "a node that only dials and states no address"
     );
