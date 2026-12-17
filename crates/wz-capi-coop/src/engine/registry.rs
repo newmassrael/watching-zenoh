@@ -149,12 +149,17 @@ pub(super) const ISSUE_PLACE: usize = LEG_FACES - 1;
 #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
 pub(super) const LOCAL_PLACE: usize = LEG_PLACES;
 
-/// The column of a pending get's row naming the faces its legs are owed a Final by
-/// (`CoopRows::GetLegs`): a bit for each of the column's places, and the member Finals of each
-/// group the get is asked of, as many groups as the session joins at most
-/// (`crate::arena::GROUP_FACES`). A get's legs are its row's alone, so a get's end, its cancel and
-/// its sweep forget nothing anywhere else.
-#[cfg(feature = "query")]
+/// The column of a pending get's row keeping what its legs still owe (`CoopRows::GetLegs`): the
+/// count of its Finals, as zenoh-pico's pending query keeps it, so a face's loss ends no leg and a
+/// get whose face went stands until its deadline. A get's legs are its row's alone, so a get's end,
+/// its cancel and its sweep forget nothing anywhere else.
+#[cfg(all(feature = "query", not(feature = "get-legs-by-face")))]
+pub(super) type GetColumn = wz_session_core::get_legs::FinalCount;
+/// See the form of a build that counts the Finals: with `get-legs-by-face` the column names the faces
+/// that owe them, a bit for each of the column's places, and the member Finals of each group the
+/// get is asked of, as many groups as the session joins at most (`crate::arena::GROUP_FACES`), so a
+/// face's loss ends its own legs and a reply is taken only of a face that owes one.
+#[cfg(feature = "get-legs-by-face")]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
     { LEG_FACES.div_ceil(u64::BITS as usize) },
     { crate::arena::GROUP_FACES },
@@ -173,7 +178,7 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 /// declarations depends on, so it owes neither the session's bookkeeping, nor a read of the
 /// matching listeners, nor a move of what a plan stands on; its deadline owes the bookkeeping by
 /// time instead (`Ledger::owe_leg_due`).
-#[cfg(feature = "query")]
+#[cfg(feature = "get-legs-by-face")]
 fn leg_place(faces: &dyn FaceSets, face: HeldFace) -> Option<usize> {
     faces.set(face).map(|_| face.at())
 }
@@ -1712,10 +1717,11 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         }
     }
 
-    /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it,
-    /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
-    /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
-    /// out; and its peer's tokens, retracted as the session hands each out
+    /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it
+    /// where the gets' column names their faces (`get-legs-by-face`), each leg on it ended on its
+    /// get's row (`SessionTables::lose_face_legs`) as its peer can send no Final now, the last leg
+    /// of a get ending it answered, which the delivery after the hold hands out; and its peer's
+    /// tokens, retracted as the session hands each out
     /// (`Session::hand_lost_tokens`), the rest owed.
     /// The face's tables keep their rows for the link that comes up next. One body for every engine
     /// that holds the state: no part of it names the engine's links or clock.
@@ -1730,7 +1736,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                 set.peer.subscribers_mut().forget_interests();
             }
         }
-        #[cfg(feature = "query")]
+        // A count names no face: its gets stand until their deadline.
+        #[cfg(feature = "get-legs-by-face")]
         if let Some(at) = leg_place(&*self.faces, self.faces.held(id)) {
             self.app.tables.lose_face_legs(at);
         }
@@ -2174,9 +2181,9 @@ impl Departed {
         feature = "listen",
         all(test, feature = "group", any(wz_face_spans, wz_on_use))
     ))]
-    pub(super) fn remove_face<#[cfg(feature = "query")] Abi: EngineCallbacks>(
+    pub(super) fn remove_face<#[cfg(feature = "get-legs-by-face")] Abi: EngineCallbacks>(
         &mut self,
-        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
+        #[cfg(feature = "get-legs-by-face")] tables: &mut super::CoopTables<Abi>,
         matching: &MatchingRead,
         face: HeldFace,
     ) {
@@ -2184,7 +2191,7 @@ impl Departed {
             return;
         }
         matching.wrote();
-        #[cfg(feature = "query")]
+        #[cfg(feature = "get-legs-by-face")]
         tables.forget_face_legs(face.at());
     }
 
@@ -2192,14 +2199,14 @@ impl Departed {
     /// owed any more, and no get's column keeps its place `at`. A unicast face's went with the
     /// loss of its link (`Self::lose_face`).
     #[cfg(feature = "group")]
-    pub(super) fn group_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
+    pub(super) fn group_ended<#[cfg(feature = "get-legs-by-face")] Abi: EngineCallbacks>(
         &mut self,
-        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
-        #[cfg(feature = "query")] at: usize,
+        #[cfg(feature = "get-legs-by-face")] tables: &mut super::CoopTables<Abi>,
+        #[cfg(feature = "get-legs-by-face")] at: usize,
         matching: &MatchingRead,
     ) {
         matching.wrote();
-        #[cfg(feature = "query")]
+        #[cfg(feature = "get-legs-by-face")]
         tables.forget_face_legs(at);
     }
 }
@@ -3341,7 +3348,7 @@ pub(super) mod test_faces {
         face: HeldFace,
     ) {
         state.departed.remove_face(
-            #[cfg(feature = "query")]
+            #[cfg(feature = "get-legs-by-face")]
             &mut state.app.tables,
             &MatchingRead::default(),
             face,
@@ -3360,7 +3367,7 @@ pub(super) mod test_faces {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
         state.departed.remove_face(
-            #[cfg(feature = "query")]
+            #[cfg(feature = "get-legs-by-face")]
             &mut state.app.tables,
             &MatchingRead::default(),
             face,
@@ -3450,7 +3457,7 @@ pub(super) mod test_faces {
         pub(in crate::engine) fn remove(&mut self, departed: &mut Departed, face: HeldFace) {
             // A test's gets are rows of tables of its own, apart from what its faces hold.
             departed.remove_face(
-                #[cfg(feature = "query")]
+                #[cfg(feature = "get-legs-by-face")]
                 &mut super::super::CoopTables::<wz_capi_port::PortCallbacks>::new(),
                 &MatchingRead::default(),
                 face,
@@ -3604,9 +3611,44 @@ pub(super) mod test_faces {
     }
 }
 
+// A count names no place: every leg a get is asked owes, wherever its face lies.
+#[cfg(all(test, feature = "query", not(feature = "get-legs-by-face")))]
+mod count_tests {
+    use super::*;
+    use wz_session_core::get_legs::{LegColumn, LegOwes};
+
+    /// The count owes the leg of any place, past the face table's and past the groups a session
+    /// joins as well, a group's by its members, and owes nothing once each was answered. Turned red
+    /// by a column of the faces in the build that counts (`GetColumn` naming places), which
+    /// refuses the group past the joined bound and the place past the column.
+    #[test]
+    fn the_count_owes_every_leg_it_is_asked_wherever_its_face_lies() {
+        let mut owed = GetColumn::default();
+        let groups = crate::arena::GROUP_FACES;
+        for group in 0..=groups {
+            assert_eq!(
+                owed.owe(group, LegOwes::Members(2)),
+                Some(2),
+                "group {group}"
+            );
+        }
+        assert_eq!(
+            owed.owe(LEG_FACES + 1, LegOwes::Final),
+            Some(1),
+            "a place past the column"
+        );
+        for _ in 0..2 * (groups + 1) {
+            assert!(owed.answer(0));
+        }
+        assert!(!owed.is_empty(), "CONTROL: the place's leg is still owed");
+        assert!(owed.answer(LEG_FACES + 1));
+        assert!(owed.is_empty());
+    }
+}
+
 // A get's legs are its row's column, read by place: each place of the face table, the session's
 // own queryables one place past them, and the member Finals of each group the session joins.
-#[cfg(all(test, feature = "query"))]
+#[cfg(all(test, feature = "get-legs-by-face"))]
 mod leg_tests {
     use super::*;
     use wz_session_core::get_legs::{LegColumn, LegOwes};

@@ -84,6 +84,25 @@ default (the owner's rulings that the core's defaults are zenoh-pico's and a wid
 off). In the default build `OwedLegs`, `LegColumn`'s bodies, the bit helpers, the face loss's walk
 of the gets and the group's recount compile to nothing.
 
+**Q1 as built.** The wider column is the capability `get-legs-by-face` (`WZ_CAP_GET_LEGS_BY_FACE`),
+not a run-time policy: it changes the type of the row's column, so a build decides it. It is off
+in the zenoh-pico preset and on in the zenoh-c ABI's and in the core's own default build, as
+zenoh's router ends the queries a closed face owed. What changes where it is off, the cooperative
+engine's default for the pico ABI:
+
+- a face lost before its Final ends none of its gets' legs: the get stands until its deadline
+  (`tests::get::a_lost_face_leaves_a_counted_get_to_its_deadline`;
+  the wider form keeps `tests::get::a_get_ends_with_its_link`,
+  `a_get_ends_with_its_link_where_the_session_dials_again` and
+  `tests::snapshot::a_snapshot_ends_with_its_link`);
+- a Final of the get from any face takes one, and a reply from any face is the get's while it
+  owes one (`get_legs::tests::a_count_takes_a_final_of_any_face_and_a_loss_takes_nothing`,
+  `session_tables::tests::a_counted_get_ends_at_its_last_final_whichever_face_sends_it`);
+- a group past the groups a session joins is counted, not refused
+  (`engine::registry::count_tests::the_count_owes_every_leg_it_is_asked_wherever_its_face_lies`);
+- a group's leg that went out to nobody is taken back by the members it owed
+  (`get_legs::tests::a_count_takes_back_what_an_unsent_leg_owed_and_no_more`).
+
 **The end without lending.** `take_gets` takes the ended rows out of the table under one hold, and
 the held replies' chain with them: the chain's rows are the taker's alone once their get is out of
 the table, so `finish` reads them without the session's hold and gives the chain back in one
