@@ -38,13 +38,15 @@ const SYN: &[u8] = &[0x01, 0x09];
 
 /// A session of the test, as the host's socket of a dial or of a port: it reads `inbound`, each
 /// datagram from the address queued with it, and queues what it sends on `out` with the address it
-/// goes to; its handshake takes `looks` looks, refused at the end when `refused`.
+/// goes to; its handshake takes `looks` looks, refused at the end when `refused`; its own layer is
+/// next due when `due` says.
 struct Session {
     local: SocketAddr,
     inbound: Wire,
     out: Wire,
     looks: Cell<u32>,
     refused: bool,
+    due: Rc<Cell<Option<u64>>>,
 }
 
 impl DatagramSocket for Session {
@@ -95,11 +97,15 @@ impl DatagramSocket for Session {
         buf[..got.len].copy_from_slice(&datagram[..got.len]);
         Ok(Some(got))
     }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        self.due.get()
+    }
 }
 
 /// The host's DTLS stack, as the test keeps it: the endpoint each dial was asked for, the
-/// addresses each port was bound at, the wires of the dial and of the port, and whether the next
-/// handshake is refused.
+/// addresses each port was bound at, the wires of the dial and of the port, whether the next
+/// handshake is refused, and when the port's socket is next due.
 #[derive(Default)]
 struct Host {
     dialled: RefCell<Vec<String>>,
@@ -109,6 +115,7 @@ struct Host {
     to_port: Wire,
     from_port: Wire,
     refuse: Cell<bool>,
+    due: Rc<Cell<Option<u64>>>,
 }
 
 #[derive(Clone, Default)]
@@ -131,6 +138,7 @@ impl DtlsOpen for TestOpen {
             out: Rc::clone(&self.0.from_dialler),
             looks: Cell::new(1),
             refused: self.0.refuse.get(),
+            due: Rc::default(),
         })
     }
 
@@ -153,6 +161,7 @@ impl DtlsOpen for TestOpen {
             out: Rc::clone(&self.0.from_port),
             looks: Cell::new(0),
             refused: false,
+            due: Rc::clone(&self.0.due),
         })
     }
 }
@@ -309,6 +318,34 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
         open.0.from_port.borrow_mut().pop_front(),
         Some((DIALLER, b"ack".to_vec()))
     );
+}
+
+/// A `dtls/` port names the time its socket's own layer is next due as the time its owner is to
+/// ask it whatever input comes, and while that time is now it is asked at the next step rather than
+/// once a wait finds its socket ready. Turned red by a port that keeps the provided answer
+/// (`DatagramPort::step_due_ms`), or one asked only when ready while its socket is due
+/// (`DatagramPort::asked_when_ready`).
+#[test]
+fn a_dtls_port_names_its_sockets_due_time_to_its_owner() {
+    let open = TestOpen::default();
+    let mut links = links(&open);
+    let (ports, _slots) = crate::udp_link::leaked_ports(2, 4, 64);
+    assert!(links.lend_ports(Some(ports)).is_ok());
+    let port = links.open_listener(Locator::dtls(AT)).expect("a port");
+    assert_eq!(port.step_due_ms(), None, "CONTROL: no timer runs");
+    assert!(
+        port.asked_when_ready(),
+        "CONTROL: asked once a wait finds it"
+    );
+    open.0.due.set(Some(250));
+    assert_eq!(port.step_due_ms(), Some(250));
+    assert!(
+        port.asked_when_ready(),
+        "due later: asked once a wait finds it"
+    );
+    open.0.due.set(Some(0));
+    assert_eq!(port.step_due_ms(), Some(0));
+    assert!(!port.asked_when_ready(), "due now: asked at the next step");
 }
 
 /// A host whose dials run over `D` and whose ports over `P`, which opens nothing.

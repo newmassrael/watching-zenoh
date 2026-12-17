@@ -6096,6 +6096,56 @@
       "carry_forward_bullets": [
         "Step 3 folds Order's flags into the ring count so the 64-bit one-face build returns to RAM 0."
       ]
+    },
+    "Round 6092": {
+      "decision_summary": "Repay a main red: the group run test calls step_group with the arguments it now takes.",
+      "changes_bullets": [
+        "wz-capi-coop direct.rs reading_a_group_run drops the took argument step_group no longer takes; the test path reads none of what it returns."
+      ],
+      "verification_bullets": [
+        "bx cargo check -p wz-capi-coop --features group,app-transport,threads --all-targets rc0.",
+        "Kind: defect fix; two lines deleted in a test; no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6093": {
+      "decision_summary": "Repay the wz_config selftest red: the zenoh preset batch expectation names the declaration sync timeout, and a carried policy may name a non-first value as a preset default only where its capability runs.",
+      "changes_bullets": [
+        "selftest expects DECLARATION_SYNC_FINAL_TIMEOUT_MS among the zenoh build items (upstream interests timeout 10000).",
+        "original_default_problems refuses every carried value but the first on an ABI the capability does not run (was only bool on), with a choice arm.",
+        "key-declaration-demand drops its zenoh-c line; policy_generated.rs and items_generated.rs lose that row."
+      ],
+      "verification_bullets": [
+        "wz_config --selftest 1021/1021, --check 0; static gates and deterministic_test_layer 0; bx check wz-session-core carries-keyexpr-declare-on-interest,original-zenoh-c 0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The zenoh-c preset is south-on-interest upstream but the c ABI cannot turn the capability on: a parity cell for a lane."
+      ]
+    },
+    "Round 6094": {
+      "decision_summary": "Replacement DTLS engine step 1: a port steps its handshakes on the engine's time rather than a thread of its own.",
+      "changes_bullets": [
+        "wz-tls-mbedtls DTLS port handshakes step from the engine turn with the engine clock."
+      ],
+      "verification_bullets": [
+        "Measured against merge-base 0ac731966f: nostd 0, pdef 0, api 0, ship 0 (images that leave DTLS off do not move).",
+        "Kind: required feature (DTLS on the engine); lane tests and clippy of its crates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 of the DTLS engine lane."
+      ]
     }
   },
   "inventory_entries": {
