@@ -3312,11 +3312,12 @@ impl KeepaliveDeadlines {
 pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<KeepaliveDeadlines> {
-    use crate::session_actions::{word_stamp, LinkState};
-    let words = actions
-        .link
-        .stamps_while(LinkState::keepalive_armed, LinkState::line_words)?;
-    let (_, tick, line) = words;
+    use crate::session_actions::{keepalive_start, later_word, word_stamp};
+    // One load reads the worker's state and the tick it is in; a reopen's clear stops the worker
+    // in the same word, so no tick of a closed transport is read beside a cleared stamp.
+    let word = actions.link.keepalive_word();
+    let start = keepalive_start(word)?;
+    let established = actions.link.established_word();
     #[cfg(feature = "carries-keep-alive-after-send")]
     let after_send = paces_after_last_send(actions);
     #[cfg(not(feature = "carries-keep-alive-after-send"))]
@@ -3329,16 +3330,15 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // interval after the establishment, as zenoh's tracker first sleeps a whole one
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).
-    let first = if word_stamp(tick).is_none() && !after_send {
-        0
-    } else {
-        interval
+    let (tick, line, first) = match start {
+        None if !after_send => (word, established, 0),
+        _ => (word, later_word(established, word), interval),
     };
     // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
     #[cfg(feature = "carries-keep-alive-after-send")]
     let (tick, line) = if after_send {
         let sent = actions.link.tx.sent_word();
-        (sent, crate::session_actions::later_word(words.0, sent))
+        (sent, later_word(established, sent))
     } else {
         (tick, line)
     };
@@ -3374,7 +3374,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
                 .as_deref()
                 .and_then(|driver| driver.ms_since_wire_write_for(class))
                 .map(|ago| now.saturating_sub(ago));
-            word_stamp(words.0)
+            word_stamp(established)
                 .max(written)
                 .map(|b| b.saturating_add(interval))
         } else {

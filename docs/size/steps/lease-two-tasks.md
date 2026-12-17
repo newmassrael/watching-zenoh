@@ -207,16 +207,18 @@ and `ControlMsg::send_to`. Estimate: api 60 to 120, client 60 to 200, peer 60 to
 
 ### 4.2 The keep-alive's word alone (`LO-2`)
 
-`keepalive_tick_at` takes the worker's state as values of its own: a start stamp (a tick runs), the
-first tick (armed, it ends at the establishment) and no worker. `arm_keepalive` writes the first
-tick, `set_keepalive_armed(false)` no worker, and a reopen no worker before it clears the stamps;
-`keepalive_armed()` reads the word. The deadline is read off the one word: none for no worker, the
-establishment for the first tick, the start and an interval after it otherwise (`after-last-send`:
-`LinkTx::sent_at`'s, as now). Deletes `LinkState::keepalive_armed`'s flag and its stores,
-`line_words` and `StampWords::line`, `stamps_while` for the keep-alive, and
-`drive::keepalive_deadlines` and `KeepaliveDeadlines` out of line where `link-wire-reports` is off
-(the companion's deadline keeps them under it): the reading is a load and an add at its two readers,
-the judge and `keepalive_wake_deadline`. Estimate: 40 to 120 in each case. RAM: one flag less a link.
+`keepalive_tick_at` takes the worker's state as values of its own (`keepalive_start`): a start
+stamp (a tick runs), the first tick (armed, it ends at the establishment) and no worker, the word
+of no stamp, which a new link and a reopen's clear write. `set_keepalive_armed(true)` begins the
+first tick where no worker ran and keeps a running one's tick, `set_keepalive_armed(false)` writes
+no worker, and `keepalive_armed()` reads the word. `drive::keepalive_deadlines` reads the one word
+with one load where it read the flag, the words and the flag again, and its deadlines are those of
+before: none for no worker, the establishment for the first tick, the later of the establishment
+and the start an interval on otherwise (`after-last-send`: `LinkTx::sent_at`'s, as now). Deletes
+`LinkState::keepalive_armed`'s flag and its stores, `line_words` and `StampWords::line`, and
+`stamps_while` for the keep-alive. `drive::keepalive_deadlines` stays out of line: the link's
+turn, the check and the wake each read it, and its delete is `WW-E`'s, whose chart reads
+`sent_ms` itself. Estimate: 40 to 120 in each case. RAM: one flag less a link.
 
 ### 4.3 The lease judged by the session's phase (`LO-3`)
 
@@ -225,9 +227,9 @@ The lease's duty read off `EstablishPhase::Established`, which `record_establish
 (`sources/session/session_fsm_unicast.scxml`, `Established`'s `onentry` and `onexit`);
 `start_lease_monitor` and `stop_lease_monitor` keep their place in the machine and re-arm the due.
 A reopen lowers the phase before it clears the stamps, as it lowers the flag now. Deletes
-`LinkState::lease_armed` and `set_lease_armed`, `lease_monitored`, `stamps_while` and
-`heard_words` as bodies of their own, and `drive::lease_deadlines` out of line: its one reader in
-the measured images is the link's turn. The declaration watch's deadlines
+`LinkState::lease_armed` and `set_lease_armed`, `lease_monitored` and `stamps_while`.
+`drive::lease_deadlines` stays out of line, read by the link's turn, the check and the wake as the
+keep-alive's reader is, and its delete is `WW-E`'s. The declaration watch's deadlines
 (`declaration-sync-watch`, `declaration-sync-lose-link`) keep `LeaseDeadlines` under their
 features. Estimate: 40 to 100 in each case. RAM: one flag less a link.
 
@@ -240,8 +242,8 @@ Deletes the fold. Estimate: api 180 to 240; client and peer link no periodic job
 
 The steps land in that order as each is ready; `LO-2` follows `LO-1`, whose send its judge calls,
 and `LO-3` follows `LO-2`, both rewriting `stamps_while`'s readers. `WW-E` follows `LO-2` and
-`LO-3` (section 3.1): `TransportTimers::read_due` stays its delete, and the two readers this
-replacement deletes are named in these steps alone.
+`LO-3` (section 3.1): `TransportTimers::read_due` and the two readers, `drive::lease_deadlines`
+and `drive::keepalive_deadlines`, stay its deletes, read after these steps off one word each.
 
 ## 5. Targets
 
@@ -289,10 +291,11 @@ a table.
 | step | test | what it asserts | turned red by |
 |---|---|---|---|
 | `LO-1` | a KeepAlive leaves behind the batch staged before it, whichever judge sends it | a silent tick and an owed KeepAlive each write the open batch, then one KeepAlive | a judge that writes the frame itself, or a send that does not flush the open batch |
-| `LO-2` | a tick ends once whoever judges it | two judges of one tick at its end send one KeepAlive, the second finding the word moved | the word's compare-and-swap replaced by a store |
-| `LO-2` | a stopped worker sends nothing | the worker stopped in `Closing` leaves the word at no worker, `keepalive_armed()` reads false, and a judge at any time sends nothing | `set_keepalive_armed(false)` leaving the start stamp |
-| `LO-2` | the first tick ends at the establishment | a link established at t with nothing sent sends its first KeepAlive at t, the next an interval after | the first tick read as a start stamp |
-| `LO-2` | a reopen stops the worker before its stamps clear | a judge between the reopen's stop and its clear reads no deadline | the clear writing no stamp where no worker was |
+| `LO-2` | `a_keepalive_tick_ends_once` (kept) | two judges of one tick at its end end it once, the second finding the word moved | the word's compare-and-swap replaced by a store |
+| `LO-2` | `a_stopped_keepalive_worker_leaves_no_tick_and_sends_nothing` | the stop takes the tick the worker was in, a judge that read it ends nothing, and no judge after sends a KeepAlive | `set_keepalive_armed(false)` leaving the start stamp |
+| `LO-2` | `arming_a_running_keepalive_worker_keeps_its_tick` | arming a running worker keeps its tick and deadline; arming a stopped one begins its first tick at the establishment | an arming that writes the first tick over a running one |
+| `LO-2` | `the_keepalive_tick_door_writes_a_tick_that_runs` | a start written runs a tick, `None` over a running tick is its first, `None` where no worker runs starts none, the latest start kept below the worker's states | a door that starts a worker for `None`, or whose start leaves the worker stopped |
+| `LO-2` | `the_first_keepalive_tick_ends_at_the_establishment` (kept), `a_reopen_clears_every_stamp` (and the worker stopped) | the first tick ends at the establishment; a reopen's clear stops the worker | the first tick read as a start stamp; a clear that leaves the worker |
 | `LO-3` | the lease is judged while established only | a session that left `Established` is never told its lease's end, one in it is at `lost_at` | the judge reading `reached_session` instead of `in_established` |
 | `LO-3` | a reopen lowers the lease before its stamps clear | a reopen's judge between the phase's fall and the stamps' clear raises nothing | the phase lowered after the stamps are cleared |
 | `LO-4` | the jobs' earliest due passes over a running job | jobs due at 30 and running read 30; all running read `None`; none read `None` | a scan that takes `u64::MAX` as a due |

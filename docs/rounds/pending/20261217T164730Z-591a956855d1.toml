@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement lease-one, step LO-2: the keep-alive worker's state is its tick word; no separate armed flag.
+'''
+changes = '''
+- keepalive_tick_at names no worker, the first tick, or the tick start; keepalive_deadlines reads one word and the establishment once.
+- Deleted old bodies: LinkState::keepalive_armed, LinkState::line_words, StampWords::line, the keep-alive stamps_while.
+'''
+verification = '''
+- link_stamps 41 passed, keepalive 19 passed with after-send; clippy rc0 in three forms; static gates rc0; three new worker tests.
+- Kind: structural replacement lease-one, step LO-2.
+'''
+carry = '''
+- LO-3, LO-4; tokio and router-core consumers in the lanes.
+'''
