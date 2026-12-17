@@ -327,6 +327,29 @@ W2 makes wz's read the same shape, in two parts, each a step that deletes what i
   `Session::look_input`, `DirectFace::next_input`, `LinkSupervisor::read_face`'s classification, and
   the look's own reading of `dial_opened`.
 
+The first step of (a), (a)1, puts the face half of each row's entry in the row: what a wait on the
+link's input names is told to the row's facts as the link is placed (`SiteFacts::tell_wait`, one
+word packed from `WaitOn` under a count of its own, as the node is) and cleared as its pump goes, so
+the wait over the rows (`SiteWire::input_wait`) and the read's claims (`Session::step_owed`, the
+owner's give) read it off the row with nothing of the session's record held. Deletes
+`LinkRx::input_on`, the read column's copy of the wait, and `PlacedLink::input`, the record's copy.
+The walk over the record's places stays for (a)2, which builds the wait from the rows alone.
+
+No wake is lost once the wait is built with no lock (a)2, by the sleep and wake rule: every writer of
+a row's entry wakes or tells the read after its write, and the read reads the entries once more
+after it has put its wait in place, before it sleeps. Who keeps which half, and in what order:
+
+| entry of the row | writer | its order | the reader's order |
+|---|---|---|---|
+| the wait on its input (`SiteFacts::tell_wait`) | the placing, holding the row's read slot and the session's lock | count odd, Release fence, the two words, count even (Release), then the pump armed due now (`arm_pump`), whose due wakes the read | count (Acquire), the words, Acquire fence, count again: a torn read reads none, a look again |
+| the same, cleared | the pump's drop (`drop_pump`), holding the slot; the place's clear (`FaceSite::fill`, `take`, `empty`), holding the place | as above, no wake: a row with no wait is looked at again, not slept on | as above |
+| input held, buffer, a stop for room (`SiteFacts::tell`) | the read's own step, holding the slot | Release store, after the step; no wake, the read is the writer | Acquire load, after the wait is in place (a)2 |
+| a write left owed (`SiteFacts::wrote`) | a send of any thread, holding the place | AcqRel count, then the reader woken where the link begins to owe (`FaceSite::tell_written`) | Acquire loads of the two counts, after the wait is in place (a)2 |
+| input sorted for it by another link (`SiteFacts::tell_sorted`) | that link's read, any thread | AcqRel CAS, then `wake_reader_of` | Acquire load, after the wait is in place (a)2 |
+
+The invariant (a)2 keeps, stated for a model checker: for every row, a write to its entry that a read
+does not see before it sleeps is followed by a wake that ends that sleep.
+
 Targets, per case, R until each step is measured: `pico-api-coop-nostd`, the cell down by at least the
 bodies named above with bytes, 874 + 391 + 1,389 = 2,654 B, to at most 8,057 B; the rest of
 `link_wait`'s gather and of `KeptWaits` is **M**. `pico-client-coop-nostd` holds no kept set (a build
