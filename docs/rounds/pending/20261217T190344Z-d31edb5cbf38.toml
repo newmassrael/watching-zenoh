@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An lwIP UDP dial that names a netif binds its pcb out of that netif's address and multicasts by it, as zenoh-pico's lwIP UDP does.
+'''
+changes = '''
+- lwip-sys wz_lwip_udp_bind_netif (netif_find, up and link up, IPv4 address, multicast netif; rebinds the same pcb in place); LwipUdpSocket::bind_to_netif; LwipDatagram::bind_on_interface.
+- A missing or down netif is retried and ends as pico's open failure.
+'''
+verification = '''
+- wz-link-lwip 3 and wz-session-lwip 1 new tests passed (two-cable ethernet test included); clippy of lwip-sys, wz-link-lwip and wz-session-lwip rc0; static gates rc0.
+- Kind: defect fix (preset parity).
+'''
+carry = '''
+- the cross ports' shim compile runs in their lanes.
+'''
