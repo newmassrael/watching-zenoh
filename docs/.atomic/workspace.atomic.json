@@ -5766,6 +5766,42 @@
       "carry_forward_bullets": [
         "WW-ROW steps are written after reading the image with WW-L landed."
       ]
+    },
+    "Round 6074": {
+      "decision_summary": "Fold WW-U into WW-ROW: the pulled receive runs through the layer WW-ROW deletes, so it is built once there.",
+      "changes_bullets": [
+        "WW-U: status folded into WW-ROW; its estimate and deleted bodies move to WW-ROW.",
+        "WW-ROW: estimate 2,150-2,950 B; deletes gain OnUnit, SessionDatagramLink::lend, recv_with; family transport; after WW-L only.",
+        "docs/size/steps/ww-u-row.md sections 4 and 5 follow the fold."
+      ],
+      "verification_bullets": [
+        "Register and document only: size_register_gate passes for this commit; no image moves.",
+        "Kind: replacement WW-ROW design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-ROW is read again on the image with WW-L landed."
+      ]
+    },
+    "Round 6075": {
+      "decision_summary": "Repay the group red: the test opened a silent member in the Zenoh dialect, a config open refuses, so it opens in pico's dialect like close_tells does.",
+      "changes_bullets": [
+        "wz-capi-coop tests::group: both cases open with member_config(..).spoken_in(WireDialect::Pico) and differ only in tx_queue.tells_its_end.",
+        "No product code changes."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --features group,connectivity,app-transport,listen tests::group::a_member_that_tells_its_peers_nothing 1 passed.",
+        "clippy same form --all-targets -D warnings rc0.",
+        "Kind: defect fix (test config)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The owes_told dead-code red follows."
+      ]
     }
   },
   "inventory_entries": {
