@@ -79,7 +79,9 @@ send calls it after its availability gate. No kind of message and no sender keep
   take it makes, and its packing of `PushOn` and `FrameEmit` for the route;
 - the group's copy of the same in `GroupTx::send_within`: its fence, deadline, take, packing and
   express drain;
-- `TxRoute::send_lent_on`'s own copy of the window read, which reads the same windows.
+- `TxRoute::send_lent_on`'s own copy of the window read, which reads the same windows;
+- the session's express drains, `flush_express` and `flush_if_express` and the eleven sends
+  that called them, and the express argument of the session's inner sends.
 
 ## 5. Targets
 
@@ -103,4 +105,25 @@ step deletes.
 
 **Held by.** The transport's tests as they stand (`transport_tx`, `send_place`, the engine's
 `tx_expiry`, `congestion`, `short_writes`, `plain_put`), and the group's sends. No behaviour
-moves.
+moves but the relay's drain of step 2 (section 6).
+
+## 6. Steps
+
+1. One body of the route (`TxRoute::send`): the dispatch and the group's send call it, and
+   `TxRoute::write`, `TxRoute::push` and the carriers go.
+2. The express drain in that body: an express message drains its conduit and the more urgent
+   ones once its conduit's lock is let go, read off the message's own QoS
+   (`Outbound::express`), as zenoh reads it off the message
+   (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express()`).
+   A frame the drain hands a link that fails it is told with the message (`PushOutcome::Lost`),
+   so a sender that answered the loss of its drain still does. The session's drains after each
+   send go. One behaviour moves: a router relays a Push with the express bit it received, and
+   the relay now drains it as zenoh's does, where the relay's `express` argument, always false,
+   drained nothing.
+3. The `express` argument of the public sends, which step 2 leaves unread: of
+   `send_network_message`, `send_network_message_qos`, `send_network_message_asked`,
+   `try_send_network_message_qos`, `try_send_network_message_asked`,
+   `try_send_encoded_push_qos`, `send_network_message_relayed`,
+   `send_network_message_reserved` and its chain form, `send_promised_message`, the express
+   flag of `egress_judged_for_room` and `egress_judged_message`, `SendAs::express` and
+   `PlainPutParams::express`, and their forwards in the face, router and runtime crates.

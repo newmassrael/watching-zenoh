@@ -6,4 +6,4 @@ families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "perf-tx"
 estimate = [300, 900]
-deletes = ["TxRoute::write", "TxRoute::push", "DispatchPass", "PushOn", "FrameEmit", "GroupTx::send_within"]
+deletes = ["TxRoute::write", "TxRoute::push", "DispatchPass", "PushOn", "FrameEmit", "GroupTx::send_within", "SessionLinkActions::flush_express", "SessionLinkActions::flush_if_express"]
