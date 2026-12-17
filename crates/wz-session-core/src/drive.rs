@@ -857,9 +857,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
 /// `event` for the engine and `outcome` under `fail`, and the message dropped with nothing of it
 /// recorded, the step waiting on for one it takes, under `ignore`.
-#[cfg(any(
-    feature = "codec-init-body",
-    all(feature = "session-unicast-accept", feature = "codec-open-body")
+#[cfg(all(
+    wz_frame_admission,
+    any(
+        feature = "codec-init-body",
+        all(feature = "session-unicast-accept", feature = "codec-open-body")
+    )
 ))]
 fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
