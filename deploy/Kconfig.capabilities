@@ -674,7 +674,7 @@ config WZ_CAP_LINK_DTLS
 	select WZ_CAP_LINK_TLS_PSK
 	select WZ_CAP_UDP_LISTEN
 	help
-	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only.
+	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSPORT_TLS

@@ -23,9 +23,16 @@
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
-#if defined(WZ_TLS_DTLS)
-#endif
 #include <mbedtls/x509_crt.h>
+
+/* A datagram build needs the library's DTLS, its cookie exchange, and the HMAC-SHA256 the port's
+ * cookies are made with (`cookie_write`): a library configured without them is refused here, by
+ * name, rather than at the first handshake. */
+#if defined(WZ_TLS_DTLS) &&                                                                      \
+	(!defined(MBEDTLS_SSL_PROTO_DTLS) || !defined(MBEDTLS_SSL_DTLS_HELLO_VERIFY) ||          \
+	 !defined(PSA_WANT_ALG_HMAC) || !defined(PSA_WANT_ALG_SHA_256))
+#error "wz_tls.c: WZ_TLS_DTLS needs a library with MBEDTLS_SSL_PROTO_DTLS, MBEDTLS_SSL_DTLS_HELLO_VERIFY, PSA_WANT_ALG_HMAC and PSA_WANT_ALG_SHA_256"
+#endif
 
 #if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
 #include <mbedtls/memory_buffer_alloc.h>

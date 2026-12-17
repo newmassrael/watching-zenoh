@@ -162,8 +162,9 @@ What is per target is only the library build: the host builds the pinned Mbed TL
 - The refusal at `crates/wz-tls-mbedtls/src/lib.rs:45-52` goes. What it guarded is stated by
   the build that has the library instead: with `vendored`, the host configuration defines DTLS
   whenever `dtls` is on; without it, `wz_tls.c` refuses to compile a `WZ_TLS_DTLS` build
-  against a library that lacks `MBEDTLS_SSL_PROTO_DTLS` or `MBEDTLS_SSL_COOKIE_C` (an
-  `#error` naming the Kconfig switch). The same goes for the comment in
+  against a library that lacks `MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_DTLS_HELLO_VERIFY` or the
+  HMAC-SHA256 the port's own cookies are made with (an `#error` naming each); the library's
+  `MBEDTLS_SSL_COOKIE_C` is no longer read (step 3). The same goes for the comment in
   `crates/wz-capi-pico/Cargo.toml:1854`.
 - Windows: the DLL's UDP socket (`crates/wz-runtime-posix/src/windows/net.rs:417`) is a
   `DatagramSocket`; with the refusal gone the Windows build of `link-dtls` is the host one.
