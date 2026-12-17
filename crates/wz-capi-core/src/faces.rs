@@ -2964,8 +2964,10 @@ impl Inner {
     /// upstream's matching status counts them: `Session::matching_status_local` walks the
     /// session's subscribers and queryables whatever origin each was declared for.
     fn local_entity_matches(&self, plane: FilterPlane, keyexpr: &str, any_origin: bool) -> bool {
+        // A queryable's key is held as the program declared it, which may not be in canon form,
+        // so its inclusion is read on its form.
         #[cfg(feature = "queryable")]
-        use wz_runtime_tokio::keyexpr_match::keyexpr_includes;
+        use wz_session_core::keyexpr_canon::keyexpr_includes_as_canon as keyexpr_includes;
         match plane {
             FilterPlane::Subscribers => self.subs.iter().any(|sub| {
                 (any_origin || sub.allowed_origin.allows_local())
