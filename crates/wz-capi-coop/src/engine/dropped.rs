@@ -8,7 +8,7 @@
 //! not compiled in asks none of it (`DroppedLog::WRITES`).
 
 use super::*;
-use wz_session_core::dropped::{Dropped, DroppedLog};
+use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
 use wz_session_core::multicast_peer_lost::MulticastPeerId;
 
@@ -95,7 +95,7 @@ pub(super) fn tell_unasked<
     #[cfg(wz_group_senders)] sender: Option<MulticastPeerId>,
     record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
 ) {
-    if !DroppedLog::WRITES {
+    if !wz_session_core::dropped::DroppedLog::WRITES {
         return;
     }
     let (request, what) = if let Some(end) = record.response_final() {
