@@ -16765,7 +16765,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        not(wz_owners)
     ))]
     pub(crate) fn faces_ended_unlooked(&self) -> usize {
         self.direct
