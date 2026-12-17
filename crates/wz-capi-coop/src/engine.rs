@@ -3995,16 +3995,10 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(feature = "std")]
     pub(crate) after_bring_up: AfterBringUp,
-    /// The placings of a link the read left to its face's place, their try having found the place
-    /// held by a send (`direct`).
+    /// The placings of a link the read left to its face's place, a dial's made link's or one taken
+    /// off a port, their try having found the place held by a send (`direct`).
     #[cfg(wz_place_waits)]
     pub(crate) placings_left: core::sync::atomic::AtomicUsize,
-    /// What a test runs once, on the read's thread, before it takes a face's send place ahead of
-    /// the session's lock (a taken link's placing), a take that waits for a send holding the
-    /// place: where a test that holds the place learns, with no clock, that the read reached that
-    /// wait (`direct`).
-    #[cfg(all(feature = "std", feature = "listen", wz_place_waits))]
-    pub(crate) before_placing_wait: AfterBringUp,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
     /// that wait, and looks at what it holds there (`tests::one_lock`).
@@ -4292,21 +4286,6 @@ impl Takes {
     fn brought_up(&self) {
         let hook = self
             .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
-        if let Some(hook) = hook {
-            hook();
-        }
-    }
-
-    /// Run, once, what a test set to run before the read takes a face's send place for a taken
-    /// link's placing (`before_placing_wait`), taken out before it runs, as [`Self::brought_up`]
-    /// does.
-    #[cfg(all(feature = "std", feature = "listen", wz_place_waits))]
-    fn before_placing_wait(&self) {
-        let hook = self
-            .before_placing_wait
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -8432,17 +8411,36 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     abi: core::marker::PhantomData<fn() -> Abi>,
     /// What the face's life and its telling keep of the face beside its link (`FaceUp`).
     up: FaceUp,
-    /// The link the face's last dial made until its handshake is begun, with what the dial named
-    /// of the endpoint it reached beside its life's row: nothing in a build without `listen`,
-    /// whose endpoint is the life's row alone. Let go of with the face's links
-    /// (`Ending::end_links`) or with the record.
-    opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
+    /// The link made for the face and not placed yet: its last dial's until its handshake is
+    /// begun, or one taken off a port whose placing was left to the face's place
+    /// (`Session::leave_placing`), with what the record keeps of its endpoint (`MadeLink`). Let go
+    /// of with the face's links (`Ending::end_links`) or with the record.
+    opened: Option<(OpenedLink<L::Pump, LinkCount>, MadeLink)>,
     /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
     /// face that dials again holds the link of each life in turn, each counting its own from zero
     /// (`link-facts`).
     #[cfg(feature = "link-facts")]
     lost_earlier: u64,
 }
+
+/// What a face's record keeps of the endpoint of a link made for the face and not placed yet
+/// (`Face::opened`), and so which role its session is placed in (`Session::begin_handshake`).
+/// A build without `listen` takes no link off a port, and keeps nothing.
+enum MadeLink {
+    /// Made by the face's dial: what the dial named of the endpoint it reached beside its life's
+    /// row.
+    Dialled(DialNamed),
+    /// Taken off a port: the row of the endpoint the port is stated for, where it states one.
+    #[cfg(feature = "listen")]
+    Taken(Option<usize>),
+}
+
+// A taken link's row lies in the room a dial's named endpoint takes, so a record grows by none.
+const _: () = assert!(
+    core::mem::size_of::<MadeLink>() == core::mem::size_of::<DialNamed>()
+        && core::mem::align_of::<MadeLink>() == core::mem::align_of::<DialNamed>(),
+    "a taken link's endpoint row is kept in no more room than a dial's named endpoint"
+);
 
 /// What a face's record keeps of the face beside its link: the telling of the session's
 /// declarations to the link's peer and what the link said of its peer, under the session's lock.
@@ -8782,7 +8780,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
 
     /// The made link waits in the record for its handshake.
     fn hold_made(&mut self, opened: OpenedLink<L::Pump, LinkCount>, named: DialNamed) {
-        self.opened = Some((opened, named));
+        self.opened = Some((opened, MadeLink::Dialled(named)));
     }
 
     /// A departure is held only where the session's watchers of its faces are told them.
