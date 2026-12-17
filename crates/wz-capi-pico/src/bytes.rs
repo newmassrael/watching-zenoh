@@ -217,12 +217,83 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
 
 /// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
 /// it returns: room for a text whose length is known only once it has been counted
-/// (`wz_session_core::text_out::SliceText`), or for a sample laid whole for a callback that reads
-/// each part in one slice, which no frame of the caller's stack is sized for. `NoRoom` when there
-/// is no block that large.
-#[cfg(any(feature = "admin-space", feature = "advanced"))]
+/// (`wz_session_core::text_out::SliceText`), which no frame of the caller's stack is sized for.
+/// `NoRoom` when there is no block that large.
+#[cfg(feature = "admin-space")]
 pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Result<R, NoRoom> {
     Block::lend_room(len, use_area).ok_or(NoRoom)
+}
+
+/// Lend `then` the byte strings of a sample as its marshal reads them, `payload` and the three
+/// `others` (a reply's attachment and schema, a held sample's key, attachment and schema): each
+/// where it lies in one slice; a payload its lender lent across its memory as a chain of its pieces
+/// unless `whole`; and every other part so lent laid whole into one block of the payload pools,
+/// held for the call, as zenoh-pico hands a sample whose payload it holds in one slice. `false`,
+/// and `then` not called, when the pools have no room for the block.
+// Out of line: a reply and a held sample of the advanced subscriber lend their parts through this
+// one body.
+#[cfg(any(feature = "query", feature = "advanced"))]
+#[inline(never)]
+pub(crate) fn lend_runs(
+    payload: &RunRef<'_>,
+    others: [&RunRef<'_>; 3],
+    whole: bool,
+    then: &mut dyn FnMut(&ByteBuf, [&[u8]; 3]),
+) -> bool {
+    // SAFETY: each run is the caller's, which outlives the payloads lent over them, let go before
+    // this returns.
+    let payload = unsafe { ByteBuf::lent_run(payload) };
+    // SAFETY: as above.
+    let [first, second, third] = others.map(|run| unsafe { ByteBuf::lent_run(run) });
+    let parts = [
+        (&payload, payload.flat().is_none() && whole),
+        (&first, first.flat().is_none()),
+        (&second, second.flat().is_none()),
+        (&third, third.flat().is_none()),
+    ];
+    let unlaid = ByteBuf::new();
+    let laid = parts.map(|(run, lays)| if lays { run } else { &unlaid });
+    let mut starts = [core::ptr::null::<u8>(); 4];
+    let block = if parts.iter().any(|&(_, lays)| lays) {
+        let Some(block) = Block::laid(&laid, &mut starts) else {
+            return false;
+        };
+        Some(block)
+    } else {
+        None
+    };
+    let [(_, lays_payload), (_, lays_first), (_, lays_second), (_, lays_third)] = parts;
+    let [payload_at, first_at, second_at, third_at] = starts;
+    // SAFETY: each part laid was written at its start of `block`, held until `then` returns,
+    // and nothing writes it meanwhile.
+    let (laid_payload, read) = unsafe {
+        (
+            lays_payload.then(|| ByteBuf::lent(read_part(&payload, true, payload_at))),
+            [
+                read_part(&first, lays_first, first_at),
+                read_part(&second, lays_second, second_at),
+                read_part(&third, lays_third, third_at),
+            ],
+        )
+    };
+    then(laid_payload.as_ref().unwrap_or(&payload), read);
+    drop(block);
+    true
+}
+
+/// The bytes of the part `run`: where it `lays`, the `run.len()` bytes at `start` it was laid
+/// at; else the one piece where its lender lends it.
+///
+/// # Safety
+/// Where `lays`, `start` holds `run.len()` bytes for as long as the answer is read.
+#[cfg(any(feature = "query", feature = "advanced"))]
+unsafe fn read_part(run: &ByteBuf, lays: bool, start: *const u8) -> &[u8] {
+    if lays {
+        // SAFETY: the caller's.
+        unsafe { core::slice::from_raw_parts(start, run.len()) }
+    } else {
+        run.flat().unwrap_or_default()
+    }
 }
 
 /// One holder's share of a block: a payload's storage, or a string's or a slice's that payloads
@@ -314,7 +385,7 @@ impl Block {
 
     /// Lend `use_area` the first `len` bytes of a new block, zeroed, the block given back when it
     /// returns.
-    #[cfg(any(feature = "admin-space", feature = "advanced"))]
+    #[cfg(feature = "admin-space")]
     fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
         let block = Self::with_room(len)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
@@ -692,7 +763,7 @@ impl ByteBuf {
     /// # Safety
     /// `run` stays at its address, valid and unchanged with the bytes it lends, until this payload
     /// is dropped.
-    #[cfg(any(test, feature = "query"))]
+    #[cfg(any(test, feature = "query", feature = "advanced"))]
     pub(crate) unsafe fn lent_run(run: &RunRef<'_>) -> Self {
         match run.flat() {
             // SAFETY: the caller's.
@@ -3129,6 +3200,52 @@ mod block_tests {
         drop(block);
         let slice = kept.kept().expect("room");
         assert_eq!((slice.as_slice(), slice.holders()), (&b"cd"[..], 1));
+    }
+
+    /// A sample's parts are lent where each lies in one slice and laid whole where it lies across
+    /// chunks, its payload so laid only where `whole` asks and lent as the chain of its pieces
+    /// otherwise. Turned red by `lend_runs` laying a part that lies in one slice, lending a walked
+    /// key unlaid, or laying the payload under `fragments`.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_samples_parts_are_laid_only_where_they_are_walked() {
+        use wz_session_core::byte_run::laid_in_chunks;
+        let mut key_span = [0u8; 128];
+        let key = laid_in_chunks(&mut key_span, 3, b"k/held/key").expect("a chain");
+        let mut payload_span = [0u8; 128];
+        let payload = laid_in_chunks(&mut payload_span, 4, b"PAYLOAD").expect("a chain");
+        let attached: &[u8] = b"att";
+        let attachment = RunRef::of(attached);
+        let mut read = Vec::new();
+        for whole in [true, false] {
+            let lent = lend_runs(
+                &payload.run(),
+                [&key.run(), &attachment, &RunRef::EMPTY],
+                whole,
+                &mut |payload, [key, attachment, schema]| {
+                    read.push((
+                        payload.pieces(),
+                        payload.copied().expect("room").as_slice().to_vec(),
+                        key.to_vec(),
+                        attachment.as_ptr(),
+                        attachment.len(),
+                        schema.len(),
+                    ));
+                },
+            );
+            assert!(lent);
+        }
+        let laid = |pieces: usize| {
+            (
+                pieces,
+                b"PAYLOAD".to_vec(),
+                b"k/held/key".to_vec(),
+                attached.as_ptr(),
+                3,
+                0,
+            )
+        };
+        assert_eq!(read, [laid(1), laid(2)]);
     }
 
     /// Counts the releases of a caller's buffer.

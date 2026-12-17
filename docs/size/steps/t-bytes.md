@@ -375,9 +375,19 @@ whose drop lets the block go, a string's terminator past its size.
 
 ### 5.5 ADV-B, the consumer
 
-`hand_adv_sample` lends the walked sample's parts as lent chains (`whole`: laid by
-`copy_to`); `WalkedSample::flat`, `view_over`, `copy_whole` and `lend_area`'s advanced
-use go. After TB-2b, the step whose lent chain it lends.
+`hand_adv_sample` hands a sample lent whole as its view, and a held or recovered one by the
+reply's body, now one for both (`bytes::lend_runs`, which `get::lend_parts` calls): each part
+lent where it lies in one slice; a payload across several chunks lent as the chain of its pieces
+(`fragments`) or laid whole by `copy_to` (`whole`); the key, the attachment and the schema laid
+whole where they lie across chunks, as a C sample reads each in one slice. The marshal views the
+chain (`pubsub::hand_sample_over`). `WalkedSample::view_over` stays, made public: the one body
+that reads a sample over its parts, which the C marshal now reads over the lent parts.
+**Deletes** from the C library: `WalkedSample::flat`, `WalkedSample::copy_whole`, `lend_area`'s
+advanced use and `get::read_part`; `flat` and `copy_whole` stay in `wz-ext-pubsub` for
+`Delivery::with_view`, whose readers (the Rust API, the zenoh-c library) read a sample in one
+slice a part and are not in the pico images. Tests: the parts laid and lent under both policy
+values; a marshal over a chain and over one piece. After TB-2b, the step whose lent chain it
+lends.
 
 ## 6. Not in this replacement
 

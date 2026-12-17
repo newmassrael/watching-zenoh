@@ -1,0 +1,11 @@
+summary = '''
+A sample an advanced subscriber held back or recovered, a part of which lies across several of the
+subscriber's chunks, is handed to the program as a reply its own cache answers is: under the
+build's `held-payload-pieces` policy `fragments`, `z_sample_payload` lends the payload as the
+pieces it lies in, `z_bytes_get_contiguous_view` refusing it as for any payload of several pieces;
+under `whole`, the default, it is laid in one piece as before. The key, the attachment and the
+schema are laid in one slice each, as before. No signature, type or layout changes.
+'''
+change = "meaning"
+reason = "a held sample's payload across chunks follows the held-payload-pieces policy, as a reply's does"
+approved_by = "the owner's delegate, 2026-12-18"
