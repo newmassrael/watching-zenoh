@@ -408,7 +408,10 @@ fn the_links_batch_is_held_to_the_snapshots() {
     .expect("a batch the snapshot holds lays an arena out");
     assert_eq!(fits.link_bytes(), 512);
     #[cfg(wz_links_lent)]
-    assert_eq!(row(&fits, "link receive buffers").entry_bytes, 512);
+    assert_eq!(
+        row(&fits, "link receive buffers").entry_bytes,
+        512 * crate::arena::LINK_RX_BATCHES
+    );
     assert_eq!(
         ArenaPlan::of(
             &CoopConfig {
@@ -495,7 +498,7 @@ fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {
     );
     assert_eq!(
         row(&datagrams, "link receive buffers").entry_bytes,
-        usize::from(BATCH),
+        usize::from(BATCH) * crate::arena::LINK_RX_BATCHES,
         "a peer's whole batch is read"
     );
     let streams = ArenaPlan::of(&dialling("tcp/127.0.0.1:7447"), &limits)
@@ -976,9 +979,13 @@ fn the_link_buffers_read_without_a_plan_are_the_plans_rows() {
         );
         assert_eq!(
             (transmit.count, transmit.entry_bytes),
-            (buffers.transmit, buffers.slot)
+            (buffers.transmit, buffers.ring)
         );
-        assert_eq!(buffers.bytes, usize::from(config.batch_size));
+        assert_eq!(
+            buffers.bytes,
+            usize::from(config.batch_size) * crate::arena::LINK_RX_BATCHES
+        );
+        assert_eq!(buffers.ring, buffers.slot * crate::arena::LINK_TX_SLOTS);
         assert_eq!(plan.reassembly().1, buffers.chains);
         if LINKS_SHARE_POOLS {
             assert!(buffers.receive <= caps::RX_POOL_BUFFERS.min(links));
@@ -1638,7 +1645,7 @@ fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
         ..client_config()
     };
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    let batch = row(&plan, "link receive buffers").entry_bytes;
+    let batch = plan.link_bytes();
     let places = row(&plan, "handed leg places");
     assert_eq!(places.entry_bytes, batch, "a place is a batch long");
     let expected = match SessionPolicy::defaults().held_publish_drop() {
@@ -2323,7 +2330,10 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
         pooled(caps::RX_POOL_BUFFERS, held),
         "the links share a pool, of no more buffers than links"
     );
-    assert_eq!(row(&plan, "link receive buffers").entry_bytes, batch);
+    assert_eq!(
+        row(&plan, "link receive buffers").entry_bytes,
+        crate::arena::LINK_RX_BATCHES * batch
+    );
     assert_eq!(link_places(&plan), held);
     assert_eq!(
         row(&plan, "link transmit slots").count,
@@ -2390,8 +2400,8 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
         let heads = row(&plan, "link receive heads");
         assert_eq!(
             buffers.entry_bytes,
-            usize::from(batch).next_multiple_of(CELL_HEAD),
-            "a buffer of a batch of {batch}"
+            (usize::from(batch) * crate::arena::LINK_RX_BATCHES).next_multiple_of(CELL_HEAD),
+            "a buffer of the batches of {batch}"
         );
         assert_eq!(
             (heads.count, heads.entry_bytes),
