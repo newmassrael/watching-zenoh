@@ -531,7 +531,7 @@ mod tests {
     const UP: DialEnd = DialEnd::Established { remote: None };
 
     fn directory_with(locators: &[&str]) -> Box<LoopDirectory> {
-        let mut directory = Box::new(LoopDirectory::new());
+        let mut directory = LoopDirectory::boxed();
         let texts: Vec<String> = locators.iter().map(|l| (*l).to_owned()).collect();
         learn_locators(&mut directory, &A, &texts, LocatorSource::Linkstate, 0);
         directory
