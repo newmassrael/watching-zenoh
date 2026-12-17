@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A UDP dial naming an interface on a stack where zenoh-pico passes over the interface (Windows, Zephyr) binds as one that names none, as pico does.
+'''
+changes = '''
+- DatagramSocket::PASSES_OVER_INTERFACE (default false); dial_socket ignores the interface where it is true; Windows and Zephyr sockets set it, citing pico's udp sources.
+- No body deleted; lwIP still refuses where pico binds.
+'''
+verification = '''
+- coop 2 and zephyr 1 passed; the Windows test checks and lints for x86_64-pc-windows-msvc; clippy rc0; static gates rc0.
+- Kind: defect fix (preset parity).
+'''
+carry = '''
+- the Windows test run on the Windows verification host; lwIP interface binding as pico; the zenoh preset's udp iface.
+'''
