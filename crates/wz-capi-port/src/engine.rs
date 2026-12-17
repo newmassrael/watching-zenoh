@@ -1102,10 +1102,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The row at cursor `at` of the established faces' links: each face's links in order, the
     /// faces in the order [`Self::face_snapshots`] lists them; `None` past the last. A caller
     /// walks the faces by asking `0`, `1`, ... until `None`. The session's lock is held only
-    /// while the one row is read, and the row is handed with the texts it names copied out of the
-    /// engine's table ([`LinkTexts`]), so a caller may hand each to a program's callback between
-    /// two calls. A face that comes up or goes down between
-    /// two calls may be skipped or met twice: a reader that must miss none watches the faces
+    /// while the one row is read, and the row is handed with its ends' locators written out of the
+    /// engine's table ([`LinkTexts::read`]), so a caller may hand each to a program's callback
+    /// between two calls. A face that comes up or goes down between two calls may be skipped or
+    /// met twice: a reader that must miss none watches the faces
     /// ([`Self::watch_faces`]) before it walks them, and the watch's events cover the difference.
     /// Every engine answers it from its faces where it keeps them, one row read and nothing else:
     /// a reader walks every row, so a row read through a snapshot of every face made a walk cost
@@ -1137,32 +1137,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
-    /// Begin a history of the faces for a watcher being registered, and hand `register` the
-    /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
-    /// numbered below it were taken out to be told, and the faces as they left them are read with
-    /// [`Self::announced_face_link_at`]; the watcher is owed every change numbered at it and past.
-    /// `register` is called once, in the engine's span in which no change is taken out, so a
-    /// watcher it puts where the hand-out reads its watchers misses none and is told none twice;
-    /// it takes no lock of the engine's. Until [`Self::end_face_history`] nothing is handed out,
-    /// so the faces read stay as announced while the history is read with no lock held, and a
-    /// history's reader may call into the session. The provided answer, for an engine that tells
-    /// no change, starts at `0`.
-    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        register(0);
-    }
-
-    /// The row at cursor `at` of the faces as the changes taken out before the history begun with
-    /// [`Self::begin_face_history`] left them, read as [`Self::face_link_at`] reads the faces that
-    /// stand; `None` past the last. The provided answer, for an engine that tells no change, reads
-    /// the faces that stand.
-    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.face_link_at(at)
-    }
-
-    /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.
-    /// The provided answer does nothing.
-    fn end_face_history(&self) {}
-
     /// Tell `sink` each time a face comes up or goes down, from now on, and answer the id that
     /// stops it ([`Self::unwatch_faces`]). The sink runs where the session hands out its
     /// callbacks and never under the session's lock, so it may reach back into the session.
@@ -1179,8 +1153,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// its links in order, or the one row of a face with none, and answer the id that stops it
     /// ([`Self::unwatch_faces`]). Where the sink runs and when the watch is refused are as for
     /// [`Self::watch_faces`], and [`Refusal::TableFull`] by an engine whose table of watchers is
-    /// at its bound. Each row carries the number of its change, in the sequence a history starts
-    /// in ([`Self::begin_face_history`]): an engine that writes its rows in place numbers them as
+    /// at its bound. Each row carries the number of its change, in the session's order of its
+    /// changes: an engine that writes its rows in place numbers them as
     /// it hands them out, with nothing allocated for an event, and one that tells snapshots
     /// numbers them in the record of its faces (`face_record`, a host's). The provided answer is
     /// [`Refusal::NotBuilt`], as for [`Self::watch_faces`].

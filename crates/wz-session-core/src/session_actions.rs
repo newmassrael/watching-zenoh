@@ -17518,9 +17518,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         keyexpr_suffix,
                     );
                 }
+                let form = self.interest_form();
                 let mut interest = crate::lent_control::interest_or_final(
                     interest_id,
-                    ask.wire_kinds(self.params.policy.liveliness_interest_keyexprs()),
+                    ask.wire_kinds(form.keyexprs),
                     ask.current,
                     ask.future,
                     ask.aggregate,
@@ -17528,7 +17529,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     keyexpr_suffix,
                 )?;
                 let mut qos = crate::sample::QosLevel::DEFAULT;
-                if ask.carries_qos() {
+                if ask.carries_qos(form.qos) {
                     interest = crate::lent_control::interest_propagated(interest);
                     qos = crate::declare_ext_qos::QOS_DECLARE;
                 }
@@ -17565,7 +17566,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let interest = crate::interest_build::build_interest_asked(
             interest_id,
             ask,
-            self.params.policy.liveliness_interest_keyexprs(),
+            self.interest_form(),
             keyexpr_mapping_id,
             keyexpr_suffix,
         )?;
@@ -17913,6 +17914,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The form this session writes the Request of each query it asks in: its policy's
+    /// (`request-target`, [`crate::policy::QueryForm::of`]).
+    pub fn query_form(&self) -> crate::policy::QueryForm {
+        crate::policy::QueryForm::of(&self.params.policy)
+    }
+
+    /// The form this session writes each Interest of its own in: its policy's
+    /// (`liveliness-interest-keyexprs`, `liveliness-interest-qos`,
+    /// [`crate::policy::InterestForm::of`]).
+    pub fn interest_form(&self) -> crate::policy::InterestForm {
+        crate::policy::InterestForm::of(&self.params.policy)
+    }
+
     /// Send a `get`: written from its borrowed description straight into the slot the link lends
     /// ([`crate::lent_request::RequestWriter`]), with no owned request and nothing allocated, the
     /// bytes the owned builder writes for the same description.
@@ -17958,7 +17972,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.rewrites_originated_keys() {
             return self.send_owned_get(parts);
         }
-        let writer = crate::lent_request::RequestWriter::new(parts);
+        let writer = crate::lent_request::RequestWriter::new(parts, self.query_form());
         let qos = parts.query.qos;
         #[cfg(feature = "transport-stats")]
         let class = self.outbound_get_class(&writer);
@@ -17993,7 +18007,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_owned_get(&self, parts: crate::query_parts::GetParts<'_>) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            let request = parts.owned_request()?;
+            let request = parts.owned_request(self.query_form())?;
             // A request is dispatched below the egress arm, so the namespace decorates it here,
             // as upstream's `Namespace` decorates every query its face sends
             // (`zenoh/src/net/routing/namespace.rs` @ `fn send_request(&self, msg: &mut Request) {`).
@@ -20063,7 +20077,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let interest = crate::interest_build::build_interest_asked(
                         interest_id,
                         ask,
-                        self.params.policy.liveliness_interest_keyexprs(),
+                        self.interest_form(),
                         mapping_id,
                         suffix.as_deref(),
                     )

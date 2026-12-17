@@ -1260,6 +1260,24 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "data-block",
     ),
     (
+        "request-target",
+        "WZ_POLICY_REQUEST_TARGET",
+        &["omit", "carry"],
+        "omit",
+    ),
+    (
+        "consolidation-numbering",
+        "WZ_POLICY_CONSOLIDATION_NUMBERING",
+        &["none-at-zero", "auto-at-zero"],
+        "none-at-zero",
+    ),
+    (
+        "liveliness-interest-qos",
+        "WZ_POLICY_LIVELINESS_INTEREST_QOS",
+        &["omit", "carry"],
+        "omit",
+    ),
+    (
         "liveliness-interest-keyexprs",
         "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS",
         &["ask", "omit"],
@@ -1420,6 +1438,9 @@ pub const CARRIED: &[(&str, &str)] = &[
         "tls-empty-roots-refused",
     ),
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-session-rules"),
+    ("WZ_POLICY_REQUEST_TARGET", "zenoh-session-rules"),
+    ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
+    ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSE_TELLS_PEERS", "close-tells-peers"),
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
@@ -1462,11 +1483,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
-    (
-        "WZ_POLICY_KEY_DECLARATION_DEMAND",
-        "zenoh-c",
-        "south-on-interest",
-    ),
     (
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
         "zenoh",
@@ -1521,6 +1537,16 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh", "query-key"),
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-c", "query"),
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh", "query"),
+    ("WZ_POLICY_REQUEST_TARGET", "zenoh-c", "carry"),
+    ("WZ_POLICY_REQUEST_TARGET", "zenoh", "carry"),
+    (
+        "WZ_POLICY_CONSOLIDATION_NUMBERING",
+        "zenoh-c",
+        "auto-at-zero",
+    ),
+    ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh", "auto-at-zero"),
+    ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-c", "carry"),
+    ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh", "carry"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh-c", "none"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh", "none"),
     ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh-c", "zenoh"),

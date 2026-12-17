@@ -1005,6 +1005,13 @@ pub mod face;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod face_plane;
 
+// A program's listeners of the faces, each a row of the face plane ([`face_plane`]) holding its
+// closure behind the row's gate, under the platform's lock (`wz-platform`). Named by a C ABI with
+// listeners of transports and links, on a target that has the face plane; the feature brings
+// `alloc`, which the plane is gated by too.
+#[cfg(feature = "face-listener-rows")]
+pub mod face_listener_rows;
+
 // The lock a plane of the session keeps its state under, named by the engine. Unconditional: it
 // is a trait and needs no feature.
 pub mod plane_lock;
