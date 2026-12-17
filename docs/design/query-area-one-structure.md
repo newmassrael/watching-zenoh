@@ -228,3 +228,23 @@ walk. Deleted: `make_get_call`, `end_get_call`, `hand_admitted`, `GetCall::hand`
   `Infallible`), so `Walk` takes one parameter list in every build;
 - the walk's size is held by asserting a get's arm is no larger than a sample's, which every build
   with Pushes has; a build of gets without Pushes has no sample's arm to hold it to.
+
+**Q4 as built.** An engine's one reply body is `SessionApi::reply_query(row, key, &QueryAnswer,
+ReplyFrom)`: the answer by value, and beside it the responder and the timestamp stack a responder
+object holds (`ReplyFrom`, written by `QueryAnswer::write_as`). The cooperative engine stages it
+once (`Session::reply_query`), the routed arm writing it the same way (`reply_routed`). Writing
+through a responder is `wz_capi_port::answer_query`, a free function over `reply_query` by the
+responder `ByValue`, which hands each answer with what was set on it and states the row
+unanswered once one answer was refused for want of its query. zenoh-pico's doors reach their
+query by `Route` (the session's handle and the row, two words) and answer through the same body.
+Deleted: `SessionApi::answer_query`, the cooperative engine's `Replying` (its staging and its
+`ReplyOut`), `reply_row`, `write_answer` and its own `answer_query`; zenoh-pico's
+`QueryCall`, `RowCall` with its `keep` and `answer`, `lend_call`, `answer_by_row`,
+`name_the_responder` and `Deferred::reply`. Where the design differs:
+
+- each reply of a kept query is its own turn of the engine, where one call of the old
+  `answer_query` held one turn for all its replies;
+- the doors' tests meet a session the simulated world asks (`query/door_tests.rs`), where they
+  met a seam of the door;
+- `end_answer`'s closures and `keyed_meta_run` stay: they are the Final's and the cache's, which
+  Q5 and J8 reach.
