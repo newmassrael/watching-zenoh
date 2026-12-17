@@ -20,7 +20,9 @@ zenoh-pico's 21,732 are `src/api/advanced_subscriber.c` 13,808, `src/api/advance
 4,254 and the two headers' inline bodies 2,951 and 719. wz keeps its publisher's cache in this
 cell (`wz_ext_pubsub::advanced_cache`), so zenoh-pico's cache is paired with it here and the
 target is the pair: **the advanced owners of the doors area at most 24,210 B in
-pico-api-coop-nostd**, 12,211 B less than today. The client and the peer images link no advanced
+pico-api-coop-nostd**, 12,211 B less than today; with the bodies zenoh-pico reaches only from its
+advanced entities outside this cell (section 4.5, paired 2026-12-17) **28,491 B**, 7,930 B less
+than today. The client and the peer images link no advanced
 body on either side (0 and 0 in `pico-client-coop-nostd` and `pico-peer-coop`), and stay at 0.
 No step adds RAM: the samples stay in the chunks the session reserves for them today.
 
@@ -277,7 +279,7 @@ row; the replacement is judged when all have landed (section 5).
 | MACHINE | 0 | 6,636 | ADV-2 | 0 |
 | SAMPLE | 3,337 | 3,971 | ADV-2 | 3,337 |
 | MISS | 887 | 1,497 | ADV-2 | 887 |
-| CACHE and STORE | 2,500 | 8,694 | ADV-1 | 2,500, or with the pairs of 4.5 |
+| CACHE and STORE | 2,500 + 4,281 of 4.5 | 8,694 | ADV-1 | 6,781 |
 | PUB | 5,048 | 7,064 | ADV-3 | 5,048 |
 | DECLARE | 4,539 | 4,888 | WS-4 | 4,539 |
 | UNDECLARE | 1,171 | 1,569 | WS-4 | 1,171 |
@@ -371,21 +373,33 @@ pub->_cache)` (`src/api/advanced_publisher.c` @ `ze_advanced_publisher_put`). Th
 one body takes the block's cache and sequence as an argument and writes the record in the put's
 body.
 
-### 4.5 What the pairing leaves out
+### 4.5 The bodies zenoh-pico counts outside the cell, paired
 
 zenoh-pico reaches these bodies only from its advanced entities and counts them outside the
-doors cell (explain report of 2026-12-17, `grep` of their callers at the pin):
-`src/utils/time_range.c` 1,988 (language), `src/collections/sortedmap.c` 948 and its sample
-maps' element frees 190, `_z_query_params_next` 186, `_z_splitstr_nextback`,
-`_z_splitstr_next`, `_z_splitstr_split_once` and `_z_str_se_atoui` 348, and the inlined share
-of `_ze_advanced_subscriber_populate_query_params` counted in the language area 621: 4,281 B.
+doors cell (explain report of 2026-12-17). The coordinator paired them with the cell on
+2026-12-17: one mechanism is one family on both sides, so they count on zenoh-pico's side here.
+Every caller at the pin (`grep -rlw <name> src include`, the body's own file and header left
+out):
+
+| zenoh-pico body | bytes, area | its callers |
+|---|---|---|
+| `src/utils/time_range.c` (`_z_time_range_from_str`, `_to_str`, `_contains_at_time`, `_parse_duration`, `_parse_time_bound`, `_resolve_offset`) | 1,988, language | `src/collections/advanced_cache.c`, `src/api/advanced_subscriber.c` |
+| `src/collections/sortedmap.c` | 948, language | through the typed sample maps of `include/zenoh-pico/api/advanced_subscriber.h`, used by `src/api/advanced_subscriber.c` alone |
+| the sample maps' element frees | 190, language, sessions and codec | the same typed maps |
+| `_z_query_params_next` (`src/utils/query_params.c`) | 186, language | `src/collections/advanced_cache.c` |
+| `_z_splitstr_next`, `_z_splitstr_split_once` | 143, language | `src/collections/advanced_cache.c`, `src/utils/query_params.c`; `split_once` from `src/utils/string.c` alone |
+| `_z_splitstr_nextback` | 109, language | `src/api/advanced_subscriber.c` |
+| `_z_str_se_atoui`, `_z_splitstr_is_empty` | 96, language | `src/collections/advanced_cache.c` |
+| the share of `_ze_advanced_subscriber_populate_query_params` its inlined string helpers put in the language area | 621, language | the function itself |
+| total | 4,281 | |
+
 They are the counterparts of wz's `pico_time_range`, its hold-back's chains and its selector
-reading, which wz counts in the cell. Pairing them makes the pair 28,491 and the CACHE and STORE
-target 6,781; leaving them out keeps 24,210 and 2,500. The coordinator decides the pairing; the
-steps do not wait on it.
+reading, which wz counts in the cell. Paired, the cell's target is **28,491 B** and the CACHE and
+STORE target **6,781 B**. Moving them into the advanced family's zenoh-pico patterns is the size
+ledger's family map, handed to the lane that owns that map.
 
 ## 5. When the replacement is judged
 
 When ADV-2, ADV-1, WS-4 and ADV-3 have landed: every job at most its target of section 4, so the
-cell at most 24,210 B in pico-api-coop-nostd (or 28,491 with the pairs of 4.5); no old body
+cell at most 28,491 B in pico-api-coop-nostd with the pairs of 4.5; no old body
 beside its new one; the client and peer images at 0; no RAM added.
