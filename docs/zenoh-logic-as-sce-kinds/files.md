@@ -279,7 +279,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/push/statements.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/query/answering.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/reach.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/counted.rs` | S7 | |
@@ -1583,6 +1582,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/change.rs` | S7 | |
+| `crates/wz-session-core/src/session_tables/get_end.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/own_key.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/plans.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/row_fact.rs` | S7 | |
