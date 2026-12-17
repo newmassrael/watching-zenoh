@@ -115,14 +115,16 @@ peer whose timer came due before it reads. A handshake whose last delay passed f
 
 Stateless until a cookie returns, as today (`wz_tls.c:886-896`, `:933-948`;
 `datagram.rs:736-740`): a hello without a good cookie holds no place. The cookie key is one per
-process, made once (`mbedtls_ssl_cookie_setup`); on engine time it is a value the session's
-memory holds (step 4) instead of a leaked box under a mutex. Its lifetime is not time today: the
+process, made once (`mbedtls_ssl_cookie_setup`); on engine time it is each port's own, made
+with the port and destroyed when it goes, and a session copies the key's id rather than
+borrowing it (step 4), instead of a leaked box under a mutex. Its lifetime is not time today: the
 configuration has no `MBEDTLS_HAVE_TIME`, so Mbed TLS stamps each cookie with a serial and
 takes one back while fewer than `MBEDTLS_SSL_COOKIE_TIMEOUT` (60) cookies were made after it
 (`vendor/mbedtls/library/ssl_cookie.c:61-64`, `:134-137`, `:231-239`). On engine time the
-port gives `mbedtls_ssl_conf_dtls_cookies` its own write and check pair over the library's MAC,
-stamping the engine clock's seconds, so a cookie lives a stated time whatever the hello rate
-(step 3).
+port gives `mbedtls_ssl_conf_dtls_cookies` its own write and check pair (`cookie_write`,
+`cookie_check` in `wz_tls.c`): HMAC-SHA256 of the PSA key store over the stamp and the client's
+address, cut to 28 bytes as the library's own cookie is, the stamp being the engine clock's
+seconds, so a cookie lives 60 s whatever the hello rate (step 3).
 
 ### 2.4 Close
 
@@ -160,8 +162,9 @@ What is per target is only the library build: the host builds the pinned Mbed TL
 - The refusal at `crates/wz-tls-mbedtls/src/lib.rs:45-52` goes. What it guarded is stated by
   the build that has the library instead: with `vendored`, the host configuration defines DTLS
   whenever `dtls` is on; without it, `wz_tls.c` refuses to compile a `WZ_TLS_DTLS` build
-  against a library that lacks `MBEDTLS_SSL_PROTO_DTLS` or `MBEDTLS_SSL_COOKIE_C` (an
-  `#error` naming the Kconfig switch). The same goes for the comment in
+  against a library that lacks `MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_DTLS_HELLO_VERIFY` or the
+  HMAC-SHA256 the port's own cookies are made with (an `#error` naming each); the library's
+  `MBEDTLS_SSL_COOKIE_C` is no longer read (step 3). The same goes for the comment in
   `crates/wz-capi-pico/Cargo.toml:1854`.
 - Windows: the DLL's UDP socket (`crates/wz-runtime-posix/src/windows/net.rs:417`) is a
   `DatagramSocket`; with the refusal gone the Windows build of `link-dtls` is the host one.
@@ -215,8 +218,8 @@ Each step lands on its own, its tests green; the off images stay at 0 at every s
 | 1 | Host, engine time for the handshakes: the blocking handshake goes (`DtlsSocket::dial`, `accept`, `handshake`), leaving the one stepped path; the port steps every peer whose timer fell due and frees one whose handshake Mbed TLS gave up; the socket and `DatagramPort` name that due to the engine through the stack-timer seam. | `datagram.rs` tests stepped on the test clock with no wait hook; new: a port resends its flight when its timer falls due with no input; a port frees a handshake past its last delay; the due a port names; a `DatagramPort` forwards its socket's due and names no wait when due now. `tests::host_dtls`, `tests::dtls_keys`, `files::dtls_coop_roundtrip` unchanged and green. |
 | 2 | The dial on engine time: `DtlsDial` names its socket's input as its answer wait and its timer as its next look, so a read sleeps until the peer answers or the timer falls due, in place of the 1 ms dial look. | a dial whose peer is silent is looked at at its timer, not every look; a dial is answered at the server's flight. |
 | 3 | Close: close_notify on a link's close, the port frees the peer whose link closed, the cookie lifetime on the engine's clock. | the peer reads the link's close as its peer closing; a port holds no place after its peer's link closed. |
-| 4 | No heap: the datagram buffer, key and peers' table in the memory the session lends its links (cells and port slots); the host's keys read from the session's endpoint rows; `dtls` stops asking `alloc`; the cookie key held by the session. | the slot form of `wz-tls-mbedtls` with `dtls` builds; the measured RAM of a `dtls/` link against a `udp/` one. |
-| 5 | One engine everywhere: `dtls_link` in the slot profile, the target refusal replaced by the library check (4), Zephyr's `CONFIG_WZ_DTLS` and `wz_secure_channel`, Windows built as the host. | a Zephyr qemu image dials a host `dtls/` listener; the Windows lane runs `tests::host_dtls`. |
+| 4 | No heap: a dial holds no datagram, its session reading its socket straight into the library's record buffer; a port serves its peers (its one datagram, its key, its peers' table) out of `PortMemory`, which whoever opens it lends it (a `&'static` an image keeps, a box of a host's heap), so a link's place holds the port as two words; `dtls` stops asking `alloc`; the cookie key is the port's own. The host's keys stay in its session's config, which is the host's heap already. | the slot form of `wz-tls-mbedtls` with `dtls` builds; the measured RAM of a `dtls/` link against a `udp/` one. |
+| 5 | One engine everywhere: the target refusal replaced by the library check (4) (5a); one sealing phase and one port for both engines, the slot profile's DTLS among them (5c, `docs/design/dtls-slot-profile.md`); Zephyr's `CONFIG_WZ_DTLS` and `wz_secure_channel` (5b); Windows built as the host. | a Zephyr qemu image dials a host `dtls/` listener; the Windows lane runs `tests::host_dtls`; the slot tests of the slot note. |
 | 6 | The named profile that turns it on; the on image's measured growth told. | profile census; size of the on image. |
 
 ## 9. What this deletes
@@ -224,5 +227,8 @@ Each step lands on its own, its tests green; the off images stay at 0 at every s
 - `DtlsSocket::dial`, `DtlsSocket::accept`, `DtlsSocket::handshake` and their test wait hook
   (`beside`, `BESIDE`) (step 1).
 - The 1 ms dial look for a `dtls/` dial (step 2).
-- `Box` in `datagram.rs`, `Vec`/`String` in `tls/dtls.rs`, the leaked cookie key (step 4).
-- The Linux/QNX `compile_error!` and the Linux/QNX lines of the feature docs (step 5).
+- `Box` in `datagram.rs`, the dial's datagram buffer, the process's leaked cookie key and its
+  mutex (`dtls_cookies`) (step 4).
+- The Linux/QNX `compile_error!` and the Linux/QNX lines of the feature docs (step 5a).
+- The heap engine's own DTLS dial stage, which steps 1 and 2 built: the pending DTLS dial, the
+  dial's input and timer forwards, `DialAwaiting` (step 5c; the slot note, section 2).

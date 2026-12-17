@@ -276,11 +276,13 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     }
 
     /// What the read refused the message for, the entry its chain refused; `None` where it
-    /// refused none.
+    /// refused none. Asked by the owned read of a Push alone, which reads a refused Push again
+    /// for an observer.
     #[cfg(all(
         feature = "alloc",
+        feature = "storage-profile",
         feature = "codec-frame",
-        any(feature = "codec-push", feature = "codec-hello")
+        feature = "codec-push"
     ))]
     pub(crate) fn refusal(&self) -> Option<ExtAdmission> {
         self.refusal

@@ -205,6 +205,39 @@ impl<const N: usize> LocatorDirectory<N> {
         }
     }
 
+    /// The empty directory of [`Self::new`], made where it lives on the heap and never as a value
+    /// on the stack.
+    ///
+    /// The rows are inline, so a directory of hundreds of rows is hundreds of kilobytes, and
+    /// `Box::new(Self::new())` makes it in the frame of `new` and again in its caller's before the
+    /// move: an unoptimised build needs twice its size of stack, more than a small thread has. The
+    /// block is allocated zeroed, which every field but the locator limit is empty in, and the limit
+    /// is written in place.
+    #[cfg(feature = "alloc")]
+    pub fn boxed() -> alloc::boxed::Box<Self> {
+        let mut place = alloc::boxed::Box::<Self>::new_zeroed();
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is the block's, aligned and valid for a `Self`, and zeroed; the limit is
+        // written once through a pointer to it, and the other fields are left as the zeroes each is
+        // empty in.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).locator_len)
+                .write(RuntimeLimits::BUILD.max_locator_len_held());
+            crate::bounded::left_empty(core::ptr::addr_of_mut!((*at).rows));
+            crate::bounded::left_empty(core::ptr::addr_of_mut!((*at).refused));
+        }
+        // Every field is named here, so a field added and not named above fails to compile.
+        let _every_field_written = |directory: &Self| {
+            let Self {
+                rows: _,
+                refused: _,
+                locator_len: _,
+            } = directory;
+        };
+        // SAFETY: every field is a valid value: the limit written above, the others empty zeroes.
+        unsafe { place.assume_init() }
+    }
+
     /// Holds the locators of new rows to `quota`, `MAX_LOCATOR_LEN` as the creator's runtime
     /// limits state it: a confirmation of a new hint whose locator is longer is refused as
     /// [`DirectoryRefusal::LocatorTooLong`]. The rows already held stay.
@@ -387,6 +420,32 @@ mod tests {
 
     const A: DirectoryZid = [0xa1; 16];
     const B: DirectoryZid = [0xb2; 16];
+
+    /// A directory made on the heap is the empty one `new` makes: no row, nothing refused, the
+    /// build's longest locator admitted, and a hint taken. Turned red, where the build lets a node
+    /// state the limit, by `boxed` leaving the limit at its zero bytes, which admit no locator.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_directory_made_on_the_heap_is_the_empty_one_new_makes() {
+        let mut dir = LocatorDirectory::<4>::boxed();
+        assert!(dir.is_empty());
+        assert_eq!(dir.refused(), 0);
+        assert_eq!(
+            dir.locator_len(),
+            LocatorDirectory::<4>::new().locator_len()
+        );
+        assert_eq!(
+            dir.confirm(
+                A,
+                "tcp/10.0.0.1:7447",
+                LocatorSource::Declared,
+                0,
+                Lifetime::Permanent
+            ),
+            Ok(())
+        );
+        assert_eq!(dir.len(), 1);
+    }
 
     fn locators<'a, const N: usize>(
         dir: &'a LocatorDirectory<N>,

@@ -153,9 +153,12 @@ fn lend_next<'f, E: EachRecord<'f>>(
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_OAM => lend_view::<wz_codecs::oam::OamView<'f>, E>(rules, cursor, each),
         _ => {
+            let bytes = cursor.remaining();
             cursor
-                .advance(cursor.remaining())
+                .advance(bytes)
                 .map_err(crate::parse_error::InboundParseError::Codec)?;
+            #[cfg(feature = "log")]
+            each.leave_undecoded(crate::dropped::Undecoded { kind: mid, bytes });
             each.take_record(WalkedRecord::Skipped)
         }
     }

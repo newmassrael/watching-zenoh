@@ -160,17 +160,6 @@ impl NodeIds {
         ))
     }
 
-    /// The next id as an Interest's, now handed out: `None` once the node's ids have reached the
-    /// snapshots' ([`crate::wire_id::SNAPSHOT_INTERESTS`]), which no Interest but a snapshot's takes;
-    /// the node's entities go on numbering past it.
-    pub fn take_interest(&self) -> Option<crate::wire_id::InterestId> {
-        crate::wire_id::u32_id_taken(self.next.try_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            crate::wire_id::next_interest_id,
-        ))
-    }
-
     /// The id the next [`Self::take`] hands out, `None` once every one has been handed out.
     pub fn next(&self) -> Option<EntityId> {
         u32::try_from(self.next.load(Ordering::Relaxed)).ok()
@@ -299,25 +288,6 @@ mod tests {
         assert_eq!(ids.take(), None);
         ids.hand_out_from(Some(0));
         assert_eq!(ids.take(), Some(1), "ids from 0 are ids from 1");
-    }
-
-    /// A node hands out no Interest an id of the snapshots' range, while its entities go on
-    /// numbering into it. Red on a `take_interest` that takes as `take` does.
-    #[cfg(target_has_atomic = "64")]
-    #[test]
-    fn a_node_hands_out_no_interest_a_snapshots_id() {
-        let ids = NodeIds::new();
-        let first = crate::wire_id::SNAPSHOT_INTERESTS;
-        ids.hand_out_from(Some(first - 1));
-        assert_eq!(ids.take_interest(), Some(first - 1));
-        assert_eq!(
-            ids.take_interest(),
-            None,
-            "the snapshots' first id is refused"
-        );
-        assert_eq!(ids.next(), Some(first), "and the counter did not move");
-        assert_eq!(ids.take(), Some(first), "an entity takes it");
-        assert_eq!(ids.take_interest(), None);
     }
 
     /// Two holders that borrow one node's count hand out no id alike, and an id one gives back

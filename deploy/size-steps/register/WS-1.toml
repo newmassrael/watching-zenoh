@@ -1,8 +1,6 @@
 title = "the faces' watchers one table: a listener a row of the session's plane"
 design = "docs/size/win-design/win-sessions.md"
 section = "4.1"
-status = "branch"
-branch = "ws-conn-onewalk-1216"
 change = "Ic8b7f7f94e9a60c2d97628c51c33c1f5b8bc4ed6"
 families = ["rest", "declare", "links", "connectivity"]
 cases = ["pico-api-coop-nostd"]
