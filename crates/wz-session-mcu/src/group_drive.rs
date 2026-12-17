@@ -2938,8 +2938,6 @@ mod tests {
     /// its own (`MulticastPump::next_due_us`), or that leaves the members' judgment out of its due.
     #[test]
     fn the_pump_is_due_at_its_beacon_at_its_members_lapse_and_on_its_tick_with_a_held_datagram() {
-        use wz_session_core::policy::LeaseExpiry;
-        use wz_session_core::policy_binding::PolicyValue;
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
@@ -2976,12 +2974,6 @@ mod tests {
             &runtime,
             &mut socket,
         );
-        let once_a_lease = matches!(
-            <LeaseExpiry as PolicyValue>::DEFAULT,
-            LeaseExpiry::OnceALease
-        );
-        // With no member: the first judgment, a lease on, or the beacon, ten seconds on.
-        let quiet_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
 
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(
