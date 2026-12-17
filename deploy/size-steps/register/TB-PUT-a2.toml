@@ -1,0 +1,9 @@
+title = "a sample the session hands its subscribers carries its payload as a run"
+design = "docs/size/steps/t-bytes.md"
+section = "6.3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [-600, 0]
+after = ["TB-PUT-a1"]

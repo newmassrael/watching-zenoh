@@ -427,32 +427,45 @@ wz's session takes one slice, so the door joins a chain first.
 
 The put's value is the session's lender run, `wz_session_core::byte_run::RunRef`, which already
 reads one slice or a run walked across chunks by `len`, `each`, `flat` and `copy_into`, given
-a third form: a lent table of pieces, laid as `wz-capi-pico` lays a chain's table (a count, then
-`{start, size, block}` a piece; the layout asserted on both sides), so a chain is handed where it
-lies. Every writer of the value writes its length and then `each` piece, as
+a third form: its first slice and then what a walker hands (`Rest::walked` over the SCE codec's
+`RunWalk`, the trait a frame's run is written from), so a chain is handed where it lies and its
+table stays `wz-capi-pico`'s own, read by its own walker, with no layout shared across the crates. Every writer of the value writes its length and then `each` piece, as
 `_z_bytes_encode_val` does; the hand-off's keep copies by `copy_into`, as it copies the slice
 now. **Deletes**: `MovedBytes::joined_for_send`, `SentBytes` on the send path and the send's
 use of `Flat::copy_of`.
 
-Steps, each landing as it is ready:
+The session's own subscribers are handed the run as the links are (coordinator, 2026-12-18):
+`SampleRef` carries it and the C marshal lends it as a chain (`ByteBuf::lent_run`), as
+zenoh-pico hands its local subscribers the list, so no body joins a put's pieces anywhere. A join
+needs a buffer the payload's size; the run's word is a value of the stack.
 
-- **TB-PUT-a**: `RunRef`'s table form, and the put's record and writers in `wz-session-core` and
-  `wz-capi-coop` taking `RunRef` where they take `&[u8]`; every caller still hands one slice
-  (`RunRef::of`).
-- **TB-PUT-b**: `write_family` hands a chain as the table; `joined_for_send` goes.
+Steps, each landing as it is ready, each correct alone:
 
-### 6.4 What is still open
+- **TB-PUT-a1**: `RunRef`'s walked form, its rest held in a slot the build's constants size.
+- **TB-PUT-a2**: `SampleRef`'s payload is a `RunRef`; its readers read the run, and the C
+  marshal lends one past its first slice as a chain.
+- **TB-PUT-a3**: the put's record and writers in `wz-session-core` and `wz-capi-coop` take
+  `RunRef` where they take `&[u8]`, the local leg hands it on as it is; every caller still hands
+  one slice (`RunRef::of`).
+- **TB-PUT-b**: `write_family` hands a chain as its walker; `joined_for_send` goes.
 
+### 6.4 The run's words, and what is still open
+
+- **One code shape, its size a constant.** `RunRef` is `{first, rest: [Option<&Rest>; N]}`, `N`
+  one where a run can lie past its first slice (`advanced-cache`, or `PAYLOAD_CHAIN_PIECES`
+  above one) and zero where it cannot: there the array is of no byte and the run is the words of
+  its slice, every test of the rest folds to none, and `RunRef::along` refuses a rest that holds
+  a byte rather than drop it (a payload of one piece never hands one). No `cfg` makes two code
+  shapes; the cache's chain is a variant of `Rest` under its feature, as before. The walker is
+  held behind `Rest` (one word in the run), not as a `&dyn` in it (two). Held by
+  `byte_run::tests::a_run_holds_its_rest_in_one_word_or_in_none`, run at 16 pieces and at one.
+- **The stack.** A build of more than one piece and no cache holds one word more in each run: a
+  `SampleRef` (a2) and a put's record (a3) one, a get's `ReplyRef` three (payload, schema,
+  attachment), 4 bytes a word on the MCU targets; a cache's build holds none more. Against it the
+  join's block, a pool block of the payload's size, goes (b). `stack_bound_gate.py` reads the bounds, the get's
+  among them, at each step's merge.
 - The bytes of every body in 6.1 and 6.2, per case: `scripts/size-explain.sh` over them, which
-  this lane cannot run; until then no target per case is set.
-- The session's own subscribers read a `SampleRef`, whose payload is one slice. Either the
-  local leg joins a chain (the join kept, moved from the door to that leg), or `SampleRef` carries
-  the run and the C marshal lends it as a chain (`ByteBuf::lent_run`), as zenoh-pico hands its
-  local subscribers the list. The second is the ultimate form and costs a word of every
-  `SampleRef`.
-- `RunRef` is two words where no cache is built and three where one is. A table form adds a word
-  where it is two, on the stack of every put. Whether that word is paid or the form is gated, by
-  the build's `PAYLOAD_CHAIN_PIECES` above one, is the stack gate's to read.
+  the coordinator runs in its measuring tree; the targets per case are set when they come.
 - `config_e2e::put_protected` frames the payload; a chain under it joins, or the frame writes the
   pieces.
 
