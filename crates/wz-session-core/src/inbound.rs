@@ -2388,7 +2388,7 @@ pub(crate) fn read_control(
 /// entry a chain refuses.
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 fn read_control_by<'a>(
-    hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
     header: u8,
     bytes: &'a [u8],
 ) -> Result<(ControlRead<'a>, usize), InboundParseError> {
@@ -2580,7 +2580,7 @@ fn read_control_by<'a>(
 #[inline(never)]
 fn read_keep_alive<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
 ) -> Result<(), InboundParseError> {
     let mut view = TransportKeepAliveView::default();
     TransportKeepAliveView::decode_with(cursor, &mut view, hook)?;
@@ -2629,7 +2629,7 @@ pub(crate) fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError
 ))]
 fn pass_join<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
 ) -> Result<u8, InboundParseError> {
     let view = crate::join_decode::join_at(cursor, Some(hook))?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner().as_slice())
@@ -2648,7 +2648,7 @@ fn pass_join<'a>(
 ))]
 fn pass_oam<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
 ) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
     // The view built as its read returns it, with no default of it made first.

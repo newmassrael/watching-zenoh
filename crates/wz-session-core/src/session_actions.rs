@@ -53,17 +53,6 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
-/// Take the next Interest id from `counter`, below the snapshots' ids
-/// ([`crate::wire_id::SNAPSHOT_INTERESTS`]): `None` once those below are spent, the counter left
-/// where it stands.
-fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
-    crate::wire_id::u32_id_taken(counter.try_update(
-        Ordering::Relaxed,
-        Ordering::Relaxed,
-        crate::wire_id::next_interest_id,
-    ))
-}
-
 #[cfg(feature = "shared-application-half")]
 use crate::entity_ids::NodeIds;
 
@@ -86,41 +75,6 @@ mod take_u32_id_tests {
         let counter = AtomicU64::new(1);
         assert_eq!(take_u32_id(&counter), Some(1));
         assert_eq!(take_u32_id(&counter), Some(2));
-    }
-
-    /// On one link, every Interest id the link's counter hands out lies below the snapshots' ids
-    /// and every snapshot's lies in them, so a subscriber's Interest and a snapshot never share one;
-    /// the counter hands out the last id below and then refuses, staying spent, and refuses a
-    /// counter already in the snapshots' range. Red on an `alloc_next_interest_id` that takes
-    /// through `take_u32_id`, which hands out `SNAPSHOT_INTERESTS` next.
-    #[test]
-    fn a_links_interests_and_its_snapshots_never_share_an_id() {
-        use crate::wire_id::{request_id_at, snapshot_interest_id, SNAPSHOT_INTERESTS};
-        let counter = AtomicU64::new(0);
-        let first = take_interest_id(&counter).expect("the first id");
-        counter.store(u64::from(SNAPSHOT_INTERESTS) - 1, Ordering::Relaxed);
-        let last = take_interest_id(&counter).expect("the last id below the snapshots'");
-        assert_eq!((first, last), (0, SNAPSHOT_INTERESTS - 1));
-        assert_eq!(
-            take_interest_id(&counter),
-            None,
-            "the snapshots' range is refused"
-        );
-        assert_eq!(take_interest_id(&counter), None, "and stays refused");
-        assert_eq!(
-            counter.load(Ordering::Relaxed),
-            u64::from(SNAPSHOT_INTERESTS)
-        );
-        for rid in [0, request_id_at(1, 0), last, u32::MAX] {
-            let snapshot = snapshot_interest_id(rid);
-            assert!(snapshot != first && snapshot != last, "rid {rid:#x}");
-        }
-        counter.store(u64::from(u32::MAX), Ordering::Relaxed);
-        assert_eq!(
-            take_interest_id(&counter),
-            None,
-            "no id of the range is handed"
-        );
     }
 }
 
@@ -2103,7 +2057,7 @@ pub(crate) fn word_stamp(word: u64) -> Option<u64> {
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
 /// holds none, and no stamp where neither does. One above each word is compared, where the word
 /// of no stamp is 0 and below every other.
-fn later_word(a: u64, b: u64) -> u64 {
+pub(crate) fn later_word(a: u64, b: u64) -> u64 {
     a.wrapping_add(1).max(b.wrapping_add(1)).wrapping_sub(1)
 }
 
@@ -3626,7 +3580,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
-                    self.flush_open_batch()
+                    let _ = self.flush_open_batch();
                 });
         }
     }
@@ -3766,7 +3720,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
-            self.flush_express(qos.priority());
+            let _ = self.flush_express(qos.priority());
         }
         // A refusal of the reply's own bytes is the reply's; any other is the link's, which drops
         // it as a dead link would.
@@ -5487,6 +5441,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
+                told: false,
                 body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
                     sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
                 }),
@@ -5629,6 +5584,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
+                told: false,
                 body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
                     sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
                 }),
@@ -5666,6 +5622,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     clock: &self.clock,
                     state: &self.link,
                 }),
+            // A send stamps its link only where the keep-alive is paced after the last one.
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            clock: matches!(
+                self.params.policy.keep_alive_pace(),
+                crate::policy::KeepAlivePace::AfterLastSend
+            )
+            .then_some(&self.clock as &dyn crate::transport_tx::SendClock),
         }
     }
 
@@ -5991,6 +5954,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// Answer the peer's Close with a Close of this end's carrying EXPIRED, as a session whose
+    /// `loss-close` owes a Close on a link it lets go of does (`drive::decide_admitted`): written
+    /// on this link as the machine's own Close is, while the session ends as its peer's Close.
+    #[cfg(feature = "codec-close")]
+    pub(crate) fn answer_peer_close(&self) {
+        self.write_close_on_this_link(CloseReason::Expired as u8);
+    }
+
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -6036,13 +6007,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
         let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-        if crate::handshake_encode::write_close(
-            &mut crate::tx_buf::TxSink::new(&mut buf),
-            reason,
-            session,
-        )
-        .is_ok()
-        {
+        // A build that lends outbound slots writes through its one closed handle, which a slice
+        // converts into; the heap build's handle is its vector, so there the sink holds the
+        // slice's own borrow. Either way a build writes the Close through one form of the body,
+        // and the sink ends with the block, so the slice is read only once it holds the Close.
+        let written = {
+            #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+            let mut sink = crate::tx_buf::TxSink::new(&mut buf);
+            #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+            let mut sink = crate::tx_buf::TxSink::over(&mut buf);
+            crate::handshake_encode::write_close(&mut sink, reason, session).is_ok()
+        };
+        if written {
             self.route()
                 .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
         }
@@ -8308,14 +8284,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.meets_as_peer_hat(&self.peer_facts())
     }
 
-    /// Whether this link carries an interest of this node's, or the end of one, to its peer: not to
-    /// one this node stands north of ([`crate::extbound::stands_north_of`]), read off this node's
-    /// role and the one the handshake told it the peer has. Asked in the one send of both
-    /// (`Self::send_interest`).
-    pub fn carries_interest(&self) -> bool {
-        !crate::extbound::stands_north_of(
+    /// Whether this link carries `sent`, an interest of this node's or the end of one, to its peer
+    /// ([`crate::extbound::carries_interest`]): read off this node's role, the one the handshake
+    /// told it the peer has and the session's policies of what it asks the peers beside it. Asked
+    /// in the one send of both (`Self::send_interest`).
+    pub fn carries_interest(&self, sent: crate::extbound::InterestSent) -> bool {
+        crate::extbound::carries_interest(
             self.params.whatami,
             self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire),
+            sent,
+            crate::extbound::PeerAsks::of(&self.params.policy),
         )
     }
 
@@ -11179,6 +11157,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
             // What the counters take of the message once it is pushed.
             count: _count,
+            told,
             body: encode_body,
         } = *message;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
@@ -11522,7 +11501,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // wait does not wait for it either: it goes ahead only when it can drain every
             // conduit now, and is told there is no room otherwise.
             #[cfg(feature = "alloc")]
-            if !self.route().drain_conduits(&|idx| idx != control, !probing) {
+            if !self
+                .route()
+                .drain_conduits(&|idx| idx != control, !probing)
+                .every
+            {
                 return Ok(Dispatched::NoRoom);
             }
             #[cfg(not(feature = "alloc"))]
@@ -11536,7 +11519,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             && crate::transport_tx::TxConduits::<R>::conduit_index(priority) != control
         {
             #[cfg(feature = "alloc")]
-            if !self.route().drain_conduits(&|idx| idx == control, !probing) {
+            if !self
+                .route()
+                .drain_conduits(&|idx| idx == control, !probing)
+                .every
+            {
                 return Ok(Dispatched::NoRoom);
             }
             #[cfg(not(feature = "alloc"))]
@@ -11721,6 +11708,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
+            // Counted as pushed, as the link's own counts take the loss: what is answered is the
+            // failure, to a sender that waits for the answer.
+            Pushed::Written(Ok(PushOutcome::Lost)) => {
+                count_pushed();
+                self.answer_loss(told)?;
+                Ok(Dispatched::Sent)
+            }
             // A typed refusal past the room check (the reassembly cap, or the message's body)
             // keeps the count it had before R2923: only a congestion drop leaves it.
             Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
@@ -11754,13 +11748,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// faithfully and then ignored by the schedule. Every conduit's frames stay
     /// in their own SN order because a conduit is emitted whole, in one pass,
     /// under one lock hold.
+    ///
+    /// Whether the link failed a frame so drained, which loses what it held.
     #[cfg(feature = "transport-batching")]
-    fn flush_open_batch(&self) {
+    fn flush_open_batch(&self) -> bool {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
         // its frames keep their SN order, and the order across conduits is the
         // walk's.
-        self.route().drain_conduits(&|_| true, true);
+        self.route().drain_conduits(&|_| true, true).lost
     }
 
     /// The drain an express message asks for, once it is staged on `priority`'s conduit: that
@@ -11774,6 +11770,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// staged before it. `priority` is the one the message was dispatched on, mapped exactly as
     /// the dispatch maps it, so a session that negotiated no QoS drains its one conduit.
     ///
+    /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
+    /// the express message among it, whose send left it staged for this drain.
+    ///
     /// Gated on exactly the senders that carry an express bit, one arm per sender's own gate.
     #[cfg(all(
         feature = "transport-batching",
@@ -11784,10 +11783,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-request", feature = "storage-profile"),
         )
     ))]
-    fn flush_express(&self, priority: Priority) {
+    fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
         let band =
             crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
-        self.route().drain_conduits(&|idx| idx <= band, true);
+        let drained = self.route().drain_conduits(&|idx| idx <= band, true);
+        self.answer_loss(drained.lost)
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's
@@ -11811,7 +11811,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `DispatchStage::Probe`).
     #[cfg(feature = "transport-batching")]
     fn try_flush_open_batch(&self) -> bool {
-        self.route().drain_conduits(&|_| true, false)
+        self.route().drain_conduits(&|_| true, false).every
     }
 
     /// zenoh-pico `zp_batch_start` parity — open a batching window: every
@@ -11841,11 +11841,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// zenoh-pico `zp_batch_flush` parity — send the currently batched
     /// messages now, keeping the batching window active.
+    ///
+    /// A window whose link failed what it held is refused as the link that is not there
+    /// ([`SendWireError::TransportUnavailable`]) where the session answers a failed write
+    /// ([`Self::answer_loss`]), as zenoh-pico's flush answers its link's write; one that held
+    /// nothing writes nothing, and fails nothing, as pico's flush of an empty batch does.
     pub fn batch_flush(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            self.flush_open_batch();
-            Ok(())
+            self.answer_loss(self.flush_open_batch())
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
@@ -11868,9 +11872,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// as a thread hop in every round trip. The drain still runs: it waits for
     /// a conduit a sender holds, which the link's flush skips, so the window is
     /// empty when this returns.
+    ///
+    /// Refused as a flush is where the link failed what the window held.
     pub fn batch_stop(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
+            let mut lost = false;
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
@@ -11879,12 +11886,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                             link.tx_staged();
                         }
                     }
-                    self.flush_open_batch();
+                    lost = self.flush_open_batch();
                 });
-            Ok(())
+            self.answer_loss(lost)
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
+    }
+
+    /// What a send answers where its link failed what it wrote (`lost`): the link that is not
+    /// there ([`SendWireError::TransportUnavailable`]), in a session that answers a write its link
+    /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    fn answer_loss(&self, lost: bool) -> Result<(), SendWireError> {
+        #[cfg(wz_data_send)]
+        if lost && self.fails_unsent() {
+            return Err(SendWireError::TransportUnavailable);
+        }
+        #[cfg(not(wz_data_send))]
+        let _ = lost;
+        Ok(())
     }
 
     /// Hold the replies this face sends from now on in their conduits' open frames, until
@@ -11997,7 +12020,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn end_paced_window(&self) {
         if self.tx.conduits.paced() {
-            self.tx.conduits.end_pace(|| self.flush_open_batch());
+            self.tx.conduits.end_pace(|| {
+                let _ = self.flush_open_batch();
+            });
         }
     }
 
@@ -12165,8 +12190,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         }
         self.dispatch_push(priority, push, reliable)?;
-        self.flush_if_express(priority, express);
-        Ok(())
+        self.flush_if_express(priority, express)
     }
 
     /// [`Self::dispatch_push`] at a given stage, borrowing the message: a probe that finds no
@@ -12553,7 +12577,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Ok(Dispatched::Sent) => {
                     #[cfg(feature = "transport-batching")]
                     if express {
-                        self.flush_express(priority);
+                        self.flush_express(priority).map_err(Unsent::Failed)?;
                     }
                     #[cfg(not(feature = "transport-batching"))]
                     let _ = express;
@@ -12730,7 +12754,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ok(Dispatched::Sent) => {
                 #[cfg(feature = "transport-batching")]
                 if express {
-                    self.flush_express(priority);
+                    self.flush_express(priority).map_err(UnsentShared::Failed)?;
                 }
                 #[cfg(not(feature = "transport-batching"))]
                 let _ = express;
@@ -12893,9 +12917,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let transaction = self.open_shm_tx_push(push, reliable, priority);
         let sent = self.dispatch_push_at(stage, priority, push, reliable);
         #[cfg(feature = "transport-batching")]
-        if sent.is_ok() && express {
-            self.flush_express(priority);
-        }
+        let sent = match sent {
+            Ok(left) if express => self.flush_express(priority).map(|()| left),
+            sent => sent,
+        };
         #[cfg(not(feature = "transport-batching"))]
         let _ = express;
         #[cfg(feature = "session-extshm")]
@@ -13422,7 +13447,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.dispatch_push(priority, *push, reliable)?;
                 #[cfg(feature = "transport-batching")]
                 if express {
-                    self.flush_express(priority);
+                    self.flush_express(priority)?;
                 }
                 #[cfg(not(feature = "transport-batching"))]
                 let _ = express;
@@ -13771,7 +13796,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority());
+            self.flush_express(qos.priority())?;
         }
         Ok(ended)
     }
@@ -13823,7 +13848,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority());
+            let _ = self.flush_express(qos.priority());
         }
         Ok(ended)
     }
@@ -13923,6 +13948,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
+                crate::interest_build::asked_once(interest.header),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
                 &encode,
             ),
@@ -13939,13 +13965,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// flag of the QoS the Push left with. `priority` is the band the sender
     /// dispatched on; the drain is `Self::flush_express`'s.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    fn flush_if_express(&self, priority: Priority, express: bool) {
+    fn flush_if_express(&self, priority: Priority, express: bool) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         if express {
-            self.flush_express(priority);
+            return self.flush_express(priority);
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = (priority, express);
+        Ok(())
     }
 
     /// R239 — outbound `Request.request_id` generator. Returns the
@@ -14074,18 +14101,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub fn next_id(&self) -> u32 {`): `None` once every one has been
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
-    ///
-    /// The ids from [`crate::wire_id::SNAPSHOT_INTERESTS`] up are the session's liveliness
-    /// snapshots', each named by its get's request id ([`crate::wire_id::snapshot_interest_id`]),
-    /// so this hands out none of them: `None` once the ids below are spent. A peer's Interest ids
-    /// are not held to that split: Interest ids are the declarer's, the peer's Interests answered
-    /// under its ids and the session's under its own, so the two spaces never meet on a link.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
         #[cfg(feature = "shared-application-half")]
         if let Some(ids) = self.shared_node_ids() {
-            return ids.take_interest();
+            return ids.take();
         }
-        take_interest_id(&self.next_outbound_interest_id)
+        take_u32_id(&self.next_outbound_interest_id)
     }
 
     /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a
@@ -14243,7 +14264,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(feature = "transport-batching")]
         if express {
-            self.flush_express(priority);
+            if let Err(error) = self.flush_express(priority) {
+                return Some(Err(error));
+            }
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = express;
@@ -14509,12 +14532,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         joined
     }
 
-    /// The Put `parts` hold, on `key`, sent in one step: whether it was. Inside the window its
+    /// The Put `parts` hold, on `key`, sent in one step: what the send came to where it was made,
+    /// refused as [`Self::send_push_qos`] refuses it where the link failed it. Inside the window its
     /// caller opened (`windowed`) it is appended to the frame its conduit holds open, as
     /// [`Self::join_push_qos`] appends it. Outside one it is sent as one frame on a conduit at rest:
     /// no frame is open there, no window, and nothing is kept to go first, and the link has room
     /// now, so the frame is written from its publisher's head into the bytes the link lends and
-    /// leaves in the same call, with none of what a send asks to learn that. `false`, with nothing
+    /// leaves in the same call, with none of what a send asks to learn that. `None`, with nothing
     /// written and no number taken, for every put that is more than that, which
     /// [`Self::send_push_qos`] or [`Self::probe_push_qos`] then sends as any: one that finds the
     /// conduit held or not at rest, or its link without room, one past the link's batch, one not
@@ -14530,43 +14554,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
         windowed: bool,
-    ) -> bool {
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(all(not(wz_rest_puts), feature = "transport-batching"))]
         {
-            windowed && self.join_push_qos(key, parts, send)
+            (windowed && self.join_push_qos(key, parts, send)).then_some(Ok(()))
         }
         #[cfg(all(not(wz_rest_puts), not(feature = "transport-batching")))]
         {
             let _ = (key, parts, send, windowed);
-            false
+            None
         }
         #[cfg(wz_rest_puts)]
         {
             if !self.sends_open() {
-                return false;
+                return None;
             }
-            let Some(head) = self.one_step_head(key, &parts) else {
-                return false;
-            };
+            let head = self.one_step_head(key, &parts)?;
             let at_rest = if windowed {
                 if send.express {
-                    return false;
+                    return None;
                 }
                 None
             } else {
-                let Some(ask) = self.rest_ask(head.qos(), send) else {
-                    return false;
-                };
-                Some(ask)
+                Some(self.rest_ask(head.qos(), send)?)
             };
             let priority = self.conduit_priority(send.priority);
-            let sent =
+            let pushed =
                 self.route()
-                    .one_step((priority, send.reliable), at_rest, (head, parts.value));
-            if sent {
-                self.pushed_in_one_step(key, parts.value, priority, send.reliable);
-            }
-            sent
+                    .one_step((priority, send.reliable), at_rest, (head, parts.value))?;
+            self.pushed_in_one_step(key, parts.value, priority, send.reliable);
+            Some(self.answer_loss(pushed == crate::tx_deadline::PushOutcome::Lost))
         }
     }
 
@@ -14820,8 +14837,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::declare_ext_qos::set_push_qos(&mut push, qos)
                             .map_err(SendWireError::Codec)?;
                         self.dispatch_push(qos.priority(), push, reliable)?;
-                        self.flush_if_express(qos.priority(), qos.is_express());
-                        return Ok(());
+                        return self.flush_if_express(qos.priority(), qos.is_express());
                     }
                 }
             }
@@ -15347,7 +15363,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 id: u64::from(id),
                 mapping_id,
                 suffix,
-                complete,
+                info: crate::queryable_info::QueryableInfo::local(complete),
             },
             #[cfg(feature = "declare-token")]
             DeclaredKind::Token => LentDeclaration::Token {
@@ -15537,7 +15553,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return self.dispatch_declare(declare, /*reliable=*/ true);
         }
         let mut body = crate::lent_control::NamedKeyexpr::empty();
-        let key = self.named_key_body(&mut body, names);
+        let key = self
+            .named_key_body(&mut body, names)
+            .map(crate::lent_control::NamedKeyexpr::ext);
         let what = match kind {
             #[cfg(feature = "declare-subscriber")]
             DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
@@ -16089,9 +16107,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// `key`, which the caller names by the declaration this link's session calls `mapping_id`
-    /// (`0` for none), as this link sends it: named by that declaration while the link knows it
-    /// (its own record of the session's declarations, or the dictionary of shared key ids) and
-    /// it begins the key, and whole otherwise. The declaration's literal is read under the
+    /// (`0` for none), as this link sends it: named by that declaration while the link's peer was
+    /// told it (its own record of the session's declarations, but from the loss of a link until the
+    /// replay on the next one ended, or the dictionary of shared key ids) and it begins the key,
+    /// and whole otherwise, which every peer reads. The declaration's literal is read under the
     /// link's lock into a buffer on the stack, so naming a key makes no string. `None` for an
     /// empty key.
     #[cfg(feature = "alloc")]
@@ -16102,7 +16121,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Option<crate::named_key::NamedKey<'k>> {
         let declared = crate::wire_key::MappedId::new(mapping_id).and_then(|id| {
             let mut literal = crate::wireexpr_resolve::KeyexprBuf::new();
-            match self.append_own_mapping(mapping_id, &mut literal) {
+            let told = self.with_facts(|facts| {
+                let keys = &facts.own_keyexprs;
+                keys.told()?.append_own_mapping(mapping_id, &mut literal)
+            });
+            match told {
                 Some(Ok(())) => crate::named_key::NamedKey::under(
                     key,
                     crate::named_key::Prefix::of(id, literal.as_str()),
@@ -16543,6 +16566,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
+    }
+
+    /// Whether a write this link failed is answered to its caller as the failed send it is, as the
+    /// session's role and its `send-without-link` policy say
+    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    #[cfg(wz_data_send)]
+    pub fn fails_unsent(&self) -> bool {
+        self.params
+            .policy
+            .send_without_link()
+            .fails_unsent(self.params.whatami)
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until
@@ -17141,7 +17175,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "declare-interest")]
         {
             let unsent = |why| if ask.is_snapshot() { Err(why) } else { Ok(()) };
-            if !self.carries_interest() {
+            if !self.carries_interest(ask.sent()) {
                 return unsent(SendWireError::NotCarried);
             }
             #[cfg(wz_egress_gate)]
@@ -17649,7 +17683,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority());
+            self.flush_express(qos.priority())?;
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = ended;
@@ -17897,7 +17931,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .map(|_| ());
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
-            self.flush_express(qos.priority());
+            let _ = self.flush_express(qos.priority());
         }
     }
 
@@ -18569,9 +18603,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .map_err(E::from)
                     .and_then(|()| emit());
                 if sent.is_err() {
-                    let _ = R::with_own_lock(&self.declaration_cache, |cache| {
-                        cache.retract(|held| *held == probe)
-                    });
+                    let _ = self.with_replay(|cache| cache.retract(|held| *held == probe));
                 } else if let Some(interest_id) = Self::final_expected_for(&probe) {
                     self.note_interest_sent(interest_id);
                 }
@@ -18628,9 +18660,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names_key: bool,
         emit: impl FnOnce() -> Result<(), SendWireError>,
     ) -> Option<Result<(), SendWireError>> {
-        match R::with_own_lock(&self.declaration_cache, |cache| {
-            cache.retract_owing(pred, names_key)
-        }) {
+        match self.with_replay(|cache| cache.retract_owing(pred, names_key)) {
             Retraction::Silent => None,
             Retraction::Unrecorded => Some(emit()),
             Retraction::Send(entry) => {
@@ -18643,6 +18673,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             Retraction::Behind => Some(self.send_owed_retractions()),
         }
+    }
+
+    /// `change` of the declaration cache where it may end the replay that is walking it, by its
+    /// last turn or by a retraction of the last entry it owes: the link's keys may be named by
+    /// their declarations again once it ended (`Self::named_by`).
+    #[cfg(feature = "session-reconnect")]
+    fn with_replay<X>(&self, change: impl FnOnce(&mut DeclarationCache) -> X) -> X {
+        R::with_own_lock(&self.declaration_cache, |cache| {
+            let replayed = cache.replaying();
+            let changed = change(cache);
+            if replayed && !cache.replaying() {
+                self.note_peer_told(true);
+            }
+            changed
+        })
+    }
+
+    /// Whether the link's peer was told every key expression the session declared
+    /// (`LinkKeyexprs::note_told`).
+    #[cfg(feature = "session-reconnect")]
+    fn note_peer_told(&self, all: bool) {
+        self.with_facts(|facts| {
+            let keys = &mut facts.own_keyexprs;
+            keys.note_told(all)
+        });
     }
 
     /// Send the retractions the session owes its peer, in the order their entries went, each
@@ -18923,7 +18978,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-reconnect")]
         R::with_own_lock(&self.declaration_sync, |sync| sync.forget(interest_id));
         #[cfg(feature = "session-reconnect")]
-        let _ = R::with_own_lock(&self.declaration_cache, |cache| {
+        let _ = self.with_replay(|cache| {
             cache.retract(|entry| {
                 matches!(
                     entry,
@@ -19019,9 +19074,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());
+            // A replay the loss cut short starts over for the next peer, so one that ends from here
+            // on told that peer everything.
+            R::with_own_lock(&self.declaration_cache, |cache| {
+                if cache.replaying() {
+                    cache.begin_replay();
+                }
+            });
             // What the closed transport's handshake learned of its peer, cleared under one
             // hold of the facts.
             self.with_facts(|f| {
+                // The next peer holds none of the session's declarations until the replay.
+                f.own_keyexprs.note_told(false);
                 f.handshake.inbound_cookie = None;
                 #[cfg(feature = "session-unicast-accept")]
                 {
@@ -19163,17 +19227,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn replay_declarations(&self) -> Result<usize, ReplayDeclarationsError> {
         #[cfg(feature = "session-reconnect")]
         {
-            // One call is the whole replay, so a paced one that was running has nothing left to
-            // be: the peer this tells is a new one and holds none of it.
-            let snapshot = R::with_own_lock(&self.declaration_cache, |cache| {
-                cache.abandon_replay();
-                cache.entries().to_vec()
-            });
-            let count = snapshot.len();
-            for entry in snapshot {
-                self.replay_one(entry)?;
+            // The turns of a paced replay with no wait between them, an entry each, so a
+            // declaration made meanwhile is told after what it names. A refused one is left to the
+            // next link: no caller turns it on.
+            self.begin_paced_replay();
+            let mut count = 0usize;
+            loop {
+                match self.replay_turn(1) {
+                    Ok(turn) => {
+                        count = count.saturating_add(turn.emitted);
+                        if turn.finished {
+                            return Ok(count);
+                        }
+                    }
+                    Err(refused) => {
+                        R::with_own_lock(&self.declaration_cache, |cache| cache.abandon_replay());
+                        return Err(refused);
+                    }
+                }
             }
-            Ok(count)
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -19539,7 +19611,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn begin_paced_replay(&self) {
         #[cfg(feature = "session-reconnect")]
-        R::with_own_lock(&self.declaration_cache, |cache| cache.begin_replay());
+        R::with_own_lock(&self.declaration_cache, |cache| {
+            cache.begin_replay();
+            // An empty cache leaves nothing to tell.
+            self.note_peer_told(!cache.replaying());
+        });
     }
 
     /// A4 — one turn of a paced replay: tell the peer at most `burst` of the declarations it has
@@ -19557,7 +19633,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn replay_turn(&self, burst: usize) -> Result<ReplayTurn, ReplayDeclarationsError> {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_own_lock(&self.declaration_cache, |cache| {
+            self.with_replay(|cache| {
                 let range = cache.turn(burst);
                 let mut emitted = 0usize;
                 for place in range {
@@ -19704,7 +19780,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                        complete,
+                        info: crate::queryable_info::QueryableInfo::local(complete),
                     })
                     .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
@@ -19920,6 +19996,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
     pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
         self.inner.note_end(cause, peer_close);
+    }
+
+    /// Have the due of the link this binding drives read anew at its next step
+    /// (`LinkState::rearm`).
+    #[inline]
+    pub(crate) fn rearm_due(&self) {
+        self.link().rearm();
     }
 
     /// The four `set_close_reason_*` actions: stage the reason the link's

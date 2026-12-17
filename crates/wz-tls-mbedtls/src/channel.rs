@@ -533,23 +533,46 @@ pub struct Psk {
 impl Psk {
     /// The key `key` named by `identity`. A key or an identity of no bytes, or one longer than
     /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`].
-    pub fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
-        if key.is_empty()
-            || key.len() > PSK_KEY_MAX
-            || identity.is_empty()
-            || identity.len() > PSK_IDENTITY_MAX
-        {
+    pub const fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
+        if !Self::fits(key, identity) {
             return Err(TlsError::NoTrust);
         }
+        Ok(Self::filled(key, identity))
+    }
+
+    /// The key `key` named by `identity` that a program's build states, made when it compiles so
+    /// that the program lends it from a `static`: a key or an identity [`Self::new`] refuses
+    /// stops the build (and panics where it is made at run time).
+    pub const fn stated(key: &[u8], identity: &[u8]) -> Self {
+        assert!(
+            Self::fits(key, identity),
+            "a pre-shared key or its identity is empty or longer than its buffer"
+        );
+        Self::filled(key, identity)
+    }
+
+    /// Whether `key` and `identity` each hold at least one byte and fit their buffers.
+    const fn fits(key: &[u8], identity: &[u8]) -> bool {
+        !key.is_empty()
+            && key.len() <= PSK_KEY_MAX
+            && !identity.is_empty()
+            && identity.len() <= PSK_IDENTITY_MAX
+    }
+
+    /// The value of `key` and `identity`, which fit their buffers ([`Self::fits`]).
+    const fn filled(key: &[u8], identity: &[u8]) -> Self {
         let mut psk = Self {
             key: [0; PSK_KEY_MAX],
             key_len: key.len(),
             identity: [0; PSK_IDENTITY_MAX],
             identity_len: identity.len(),
         };
-        psk.key[..key.len()].copy_from_slice(key);
-        psk.identity[..identity.len()].copy_from_slice(identity);
-        Ok(psk)
+        psk.key.split_at_mut(key.len()).0.copy_from_slice(key);
+        psk.identity
+            .split_at_mut(identity.len())
+            .0
+            .copy_from_slice(identity);
+        psk
     }
 
     /// The key and its identity as the C side reads them, borrowed from this value.
@@ -590,7 +613,8 @@ pub const DTLS_PEER_MAX: usize = ffi::DTLS_PEER_MAX;
 
 /// The key a DTLS server's cookies (RFC 6347 section 4.2.1) are made and checked with: one for a
 /// listener and every session it accepts, a fresh random key in the PSA key store, destroyed when
-/// the value is dropped. The sessions that check by it borrow it.
+/// the value is dropped. A session keeps the key's id and borrows nothing: one that outlives the
+/// cookies fails every cookie, as the key store refuses a destroyed key.
 #[cfg(feature = "dtls")]
 pub struct Cookies {
     raw: NonNull<ffi::Cookies>,
@@ -600,7 +624,7 @@ pub struct Cookies {
 // holds the library's lock.
 #[cfg(all(feature = "dtls", feature = "host-lock"))]
 unsafe impl Send for Cookies {}
-// SAFETY: as `Send`; the sessions that borrow the cookies read them inside calls under the lock.
+// SAFETY: as `Send`; a session opened with the cookies reads them inside its open, under the lock.
 #[cfg(all(feature = "dtls", feature = "host-lock"))]
 unsafe impl Sync for Cookies {}
 
@@ -620,8 +644,7 @@ impl Cookies {
 #[cfg(feature = "dtls")]
 impl Drop for Cookies {
     fn drop(&mut self) {
-        // SAFETY: these cookies' own pointer, freed once; a session borrowing them cannot outlive
-        // them (`Session<'id, _>`).
+        // SAFETY: these cookies' own pointer, freed once; no session holds it past its open.
         unsafe { ffi::wz_tls_cookies_free(self.raw.as_ptr()) }
     }
 }
@@ -841,7 +864,7 @@ impl<'id, T: Handed> Session<'id, T> {
     fn open_dtls_psk(
         role: Role,
         psk: &Psk,
-        server: Option<(&'id Cookies, &[u8])>,
+        server: Option<(&Cookies, &[u8])>,
     ) -> Result<Self, TlsError>
     where
         T: Datagrams,
@@ -854,8 +877,8 @@ impl<'id, T: Handed> Session<'id, T> {
         });
         Self::open_with(role, |out, role, io| {
             // SAFETY: a live out-pointer, a key, an identity and a peer address readable for their
-            // lengths, which the library copies, cookies (or null for a client) the session's
-            // lifetime is tied to, an `Io` it copies, and a clock it calls only inside a call
+            // lengths, which the library copies, cookies (or null for a client) whose key's id
+            // it copies, an `Io` it copies, and a clock it calls only inside a call
             // that holds the transport.
             unsafe {
                 ffi::wz_tls_dtls_open_psk(
@@ -1012,11 +1035,7 @@ impl<'id, T: Datagrams> Session<'id, T> {
     /// hello: one without is answered with a HelloVerifyRequest and nothing more
     /// ([`Session::cookie_requests`]), so a hello from a forged address costs the server no state
     /// and draws no flight larger than the hello.
-    pub fn accept_dtls_psk(
-        psk: &Psk,
-        cookies: &'id Cookies,
-        peer: &[u8],
-    ) -> Result<Self, TlsError> {
+    pub fn accept_dtls_psk(psk: &Psk, cookies: &Cookies, peer: &[u8]) -> Result<Self, TlsError> {
         Self::open_dtls_psk(Role::Server, psk, Some((cookies, peer)))
     }
 

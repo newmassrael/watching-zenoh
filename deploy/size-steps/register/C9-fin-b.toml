@@ -1,0 +1,10 @@
+title = "one table per chain: the scan's rule printed once, its admission apart"
+design = "docs/size/steps/codec-parity.md"
+section = "11.6"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "tls-ext-1215"
+estimate = [600, 1100]
+deletes = ["*_EXTENSIONS_SCAN", "ChainScanTable::admitting"]
+after = ["C9-fin-a"]

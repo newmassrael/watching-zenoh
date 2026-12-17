@@ -23,10 +23,24 @@
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
-#if defined(WZ_TLS_DTLS)
-#include <mbedtls/ssl_cookie.h>
-#endif
 #include <mbedtls/x509_crt.h>
+
+/* A datagram build needs the library's DTLS, its cookie exchange, and the HMAC-SHA256 the port's
+ * cookies are made with (`cookie_write`): a library configured without them is refused here, by
+ * name, rather than at the first handshake. */
+#if defined(WZ_TLS_DTLS) &&                                                                      \
+	(!defined(MBEDTLS_SSL_PROTO_DTLS) || !defined(MBEDTLS_SSL_DTLS_HELLO_VERIFY) ||          \
+	 !defined(PSA_WANT_ALG_HMAC) || !defined(PSA_WANT_ALG_SHA_256))
+#error "wz_tls.c: WZ_TLS_DTLS needs a library with MBEDTLS_SSL_PROTO_DTLS, MBEDTLS_SSL_DTLS_HELLO_VERIFY, PSA_WANT_ALG_HMAC and PSA_WANT_ALG_SHA_256"
+#endif
+
+/* The certificate half (identities, trust, the sessions a certificate's key proves, and the ES256
+ * of an identity's key) is compiled where the library carries X.509: a library configured for
+ * pre-shared keys alone (an image whose one link is `dtls/`) has no certificate to read, and the
+ * sessions of a key are all this file makes there. */
+#if defined(MBEDTLS_X509_CRT_PARSE_C)
+#define WZ_TLS_CERTIFICATES
+#endif
 
 #if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
 #include <mbedtls/memory_buffer_alloc.h>
@@ -139,6 +153,7 @@ void wz_tls_key_store(size_t *slots, size_t *keys)
 	*slots = stats.MBEDTLS_PRIVATE(empty_slots) + *keys;
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ── */
 
 static int zid_of(const mbedtls_pk_context *pk, uint8_t zid[WZ_TLS_ZID_BYTES])
@@ -531,6 +546,8 @@ static int covers_address(const mbedtls_x509_crt *crt, const unsigned char *addr
 	return 0;
 }
 
+#endif
+
 /* ── A session. ── */
 
 struct wz_tls_session {
@@ -539,6 +556,7 @@ struct wz_tls_session {
 	struct wz_tls_io io;
 	/* The transport reported a failure; the call that saw it returns WZ_TLS_E_TRANSPORT. */
 	int io_failed;
+#if defined(WZ_TLS_CERTIFICATES)
 	/* The peer is known by the key its certificate carries, so a handshake without one is no
 	 * handshake; a chain session's server may ask for no client certificate at all. */
 	int peer_cert_required;
@@ -549,6 +567,7 @@ struct wz_tls_session {
 	unsigned char address[16];
 	size_t address_len;
 	int check_name;
+#endif
 #if defined(WZ_TLS_DTLS)
 	/* The retransmission timer of a datagram session (`mbedtls_ssl_set_timer_cb`): when it was
 	 * set and its two delays, read against the caller's clock; a final delay of 0 is no timer. */
@@ -561,9 +580,14 @@ struct wz_tls_session {
 	unsigned char peer[WZ_TLS_DTLS_PEER_MAX];
 	size_t peer_len;
 	unsigned cookie_requests;
+	/* The id of the key a server's cookies are made and checked with (`cookie_write`,
+	 * `cookie_check`), copied at the open: a session holds no pointer to the cookies, and one that
+	 * outlives them fails a cookie's MAC, which the key store refuses for a destroyed key. */
+	mbedtls_svc_key_id_t cookie_key;
 #endif
 };
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* Called for every certificate of the chain, the server's own last (depth 0), whose flags carry
  * a name the certificate does not cover. A server known by its address was handed to Mbed TLS
  * with no name, so the address is checked here; a client that checks no name forgives the
@@ -587,6 +611,7 @@ static int verify_peer(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flag
 	}
 	return 0;
 }
+#endif
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
@@ -638,6 +663,7 @@ static int result(struct wz_tls_session *s, int rc)
 	}
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* How a session decides who its peer is. */
 enum answer {
 	/* The zid of the peer's key, which the caller reads after the handshake (decision D1). */
@@ -746,6 +772,7 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 {
 	return session_open(out, role, ANSWER_CHAIN, own, trust, name, io);
 }
+#endif
 
 #if defined(WZ_TLS_PSK)
 /* The one suite a session of a pre-shared key offers and takes. */
@@ -798,10 +825,12 @@ static int psk_open(struct wz_tls_session **out, int role, int transport,
 	if (rc == 0) {
 		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
 	}
+#if defined(WZ_TLS_CERTIFICATES)
 	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
 		/* No certificate is read, so no name is checked or sent. */
 		rc = mbedtls_ssl_set_hostname(&s->ssl, NULL);
 	}
+#endif
 	if (rc != 0) {
 		wz_tls_session_free(s);
 		return rc;
@@ -819,14 +848,26 @@ int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const struct 
 #endif
 
 #if defined(WZ_TLS_DTLS)
+/* A cookie (RFC 6347 section 4.2.1) is the second it was made at on the session's clock, four
+ * bytes, and an HMAC-SHA-256 of that stamp and the client's transport address cut to 28 bytes: the
+ * form of the library's own cookies (`vendor/mbedtls/library/ssl_cookie.c` @ `COOKIE_LEN`), whose
+ * stamp is a count of cookies made in a build without `MBEDTLS_HAVE_TIME` and is a time here. */
+#define COOKIE_MAC_LEN 28
+#define COOKIE_LEN (4 + COOKIE_MAC_LEN)
+/* How long a cookie is taken back, in seconds of the session's clock: the library's default
+ * (`MBEDTLS_SSL_COOKIE_TIMEOUT`), which it reads as seconds where it has the time. */
+#define COOKIE_LIFE_S 60u
+#define COOKIE_ALG PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), COOKIE_MAC_LEN)
+
 struct wz_tls_cookies {
-	mbedtls_ssl_cookie_ctx ctx;
+	mbedtls_svc_key_id_t key;
 };
 
 int wz_tls_cookies_new(struct wz_tls_cookies **out)
 {
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	struct wz_tls_cookies *c;
-	int rc;
+	psa_status_t st;
 
 	if (!started) {
 		return WZ_TLS_E_STATE;
@@ -835,11 +876,14 @@ int wz_tls_cookies_new(struct wz_tls_cookies **out)
 	if (c == NULL) {
 		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
 	}
-	mbedtls_ssl_cookie_init(&c->ctx);
-	rc = mbedtls_ssl_cookie_setup(&c->ctx);
-	if (rc != 0) {
-		wz_tls_cookies_free(c);
-		return rc;
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_VERIFY_MESSAGE);
+	psa_set_key_algorithm(&attr, COOKIE_ALG);
+	psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
+	psa_set_key_bits(&attr, 256);
+	st = psa_generate_key(&attr, &c->key);
+	if (st != PSA_SUCCESS) {
+		mbedtls_free(c);
+		return (int)st;
 	}
 	*out = c;
 	return 0;
@@ -850,7 +894,7 @@ void wz_tls_cookies_free(struct wz_tls_cookies *cookies)
 	if (cookies == NULL) {
 		return;
 	}
-	mbedtls_ssl_cookie_free(&cookies->ctx);
+	psa_destroy_key(cookies->key);
 	mbedtls_free(cookies);
 }
 
@@ -882,15 +926,100 @@ static int timer_get(void *ctx)
 	return elapsed >= s->timer_int_ms ? 1 : 0;
 }
 
-/* A server's sessions check the cookies of the listener `arg` names (a `wz_tls_dtls_server`). */
+/* The bytes a cookie's MAC covers: its stamp, then the client's transport address. */
+static size_t cookie_input(unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX], const unsigned char stamp[4],
+			   const unsigned char *cli_id, size_t cli_id_len)
+{
+	memcpy(in, stamp, 4);
+	memcpy(in + 4, cli_id, cli_id_len);
+	return 4 + cli_id_len;
+}
+
+/* A cookie's stamp, big-endian as the library writes its own. */
+static void stamp_put(unsigned char *at, uint32_t t)
+{
+	at[0] = (unsigned char)(t >> 24);
+	at[1] = (unsigned char)(t >> 16);
+	at[2] = (unsigned char)(t >> 8);
+	at[3] = (unsigned char)t;
+}
+
+static uint32_t stamp_get(const unsigned char *at)
+{
+	return ((uint32_t)at[0] << 24) | ((uint32_t)at[1] << 16) | ((uint32_t)at[2] << 8) |
+	       (uint32_t)at[3];
+}
+
+/* The seconds of the session's clock, read through the context of the call under way. */
+static uint32_t cookie_now_s(const struct wz_tls_session *s)
+{
+	return (uint32_t)(s->now_ms(s->io.ctx) / 1000u);
+}
+
+/* `mbedtls_ssl_cookie_write_t` over the session `ctx`: a cookie stamped with the session's clock. */
+static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
+			const unsigned char *cli_id, size_t cli_id_len)
+{
+	const struct wz_tls_session *s = ctx;
+	unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX];
+	size_t len;
+	size_t mac_len = 0;
+	psa_status_t st;
+
+	if (mbedtls_svc_key_id_is_null(s->cookie_key) || cli_id == NULL ||
+	    cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+	if (end < *p || (size_t)(end - *p) < COOKIE_LEN) {
+		return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
+	}
+	stamp_put(*p, cookie_now_s(s));
+	len = cookie_input(in, *p, cli_id, cli_id_len);
+	st = psa_mac_compute(s->cookie_key, COOKIE_ALG, in, len, *p + 4, COOKIE_MAC_LEN, &mac_len);
+	if (st != PSA_SUCCESS || mac_len != COOKIE_MAC_LEN) {
+		return st != PSA_SUCCESS ? (int)st : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+	}
+	*p += COOKIE_LEN;
+	return 0;
+}
+
+/* `mbedtls_ssl_cookie_check_t` over the session `ctx`: 0 for a cookie this key made for
+ * `cli_id` no more than `COOKIE_LIFE_S` seconds ago on the session's clock, -1 for any other. A
+ * stamp ahead of the clock reads as one made long ago. */
+static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
+			const unsigned char *cli_id, size_t cli_id_len)
+{
+	const struct wz_tls_session *s = ctx;
+	unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX];
+	size_t len;
+
+	if (mbedtls_svc_key_id_is_null(s->cookie_key) || cli_id == NULL ||
+	    cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+	if (cookie == NULL || clen != COOKIE_LEN) {
+		return -1;
+	}
+	len = cookie_input(in, cookie, cli_id, cli_id_len);
+	if (psa_mac_verify(s->cookie_key, COOKIE_ALG, in, len, cookie + 4, COOKIE_MAC_LEN) !=
+	    PSA_SUCCESS) {
+		return -1;
+	}
+	if ((uint32_t)(cookie_now_s(s) - stamp_get(cookie)) > COOKIE_LIFE_S) {
+		return -1;
+	}
+	return 0;
+}
+
+/* A server's sessions make and check their cookies with the key of the listener `arg` names (a
+ * `wz_tls_dtls_server`), stamped with the session's clock. */
 static int dtls_ready(struct wz_tls_session *s, int endpoint, const void *arg)
 {
 	const struct wz_tls_dtls_server *server = arg;
 
 	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
-		mbedtls_ssl_conf_dtls_cookies(&s->conf, mbedtls_ssl_cookie_write,
-					      mbedtls_ssl_cookie_check,
-					      (mbedtls_ssl_cookie_ctx *)&server->cookies->ctx);
+		s->cookie_key = server->cookies->key;
+		mbedtls_ssl_conf_dtls_cookies(&s->conf, cookie_write, cookie_check, s);
 	}
 	return 0;
 }
@@ -1005,13 +1134,16 @@ int wz_tls_session_handshake(struct wz_tls_session *s)
 		return PSA_ERROR_INSUFFICIENT_MEMORY;
 	}
 
+#if defined(WZ_TLS_CERTIFICATES)
 	if (rc == 0 && s->peer_cert_required && mbedtls_ssl_get_peer_cert(&s->ssl) == NULL) {
 		/* OPTIONAL lets a client finish without one; a channel without a key proves nobody. */
 		return WZ_TLS_E_NO_PEER_CERT;
 	}
+#endif
 	return rc;
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES])
 {
 	const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s->ssl);
@@ -1035,6 +1167,7 @@ int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char 
 	*len = peer->raw.len;
 	return 0;
 }
+#endif
 
 const char *wz_tls_session_suite(const struct wz_tls_session *s)
 {
@@ -1123,6 +1256,7 @@ int wz_tls_random(uint8_t *out, size_t len)
 	return st == PSA_SUCCESS ? 0 : (int)st;
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* The algorithm a sealed reply is signed with: ES256 (RFC 9053, section 2.1), which a commander
  * verifies with any ECDSA, deterministic or not. */
 #define ES256_ALG PSA_ALG_ECDSA(PSA_ALG_SHA_256)
@@ -1212,6 +1346,7 @@ int wz_tls_identity_es256_sign(const struct wz_tls_identity *id, const uint8_t *
 	}
 	return written == 64 ? 0 : PSA_ERROR_GENERIC_ERROR;
 }
+#endif
 
 #if defined(WZ_TLS_QUIC)
 /* QUIC's packet protection (`wz_tls.h`). Its secrets are bytes the caller holds, as the TLS 1.3

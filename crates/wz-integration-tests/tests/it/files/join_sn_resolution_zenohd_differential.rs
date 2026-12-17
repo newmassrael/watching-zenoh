@@ -24,7 +24,7 @@ use wz_integration_tests::common::{zenohd_binary, ChildGuard, PortReservation};
 use wz_session_core::join_decode::decode_join;
 use wz_session_core::multicast_join::encode_join;
 use wz_session_core::multicast_params::{
-    unpack_res_cbyte, GroupJoinRule, MulticastParams, PROTOCOL_DEFAULT_BATCH_SIZE,
+    unpack_res_cbyte, MulticastParams, PROTOCOL_DEFAULT_BATCH_SIZE,
 };
 use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
 use wz_session_core::sn::MulticastTxConduits;
@@ -127,7 +127,6 @@ fn wz_join(original: Original, batch_size: u16) -> Vec<u8> {
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: GroupJoinRule::Zenoh,
         max_sessions: None,
         policy,
         limits: wz_session_core::limits::SessionLimits::BUILD,

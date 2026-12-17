@@ -411,15 +411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .transport
                     .links
                     .put_dial(&mut self.faces, at, dial);
-                // A dial that wakes the session itself is looked at then, not at a dial's pace.
-                #[cfg(feature = "link-dtls")]
-                let under_way = {
-                    let links = &self.engine.transport.links;
-                    links.under_way(links.face_dial(&self.faces, at))
-                };
-                #[cfg(not(feature = "link-dtls"))]
-                let under_way = LinkInput::DialPending;
-                under_way
+                LinkInput::DialPending
             }
             None => LinkInput::DialRefused,
         };
@@ -502,13 +494,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.transport.links.hold_ports(held);
     }
 
+    // A place whose face went keeps it, its departure untold, until the watchers are told: no
+    // place is kept for those beside `max_faces`, so a slow watcher of the faces turns faces away.
     fn faces_full(&mut self) -> bool {
-        // A refusal the departures untold make is counted apart: no place is kept for them
-        // beside `max_faces`, so a slow watcher of the faces turns faces away, and this says so.
-        #[cfg(feature = "connectivity")]
-        if self.full_for_untold() {
-            self.note_refused_for_untold();
-        }
         self.faces.faces().count() > self.engine.config.max_faces
     }
 
@@ -680,7 +668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
     /// a face of its own, under the session's lock, once the look found that face up or held
     /// ([`Besides::Due`]): called once a pass whose session's entry said so has turned its rows
-    /// (`LinkTurn::besides`), and by the open. One past `max_faces`, or not reached, is passed
+    /// (`Session::session_turn`), and by the open. One past `max_faces`, or not reached, is passed
     /// over, as pico's peer open goes on past a peer it could not add.
     pub(super) fn dial_besides(&self) {
         // Asked once for the pass, ahead of the lock: a closing session dials none of them.

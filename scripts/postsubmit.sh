@@ -51,6 +51,15 @@
 # layer's test record fills from the tier's runs with no one to remember it (`keep_tests`). Any
 # other clone judges and writes no row.
 #
+# ## The images of each landing
+#
+# After a tip is judged, every clone reads the four images a landing is judged by (nostd, pdef, api
+# and the release DLL) at each landing since the last one read, against the landing's first parent,
+# and keeps the record under the landing's directory of the store (`keep_sizes`,
+# `scripts/lib/landing_size.py`, docs/design/size-per-landing.md). The size lane (Layer C1ls) runs
+# at a commit whose digest holds no pass; one that holds one hands its kept log back and builds
+# nothing. `python3 scripts/lib/landing_size.py show --landing <commit>` prints a record again.
+#
 # ## Where it runs
 #
 # In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
@@ -395,10 +404,48 @@ keep_tests() {
     bash scripts/land.sh --commit "$(git rev-parse HEAD)"
 }
 
-# keep_judged: what the sheriff's clone keeps of a judged tip; nothing of a run over some units,
-# which judges no tip.
+# keep_sizes: the four images of each landing since the last one read, against its first parent,
+# kept beside the tip's records (`landing_size.py`, docs/design/size-per-landing.md). The plan names
+# one commit per digest of the size lane: bx hands back the log of a pass the store holds (show), or
+# the lane runs there alone, recorded in the mode `reading` (run). Every clone keeps it; nothing is
+# written in the tree, and the checkout is back at the tip after it.
+keep_sizes() {
+    local sizes="scripts/lib/landing_size.py" lane plan_rc=0 line commit digest how
+    local reads=()
+    lane="$(python3 -I "$sizes" plan --tip "$tip" --reads-out "$work/size-reads" \
+        --plan-out "$work/size-plan.json")" || plan_rc=$?
+    case "$plan_rc" in
+    0) ;;
+    7) return 0 ;;
+    *)
+        echo "postsubmit: the landings to read the images of could not be planned (exit $plan_rc)" >&2
+        return 1
+        ;;
+    esac
+    # Read whole before the first run: what a run starts must not read the plan's lines.
+    mapfile -t reads <"$work/size-reads"
+    for line in "${reads[@]}"; do
+        IFS=$'\t' read -r commit digest how <<<"$line"
+        [[ -n "$commit" ]] || continue
+        [[ "$(git rev-parse HEAD)" == "$commit" ]] || checkout "$commit"
+        if [[ "$how" == run ]]; then
+            run_units "$commit" "$lane" reading "size-$digest" || true
+        else
+            set +e
+            "$bx_bin" --checks ci --show-passing --results "$work/results-size-$digest.jsonl" -- \
+                python3 -I "$tool" units --head "$commit" --ids "$lane" >"$work/bx-size-$digest.log" 2>&1
+            set -e
+        fi
+    done
+    [[ "$(git rev-parse HEAD)" == "$tip" ]] || checkout "$tip"
+    python3 -I "$sizes" record --plan "$work/size-plan.json" --logs "$work"
+}
+
+# keep_judged: the images of the landings the tip brought, read in every clone, and what the
+# sheriff's clone keeps of a judged tip; nothing of a run over some units, which judges no tip.
 keep_judged() {
     [[ -z "$units_only" ]] || return 0
+    keep_sizes || echo "postsubmit: the images of the landings up to ${tip:0:12} were not all read (above)" >&2
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
 }

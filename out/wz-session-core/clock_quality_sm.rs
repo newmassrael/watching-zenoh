@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3764f65adbad72aa322ca6b60898532811e8fb222ca455bd7803f18102a75b37
+// source-hash: 9a9596fccc1e3670908d852a73d68a6bb8fbfe105369f45fe10619dc6d92d209
 // source: clock_quality.scxml
 
 
@@ -1185,6 +1185,8 @@ impl<A: ClockQualityActions + 'static> ::core::ops::DerefMut for ClockQualityCom
 compile_error!("feature `alloc` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "app-link", not(feature = "alloc")))]
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "carries-keep-alive-after-send", not(feature = "transport-keepalive")))]
+compile_error!("feature `carries-keep-alive-after-send` requires `transport-keepalive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
 compile_error!("feature `clock-source` requires `clock-quality`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "close-scope-link", not(feature = "codec-close")))]
@@ -1215,6 +1217,12 @@ compile_error!("feature `declare-keyexpr` requires `alloc`, which this build lea
 compile_error!("feature `declare-keyexpr` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-queryable", not(feature = "codec-declare")))]
 compile_error!("feature `declare-queryable` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-relay", not(feature = "alloc")))]
+compile_error!("feature `declare-relay` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-relay", not(feature = "codec-declare")))]
+compile_error!("feature `declare-relay` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-relay", not(feature = "declare-final")))]
+compile_error!("feature `declare-relay` requires `declare-final`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-subscriber", not(feature = "codec-declare")))]
 compile_error!("feature `declare-subscriber` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-subscriber", not(feature = "declare-final")))]

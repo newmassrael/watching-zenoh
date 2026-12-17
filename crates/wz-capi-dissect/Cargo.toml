@@ -24,6 +24,13 @@ workspace = true
 name = "wz_capi_dissect"
 crate-type = ["cdylib", "rlib"]
 
+# The shape the analyzer links this library in, built and linked alone by Layer C1bf before a
+# landing (`allfeat_clippy_plan`, `consumer-<name>`): no build of the workspace makes it, as cargo
+# unifies the features each member asks of `wz-session-core` into it.
+[[package.metadata.wz.consumer-shapes]]
+name = "analyzer"
+profile = "release"
+
 # What holding TLS keys costs a live handle per push, against the flows it
 # holds: the pass runs after every push of a keyed handle. `harness = false`
 # because the deliverable is a table of nanoseconds, not a pass/fail.
@@ -123,6 +130,14 @@ features = [
 # session whose record arrives as a COMPLETED fragment chain, and that capture
 # is defined once in `wz-capture::fixtures` rather than re-laid here. A
 # dev-dependency, so the shipped library does not carry the feature.
+# The census fixture's subscriber, written by the session's one writer
+# (`lent_control::LentDeclaration`), whose kinds are a build's planes. A dev-dependency: the
+# shipped library writes no declaration.
+[dev-dependencies.wz-session-core]
+path = "../wz-session-core"
+default-features = false
+features = ["declare-subscriber"]
+
 [dev-dependencies.wz-capture]
 path = "../wz-capture"
 features = ["dissect", "compression", "fixtures"]

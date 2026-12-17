@@ -129,15 +129,20 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         // (`vendor/zenoh-pico/src/net/primitives.c` @
         // `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), and one larger
         // than the session's codec carries the generic error, as a publication of one is. One whose
-        // request no link took answers what pico's send answers on a transport that is not there
-        // (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_ERROR_LOG(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`).
+        // request no link took answers its send's failure, as pico's get answers the send of its
+        // query (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `ret = _z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, _z_n_qos_get_congestion_control(qos), NULL);`),
+        // which fails where its link failed the write
+        // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+        // `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): pico asks a link
+        // it holds, and a get on a transport that holds none asks nobody and is answered `Z_OK`.
         #[cfg(feature = "query")]
         Door::Get => match refusal {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             Refusal::ExceedsCapacity => Z_ERR_GENERIC,
             // A get past the groups its row counts is one pico has no room to hold pending.
             Refusal::GroupsPastBound => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            Refusal::Unavailable => crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            Refusal::Unavailable => Z_ERR_TRANSPORT_TX_FAILED,
             // A token cancelling as the get's fan is registered: pico's `_z_query` answers the
             // handler's refusal (`vendor/zenoh-pico/src/session/cancellation.c` @
             // `? Z_ERR_CANCELLED`).
@@ -240,7 +245,9 @@ mod tests {
     }
 
     /// A get pico has no room for is out of memory, one on a closed session is
-    /// `Z_ERR_SESSION_CLOSED`, and a statement the engine does not carry out is wz's own code.
+    /// `Z_ERR_SESSION_CLOSED`, one whose request no link took pico's failed send, and a
+    /// statement the engine does not carry out is wz's own code. Turned red by a get whose link
+    /// failed its request answered as one on a transport that is not there.
     #[cfg(feature = "query")]
     #[test]
     fn each_refusal_of_a_get_answers_picos_code() {
@@ -250,7 +257,7 @@ mod tests {
         assert_eq!(at(Refusal::ExceedsCapacity), Z_ERR_GENERIC);
         assert_eq!(
             at(Refusal::Unavailable),
-            crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE
+            crate::result::Z_ERR_TRANSPORT_TX_FAILED
         );
         assert_eq!(at(Refusal::NotBuilt), ZEXT_ERR_UNSUPPORTED);
         assert_eq!(

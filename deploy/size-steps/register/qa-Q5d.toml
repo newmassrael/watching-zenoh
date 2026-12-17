@@ -1,10 +1,11 @@
 title = "a lent query's projection and an owned one's one body"
 design = "docs/design/query-area-one-structure.md"
 section = "7.3"
-status = "not-started"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [200, 400]
 deletes = ["lent_projection"]
 after = ["qa-Q5b"]
+reason = "no image links the owned projection: the receipts of 34820610b5 hold lent_projection (403 B in api and pdef, 419 in ship) and no project_owned_query, as the pico ABI's sessions read only what the session lends (rx-lent-only), so one body over the two deletes nothing an image holds"

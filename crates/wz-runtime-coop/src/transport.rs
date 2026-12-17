@@ -30,7 +30,7 @@ mod state;
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    ActionsCell, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RowSession, RowSessionOf,
+    ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedWire, PumpPlace, RowSession, RowSessionOf,
     StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
 
