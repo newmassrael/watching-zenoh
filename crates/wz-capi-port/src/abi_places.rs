@@ -166,12 +166,12 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// session's `rows`, nothing taken until a place is.
     fn counted(rows: &KindRows) -> Self;
 
-    /// The next object of these places whose owner still holds it, taken out of its owner's hands,
-    /// or `None` once there is none: what the engine's last holder retires, one at a time under the
-    /// session's lock and each retired with the lock let go of, before the engine's value goes
-    /// (invariant I12 of docs/design/own-kernel.md). An owner that holds its session weakly finds
-    /// the engine gone from then on and reaches nothing of the place. None for places that hold
-    /// no owned object.
+    /// The next object of these places that still stands, whether its owner still holds it or
+    /// only what its owner lent it to does, taken out of their hands, or `None` once there is
+    /// none: what the engine's last holder retires, one at a time under the session's lock and
+    /// each retired with the lock let go of, before the engine's value goes (invariant I12 of
+    /// docs/design/own-kernel.md). An owner that holds its session weakly finds the engine gone
+    /// from then on and reaches nothing of the place. None for places that hold no owned object.
     fn take_orphan(&mut self, _: ()) -> Option<Orphan> {
         None
     }
