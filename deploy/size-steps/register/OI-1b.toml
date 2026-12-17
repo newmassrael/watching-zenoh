@@ -1,0 +1,11 @@
+title = "every span of the arena the open takes lent in the lend's pass, under its one refusal"
+design = "docs/size/steps/open-close-one-image.md"
+section = "6.1"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate.
+estimate = [150, 350]
+deletes = ["OpenHold::vacant", "OpenHold::place", "OpenHold::runtime", "OpenHold::listen_rows"]
+after = ["OI-1a"]

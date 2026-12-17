@@ -665,9 +665,13 @@ Read in `crates/wz-capi-coop/src/engine.rs` (`Session::assemble`), `engine/open.
 - **The take and the lend stay.** `image::take_tail`, `arena::admit_region`,
   `TransportRows::lent_from` and the arena's memory are the take and the lend themselves.
 
-Order: OI-1 in three commits, each green: the refusals that read nothing of the image before the
-take (a); every span of the arena in the lend's pass, under its one refusal (b); the texts and
-the ports' book before the parts, `OpenHold` out of the region form (c).
+Order: OI-1 in three commits, each green, each a step of the register (`OI-1a` to `OI-1c`): the
+refusals that read nothing of the image before the take (a); every span of the arena in the
+lend's pass, under its one refusal (b); the texts and the ports' book before the parts,
+`OpenHold` out of the region form (c). The zid is the first refusal of (a), drawn of the source
+before it takes its cell of the heap, as zenoh-pico's `z_open` checks its zid before it allocates
+its session or reads a locator (`src/api/api.c`): a config refused at its zid and at its memory
+or its texts is refused at its zid in both.
 
 ## 7. Folds and owners
 
