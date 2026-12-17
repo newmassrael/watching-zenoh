@@ -1,8 +1,9 @@
 title = "the faces' fold: one hold, one row's call, the unread count withdrawn"
 design = "docs/size/win-design/win-sessions.md"
 section = "4.1"
-status = "not-started"
+change = "I8f3c6c987e044b588cc2ea91f6e96c216baccde4"
 families = ["connectivity"]
-cases = ["pico-api-coop-nostd"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "ws-conn-1216"
+measured = ["pico-api-coop-nostd=-312", "pico-client-coop-nostd=+0"]
 deletes = ["Order::refused_held", "FacePlane::refused_for_untold", "FacePlane::refusals_held", "FaceReports::refused_for_untold", "SessionState::note_refused_for_untold", "Telling::full_for_untold"]

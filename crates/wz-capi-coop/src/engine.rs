@@ -284,7 +284,7 @@ pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
-pub(crate) use query::{FinalHold, KeptRow};
+pub(crate) use query::FinalHold;
 
 #[cfg(feature = "group")]
 mod group;
