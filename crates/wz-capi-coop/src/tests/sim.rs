@@ -3793,6 +3793,40 @@ impl Sim {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
     }
 
+    /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
+    /// asserts a wake made after this reads (`Self::woken_wakes`).
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "connectivity",
+        wz_joins_apart,
+        wz_face_places,
+        debug_assertions
+    ))]
+    pub(super) fn quiet_wakes(&self) {
+        for woken in self.net.state().wakes.values_mut() {
+            *woken = false;
+        }
+    }
+
+    /// How many wakes of the world's stack were woken and no wait found yet.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "connectivity",
+        wz_joins_apart,
+        wz_face_places,
+        debug_assertions
+    ))]
+    pub(super) fn woken_wakes(&self) -> usize {
+        self.net
+            .state()
+            .wakes
+            .values()
+            .filter(|woken| **woken)
+            .count()
+    }
+
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its
     /// whole bound of the clock and finds none, as a stream to a peer that reads nothing fills. What
     /// the peer sends is still carried. A datagram end has room whatever is withheld, as a UDP

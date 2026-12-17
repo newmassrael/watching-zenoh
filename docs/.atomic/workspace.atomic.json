@@ -8162,6 +8162,226 @@
       "carry_forward_bullets": [
         "ADV-1, ADV-2 and ADV-3 measured with bx 626."
       ]
+    },
+    "Round 6213": {
+      "decision_summary": "Repay the prose_feature gate red: the form coverage selftest's fixture commands name made-up packages, declared as unresolvable fixtures.",
+      "changes_bullets": [
+        "prose_feature_gate UNRESOLVED_DECLARED gains the two selftest fixture sites of form_coverage_gate.py."
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --check rc0; wz-verify clippy --all-targets rc0; static gates rc0.",
+        "Kind: defect fix (attributed to 0a4f8c3c5a)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6214": {
+      "decision_summary": "Repay six get test reds: a client get no link takes is refused at issue since c764d68fb2, so each test's control get runs before its writer is lost.",
+      "changes_bullets": [
+        "tests::get: the control get runs while the link takes writes; where a test needs the link closed, one more get closes it and its answer is asserted."
+      ],
+      "verification_bullets": [
+        "tests::get 52 passed in the listen, query, queryable, group and link-report form; clippy rc0; static gates rc0.",
+        "Kind: defect fix (test; attributed to c764d68fb2)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6215": {
+      "decision_summary": "Repay the room_ask, congestion, InitSyn width and KeepAlive clock reds: each test names the expiry policy and the open step it reads.",
+      "changes_bullets": [
+        "room_ask tests run under Closing and Kept; tokio congestion tests build a closing session; InitSyn omits S only at the default width as both upstreams do; KeepAlive read after establishment."
+      ],
+      "verification_bullets": [
+        "session-core 3, tokio 5 and transport-qos 5 passed; clippy rc0 in four forms; static gates rc0.",
+        "Kind: defect fix (tests; attributed to 117cb9bf94, fc75191651, 1aac4eb70a)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6216": {
+      "decision_summary": "Structural replacement step TB-PUT-a1 and a2 of T-BYTES: a put's value is a run of pieces, written piece by piece as zenoh-pico writes it, so the door need not join a chain.",
+      "changes_bullets": [
+        "byte_run::RunRef holds its rest in one word or none by PAYLOAD_CHAIN_PIECES; PushParts.value is a RunRef and the put writers write its pieces; frame_run is one body.",
+        "t-bytes.md 6 with the zenoh-pico put path line by line, the decisions and the step order."
+      ],
+      "verification_bullets": [
+        "byte_run 4 and 8, the a2 tests 23 and 31, multicast_tx 9 passed; clippy rc0 in six forms; static gates rc0.",
+        "Kind: structural replacement step (register TB-PUT); a1 nostd +784, pdef +2,584, api +416; a2 nostd +536, pdef +152."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TB-PUT-a3 (SampleRef), a4 and b; ship measured."
+      ]
+    },
+    "Round 6217": {
+      "decision_summary": "A link names a declaration by its id only once its frame told its peer, re-merged with main after the one declaration writer.",
+      "changes_bullets": [
+        "session_actions: the one writer's bodies wrapped by told_if_sent; a link holds each declaration it told until its retraction."
+      ],
+      "verification_bullets": [
+        "the told tests of session-core and runtime-tokio passed (each 1); clippy rc0 in four forms; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6218": {
+      "decision_summary": "Repay the C1ax red at its seam: tests lay a Request out by hand in every build, a field only request-query reads is in that build alone, and the egress-gate tests that need no query run without it.",
+      "changes_bullets": [
+        "request_build::laid_out::literal shared by the session-core tests, checked against the builder where request-query is on and read as a crossed Query body where it is off.",
+        "LentRequest.frame behind rx-shared-bytes with request-query; only the egress-gate tests that send a query ask for request-query and storage-profile.",
+        "The promised-room egress test writes its long value only where transport-fragmentation cuts it; elsewhere it asserts the one-frame promise and the owned path's refusal."
+      ],
+      "verification_bullets": [
+        "clippy --all-targets rc0 in five forms; C1ax namespace 31, walk 53, laid_out 5, egress-gate lane form 12 and with queries 14 passed; static gates rc0.",
+        "Kind: defect fix (attributed to 2e1587ec44)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "whether a lane leg runs the egress chain tests with transport-fragmentation."
+      ]
+    },
+    "Round 6219": {
+      "decision_summary": "A UDP endpoint naming an interface binds as its preset does: zenoh-pico by the interface's address, zenoh and zenoh-c to the device itself, dial and listen alike, under the policy udp-interface-bind.",
+      "changes_bullets": [
+        "Policy udp-interface-bind (address or device; zenoh-pico address, zenoh and zenoh-c device in their defconfigs); DatagramSocket::bind_to_device with SO_BINDTODEVICE on Linux and Android; listen_socket; endpoint_tails carries udp iface and refuses iface with bind as zenoh does; ABI meaning record.",
+        "Deleted old bodies: endpoint_tails' udp iface refusal, the listen reader's udp iface refusal.",
+        "Merged with main a8e315d742: the dial keeps begin_initiator_in(to, place) with the interface check."
+      ],
+      "verification_bullets": [
+        "coop 5, posix 2, capi-coop 2, session-lwip 1 and capi-c 2 passed (a zenoh-c client puts through a named device); clippy of nine crate forms rc0; static gates rc0.",
+        "Kind: defect fix (preset parity)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows test run under both policies on the Windows verification host."
+      ]
+    },
+    "Round 6220": {
+      "decision_summary": "Structural replacement step OI-6, the last of OI: a session opens by one call that reads its config once, in z_open, the plan's door and zext_open alike.",
+      "changes_bullets": [
+        "open_of reads the config once, place_session builds the engine and places the handle in one frame, the group read by the snapshot's policy as main does.",
+        "Deleted old bodies: requested, open_request, place_requested, open_on_coop, OpenRequest and its drop, endpoint_keys, EntitySets::EMPTY."
+      ],
+      "verification_bullets": [
+        "open tests 25, 13 and 16 passed before the merge; check of wz-capi-pico in two forms after it; clippy rc0; static gates rc0.",
+        "Kind: structural replacement step (register OI-6)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "stack bound of the merged open frame; size measured."
+      ]
+    },
+    "Round 6221": {
+      "decision_summary": "Structural replacement WW-ROW steps R3b-2 and R3b-3, its documents and its fix, re-merged with main: a new face never waits, a row with old parts held is no free room, and a full table answers Full.",
+      "changes_bullets": [
+        "Session::room_takes_link the one gate; RowFor::Held and the row choice gated by their forms; FaceSite's enum named InPlace beside main's step iterator Placed.",
+        "ww-u-row.md 6: R5 withdrawn by measure, R4 read against zenoh-pico's send half; WW-ROW-R3b recorded as a middle step."
+      ],
+      "verification_bullets": [
+        "check of wz-runtime-coop and wz-capi-coop --all-targets, clippy rc0 in six forms; a_link_taken_while_ 3, a_joined_link_lost_under 1 passed; static gates rc0.",
+        "Kind: structural replacement step (register WW-ROW); R3b api +2,288 and nostd -376 B, RAM 0, judged on the whole row after R4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R4 after L7b lands; the open, dial_besides and refuse_unplaced growth is R4's to take back."
+      ]
+    },
+    "Round 6222": {
+      "decision_summary": "Repay wz-capi-coop check reds: each cfg of a face set, a kept Vec and a test seat matches the cfg of what reads it.",
+      "changes_bullets": [
+        "FACE_SLOT_WORDS sized wherever a get names its faces; wz_face_set_reads on only with get-legs-by-face; kept.rs collects into alloc::vec::Vec; SeatMark::new under all(test, std)."
+      ],
+      "verification_bullets": [
+        "check --tests rc0 in four forms; clippy std,listen,query,queryable --all-targets rc0; static gates rc0.",
+        "Kind: defect fix (attributed to 2dfac42d8a, 00044cc16b, 479b3153e7, 6041393bd8)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "test counters of Takes under the one predicate their readers use."
+      ]
+    },
+    "Round 6223": {
+      "decision_summary": "Structural replacement steps of l3: L7b, the read never waits on the send place, a refused Final kept in its face's mark ring; and W2 (a)1, a link's input wait stands in its row.",
+      "changes_bullets": [
+        "FaceMarks tell bit with SeqCst fences on both sides; refused Finals in an MPSC ring in OwesMark; a link's WaitOn in SiteFacts by the row's seqlock, told at placing and cleared at let go.",
+        "Deleted old bodies: keep_refused_final, RowSend::refused, RefusedFinals, LINK_REFUSED_FINALS, mark and unmark_refused, LinkRx::input_on, PlacedLink::input."
+      ],
+      "verification_bullets": [
+        "session-core 1, runtime-coop 2, owed 11, queryable 1, send_lock 1 and 8, group 115 passed; clippy rc0 in four forms; static gates 18 rc0.",
+        "Kind: structural replacement steps (register l3-W1, l3-W2-a1); RAM per row not up by note 4.3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "loom targets I16 and I17 with the own-kernel lane; size measured; W2 (a)2."
+      ]
+    },
+    "Round 6224": {
+      "decision_summary": "Repay the C1ax red at its seam: tests lay a Request out by hand in every build, a field only request-query reads is in that build alone, and the egress-gate tests that need no query run without it.",
+      "changes_bullets": [
+        "request_build::laid_out::literal shared by the session-core tests, checked against the builder where request-query is on and read as a crossed Query body where it is off.",
+        "LentRequest.frame behind rx-shared-bytes with request-query; only the egress-gate tests that send a query ask for request-query and storage-profile.",
+        "The promised-room egress test writes its long value only where transport-fragmentation cuts it; elsewhere it asserts the one-frame promise and the owned path's refusal.",
+        "A nondefault leg runs egress_gate with transport-fragmentation, so the chain tests run outside Layer C1; an unused closure in declare/lent_tests.rs leaves the C1 form."
+      ],
+      "verification_bullets": [
+        "clippy --all-targets rc0 in five forms; C1ax namespace 31, walk 53, laid_out 5, egress-gate lane form 12 and with queries 14 passed; static gates rc0.",
+        "Kind: defect fix (attributed to 2e1587ec44)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6225": {
+      "decision_summary": "Repay wz-capi-coop check reds: each cfg of a face set, a kept Vec and a test seat matches the cfg of what reads it.",
+      "changes_bullets": [
+        "FACE_SLOT_WORDS sized wherever a get names its faces; wz_face_set_reads on only with get-legs-by-face; kept.rs collects into alloc::vec::Vec; SeatMark::new under all(test, std).",
+        "Takes' test counters, their writes in put.rs, slot_waits_begun and ended and SlotWaiting under all(test, std), the one predicate their readers use."
+      ],
+      "verification_bullets": [
+        "check --tests rc0 in six forms without std and two with it; clippy rc0; tx_pool and plain_put tests 22 passed; static gates rc0.",
+        "Kind: defect fix (attributed to 2dfac42d8a, 00044cc16b, 479b3153e7, 6041393bd8)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two no-std check forms in hosted CI's clippy and check list."
+      ]
     }
   },
   "inventory_entries": {

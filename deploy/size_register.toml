@@ -135,7 +135,7 @@ about = "the faces of a session: accept, the second link to a node, the face tab
 id = "open-close"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "open_request", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "place_requested", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b"]
+wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b"]
 pico = ["^_z_open$", "_z_session_init", "_z_close", "_z_session_clear", "_z_session_close", "_z_open_locators", "^z_open$", "^z_close$", "_z_config", "_z_open_socket", "_z_info", "fetch_zid", "info_session", "z_session_drop", "_z_session_is_closed", "_z_session_generate_zid", "_z_session_weak_upgrade", "_z_init_logger"]
 about = "the session opened and closed, its arena and its plan"
 

@@ -11,7 +11,7 @@
 //! cooperative build without it fails the open of a `ws/` endpoint (`ws_link_refused`).
 //!
 //! RED reproduction: on the cooperative engine, open the session over its sockets' links alone
-//! (drop `coop_host::with_ws` from `open_on_coop` in `src/session.rs`), and the listener's
+//! (drop `coop_host::with_ws` from `session_links` in `src/session.rs`), and the listener's
 //! `z_open` fails, its `ws/` locator refused as `Unsupported`; on the tokio engine, drop
 //! `wz-runtime-tokio/transport-link-ws` from `wz-capi-core`'s `transport-link-ws`.
 

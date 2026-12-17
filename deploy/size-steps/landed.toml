@@ -705,3 +705,15 @@ step = "ADV-3"
 change = "Id575c0e6e126567c1e2f2d6a65113e4b42c4e199"
 commit = "bccfb15a93"
 unmeasured = "landed unfiled with ADV-1 and ADV-2; the three are measured together by the coordinator once the size verdict runs again"
+
+[[landed]]
+step = "TB-PUT-a1"
+change = "Ib9d6b28e4744ee645c484d464e2ab94acd43c29d"
+
+[[landed]]
+step = "TB-PUT-a2"
+change = "Ia8749305fa3890f9f984b4fa813ba473e808f633"
+
+[[landed]]
+step = "WW-ROW-R3b"
+change = "I3375cb4ef0f6bb292db747ccf44df2a742bb2c2e"

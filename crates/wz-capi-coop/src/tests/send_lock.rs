@@ -23,6 +23,34 @@ fn quiet() -> wz_capi_port::EntityOrder {
     )
 }
 
+/// A read that finds the session's send lock held does not wait for it: it leaves the lock's holder
+/// a tell and returns, and the holder takes the tell as it lets go, which wakes the session's
+/// reader (I15). The CONTROL is a read that finds the lock free: it takes it and leaves no tell,
+/// so its own let go takes none. Turned red by a let go that reads no tell (`SendTell` left out of
+/// `SendHeld`), or a read that leaves none (`Session::try_send_for_read`); a read that waits for
+/// the lock never returns, its holder being the test's own thread.
+#[cfg(all(feature = "std", wz_owes_answers))]
+#[test]
+fn a_read_that_finds_the_send_lock_held_is_told_by_its_holder_as_it_lets_go() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    assert_eq!(
+        engine.read_beside_the_send_lock(false),
+        (true, 0),
+        "CONTROL: a read takes the free lock and leaves no tell"
+    );
+    assert_eq!(
+        engine.read_beside_the_send_lock(true),
+        (false, 1),
+        "the holder takes the tell of the read that found the lock held"
+    );
+    assert_eq!(
+        engine.read_beside_the_send_lock(false),
+        (true, 0),
+        "no tell is left after it"
+    );
+}
+
 /// A declaration made on another thread while the test's thread holds the session's send lock
 /// waits for it, and the session's own lock is free meanwhile: the holder takes it and lets it go.
 /// Once the send lock is let go the declaration is made and the router sees it, the CONTROL that

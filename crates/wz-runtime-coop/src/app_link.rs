@@ -1939,6 +1939,9 @@ where
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
     const LINK_CELL_BYTES: usize = CellRc::<BodyOf<N, P>>::cell_bytes();
 
+    // Each link is written whole in its holder's place: none claims a cell beside it.
+    const LINKS_TAKE_CELLS: bool = false;
+
     /// Every link opened from now on, and every one a listener opened after this takes, is placed
     /// through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {

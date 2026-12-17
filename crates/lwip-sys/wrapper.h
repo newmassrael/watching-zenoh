@@ -88,6 +88,8 @@ void wz_ethif_remove_all(void);
 u32_t wz_lwip_route_src(u32_t dst);
 /* The name of the nth netif that holds an address, every netif's for 0. */
 int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name);
+/* Bind a pcb to the address of the netif a name names, and multicast out of it. */
+int wz_lwip_udp_bind_netif(struct udp_pcb *pcb, const char *name, u32_t *bound);
 u16_t wz_lwip_udp_local_port(const struct udp_pcb *pcb);
 
 /* ARCHITECTURE section 9.1 -- a pbuf whose memory is one transmit pool slot. The

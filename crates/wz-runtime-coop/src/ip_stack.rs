@@ -97,17 +97,23 @@ use crate::stream_link::StreamSocket;
 use crate::stream_link::Taken;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::stream_link::STREAM_RX_CAPACITY;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::udp_link::bind_refused;
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
+use crate::udp_link::dial_socket;
 use crate::udp_link::DatagramSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::UDP_RX_CAPACITY;
-#[cfg(any(feature = "session-slot", feature = "alloc"))]
-use crate::udp_link::{bind_refused, dial_bind};
 #[cfg(feature = "session-slot")]
 use crate::udp_link::{datagram_ends_fit, SERVICE_WAIT_MS};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-use crate::udp_link::{LinkSocket, UdpPort};
+use crate::udp_link::{listen_socket, LinkSocket, UdpPort};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::DEFAULT_LINK_MTU;
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
+use wz_session_core::policy::UdpInterfaceBind;
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
+use wz_session_core::policy_binding::PolicyValue;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -299,6 +305,8 @@ struct LinkShape<N: CountKind> {
     /// Every such dial goes through [`StreamDial::dial_within_for`], so an image carries one
     /// connect of the dial and not a bounded and a blocking one.
     dial_wait_ms: u64,
+    /// Where a `udp/` socket whose endpoint names a NIC is bound ([`IpLinks::binding_interfaces`]).
+    interface_bind: UdpInterfaceBind,
 }
 
 // Not derived: a derive would ask `N: Clone`, and `N` names a kind of count, not a value.
@@ -325,6 +333,7 @@ impl<N: CountKind> Default for LinkShape<N> {
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: true,
             dial_wait_ms: u64::MAX,
+            interface_bind: UdpInterfaceBind::DEFAULT,
         }
     }
 }
@@ -349,6 +358,7 @@ impl<N: CountKind> LinkShape<N> {
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: self.reads_dial_addresses,
             dial_wait_ms: self.dial_wait_ms,
+            interface_bind: self.interface_bind,
         }
     }
 }
@@ -747,6 +757,15 @@ where
         self
     }
 
+    /// Links whose `udp/` sockets are bound as `binding` says where their endpoint names a NIC,
+    /// the session's `udp-interface-bind` ([`dial_socket`], [`crate::udp_link::listen_socket`]);
+    /// the build's default until told.
+    #[must_use]
+    pub fn binding_interfaces(mut self, binding: UdpInterfaceBind) -> Self {
+        self.shape.interface_bind = binding;
+        self
+    }
+
     /// The receive buffer each datagram link of these links opens with.
     pub fn datagram_rx_capacity(&self) -> usize {
         self.shape.datagram_rx
@@ -799,8 +818,13 @@ where
         let over = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket =
-                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket = dial_socket::<U>(
+                    &self.net,
+                    self.local,
+                    ip.at,
+                    peer.endpoint(),
+                    self.shape.interface_bind,
+                )?;
                 over_own::<U, N, P>(socket, Some(ip.at))
             }
             LinkProto::Tcp => Opening::stream(self.stream_now(&self.dial, ip.at, peer)?),
@@ -950,6 +974,10 @@ where
         CellRc::<IpLink<N, P, X>>::cell_bytes(),
         CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
     );
+
+    // Each link is written whole in its holder's place (`PlacesStream::place`): only a `udp/`
+    // port claims a cell of the table.
+    const LINKS_TAKE_CELLS: bool = false;
 
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, is placed through `cells`.
@@ -1115,7 +1143,9 @@ where
                 // heap; one with no cell free is not opened, as a stack with no port left opens
                 // none. Both are asked before the socket is bound, so a refused port binds nothing.
                 return self
-                    .datagram_port(|| U::bind(&self.net, ip.at).map_err(bind_refused::<U>))
+                    .datagram_port(|| {
+                        listen_socket::<U>(&self.net, ip.at, endpoint, self.shape.interface_bind)
+                    })
                     .map(LinkPort::Datagram);
             }
             LinkProto::Tcp if D::CARRIED => {
@@ -1707,6 +1737,9 @@ pub struct IpStack<U: DatagramSocket, D, L = NoDial, H = core::convert::Infallib
     /// What each datagram link this stack opens is allowed to wait for a datagram when its session
     /// has nothing due sooner ([`StreamFlow::with_idle_wait_ms`]).
     idle_wait_ms: u32,
+    /// Where a `udp/` dial's socket whose endpoint names a NIC is bound
+    /// ([`IpStack::binding_interfaces`]).
+    interface_bind: UdpInterfaceBind,
     /// The longest a stream dial waits for its connection ([`Bind::hold_dials_to`]); `u64::MAX`
     /// until the dialler says, which waits as the stack's dial does.
     pub(crate) dial_wait_ms: u64,
@@ -1738,7 +1771,7 @@ where
     /// from `rx` and their frame buffers from `tx`, whose `tcp/` links run over the streams `dial`
     /// opens, and which carries no `tls/` link until [`IpStack::with_tls`] gives it one. A
     /// `udp/` dial to a peer of the other family binds the unspecified address of the peer's
-    /// ([`dial_bind`]).
+    /// ([`dial_bind`](crate::udp_link::dial_bind)).
     pub const fn new(
         local: IpAddr,
         rx: &'static dyn ByteSource,
@@ -1773,6 +1806,7 @@ where
             dial,
             tls: NoDial,
             idle_wait_ms: SERVICE_WAIT_MS as u32,
+            interface_bind: UdpInterfaceBind::DEFAULT,
             dial_wait_ms: u64::MAX,
             datagrams: core::marker::PhantomData,
             lanes: core::marker::PhantomData,
@@ -1805,6 +1839,7 @@ where
             dial: self.dial,
             tls,
             idle_wait_ms: self.idle_wait_ms,
+            interface_bind: self.interface_bind,
             dial_wait_ms: self.dial_wait_ms,
             datagrams: self.datagrams,
             lanes: self.lanes,
@@ -1823,6 +1858,7 @@ where
             dial: self.dial,
             tls: self.tls,
             idle_wait_ms: self.idle_wait_ms,
+            interface_bind: self.interface_bind,
             dial_wait_ms: self.dial_wait_ms,
             datagrams: self.datagrams,
             lanes: core::marker::PhantomData,
@@ -1836,6 +1872,15 @@ where
     #[must_use]
     pub const fn with_idle_wait_ms(mut self, ms: u32) -> Self {
         self.idle_wait_ms = ms;
+        self
+    }
+
+    /// The same stack, whose `udp/` dials bind their sockets as `binding` says where their
+    /// endpoint names a NIC, the session's `udp-interface-bind` ([`dial_socket`]); the build's
+    /// default until told.
+    #[must_use]
+    pub const fn binding_interfaces(mut self, binding: UdpInterfaceBind) -> Self {
+        self.interface_bind = binding;
         self
     }
 
@@ -1895,8 +1940,13 @@ where
             LinkProto::Udp => {
                 let (rx, tx) = self.claim_datagram::<U>()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket =
-                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket = dial_socket::<U>(
+                    &self.net,
+                    self.local,
+                    ip.at,
+                    peer.endpoint(),
+                    self.interface_bind,
+                )?;
                 if !datagram_ends_fit(&socket, Some(ip.at)) {
                     return Err(LinkOpenError::Unsupported);
                 }
@@ -4306,6 +4356,19 @@ mod tests {
 
     /// Links over [`Hosts`] and [`Connects`], lent one cell their links are placed in: the
     /// links, their cell, the datagram sockets bound and the streams connected.
+    /// The stack writes each link whole in its holder's place and claims no cell of the session's
+    /// table beside it, so a session's arena lays out none for its links. Turned red by a stack
+    /// said to claim a cell for each link.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_lies_in_its_holders_place_and_takes_no_cell() {
+        const {
+            assert!(
+                !<IpLinks<Hosts, Connects> as crate::session_drive::SessionLinks>::LINKS_TAKE_CELLS
+            );
+        }
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[allow(clippy::type_complexity)]
     fn hosts_links() -> (

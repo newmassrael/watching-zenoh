@@ -269,7 +269,7 @@
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
         "wz-capi-coop::engine::direct::kept::KeptWaits",
-        "wz-capi-coop::engine::direct::RefusedFinals",
+        "wz-capi-coop::engine::owed::OwesMark.refused",
         "wz-capi-coop::engine::EngineParts.taken",
         "wz-capi-coop::engine::push::repeats",
         "wz-capi-coop::engine::path_tasks"
@@ -542,7 +542,6 @@
         "wz-capi-pico::link_table",
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
-        "wz-capi-pico::session::OpenRequest",
         "wz-capi-pico::session::OpenReading",
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",

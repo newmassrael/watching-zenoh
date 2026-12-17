@@ -77,7 +77,7 @@ wz_session_core::zero_empty!(SeatMark {
 
 impl SeatMark {
     /// The mark of a seat nobody sits in or waits for, as an open leaves it zero (`ZeroEmpty`).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) const fn new() -> Self {
         Self {
             seated: false,
