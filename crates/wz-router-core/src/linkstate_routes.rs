@@ -20,10 +20,12 @@ use alloc::vec::Vec;
 
 use sce_forge_runtime::codec::CodecError;
 use wz_routing_graph::{LinkId, LinkstateNetwork, WhatAmI, Zid};
-use wz_session_core::declare_build::{build_declare_queryable, set_declare_queryable_info};
+#[cfg(test)]
+use wz_session_core::declare_build::build_declare_queryable;
 use wz_session_core::declare_routing_context::set_declare_source;
 use wz_session_core::keyexpr_canon::keyexpr_includes_as_canon;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
+use wz_session_core::lent_control::LentDeclaration;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::plane_lock::RwLockFamily;
 use wz_session_core::queryable_info::QueryableInfo;
@@ -757,15 +759,21 @@ fn is_child(children: &[Zid], zid: Zid) -> bool {
 /// then routes by the GRAPH distance to it). zenoh `propagate_sourced_queryable`
 /// re-floods the registered `QueryableInfo` VERBATIM — NO per-hop distance
 /// increment (BestMatching reads `net.distances`, not the carried distance).
-/// DEFAULT / incomplete omits the ext (byte-identical to the prior clean re-flood).
+/// DEFAULT / incomplete omits the ext (byte-identical to the prior clean re-flood). Written by
+/// the session's one writer and read back as the owned record the egress carries.
 pub fn build_declare_queryable_with_info(
     form: wz_session_core::policy::DeclareQosExt,
     keyexpr: &str,
     info: QueryableInfo,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_queryable(form, 0, 0, Some(keyexpr))?;
-    set_declare_queryable_info(&mut declare, info)?;
-    Ok(declare)
+    LentDeclaration::Queryable {
+        id: 0,
+        mapping_id: 0,
+        suffix: Some(keyexpr),
+        info,
+    }
+    .written_as(form)
+    .read_back()
 }
 
 /// Whether a face is a valid forward target when RE-FORWARDING along a source

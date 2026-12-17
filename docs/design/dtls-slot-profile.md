@@ -1,0 +1,125 @@
+# DTLS on the slot profile: one sealing phase and one port for both engines
+
+Step 5c of `docs/design/dtls-one-engine.md` (section 8). That note made one DTLS socket for the
+heap form of the host engine (`wz-runtime-coop` faces, `dtls_link`). This note puts the same link
+on the slot profile, the no-heap MCU image the release ships (`wz-session-mcu` over
+`wz-runtime-coop`'s `session-slot` form), with one body: one sealing phase and one port that both
+engines run. Only the memory each one lends differs. Two DTLS dial paths side by side would not be
+a finished replacement.
+
+zenoh-pico has no DTLS. There is no pico body to read line by line, and no pico byte count to beat.
+
+## 1. What each engine has today
+
+| | heap engine | slot engine |
+| --- | --- | --- |
+| dial | the face's life stages it (`link_life::UnicastLink`, `Dialing` / `DialAwaiting`), and the engine holds a `PendingDial` (`dtls_link::DtlsLinksDial`) until the DTLS handshake is done; then the session starts | `SlotDialer` binds the link's driver into the session's slot (`session_drive::Bind::bind_in`) and opens the session over it at once (`slot_host.rs` @ `pub fn dial<F>(`) |
+| listen | `UdpPort` sorts a socket's datagrams into rows per peer (`udp_link.rs`), here over a `DtlsPort` | `SharedPort` (`udp_lanes.rs`): one socket that lends each datagram where it queued it (`DatagramSocket::lend_recv`), one lane per admitted peer; `SessionListener::accept_pass` admits an InitSyn's source (`slot_listener.rs`) |
+| a peer's place freed | `UdpPort::forget` -> `DatagramSocket::forget_peer` (step 3) | `LaneHold`'s drop clears the lane (`udp_lanes.rs` @ `impl<S: 'static> Drop for LaneHold<S>`) |
+| the socket's own timer | `DatagramSocket::step_due_ms`, read by the face wait (steps 1 and 2) | none: the seam is built under `not(session-slot)` |
+
+What both engines already share:
+
+- the sealed sockets: `wz-tls-mbedtls::datagram`'s `DtlsSocket`, and `DtlsPort` over
+  `PortMemory`, which ask no heap since step 4;
+- the session's drive, `session_drive` (`SessionRole::activation` and the pump that steps the
+  machine). The heap form raises the activation when the pump is placed; the slot form raises it
+  at its first step (`pending_role`);
+- the session machine `sources/session/session_fsm_unicast.scxml`, whose initiator enters
+  `LinkOpening` on `outbound.start` and leaves it on `link.opened` (to `Opening`, whose entry
+  sends the InitSyn), `link.open_timeout` or `link.lost`.
+
+The heap engine's dial stage for DTLS is its own. The slot engine has none.
+
+## 2. The one body: `LinkOpening` is the sealing phase
+
+A DTLS handshake is the link's establishment, below the session's. The session machine already
+has the state for it: `LinkOpening`, with its deadline (`session_timeouts`: `link_open_ms`, 5 s
+by default) and its loss. Today `SessionRole::activation` raises `outbound.start` and
+`link.opened` together, because a UDP link is open once its socket is bound (the comment at
+`session_drive.rs` @ `fn activation(self)`). A DTLS link is not. So:
+
+- **The socket says when it is sealed.** `DatagramSocket::sealed`, provided as `true`, and
+  `DtlsSocket` answers `connected()`. `DtlsSocket` keeps stepping its handshake in its reads,
+  as it does since step 4.
+- **The drive raises `link.opened` when the link says so.** The initiator's activation raises
+  `outbound.start`. Then, at the pump's step (one function, both forms), `link.opened` is raised
+  once the link answers `sealed`: at once for every link but a DTLS one, so nothing else changes.
+  While the machine is in `LinkOpening`, the pump's step reads the link (which steps the
+  handshake), and its wait is the link's input bounded by the link's `step_due_ms`.
+- **The machine bounds and ends it.** No new state or event. A handshake that does not finish
+  within `link_open_ms` is `link.open_timeout` -> `Closing`. A refused one (another key, an
+  alert) is the link's loss, `link.lost` -> `Closed`. Each engine already reads both as a failed
+  dial (heap: the face's life, `Handshaking` + `Ended`; slot: `ConnectManager`'s retry).
+- **Off builds.** `sealed` and its read in the step are under `dtls`. An image without it raises
+  both events as today and carries no byte of this.
+
+This is the session core's one dial stage that both engines run. Only the place the link lives in
+differs: the heap's `Box`, or the slot's session slot.
+
+What it deletes in the heap engine (steps 1 and 2 built these for the heap engine alone; they are
+replaced, not kept as the heap's form):
+
+- `dtls_link::DtlsLinksDial`'s pending arm: a DTLS dial makes its link at once;
+- `PendingDial::input_wait` and `PendingDial::step_due_ms` (`session_drive.rs`), and their
+  forwards in `quic_link.rs`, `unixpipe_link.rs`, `serial_link/links.rs`, `ws_link/links.rs`,
+  `either_links.rs` and `dtls_link.rs`;
+- `link_life::LinkInput::DialAwaiting`, `DialStage::Awaiting` and its arm in
+  `DialStage::under_way`;
+- `faces::Links::under_way`, the `dtls` block of `faces/wait.rs` that waits on a dial's input
+  and timer, and the `link-dtls` arm in `wz-capi-coop/src/engine/faces_added.rs`.
+
+## 3. The port on the slot profile
+
+`SharedPort` takes a socket that lends (`udp_lanes.rs` module doc). So `DtlsPort` lends the
+record it opened, not the datagram it read:
+
+- `PortMemory` gains room for one opened record (`DTLS_PAYLOAD_MAX`). `lend_recv` opens the next
+  record into it and lends it with its peer's address. It keeps it at the head until the lane's
+  link takes it, which is the contract of `lend_recv`.
+- Handshake records never reach the listener. `accept_pass` sees a peer's first record of
+  application data, its InitSyn, only once the peer's session is sealed.
+- `LaneHold`'s drop tells the socket that the peer's link is gone (`DatagramSocket::forget_peer`,
+  step 3's seam, now built for the slot form too). The port sends close_notify and frees the
+  place, as `UdpPort::forget` does on the heap engine.
+- The listener's wait reads the port's `step_due_ms`.
+- The image lends the port's memory as a `static` (`&'static PortMemory<S, C, PEERS>`, step 4).
+  `PEERS` is the listener's `LANES` plus the handshakes it holds under way.
+
+The heap engine's `UdpPort` reads its socket into rows and never asks `lend_recv`, so the two
+engines make two calls of one `DtlsPort`, not two ports.
+
+## 4. Time
+
+`DatagramSocket::step_due_ms` and `forget_peer` are built under `dtls` in both forms (today
+`all(dtls, not(session-slot))`). Each engine's wait reads them once.
+
+## 5. Bytes
+
+zenoh-pico has no DTLS. The four off images (nostd, pdef, api, ship) stay at 0 at every step.
+
+Targets for the slot image with DTLS on, counting wz's Rust side only (Mbed TLS's code and its
+arena are the library's, measured apart):
+
+| case | text | RAM |
+| --- | --- | --- |
+| dial: `sealed`, its read in the pump's step, `DtlsSocket` | <= 3 KiB | the session slot grows by `size_of::<DtlsSocket>` minus a `udp/` socket's, no datagram buffer of its own |
+| port: `DtlsPort` with `lend_recv` and `forget_peer` | <= 3 KiB | `PortMemory`: `DTLS_DATAGRAM_MAX` + `DTLS_PAYLOAD_MAX` + the key + `PEERS` sessions, as measured |
+| heap engine after the deletions of section 2 | below its size at step 4 | not above step 4 |
+
+Each step records its measured deltas in the register row. The finished replacement is judged on
+these targets.
+
+## 6. Steps
+
+| step | change | tests |
+| --- | --- | --- |
+| 5c-1 | `DatagramSocket::sealed`; `step_due_ms` and `forget_peer` built for both forms | a `DtlsSocket` is unsealed until its handshake is done, and sealed after it |
+| 5c-2 | the drive raises `link.opened` on `sealed`, in both forms | an initiator over an unsealed link stays in `LinkOpening` and sends no InitSyn; it opens when the link seals; `link_open_ms` ends it; a `udp/` link opens at once as before |
+| 5c-3 | the heap engine moves onto it: the deletions of section 2 | `tests::host_dtls`, `tests::dtls_keys`, `files::dtls_coop_roundtrip` green as they are |
+| 5c-4 | the slot dial: `Bind` of a `dtls/` locator to a `DtlsSocket` in the slot | a slot session dials a `DtlsPort` and carries a put each way |
+| 5c-5 | the slot port: `DtlsPort::lend_recv`, `LaneHold` -> `forget_peer` | a slot listener admits a DTLS peer, and frees its place when the session ends |
+| 5b | Zephyr `CONFIG_WZ_DTLS`, `wz_secure_channel` naming the DTLS calls, an image that dials a host `dtls/` listener | the qemu image's dial (a lane of the main session) |
+
+5b holds on either engine, so it may come before 5c-4. The register row is
+`deploy/size-steps/register/dtls-slot.toml`.

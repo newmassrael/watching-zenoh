@@ -1004,8 +1004,8 @@ pub fn encode_close_into(
 /// codec is off, and an inlined body would leave the name to its callers' inlining.
 #[cfg(feature = "codec-close")]
 #[inline(never)]
-pub(crate) fn write_close(
-    sink: &mut TxSink<'_>,
+pub(crate) fn write_close<B: crate::tx_buf::TxBuf<Error = CodecError>>(
+    sink: &mut TxSink<'_, B>,
     reason: u8,
     session: bool,
 ) -> Result<(), CodecError> {

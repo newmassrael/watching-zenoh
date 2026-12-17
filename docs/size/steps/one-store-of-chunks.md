@@ -48,6 +48,11 @@ api-coop-nostd, 2,000 in client-coop-nostd and 2,100 in peer-coop, against zenoh
 What is left over zenoh-pico's bytes is `kept`, `object_slot` and `process_pool`, which keep
 a session's places and not a store of them, and is not this replacement's.
 
+This target is not reached by this structure, and the replacement is closed at step 4 (section 9):
+the bodies of `chunks` a merge into the shared class could delete are about 300 bytes of the
+1,170 the area reads there, and the merge costs RAM. The heap cell's next replacement is
+`docs/size/steps/one-give-of-objects.md` (`WW-P`).
+
 The steps, in the order they land (`deploy/size-steps/register/WW-H1.toml` for steps 1 to 3,
 `WW-H.toml` for the rest):
 
@@ -56,10 +61,12 @@ The steps, in the order they land (`deploy/size-steps/register/WW-H1.toml` for s
    `shape_of` and the cell count's walk go (section 1).
 3. A class's link width is chosen at build by its kind (`LinkWord`), not asked at each take.
 4. `link_cells`' heads (`lent_head`, `heap_head`, `CellHead`) on the same classes.
-5. `CountedByteCells` and `HeapByteCells` on the classes, and `LentByteCells` the class
-   itself: the three types go.
-6. The session image's own block (`image::take_block`, `take_tail`) takes the one block take, and
-   the static blocks of a build with no host pages go.
+5. Withdrawn (section 9). It was `CountedByteCells` and `HeapByteCells` on the classes and
+   `LentByteCells` the class itself; section 5 keeps the first two as they are (owner ruling,
+   2026-12-17), and the alias alone deletes no body.
+6. Withdrawn (section 9). The session image's own block (`image::take_block`, `take_tail`) is
+   not this note's (section 8), and the static blocks of a build with no host pages are linked by
+   no measured image, so their step measures 0.
 
 ## 1. What goes, and what stays
 
@@ -207,3 +214,34 @@ The session image's own block (`image::take_block`, `take_tail`) is not part of 
 size is read from the measurement that separates the open's write from what came before it. The
 static blocks of a build with no host pages go last. No measured image links them, so their step
 measures 0.
+
+## 9. Closed at step 4
+
+Read on 2026-12-17 in `pico-api-coop-nostd` at the tip of step 3, function bytes of every body of
+`wz_heap::chunks` the image links, each once:
+
+| body | bytes | a merge of the pool into the shared class |
+|---|---:|---|
+| `chunks::give_place` (a table's give by place) | 220 | half stays: the class of a place is the table's to find |
+| `ChunkPool::take_chain` | 218 | stays: a chain is its holder's, written over any take |
+| `SharedChunks<AtomicU64>::give_place` | 211 | stays: the one give |
+| `SharedChunks<AtomicU64>::take_place` | 189 | stays: the one take |
+| `ChunkPool::give_at` | 57 | goes |
+| `ChunkPool::give_chain` | 56 | stays: as `take_chain` |
+| `ChunkSpan::after` | 51 | stays: a chain's walk |
+| `ChunkPool::step_along` | 39 | goes |
+| `ChunkPool::take_at` | 39 | goes |
+| `ChunkSpan::bytes`, `ChunkPool::bytes` | 59 | stays: a holder's read |
+| `chunks::take` | 31 | goes |
+| total | 1,170 | about 300 go |
+
+A pool on the shared class takes the atomic form of its head where the byte cells do, so the
+links lie beside its chunks (section 2): two bytes a chunk and a 16-byte record a class more RAM
+than a pool that links its free chunks through their first bytes, which a chunk held writes over.
+A pool's share (`reserve`, `release`) is a second head over the same chunks, which a record
+placed by its span cannot name, and the pages a take commits (`commit-rows`) have no form in the
+shared class. About 300 bytes for that RAM does not pass the judgement of a whole replacement
+(owner, 2026-12-17), so steps 5 and 6 are withdrawn and the replacement ends at step 4:
+`deploy/size-steps/register/WW-H.toml` states it, and `WW-H1` and `WW-H2` carry what landed.
+The heap area of api-coop-nostd stays above 3,200 by this structure. What is left of it is read
+again, owner by owner, in `docs/size/steps/one-give-of-objects.md`.

@@ -1394,7 +1394,7 @@ inputs = [
     "rust-toolchain.toml",
     "scripts/**",
     "sources/**",
-    "vendor/**",
+    "vendor/sce/**",
 ]
 outputs = ["docs/formal/transport/TransportChart*.tla"]
 cache = true

@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use wz_session_core::locator_directory::DirectoryZid;
+use wz_session_core::on_use::Block;
 use wz_session_core::peer_connection::PeerConnectionState;
 use wz_session_core::peer_planner::{PeerPlanner, PeerPorts};
 
@@ -159,7 +160,7 @@ type LoopPlanner = PeerPlanner<PeerKey, FaceId, LOOP_PEER_ROWS, LOOP_PEER_DIALS>
 pub struct LoopPeers {
     /// Made by the first open: a loop told to hold no peer asks the heap for no table, and an open
     /// the heap has no room for is refused as one the table has no row for.
-    planner: Option<Box<LoopPlanner>>,
+    planner: Option<Block<LoopPlanner>>,
     /// How to dial each configured endpoint the planner holds: the scheme and
     /// the `#` retry overrides the operator wrote, by the member's key.
     endpoints: BTreeMap<EndpointKey, MeshDialTarget>,
@@ -474,7 +475,7 @@ impl LoopPeers {
         passive: bool,
         cx: &PeerContext<'_>,
         next_id: &mut u64,
-        make: impl FnOnce() -> Option<Box<LoopPlanner>>,
+        make: impl FnOnce() -> Option<Block<LoopPlanner>>,
     ) -> Vec<PeerAction> {
         if self.planner.is_none() {
             self.planner = make();
