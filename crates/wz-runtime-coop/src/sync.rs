@@ -2241,35 +2241,6 @@ mod held_by_threads_tests {
 
     pub(super) type Kind = Confined<ThreadsOwner>;
 
-    /// A take of a value of a lock of its own that does not wait runs nothing while another thread
-    /// holds it, and one that waits runs once that thread lets go, each by one call of the take.
-    /// Turned red by a take of the threads' holders that tries where it was asked to wait
-    /// (`HeldByThreads::take_own`), or that runs its `f` while another thread holds the value.
-    #[test]
-    fn a_take_waits_for_a_held_value_only_when_asked() {
-        extern crate std;
-        let conduit = Kind::own_lock(0_u64);
-        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let held = &conduit;
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                Kind::with_own(held, |frames| {
-                    held_tx.send(()).expect("the taker waits");
-                    go_rx.recv().expect("the taker lets the holder go");
-                    *frames += 1;
-                });
-            });
-            held_rx.recv().expect("the holder holds");
-            assert_eq!(
-                Kind::take_own(&conduit, false, |frames| *frames += 10),
-                None
-            );
-            go_tx.send(()).expect("the holder waits");
-            assert_eq!(Kind::take_own(&conduit, true, |frames| *frames), Some(1));
-        });
-    }
-
     /// What the faces of a session of several threads share is counted as an `Arc`'s is, and a
     /// face's own link handles are counted for one task, their cells given back to tables of
     /// atomic flags. Turned red by a kind that counts the shared handles for one task, or a link's
@@ -2386,6 +2357,52 @@ mod held_by_threads_tests {
                     go.unpark();
                 });
                 assert_eq!(Runtime::try_with_own_lock(&conduit, |_| ()), Some(()));
+            });
+        }
+
+        /// A take of a transmit conduit that does not wait runs nothing while another thread holds
+        /// it, and one that waits runs once that thread lets go, each by one call of the take, as
+        /// the send of a network message takes its conduit. Turned red by the threads' holders
+        /// trying where the take was asked to wait (`HeldByThreads::take_own`), or running its `f`
+        /// while another thread holds the conduit.
+        #[cfg(not(feature = "session-slot"))]
+        #[test]
+        fn a_take_of_a_conduit_waits_for_its_holder_only_when_asked() {
+            use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
+            use wz_session_core::transport_tx::BatchTx;
+
+            struct Still;
+
+            impl crate::ClockSource for Still {
+                fn now_us(&self) -> u64 {
+                    0
+                }
+            }
+
+            type Runtime = crate::CoopRuntime<Still, dyn BoxedLinkDriver, Kind>;
+            check(|| {
+                let conduit = Runtime::own_lock(BatchTx::default());
+                let (held, go) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        Runtime::with_own_lock(&conduit, |_| {
+                            held.unpark();
+                            go.park();
+                        });
+                    });
+                    held.park();
+                    assert_eq!(
+                        Runtime::take_own_lock(&conduit, false, |_| ()),
+                        None,
+                        "a take that does not wait, of a conduit another thread holds"
+                    );
+                    go.unpark();
+                    assert_eq!(
+                        Runtime::take_own_lock(&conduit, true, |_| ()),
+                        Some(()),
+                        "a take that waits for the holder"
+                    );
+                });
             });
         }
 
