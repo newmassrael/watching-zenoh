@@ -196,11 +196,6 @@ ws = ["alloc", "wz-runtime-coop/ws"]
 # (`so_sndbuf`, `so_rcvbuf`): the host's TCP dial and listener size each socket so before it
 # connects or binds (`stream`, `windows::stream`), as upstream's tcp link sizes its own.
 stream-socket-buffers = ["wz-runtime-coop/stream-socket-buffers"]
-# The socket of a dial whose `udp/` endpoint names an interface (`iface=<name>`), placed on it as
-# zenoh-pico's POSIX link places one: bound to that interface's first address of the peer's family,
-# the interface up, and its multicast sent out of it (`net::PosixUdpSocket`). Without it the
-# engine's reader refuses the key.
-udp-iface = ["wz-runtime-coop/udp-iface"]
 
 # The host's named FIFOs as the ends of the cooperative engine's `unixpipe/` links (`unixpipe`:
 # `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux, Android and

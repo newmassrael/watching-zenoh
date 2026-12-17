@@ -1194,15 +1194,6 @@ impl DatagramSocket for PosixUdpSocket {
         matches!(error, PosixNetError::Bind(libc::EADDRINUSE))
     }
 
-    #[cfg(feature = "udp-iface")]
-    fn bind_on_interface(
-        _net: &(),
-        name: &str,
-        toward: SocketAddr,
-    ) -> Result<Self, wz_session_core::transport_refusal::LinkOpenError> {
-        Self::bind_on_named_interface(name, toward)
-    }
-
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = PosixWaits;
 
@@ -1257,25 +1248,6 @@ mod tests {
             "the host's list was read"
         );
         assert_eq!(named, ["lo"]);
-    }
-
-    /// A dial's socket placed on the loopback interface by its name is bound to the loopback's
-    /// address of the peer's family, on a port the stack chose; a name no interface has is refused
-    /// for good. Turned red by a socket left where `dial_bind` puts one, or a name the host has
-    /// none of read as a stack out of sockets.
-    #[cfg(all(feature = "udp-iface", target_os = "linux"))]
-    #[test]
-    fn a_dial_socket_placed_on_an_interface_is_bound_to_its_address() {
-        use wz_session_core::transport_refusal::LinkOpenError;
-        let toward = SocketAddr::from(([127, 0, 0, 1], 7447));
-        let socket = <PosixUdpSocket as DatagramSocket>::bind_on_interface(&(), "lo", toward)
-            .expect("the loopback is up");
-        assert_eq!(socket.local().ip(), IpAddr::from([127, 0, 0, 1]));
-        assert_ne!(socket.local().port(), 0);
-        assert!(matches!(
-            <PosixUdpSocket as DatagramSocket>::bind_on_interface(&(), "wz-no-such0", toward),
-            Err(LinkOpenError::Unsupported)
-        ));
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no

@@ -189,9 +189,6 @@ os-host = [
     # gives back (`wz-host-sync`'s `spawn_fn`).
     "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
-    # A `udp/` endpoint to dial that names an interface (`iface=`) is dialled from a socket placed
-    # on it, as zenoh-pico's POSIX link places one (`wz-runtime-posix`'s `udp-iface`).
-    "wz-runtime-posix/udp-iface",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.

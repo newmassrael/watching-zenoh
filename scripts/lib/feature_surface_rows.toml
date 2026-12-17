@@ -237,7 +237,6 @@
 # `udp-listen` joins with its OFF_AXIS row: its sites (`UdpPort`, `PortPeer`, `PortPeerError`,
 # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
 # not(session-slot))`, compound and nested, which the second clause reads off the sites.
-"axis_reachable wz-runtime-coop udp-iface" = ""
 "axis_reachable wz-runtime-coop udp-listen" = ""
 "axis_reachable wz-runtime-coop unixpipe" = ""
 "axis_reachable wz-runtime-coop unixsock-stream" = ""
@@ -264,7 +263,6 @@
 "axis_reachable wz-runtime-posix serial" = ""
 "axis_reachable wz-runtime-posix session-slot" = ""
 "axis_reachable wz-runtime-posix stream-socket-buffers" = ""
-"axis_reachable wz-runtime-posix udp-iface" = ""
 "axis_reachable wz-runtime-posix unixpipe" = ""
 "axis_reachable wz-runtime-posix unixsock-stream" = ""
 "axis_reachable wz-runtime-posix vsock" = ""
@@ -1246,11 +1244,6 @@
 # `PortPeer`, `PortPeerError`, `PORT_PEER_BACKLOG` in `pub mod udp_link`), selected by
 # `wz-capi-coop`'s `listen`, which is where a consumer reaches it; sites inside a `pub mod`,
 # the shape `app-link`'s have.
-# `udp-iface` joins: a dial placed on the interface its endpoint names
-# (`udp_link::DatagramSocket::bind_on_interface`, `udp_link::dial_socket`,
-# `locator_text::endpoint_iface`), selected by the pico ABI's `os-host` through
-# `wz-runtime-posix`; sites inside a `pub mod`, the shape `udp-listen`'s have.
-"off_axis wz-runtime-coop udp-iface" = ""
 "off_axis wz-runtime-coop udp-listen" = ""
 
 # `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
@@ -1297,7 +1290,6 @@
 "off_axis wz-runtime-posix serial" = "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's serial links open and this crate's own tests run"
 "off_axis wz-runtime-posix session-slot" = ""
 "off_axis wz-runtime-posix stream-socket-buffers" = "`stream-socket-buffers` gates `stream::PosixTcpDial::of_layer` and its Windows twin, the host dial that gives each `tcp/` socket its link kind's buffers beneath its endpoint's own, which the cooperative engine's `tcp/` and `tls/` links open and this crate's own tests run"
-"off_axis wz-runtime-posix udp-iface" = "`udp-iface` gates the host's dial socket placed on a named interface (`interfaces::interface_up_named`), which the cooperative engine's `udp/` dials open and this crate's own tests run"
 "off_axis wz-runtime-posix unixpipe" = "`unixpipe` gates the host's named FIFOs (`unixpipe`), which the cooperative engine's unixpipe links open and this crate's own tests run"
 "off_axis wz-runtime-posix unixsock-stream" = "`unixsock-stream` gates the host's Unix-domain stream sockets (`unixsock`), which the cooperative engine's unixsock-stream links open and this crate's own tests run"
 "off_axis wz-runtime-posix vsock" = "`vsock` gates the host's vsock sockets (`vsock`), which the cooperative engine's vsock links open on Linux and this crate's own tests run"

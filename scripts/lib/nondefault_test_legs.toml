@@ -6379,7 +6379,6 @@
 "wz-runtime-coop:*:d530eef8 transport-batching" = ""
 "wz-runtime-coop:*:d530eef8 transport-keepalive" = ""
 "wz-runtime-coop:*:d530eef8 transport-qos" = ""
-"wz-runtime-coop:*:d530eef8 udp-iface" = ""
 "wz-runtime-coop:*:d530eef8 udp-listen" = ""
 "wz-runtime-coop:*:d530eef8 unixpipe" = ""
 "wz-runtime-coop:*:d530eef8 unixsock-stream" = ""
@@ -6880,15 +6879,13 @@
 # A group's joined socket read in bursts (`group-rx-burst`), on the host's multicast sockets: one
 # `recvmmsg` of several rooms (`net::tests`), and a half that takes a burst in one call and lends
 # it one a receive, a waiting one keeping its datagrams one a wait (`multicast::tests`), which
-# only it compiles. And the dial socket placed on a named interface (`udp-iface`): the interface
-# of that name that is up (`interfaces::tests`) and a socket bound to its address (`net::tests`).
-# And a group link's `#iface=` word that names a rule of steps (`interface-rule`): the steps
-# read in order, and the rule's word resolved on this host (`multicast::tests::by_rule`).
+# only it compiles. And a group link's `#iface=` word that names a rule of steps
+# (`interface-rule`): the steps read in order, and the rule's word resolved on this host
+# (`multicast::tests::by_rule`).
 "wz-runtime-posix:*:0d4e2cc3" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:0d4e2cc3 group-rx-burst" = ""
 "wz-runtime-posix:*:0d4e2cc3 host-multicast" = ""
 "wz-runtime-posix:*:0d4e2cc3 interface-rule" = ""
-"wz-runtime-posix:*:0d4e2cc3 udp-iface" = ""
 
 # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
 # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
