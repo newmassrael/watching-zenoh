@@ -211,7 +211,7 @@ mod tests {
                 _ => panic!("a held port"),
             }
         }
-        fn listening(table: &mut PortsEdit<'_, (), Static>) -> &mut Listening<()> {
+        fn listening<'a>(table: &'a mut PortsEdit<'_, (), Static>) -> &'a mut Listening<()> {
             match &mut table.rows()[0] {
                 PortRow::Held(listening) => listening,
                 _ => panic!("a held port"),
