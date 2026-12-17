@@ -647,3 +647,25 @@ change = "Ic8b7f7f94e9a60c2d97628c51c33c1f5b8bc4ed6"
 [[landed]]
 step = "WW-H1"
 change = "Ie42168e3d042850fcf780ecb5ffcce48eb1c8b45"
+
+[[landed]]
+step = "codec-C12"
+change = "I8b9ed815cad8523ab70447a4e888ad956bcafbac"
+commit = "fb57614a125d5623db59717bce91f3ad828506f7"
+unmeasured = "landed in the SCE pin move fb57614a12 before the size verdict tool existed; its bytes are inside that pin move's measurement and cannot be separated"
+
+[[landed]]
+step = "DW-A"
+change = "I608f13357545b42a0d61dfc711277e8299f3d818"
+commit = "e6b816ce4b"
+
+[[landed]]
+step = "WS-1o"
+change = "I7418893f3d25328cd9fd9995c98690d9a197e251"
+commit = "10766bcd78"
+
+[[landed]]
+step = "WS-1s"
+change = "Ib863493fc22e3963fbb14cdde3be76aaf39ed5d3"
+commit = "a840e0d2e5"
+unmeasured = "read in one verdict with WS-1, both on dc4bd1f3d5 against 8be639469a: pico-api-coop-nostd -1856, pico-client-coop-nostd +0"

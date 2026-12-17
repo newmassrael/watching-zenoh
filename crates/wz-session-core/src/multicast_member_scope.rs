@@ -202,6 +202,7 @@ impl Retraction {
                     header: wire_const::D_MID_UNDECL_SUBSCRIBER,
                     id,
                     extensions: Default::default(),
+                    wire_expr: Default::default(),
                 })
             }
             DeclKind::Queryable => {
@@ -209,12 +210,14 @@ impl Retraction {
                     header: wire_const::D_MID_UNDECL_QUERYABLE,
                     id,
                     extensions: Default::default(),
+                    wire_expr: Default::default(),
                 })
             }
             DeclKind::Token => V::CodecZenohUndeclToken(wz_codecs::undecl_token::UndeclTokenView {
                 header: wire_const::D_MID_UNDECL_TOKEN,
                 id,
                 extensions: Default::default(),
+                wire_expr: Default::default(),
             }),
             DeclKind::Keyexpr => {
                 V::CodecZenohUndeclKexpr(wz_codecs::undecl_kexpr::UndeclKexprView {

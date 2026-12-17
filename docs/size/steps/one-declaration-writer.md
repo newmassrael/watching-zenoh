@@ -1,8 +1,10 @@
 # One writer of every declaration a session sends (one-declaration-writer)
 
-Status: design, 2026-12-17, lane pp-send. Step DW-A (section 3) is built on its branch; DW-B
-(section 5) and DW-N (section 4) are not started. No figure of this note is measured yet: the
-main session reads DW-A's verdict and files it in the register's row (`deploy/size_register.toml`).
+Status: 2026-12-17, lane pp-send. Step DW-A (section 3) landed; its group's replies (DW-B's
+first part, section 5) landed with it; the rest of DW-B and DW-N (section 4) are not landed.
+DW-A measured against its base: pico-client-coop-nostd +80 B, pico-api-coop-nostd +88 B,
+pico-default -1,064 B, the release library +96 B; its row in `deploy/size-steps/register` holds
+the two ledger cases.
 
 ## 1. The reading
 

@@ -163,6 +163,9 @@ pub use wz_codecs::whatami::WhatAmI;
 // (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`).
 pub mod diag;
 
+// The messages of a peer a session drops and goes on, and how often its log says so.
+pub mod dropped;
+
 // R221 — zenoh keyexpr structural canonicalization mirror.
 //
 // R311gb (Track 2 no-alloc gating) — un-gated from `alloc`: the

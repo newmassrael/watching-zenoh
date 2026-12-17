@@ -528,6 +528,13 @@ pub enum IterationEvent<'a, 'f> {
     /// build, and a build without the table tells nothing of it. `Copy`.
     #[cfg(feature = "static-key-ids")]
     KeyTable(KeyTableReading),
+    /// A message of a kind this build reads nothing of, passed over with the rest of its frame
+    /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
+    /// after the records before it, for a host that says so in its log. A host that reads it sends
+    /// nothing there, as the frame is still under the walk. Gated with the log, as a build without
+    /// it has nobody to tell ([`IterationEvent::undecoded`] reads it in any build). `Copy`.
+    #[cfg(feature = "log")]
+    Undecoded(crate::dropped::Undecoded),
 }
 
 /// How the readers of a link's records read an id of the build's key table that no declaration
@@ -1629,6 +1636,18 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 }
 
 impl IterationEvent<'_, '_> {
+    /// The message of a kind the build does not read that the event tells of, if it is one
+    /// (`IterationEvent::Undecoded`): none in a build without the `log` feature, which tells of
+    /// none.
+    #[inline(always)]
+    pub fn undecoded(&self) -> Option<crate::dropped::Undecoded> {
+        #[cfg(feature = "log")]
+        if let IterationEvent::Undecoded(undecoded) = self {
+            return Some(*undecoded);
+        }
+        None
+    }
+
     /// Whether the event hands the application a `Push`: a record lent where its frame lies
     /// ([`IterationEvent::InPlace`]) that is one. The one question a consumer that only wants to
     /// know a Push arrived asks.
@@ -1648,7 +1667,9 @@ impl IterationEvent<'_, '_> {
 /// asked to make, a put that came due) does it in [`Self::event`] and not in
 /// [`Self::record`], and the call graph of the image says so: the walk calls `record`
 /// of the sink it was handed, so what `record` reaches is what a stack bound adds to the
-/// frame of the receive, and what only `event` reaches is not.
+/// frame of the receive, and what only `event` reaches is not. The one event a walk raises under
+/// its frame for a message it passed over, `IterationEvent::Undecoded`, is a build's that writes
+/// a log, and asks for one line of it.
 ///
 /// The unicast receive (`drive`, `unicast_rx`, `transport_timers`) takes its sink as a type
 /// parameter and not as a trait object: a build drives its sessions through one sink, so the
@@ -2447,6 +2468,14 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     #[inline(always)]
     fn sender(&self) -> Option<u64> {
         self.place.member
+    }
+
+    // A walk that lends nothing steps over a frame its session dropped whole, and tells nothing.
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
+        if self.lends {
+            self.on_event.event(IterationEvent::Undecoded(undecoded));
+        }
     }
 
     // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
@@ -3940,6 +3969,49 @@ mod repeats_tests {
         );
         assert_eq!(each.0, 3, "each record was asked of");
         assert_eq!(counts(&payload, &known, &mut ()), (0, 3, 0));
+    }
+
+    /// A message of a kind the build does not read is told once, after the records before it, with
+    /// its kind and the bytes of the frame from it on, and nothing after it is lent; a walk that
+    /// lends nothing tells nothing. Turned red by a walk that passes over it in silence
+    /// (`EachRecord::leave_undecoded`), that counts the records before it, or that tells it of a
+    /// frame its session dropped.
+    #[cfg(feature = "log")]
+    #[test]
+    fn a_message_of_a_kind_not_read_is_told_with_the_bytes_passed_over() {
+        struct Told(usize, Vec<(usize, crate::dropped::Undecoded)>);
+        impl EventSink for Told {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                let undecoded = event.undecoded().expect("the walk tells of nothing else");
+                self.1.push((self.0, undecoded));
+            }
+
+            fn record(&mut self, _: InPlaceRecord<'_, '_>) {
+                self.0 += 1;
+            }
+        }
+        let known = push("demo/known");
+        for kind in [0x17, 0x18] {
+            let payload = [known.as_slice(), &[kind, 0x01], known.as_slice()].concat();
+            for lends in [true, false] {
+                let walk = LentWalk::new(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &payload,
+                    true,
+                    1,
+                    Priority::DataHigh,
+                    false,
+                );
+                let walk = if lends { walk } else { walk.unlent() };
+                let mut told = Told(0, Vec::new());
+                let answer = super::walk_lent_payload(walk, &mut told).expect("it walks");
+                assert_eq!(answer, (payload.len(), false), "read to the frame's end");
+                let bytes = 2 + known.len();
+                let expected = [(1, crate::dropped::Undecoded { kind, bytes })];
+                assert_eq!(told.1, &expected[..usize::from(lends)], "lends: {lends}");
+                assert_eq!(told.0, usize::from(lends));
+            }
+        }
     }
 
     /// A walk that may stop ends past the record its host takes no other after, and says whether a

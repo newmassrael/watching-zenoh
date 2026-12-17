@@ -194,6 +194,9 @@ carries-handshake-sieve = []
 carries-reconnect-pace = []
 # A peer's Close taken as the end of the dials of its endpoint (`link_life::Reconnect`).
 carries-peer-close-final = []
+# A link's keep-alive an interval after its last send (`keep-alive-pace`'s `after-last-send`): the
+# stamp every send writes of the clock, and the judge that reads it (`drive::keepalive_deadlines`).
+carries-keep-alive-after-send = ["transport-keepalive"]
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []
@@ -828,7 +831,7 @@ session-extcompression = ["transport-compression", "codec-frame", "session-unica
 # (the descriptor Vec); NO new external dep at the core (mmap is std, AP-only).
 # R3a is the inert machinery (is_shm always false); the live swap + the Z_EXT_SHM
 # challenge handshake + the zero-copy e2e are R3b (session-extshm).
-transport-shm = ["alloc"]
+transport-shm = ["alloc", "wz-codecs/shm"]
 
 # session-extshm — the scoped Z_EXT_SHM (0x2) establishment handshake (the wz
 # mirror of zenoh's SHM negotiation). Gates the establishment ext codec

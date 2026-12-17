@@ -13794,15 +13794,14 @@ fn spend_interest_ids(session: &TokioSession) {
         .store(u64::from(u32::MAX) + 1, Ordering::Relaxed);
 }
 
-/// A session's Interest ids end below the ids its liveliness snapshots take
-/// (`SNAPSHOT_INTERESTS`), so it hands out the last id below them and then
+/// A session hands out the last Interest id of the `u32` space and then
 /// refuses the liveliness subscriber, with no slot and nothing emitted,
-/// rather than take a snapshot's id or wrap onto one a standing Interest may
-/// hold. CONTROL: the last id is handed out.
+/// rather than wrap onto an id a standing Interest may hold. CONTROL: the
+/// last id is handed out.
 #[cfg(feature = "liveliness-subscriber")]
 #[test]
 fn declare_liveliness_subscriber_is_refused_once_every_interest_id_is_spent() {
-    let last_id = wz_session_core::wire_id::SNAPSHOT_INTERESTS - 1;
+    let last_id = u32::MAX;
     let (session, driver) = build_session();
     session
         .actions()

@@ -1968,6 +1968,17 @@ expression just before its first use. The behaviour stays off until a session's 
 on. No signature, type or layout changes.
 '''
 
+[[revision]]
+revision = 114
+major = 1
+records = ["keep-alive-after-send"]
+summary = '''
+One capability a build may carry: keep-alive-after-send, the keep-alive-pace policy's
+after-last-send, where a link sends its KeepAlive one interval after it last sent anything. Off,
+as in the zenoh-pico preset, a link sends one at the end of each interval it was silent in, and a
+policy that states after-last-send is refused. The zenoh and zenoh-c presets carry it.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3591,3 +3602,8 @@ since = 113
 id = 177
 name = "keyexpr-declare-on-interest"
 since = 113
+
+[[capability]]
+id = 178
+name = "keep-alive-after-send"
+since = 114

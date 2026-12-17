@@ -240,7 +240,8 @@ Until then the consumer keeps those three rules in its hook's `entry`, behind it
 
 SR11 and SR12 are built in SCE (ADR 0199, amendment of 2026-12-10), in the form
 `<sce:body chain="C" id="V" codec="A"/>`: the set names the chain, since a set is handed to every
-chain of a frame. The documents are written against it (section 11.4, C9a).
+chain of a frame. The documents state SR11's mark and no body in a set, since no codec can yet say
+what the stricter body refuses (SR16).
 
 **SR13 (sent). A codec's named bound resolved by the consumer's build.** Extends ADR 0077
 section 8. A bound that names a limit gets its number when the tree is generated, so one committed
@@ -264,6 +265,43 @@ loops and guards held to the slice's own length as `usize`, so the compiler prov
 range. SCE takes both, with `PROVEN_READ` judging that no panic and no failure path is reached, in
 the stack after SR11's, beside SR13. Until that pin, the pin that carries SR11 reads keys by calls;
 its size and speed against the pin before it go to SCE with the pin.
+
+**SR15 (sent). A C11 machine brings its tables and its behaviour; the engine is in the image
+once.** Carries out ADR 0064 decision 8 for C11, with what ADRs 0068, 0074, 0135 and 0142 gave
+Rust since. Every generated `<machine>_sm.c` states its own static event queue, main loop, event
+processing, microstep, start and stop. Measured with the generator of SCE `342dd46f7f2` (Cortex-M4,
+`-Os`, sections collected, five entry points): one machine 3,174 bytes, two 6,358, so the second
+costs 3,184, and 1,976 under link-time optimization; of the first machine's 3,038 bytes 1,618 are
+the second's but for names, and its `init_construct` (796) differs in five constants. Asked:
+(1) one engine over the same rows in one translation unit of the library, freestanding and with no
+heap; (2) a machine's file that holds its tables, its behaviour and its typed doors, and pays for no
+queue, delayed send or payload it does not use; (3) storage that stays static, sized by the document
+(ADRs 0076, 0132); (4) one body for each diagnostic that no run of a correct machine reaches.
+Accepted by a probe that links one machine and then two, with vectors and traces unchanged. Not
+asked: the header-only runtime, whose functions may stay `static inline`; what Layer Bc weighs of
+them is each header's own row and not a cost of every unit that includes it.
+
+**SR16 (to send). Build the value rules ADR 0100 section 6 decides, and let a text be a tail.**
+ADR 0100 (accepted 2026-11-14) decides `sce:range` on an integer field and `sce:nonzero` on a
+byte string; at `be19906af40f` the grammar has neither (the schema refuses the attribute), while
+the fixed value of its section 3 is built. Asked: the two, on Rust and C11 first, and
+`sce:type="string"` with `sce:bit-size="tail"` where the codec's bytes are bounded by what reads
+it (`sce:length-from`), refusing bytes that are not UTF-8 as a `length-ref` text does. What wz
+needs them for: a Request's target past 2; a zid that is all zero; a timestamp stack of flags zero;
+an undeclaration's suffix that is not UTF-8 (section 11.4, C9a). Until then wz judges the four by
+hand. Not blocking by itself.
+
+**SR17 (to send, blocking C9 and C6). Print a chain's admission on C11, then on every backend.**
+ADR 0173 decision 5 and ADR 0199 (D1 to D4, D7, with its amendment) and ADR 0180 D6 are lowered by
+the Rust printer alone; every other backend refuses by name a codec whose chain states an
+admission, and each codec that imports it (`prints_chain_admission`). A document cannot state what
+its protocol admits without leaving the five backends. Asked: the C11 printer first, then the
+others: the scan judged by the set its reader names, the known identities with their mark, repeat,
+feature and body, and the entries the view keeps. wz has no use for a hook on them yet: the set as
+an argument of the decode, with the document's own by default, is enough. Accepted by the byte
+cases of the Rust conformance, read by the C lane. wz generates every message for C11 (Layer Bc
+weighs it) and emits it on six backends (Layer B), and a structural step that takes them away is
+not landed.
 
 ## 7. Tests that keep the wire bytes identical
 
@@ -557,14 +595,14 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   default, where ADR 0201 suggests on: several crates take `wz-codecs` with its defaults
   (`wz-session-core-test-support` among them), and feature unification would turn the marker on
   in a participant built without shared memory.
-- **The documents and the bodies are written** (branch `sz-codec-c6-1210`): every chain the
+- **The documents and the bodies are written** (branch `sz-codec-1215`): every chain the
   naming table's rows stand for states its known identities, their mandatory marks and the body
   codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
-  `source_info` and `entity_global_id`, `responder_ext`, `query_target`, `wire_expr_ext`);
+  `source_info` and `entity_global_id`, `responder_ext`, `wire_expr_ext`);
   the chains that read none state their admission with no known identity. Network, zenoh and
   transport documents name the sets `pico` and `strict`, the scouting ones `read-past` and
-  `strict-read-past` besides. The generated tree waits for the pin move that reads
-  `mandatory=`; `wz-codecs/src/lib.rs` gains the new modules in the regeneration commit.
+  `strict-read-past` besides. `wz-codecs/src/lib.rs` gains the new modules in the
+  regeneration commit.
 - **The red test** is `ext_admit::tests::documented_admission`, a final's and an oam's chains read
   under the `pico` set and compared with `judge_entries` under `ChainRules::Pico`; it runs in
   `--features codec-frame,codec-response-final,rx-response,rx-control` and fails today on the
@@ -573,12 +611,19 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   an entry that bears the other mark is of no known identity). Each chain cites its
   declarations, `zextunit!`, `zextz64!` and `zextzbuf!` of `commons/zenoh-protocol`; the
   sixty-five identities were checked against them and none differed.
-- **The strict set reads C33's bodies by codecs of its own** (SR12 as built): a timestamp and an
-  entity's id whose zid is an id (`sce:nonzero`, one to sixteen bytes), a source info and a
-  responder read through it, an undeclaration's suffix as a text, and the timestamp stack
-  (`ts_stack`: flags not zero, at most 255 interceptions), which the `pico` set reads past as
-  zenoh-pico does. A Query's schema is already bounded to 255 bytes by the entry codec under every
-  set (`encoding.scxml`), so the set names no body for it.
+- **The Query's chain states no admission** (SR18, to ask). Its value entry is read by whether the
+  entry before it was the shared-memory marker (`<sce:entry-flag-bind>`), and SCE judges an
+  admission by a scan table alone, which carries nothing from one entry to the next
+  (`ChainScanByType::CarriesATest`). The hand rule judges that chain until it can, so C9b deletes
+  what the other carriers alone use.
+- **What a codec cannot say stays in the hook's `entry`** (SR16): under every set the target of a
+  Request past 2, which both presets refuse; under `ext-body-rules` alone (C33) a zid that is all
+  zero, a suffix of an undeclaration that is not UTF-8, and a timestamp stack whose flags are zero
+  or whose interceptions pass 255. Each is a rule of a value, which the pinned SCE's grammar has no
+  statement of: ADR 0100 section 6 decides `sce:range` and `sce:nonzero` and is not built, and a
+  text takes a length of its own and no tail. The documents were first written against them and
+  the generator refused 26 of 86. With SR16 each moves to a codec, the lenient ones to the known
+  identity's `body`, C33's to a body of the `strict` set (SR12).
 
 Tests written first, red before each step:
 
@@ -604,11 +649,12 @@ wire-expression entry by a walk of the chain they were handed
 (`declare_ext_keyexpr::keyexpr_ext_walked`), the walk the scan already made. The record a reader
 fills and the record the view holds are one record twice.
 
-**Where it stands.** The documents' half of C9a and of C6 is written on the branch
-`sz-codec-c6-1210` (`aa32c6cfe0`) and waits for SCE's SR11 to reach the pin: the pinned SCE's
-grammar has no `mandatory` on a known identity and no body in a named set, so the tree cannot be
-regenerated from those documents, and the readers below read fields only that tree holds. The
-branch does not land before the pin moves.
+**Where it stands.** SR11 is in the pin, and C9a, C9b and C6a to C6c stand on it on the branch
+`sz-codec-1215`, on main's receive as it reads at that branch's base. It does not land before
+SR17 and SR18 reach the pin: SCE prints a chain's admission in Rust alone and refuses by name, on
+every other backend, each codec whose chain states one and each codec that imports it, so the C11
+emission Layer Bc weighs, and the five other backends Layer B emits, would lose the network,
+transport and scouting messages.
 
 **What the documents keep** (same branch, on C9a's): the Push's QoS and timestamp
 stack (`qos`, `ts_stack`); the Put's and the Del's source info and attachment (`source_info`,
@@ -649,6 +695,30 @@ matrix (`read_declare`, 483 Ir an op) stays at or under today's.
 `extensions_has_0x12`) keeps the entries after the marker in the same field: SR10 asks for that
 walk to be the hooked one, and C6a reads the regenerated Put view before it removes
 `keep_body_entry`.
+
+**What the branch did** (`sz-codec-1215`; measured on the merged tip, not
+before). Each step is a commit of its own:
+
+- C6a: the Push, the Response and the Request's own chain are read off the view's fields.
+  `PushExts` is gone, `ResponseExts` stays only as a test's record of what the view kept, and
+  `ChainAdmission` loses its Push and Response keeping. One record is left: `RequestExts` keeps
+  the Query's attachment, source info and value through `keep_query_entry`. The Query's chain
+  states no admission (SR18), so its view keeps none of them. That record and `keep_in` go with
+  SR18. The open question above is answered by the tests: the Put's kept attachment and source
+  info equal the walk of the entries on either side of the marker, over every `agree` shape.
+- C6b: the in-place Frame and Fragment heads read their document's view under the session's
+  rules (`frame_head_in_place`, `fragment_head_in_place`). The priority comes from the kept
+  `qos`, and the markers from the kept `first` and `drop`. `read_folded` and the `KeptChain`
+  trait are gone, and the owned head keeps its own chain reader.
+  - **The shape changed:** a chain a participant must refuse now ends the head's read with the
+    refusal. It is no longer a head holding a refused verdict, because a read the admission
+    refuses judges nothing more (SCE ADR 0199, D5).
+  - Callers that drop a refused head are unchanged.
+  - The link's receive still counts a chain refusal apart from a head that does not read
+    (`InboundParseError::is_chain_refusal`, `Refused::FrameExt`).
+- C6c: the judged retraction and the token's undeclaration read the kept `wire_expr`, and
+  `keyexpr_ext_walked` is gone. The other consumers the table names take no key from an
+  undeclaration: `RemoteDeclTable` and the liveliness registry read its id alone.
 
 ## 12. An encoding's schema: one grammar, the bound the preset chooses
 

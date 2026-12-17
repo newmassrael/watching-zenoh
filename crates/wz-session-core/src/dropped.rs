@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The messages of a peer a session drops and goes on, and how often its log says so.
+//!
+//! Two kinds of message are dropped with the link kept and every other message delivered: one of
+//! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
+//! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
+//! no query of the session waits for. Nothing else tells a program of either, so the library's log
+//! says each, an id that names no kind as an error and the rest as warnings
+//! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
+//! the face the messages came by, says the first message of each kind of drop and each doubling
+//! of their count, and the first message of each kind the build does not read. In a build without
+//! the `log` feature it is empty and counts nothing.
+
+use crate::wire_id::RequestId;
+
+/// A network message of a kind this build reads nothing of, as the walk of a frame's records left
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Undecoded {
+    /// The message's kind: the id its header's low five bits carry.
+    pub kind: u8,
+    /// The bytes of the frame from the message on, all of them passed over.
+    pub bytes: usize,
+}
+
+impl Undecoded {
+    /// Whether the message's id names a kind of network message at all: the seven kinds have the
+    /// ids 0x19 (Interest) to 0x1F (OAM), whatever of them the build reads.
+    pub const fn names_a_kind(&self) -> bool {
+        matches!(self.kind & 0x1F, 0x19..=0x1F)
+    }
+}
+
+/// What a session dropped of what a peer sent it, as its log says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// A message of a kind the build does not read, with the rest of its frame.
+    Undecoded(Undecoded),
+    /// A reply to a request no query of the session waits for.
+    Reply(RequestId),
+    /// The end of the replies to a request no query of the session waits for.
+    RepliesEnd(RequestId),
+}
+
+impl Dropped {
+    /// Whether the log is told of it as an error rather than a warning: a message whose id names
+    /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, and
+    /// an answer nobody waits for, are a peer's right and a warning.
+    pub const fn is_error(&self) -> bool {
+        matches!(self, Self::Undecoded(undecoded) if !undecoded.names_a_kind())
+    }
+}
+
+impl core::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Undecoded(undecoded) => {
+                // One text for both, the words that differ handed to it.
+                let (named, why) = if undecoded.names_a_kind() {
+                    ("kind", "this build does not read")
+                } else {
+                    ("id", "names no kind")
+                };
+                // Two digits from the log's one hexadecimal writer, as `{:#04x}` prints them.
+                let mut nibbles = [b'0'; 32];
+                let _ = crate::text_out::hexadecimal(u128::from(undecoded.kind), &mut nibbles);
+                let digits =
+                    core::str::from_utf8(nibbles.get(30..).unwrap_or_default()).unwrap_or_default();
+                write!(
+                    f,
+                    "dropped a network message of {named} 0x{digits}, which {why}, and what \
+                     followed it in its frame, {} bytes in all",
+                    undecoded.bytes
+                )
+            }
+            Self::Reply(request) | Self::RepliesEnd(request) => {
+                let what = if matches!(self, Self::Reply(_)) {
+                    "a reply"
+                } else {
+                    "the end of the replies"
+                };
+                write!(
+                    f,
+                    "dropped {what} to request {request}, which no query waits for"
+                )
+            }
+        }
+    }
+}
+
+/// How many messages of one face a session dropped since its link came up, by what they were:
+/// what says which of them the log is told of. Empty in a build without the `log` feature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DroppedLog {
+    /// The kinds no reader was found for so far, a bit each: a kind has five bits on the wire.
+    #[cfg(feature = "log")]
+    kinds: u32,
+    /// The messages of a kind not read, the replies and the ends of replies dropped so far.
+    #[cfg(feature = "log")]
+    dropped: [u32; 3],
+}
+
+impl DroppedLog {
+    /// Whether the build's log is told of a dropped message at all: what a caller asks before it
+    /// looks for one.
+    pub const WRITES: bool = cfg!(feature = "log");
+
+    /// Count `what`, and how many of its kind of drop were counted, itself included, where the
+    /// log is told of it: `None` for a repeat between two doublings, and always in a build
+    /// without the `log` feature.
+    pub fn count(&mut self, what: &Dropped) -> Option<u32> {
+        #[cfg(feature = "log")]
+        {
+            let (at, first) = match what {
+                Dropped::Undecoded(undecoded) => {
+                    let kind = 1u32 << (undecoded.kind & 0x1F);
+                    let first = self.kinds & kind == 0;
+                    self.kinds |= kind;
+                    (0, first)
+                }
+                Dropped::Reply(_) => (1, false),
+                Dropped::RepliesEnd(_) => (2, false),
+            };
+            let so_far = self.dropped.get_mut(at)?;
+            *so_far = so_far.saturating_add(1);
+            (first || so_far.is_power_of_two()).then_some(*so_far)
+        }
+        #[cfg(not(feature = "log"))]
+        {
+            let _ = what;
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dropped, DroppedLog, Undecoded};
+
+    fn kind(kind: u8) -> Dropped {
+        Dropped::Undecoded(Undecoded { kind, bytes: 2 })
+    }
+
+    /// A peer that repeats one message is told of at the first and at each doubling, each kind of
+    /// drop counted apart. Turned red by a count that tells every message, or one counter for all.
+    #[cfg(feature = "log")]
+    #[test]
+    fn a_repeat_is_told_at_each_doubling() {
+        let mut log = DroppedLog::default();
+        for what in [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)] {
+            let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
+            assert_eq!(told, [1, 2, 4, 8], "{what}");
+        }
+    }
+
+    /// The first message of each kind the build does not read is told, wherever the count stands.
+    /// Turned red by a count that reads no kind.
+    #[cfg(feature = "log")]
+    #[test]
+    fn each_kind_not_read_is_told_once_whatever_the_count() {
+        let mut log = DroppedLog::default();
+        let told = [0x17, 0x17, 0x17, 0x18, 0x18, 0x00].map(|id| log.count(&kind(id)));
+        assert_eq!(told, [Some(1), Some(2), None, Some(4), None, Some(6)]);
+    }
+
+    /// A build that writes no log counts nothing and keeps nothing for it.
+    #[cfg(not(feature = "log"))]
+    #[test]
+    fn a_build_without_the_log_keeps_nothing() {
+        let mut log = DroppedLog::default();
+        assert_eq!(log.count(&kind(0x17)), None);
+        assert_eq!(log.count(&Dropped::Reply(999)), None);
+        assert_eq!(core::mem::size_of::<DroppedLog>(), 0);
+    }
+
+    /// A message whose id names no kind is an error, and nothing else is: a kind the build does
+    /// not read, of each of the seven ids, and an answer nobody waits for are warnings. Turned red
+    /// by a level that reads the kind the wrong way round, or a range of kinds that leaves one out.
+    #[test]
+    fn only_an_id_that_names_no_kind_is_an_error() {
+        for id in 0..0x20u8 {
+            assert_eq!(
+                kind(id).is_error(),
+                !(0x19..=0x1F).contains(&id),
+                "id {id:#04x}"
+            );
+        }
+        assert!(!Dropped::Reply(999).is_error());
+        assert!(!Dropped::RepliesEnd(999).is_error());
+    }
+
+    /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
+    /// request.
+    #[test]
+    fn each_drop_names_what_was_dropped() {
+        assert_eq!(
+            alloc::format!("{}", kind(0x17)),
+            "dropped a network message of id 0x17, which names no kind, and what followed it in \
+             its frame, 2 bytes in all"
+        );
+        assert_eq!(
+            alloc::format!("{}", kind(0x1F)),
+            "dropped a network message of kind 0x1f, which this build does not read, and what \
+             followed it in its frame, 2 bytes in all"
+        );
+        assert_eq!(
+            alloc::format!("{}", Dropped::Reply(999)),
+            "dropped a reply to request 999, which no query waits for"
+        );
+        assert_eq!(
+            alloc::format!("{}", Dropped::RepliesEnd(999)),
+            "dropped the end of the replies to request 999, which no query waits for"
+        );
+    }
+}

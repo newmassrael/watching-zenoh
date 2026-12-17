@@ -1,0 +1,10 @@
+title = "one give of every object a program holds: the heap cell's owners after WW-H"
+design = "docs/size/steps/one-give-of-objects.md"
+section = "5"
+status = "folded"
+into = ["WW-P1"]
+families = ["heap"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [190, 440]
+after = ["WW-H"]

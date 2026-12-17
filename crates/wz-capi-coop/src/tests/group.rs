@@ -5994,13 +5994,16 @@ mod woken {
     /// and the stop each take it for the faces and again for the group's row. CONTROL: the datagram. Turned red by an ask that
     /// takes the session for a transport its groups hold for its life
     /// (`Session::has_transport` through `live`), or a step that takes it to read faces none
-    /// of which is up (`Session::batch_all`).
+    /// of which is up (`Session::batch_all`), or a stop that takes it to learn the group owes no
+    /// link a wait (`Session::batch_written`).
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;
         let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
+        member.takes.live_sites.lock().unwrap().clear();
+        member.takes.track_sites.store(true, SeqCst);
         assert!(
             wz_capi_port::SessionApi::has_transport(&*member),
             "its group is its transport"
@@ -6023,10 +6026,12 @@ mod woken {
             "CONTROL: written at the stop"
         );
         let doors = if cfg!(wz_one_lock) { 4 } else { 0 };
+        member.takes.track_sites.store(false, SeqCst);
+        let sites = std::mem::take(&mut *member.takes.live_sites.lock().unwrap());
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
             1 + doors,
-            "the put's one take, and the doors' only where the session's lock keeps the row"
+            "the put's one take, and the doors' only where the session's lock keeps the row: {sites:?}"
         );
         SessionDrive::close(&*member);
         assert!(
