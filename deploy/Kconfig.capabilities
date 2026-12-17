@@ -420,6 +420,13 @@ config WZ_CAP_RECONNECT_PACE
 	  The reconnect policy's values past as-mode. Off, a session dials a lost endpoint again as zenoh-pico's mode does: a client at once and every reconnect-interval-ms, a peer never.
 	  Exported by: pico, c.
 
+config WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	bool "keep-alive-after-send"
+	default n
+	help
+	  The keep-alive-pace policy's after-last-send. Off, a link sends its keep-alive at the end of each interval it was silent in, as zenoh-pico does, and a send stamps no time.
+	  Exported by: pico, c.
+
 config WZ_CAP_PEER_CLOSE_FINAL
 	bool "peer-close-final"
 	default n
@@ -1003,7 +1010,7 @@ config WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
 	select WZ_CAP_KEYEXPR_DECLARE_ON_USE
 	help
 	  The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_DECLARATION_SYNC_LOSE_LINK
 	bool "declaration-sync-lose-link"
