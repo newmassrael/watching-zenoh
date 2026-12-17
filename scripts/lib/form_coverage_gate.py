@@ -45,8 +45,11 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
   that may hold more than cargo turns on (a weak feature's dependency) and never less, so an off
   arm is counted only where it is surely off. A package asked for every feature has no set and
   covers on arms only.
-* **The images**: each image `scripts/size-verdict.sh` judges a landing by (`IMAGE`) is a case of
-  that gate, so it is built in exactly its form by the lane that runs it.
+* **The images**: each image `scripts/size-verdict.sh` judges a landing by (its `ACTION` table) is
+  made by the bx product action it names, whose `run` (bx.toml) builds that image with
+  `scripts/lib/size_image.py`; and each image that program builds as a case of that gate (its
+  `IMAGES`) is a case, so it is built in exactly its form by the lane that runs it. The release DLL
+  (its `SHIP`) is no case: Layer C1pd links it.
 * **The shipped libraries** (`alone_findings`): each member of the tree's workspace whose library is
   a `cdylib` or a `staticlib` (its manifest's `crate-type`) is built by the program that links it
   with `-p <member>` alone: its library target, its default features, no dev-dependency. A test
@@ -94,6 +97,8 @@ import lane_graph  # noqa: E402 -- after the path insert
 
 GAPS = "scripts/lib/form_coverage_gaps.txt"
 SIZE_VERDICT = "scripts/size-verdict.sh"
+#: The program a size image's bx action runs, and the file that declares the actions.
+SIZE_IMAGE, BX_TOML = "scripts/lib/size_image.py", "bx.toml"
 WORKFLOWS = ".github/workflows"
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: (lane, subcommand, package) of each call whose features no reader can name, read by `lane_forms`
@@ -152,8 +157,11 @@ def formless_findings(unnamed: Iterable[tuple[str, str, str]]) -> list[str]:
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"\\]+)"')
 #: Where a `[patch]` entry says its copy is.
 PATCH_PATH = re.compile(r'\bpath\s*=\s*"([^"]+)"')
-#: The images of a landing's size verdict: `declare -A IMAGE=([nostd]=<case id> ...)`.
-IMAGES = re.compile(r"^declare -A IMAGE=\((?P<body>[^)]*)\)", re.M)
+#: The images of a landing's size verdict: `declare -A ACTION=([nostd]=<bx action> ...)`.
+ACTIONS = re.compile(r"^declare -A ACTION=\((?P<body>[^)]*)\)", re.M)
+#: A bx action's header in bx.toml, and its `run`.
+ACTION_HEADER = re.compile(r"^\[actions\.([\w.-]+)\]\s*$")
+ACTION_RUN = re.compile(r'^run\s*=\s*"([^"]*)"')
 
 
 class Form(NamedTuple):
@@ -539,17 +547,85 @@ def case_forms(spaces: dict[str, lane_graph.Workspace]) -> tuple[list[Form], lis
 
 
 def images(text: str | None) -> dict[str, str]:
-    m = IMAGES.search(text or "")
+    """{image: the bx action that makes it} of the verdict's `ACTION` table."""
+    m = ACTIONS.search(text or "")
     if not m:
         return {}
     return dict(re.findall(r"\[(\w+)\]=([\w.-]+)", m.group("body")))
 
 
-def image_findings(named: dict[str, str], cases: set[str]) -> list[str]:
+def action_runs(text: str | None) -> dict[str, str]:
+    """{action: its `run`} of each `[actions.<name>]` table of bx.toml."""
+    out: dict[str, str] = {}
+    current = None
+    for line in (text or "").splitlines():
+        header = ACTION_HEADER.match(line)
+        if header:
+            current = header.group(1)
+        elif line.startswith("["):
+            current = None
+        elif current is not None and current not in out:
+            run = ACTION_RUN.match(line)
+            if run:
+                out[current] = run.group(1)
+    return out
+
+
+class ImageBuilds(NamedTuple):
+    """What size_image.py builds: {image: case id} of the images that are cases, and the DLL's image."""
+    cases: dict[str, str]
+    ship: str | None
+
+
+def image_builds(text: str | None) -> ImageBuilds:
+    """The `IMAGES` and `SHIP` assignments of size_image.py's text, read as literals."""
+    import ast
+
+    cases: dict[str, str] = {}
+    ship = None
+    try:
+        tree = ast.parse(text or "")
+    except SyntaxError:
+        return ImageBuilds({}, None)
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id == "IMAGES":
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                cases = {str(k): str(v) for k, v in value.items()}
+        elif (isinstance(target, ast.Tuple) and target.elts and isinstance(target.elts[0], ast.Name)
+              and target.elts[0].id == "SHIP" and isinstance(node.value, ast.Tuple) and node.value.elts):
+            first = node.value.elts[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                ship = first.value
+    return ImageBuilds(cases, ship)
+
+
+def image_findings(named: dict[str, str], runs: dict[str, str], builds: ImageBuilds,
+                   cases: set[str]) -> list[str]:
+    """Each image of the verdict whose action does not build it with size_image.py, that program
+    does not build, or whose case is no case of the cost gate; and no table at all."""
     if not named:
-        return [f"IMAGE {SIZE_VERDICT}: no IMAGE table names the images a landing is judged by"]
-    return [f"IMAGE {short}: {case} is no case of capability_cost_gate.CASES, so no lane builds it in its form"
-            for short, case in sorted(named.items()) if case not in cases]
+        return [f"IMAGE {SIZE_VERDICT}: no ACTION table names the images a landing is judged by"]
+    out: list[str] = []
+    for short, action in sorted(named.items()):
+        words = (runs.get(action) or "").split()
+        built = any(w.endswith(SIZE_IMAGE) and words[i + 1:i + 3] == ["build", short] for i, w in enumerate(words))
+        if not built:
+            out.append(f"IMAGE {short}: the bx action {action} ({BX_TOML}) does not build it with {SIZE_IMAGE}")
+        elif short == builds.ship:
+            continue
+        elif short not in builds.cases:
+            out.append(f"IMAGE {short}: {SIZE_IMAGE} builds no image of that name")
+        elif builds.cases[short] not in cases:
+            out.append(f"IMAGE {short}: {builds.cases[short]} is no case of capability_cost_gate.CASES, "
+                       "so no lane builds it in its form")
+    return out
 
 
 def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
@@ -570,7 +646,8 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     more, why, cases = case_forms(spaces)
     forms += more
     unread += why
-    unread += image_findings(images(tree.text(SIZE_VERDICT)), cases)
+    unread += image_findings(images(tree.text(SIZE_VERDICT)), action_runs(tree.text(BX_TOML)),
+                             image_builds(tree.text(SIZE_IMAGE)), cases)
     if PLAN_ROOT in spaces:
         unread += alone_findings(tree, spaces[PLAN_ROOT], forms, {i: d.tier for i, d in ctx.decls.items()})
     unread += formless_findings(UNNAMED)
@@ -786,13 +863,33 @@ def selftest() -> int:
           "      - run: bash scripts/run-ci.sh --layer C1\n")
     check("each step of a job that names cargo is read, and no other",
           job_steps({"f.yml": wf}) == [("job f.yml:fuzz", "cargo build -p wz-fuzz")], job_steps({"f.yml": wf}))
-    script = 'x=1\ndeclare -A IMAGE=([nostd]=pico-client [pdef]=pico-default [api]=pico-api)\n'
+    script = 'x=1\ndeclare -A ACTION=([nostd]=size-nostd [api]=size-api [ship]=size-ship [gone]=size-gone)\n'
+    named = images(script)
     check("the images of the size verdict are read",
-          images(script) == {"nostd": "pico-client", "pdef": "pico-default", "api": "pico-api"})
-    check("an image that is no case fails, as does no table",
-          image_findings(images(script), {"pico-client", "pico-default"})
-          == ["IMAGE api: pico-api is no case of capability_cost_gate.CASES, so no lane builds it in its form"]
-          and image_findings({}, set())[0].startswith("IMAGE "))
+          named == {"nostd": "size-nostd", "api": "size-api", "ship": "size-ship", "gone": "size-gone"}, named)
+    bx = ('[actions.size-nostd]\nrun = "python3 scripts/lib/size_image.py build nostd products/size-nostd"\n'
+          'sources = []\n\n[actions.size-api]\nrun = "python3 scripts/lib/size_image.py build api products/a"\n\n'
+          '[actions.size-ship]\nrun = "python3 scripts/lib/size_image.py build ship products/s"\n\n'
+          '[actions.size-gone]\nrun = "python3 scripts/lib/size_image.py build nostd products/g"\n\n'
+          '[other]\nrun = "x"\n')
+    runs = action_runs(bx)
+    check("each action's run is read, and a run of another table is none",
+          sorted(runs) == ["size-api", "size-gone", "size-nostd", "size-ship"], runs)
+    builder = ('IMAGES = {"nostd": "pico-client", "api": "pico-api"}\n'
+               'SHIP, SHIP_PROFILE = "ship", "a-profile"\nOTHER = 1\n')
+    builds = image_builds(builder)
+    check("the images size_image.py builds are read as its literals",
+          builds == ImageBuilds({"nostd": "pico-client", "api": "pico-api"}, "ship"), builds)
+    found = image_findings(named, runs, builds, {"pico-client"})
+    # Red if the DLL is held to be a case, if an action that builds another image is taken for the
+    # image's own, or if an image whose case the gate has not is let through.
+    check("an image whose action builds another, or whose case is no case, fails; the DLL is none",
+          found == ["IMAGE api: pico-api is no case of capability_cost_gate.CASES, so no lane builds it in its form",
+                    f"IMAGE gone: the bx action size-gone ({BX_TOML}) does not build it with {SIZE_IMAGE}"], found)
+    check("an image size_image.py does not build fails",
+          image_findings({"x": "size-x"}, {"size-x": "python3 scripts/lib/size_image.py build x o"}, builds, set())
+          == [f"IMAGE x: {SIZE_IMAGE} builds no image of that name"])
+    check("no table fails", image_findings({}, {}, builds, set())[0].startswith(f"IMAGE {SIZE_VERDICT}: no ACTION"))
     if failures:
         for f in failures:
             print(f"form-coverage selftest FAIL: {f}", file=sys.stderr)

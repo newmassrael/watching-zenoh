@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay form_coverage's IMAGE red: the gate follows size-verdict.sh's ACTION table to the case each image builds.
+'''
+changes = '''
+- ACTION table, then the bx action's size_image.py build line, then size_image.IMAGES, then capability_cost_gate.CASES; ship is size_image.SHIP, not a case.
+'''
+verification = '''
+- form_coverage_gate selftest ok and check rc0; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- none
+'''
