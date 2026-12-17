@@ -8,4 +8,7 @@ families = ["publish-tx"]
 cases = ["*"]
 owner = "e2e-core-c-1215"
 estimate = [-300, 0]
+# each reader of a run walks a rest where a payload may be pieces: the closures' FnMut shims
+# (ByteBuf::copy_to, walk, joined, piece) and Rest::each; ship not read (its base build failed)
+measured = ["nostd=+784", "pdef=+2584", "api=+416"]
 after = ["TB-4"]
