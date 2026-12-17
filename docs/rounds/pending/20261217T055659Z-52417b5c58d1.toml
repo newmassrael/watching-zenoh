@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The edge doors refuse what the API cannot hold at the door (D1): a key or payload past its bound is refused with EINVAL rather than an out-of-memory code, and the door rules sit in one body.
+'''
+changes = '''
+crates/wz-capi-pico, wz-capi-port, wz-capi-coop, wz-capi-core, wz-session-core, wz-ext-pubsub; deploy/size-steps/register/KH-2.toml.
+'''
+verification = '''
+clippy -D warnings --all-targets on the seven crates; pico 25/25 default and arena, coop 2/2, session-core 2/2, port 1/1, core 1/1; size verdicts d1a and d1b2 win on all four images, d1c is a defect fix (OOM to EINVAL).
+'''
+carry = '''
+Non-canonical key matching test against zenohd 1.10.2 decides the canon policy next.
+'''
