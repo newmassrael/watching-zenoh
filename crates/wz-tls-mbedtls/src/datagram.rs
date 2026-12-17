@@ -925,11 +925,10 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
 #[cfg(all(test, feature = "vendored", feature = "host-lock"))]
 mod tests {
     use std::boxed::Box;
+    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::thread;
-    use std::time::Instant;
     use std::vec::Vec;
 
     use wz_runtime_coop::datagram_loss::DatagramLoss;
@@ -952,11 +951,28 @@ mod tests {
         longest: AtomicU64,
     }
 
-    /// A socket bound to `at` whose datagrams go to `to`'s queue and come from its own.
+    /// A socket bound to `at` whose datagrams go to `to`'s queue and come from its own, on the
+    /// clock of its pair.
     struct Mem {
         at: SocketAddr,
         own: Arc<Queue>,
         to: Arc<Queue>,
+        time: Ticks,
+    }
+
+    std::thread_local! {
+        /// What a wait of a socket on this thread runs first: the peer's turn of a handshake the
+        /// test steps beside the one that waits ([`beside`]).
+        static BESIDE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    /// `run`, each wait a socket makes inside it running `peer` first: two ends of a handshake
+    /// that each wait for the other's records, met on the test's one thread.
+    fn beside<R>(peer: impl Fn() + 'static, run: impl FnOnce() -> R) -> R {
+        BESIDE.with(|beside| *beside.borrow_mut() = Some(Box::new(peer)));
+        let out = run();
+        BESIDE.with(|beside| beside.borrow_mut().take());
+        out
     }
 
     impl DatagramSocket for Mem {
@@ -983,11 +999,17 @@ mod tests {
                 .push_back((self.at, bytes.to_vec()));
             Ok(())
         }
+        // A wait runs the peer's turn the test set beside it, then passes the whole bound on
+        // the pair's clock when nothing came, as a host's wait would.
         fn wait_readable(&self, timeout_ms: c_int) {
+            BESIDE.with(|beside| {
+                if let Some(peer) = beside.borrow().as_ref() {
+                    peer();
+                }
+            });
             if self.own.datagrams.lock().unwrap().is_empty() {
-                thread::sleep(std::time::Duration::from_millis(
-                    timeout_ms.clamp(0, 2) as u64
-                ));
+                let waited = u64::try_from(timeout_ms).unwrap_or(0);
+                self.time.0.fetch_add(waited * 1_000, Ordering::Relaxed);
             }
         }
         fn times_out(&self) -> bool {
@@ -1013,50 +1035,65 @@ mod tests {
         }
     }
 
-    /// The time since the test began, as a session's clock.
-    #[derive(Clone)]
-    struct Wall(Instant);
+    /// The time of a pair of sockets, in microseconds, as a session's clock: it stands still but
+    /// for the waits its sockets make, so a run is the same on every run.
+    #[derive(Clone, Default)]
+    struct Ticks(Arc<AtomicU64>);
 
-    impl ClockSource for Wall {
+    impl ClockSource for Ticks {
         fn now_us(&self) -> u64 {
-            self.0.elapsed().as_micros() as u64
+            self.0.load(Ordering::Relaxed)
         }
     }
 
-    /// The two queues and the sockets over them.
+    /// The two queues and the sockets over them, on one clock.
     fn pair() -> (Mem, Mem, Arc<Queue>, Arc<Queue>) {
         let (to_client, to_server) = (Arc::new(Queue::default()), Arc::new(Queue::default()));
+        let time = Ticks::default();
         let client = Mem {
             at: CLIENT,
             own: to_client.clone(),
             to: to_server.clone(),
+            time: time.clone(),
         };
         let server = Mem {
             at: SERVER,
             own: to_server.clone(),
             to: to_client.clone(),
+            time,
         };
         (client, server, to_client, to_server)
     }
 
-    type Sealed = DtlsSocket<Mem, Wall>;
+    type Sealed = DtlsSocket<Mem, Ticks>;
 
-    /// A dial and an accept of one key, the accept on another thread.
+    /// A dial and an accept of one key on the test's thread: the dial is begun, each wait the
+    /// accept makes for its records steps it first, and it is stepped to its end after.
     fn meet() -> (Sealed, Sealed, Arc<Queue>, Arc<Queue>) {
         let (client, server, to_client, to_server) = pair();
+        let time = client.time.clone();
         let cookies: &'static Cookies = Box::leak(Box::new(Cookies::new().unwrap()));
-        let wall = Wall(Instant::now());
-        let accepted = {
-            let wall = wall.clone();
-            thread::spawn(move || {
-                let psk = Psk::new(&KEY, b"wz-node").unwrap();
-                DtlsSocket::accept(server, CLIENT, &psk, cookies, wall, BUDGET)
-            })
-        };
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dialled = DtlsSocket::dial(client, SERVER, &psk, wall, BUDGET).expect("the dial");
-        let accepted = accepted.join().unwrap().expect("the accept");
-        (dialled, accepted, to_client, to_server)
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone(), 60_000)
+            .expect("the dial begins");
+        let dialling = std::rc::Rc::new(RefCell::new(Some(dial)));
+        let stepped = dialling.clone();
+        let accepted = beside(
+            move || {
+                if let Some(dial) = stepped.borrow().as_ref() {
+                    let _ = dial.connected();
+                }
+            },
+            || DtlsSocket::accept(server, CLIENT, &psk, cookies, time, BUDGET),
+        )
+        .expect("the accept");
+        let dialled = dialling.borrow_mut().take().expect("the dial");
+        for _ in 0..64 {
+            if dialled.connected().expect("the dial's handshake") {
+                return (dialled, accepted, to_client, to_server);
+            }
+        }
+        panic!("the dial ends its handshake once the accept has")
     }
 
     /// A dial and an accept over two datagram sockets finish their handshake, and each datagram
@@ -1128,18 +1165,19 @@ mod tests {
     fn a_dial_no_peer_answers_is_refused_within_its_budget() {
         let _library = library();
         let (client, _server, _to_client, _to_server) = pair();
+        let time = client.time.clone();
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let budget = HandshakeBudget {
             wait_ms: 1,
             waits: 3,
         };
         assert_eq!(
-            DtlsSocket::dial(client, SERVER, &psk, Wall(Instant::now()), budget).err(),
+            DtlsSocket::dial(client, SERVER, &psk, time, budget).err(),
             Some(LinkOpenError::Refused)
         );
     }
 
-    type Port = DtlsPort<Mem, Wall, 2>;
+    type Port = DtlsPort<Mem, Ticks, 2>;
 
     fn crosses<T: Send + Sync>() {}
 
@@ -1161,11 +1199,11 @@ mod tests {
     fn a_sealed_socket_and_a_port_are_a_few_words() {
         let words = 6 * core::mem::size_of::<usize>();
         assert!(core::mem::size_of::<Sealed>() <= words);
-        assert!(core::mem::size_of::<DtlsPort<Mem, Wall, 32>>() <= words);
+        assert!(core::mem::size_of::<DtlsPort<Mem, Ticks, 32>>() <= words);
     }
 
     /// A port over the server's socket, of the test's key.
-    fn port(server: Mem, wall: Wall) -> Port {
+    fn port(server: Mem, wall: Ticks) -> Port {
         let cookies: &'static Cookies = Box::leak(Box::new(Cookies::new().unwrap()));
         DtlsPort::new(server, Psk::new(&KEY, b"wz-node").unwrap(), cookies, wall)
     }
@@ -1197,7 +1235,7 @@ mod tests {
             [true; 2]
         );
         let (client, server, _to_client, _to_server) = pair();
-        let wall = Wall(Instant::now());
+        let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall, 5_000).expect("a dial");
@@ -1213,7 +1251,7 @@ mod tests {
     fn a_hello_without_its_cookie_leaves_the_port_holding_nothing() {
         let _library = library();
         let (client, server, to_client, _to_server) = pair();
-        let wall = Wall(Instant::now());
+        let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall, 5_000).expect("a dial");
@@ -1247,7 +1285,7 @@ mod tests {
     fn a_port_opens_each_peers_records_and_seals_its_replies() {
         let _library = library();
         let (client, server, _to_client, _to_server) = pair();
-        let wall = Wall(Instant::now());
+        let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone(), 5_000).unwrap();
