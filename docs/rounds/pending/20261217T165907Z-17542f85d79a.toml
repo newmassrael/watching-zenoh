@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement open-input, steps OI-1c and OI-3 with the OI-1b fix: the ports' rows are counted from the plan, not from texts not yet written.
+'''
+changes = '''
+- ListenRows counted by plan.transport().port_rows() in region and on-use forms.
+- OI-1c and OI-3 as before (replace cancelled items 2657 and 2658).
+'''
+verification = '''
+- a_listener_hears_and_asks_every_client_it_has_taken red at 0850ba6199, green at the tip, both forms ran=1; bisect 28e43f405e green, 6dbb3d8e93 first red; static gates rc0.
+- Kind: structural replacement open-input (with a defect fix).
+'''
+carry = '''
+- three listen tests red on main, owned separately.
+'''
