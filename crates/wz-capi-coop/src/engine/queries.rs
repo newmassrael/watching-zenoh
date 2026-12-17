@@ -311,7 +311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !whole || !calls.is_empty() {
             self.answering(generation, rid, accept, qos);
         }
-        self.call_pinned(&mut calls, whole, walk, false);
+        self.call_pinned(Some(&mut calls), whole, walk, false);
         // A session closed by a callback sends nothing more.
         let live = self.live();
         if live.is_some() {

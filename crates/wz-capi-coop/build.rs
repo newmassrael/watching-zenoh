@@ -615,8 +615,8 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hands_news");
     }
     // A pinned walk that hands a record to each call it makes (`Walk`): a sample, a token's news
-    // or its history, and a peer's query.
-    if hands_news || set("CARGO_FEATURE_QUERYABLE") {
+    // or its history, a peer's query, and a get's reply or its end.
+    if hands_news || queries || set("CARGO_FEATURE_QUERYABLE") {
         println!("cargo:rustc-cfg=wz_walks_records");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read

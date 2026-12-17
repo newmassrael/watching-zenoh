@@ -1320,10 +1320,12 @@ fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::session_tables::PINNED_ROWS;
 
-    assert!(
-        PINNED_ROWS <= wz_session_core::caps::MAX_SUBSCRIPTIONS,
-        "CONTROL: the subscribers the build holds fill a pin's room"
-    );
+    const {
+        assert!(
+            PINNED_ROWS <= wz_session_core::caps::MAX_SUBSCRIPTIONS,
+            "the subscribers the build holds fill a pin's room"
+        );
+    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);

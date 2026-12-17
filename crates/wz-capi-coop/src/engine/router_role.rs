@@ -1570,7 +1570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(receive);
         drop(held);
         if let Some(call) = call {
-            self.make_get_call(call, &reply);
+            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
         }
         self.end_gets(ended);
     }
@@ -1631,7 +1631,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr: &keyexpr,
                 token_id,
             };
-            self.call_pinned(&mut calls, true, Walk::Token(sample, None, None), false);
+            self.call_pinned(
+                Some(&mut calls),
+                true,
+                Walk::Token(sample, None, None),
+                false,
+            );
         }
     }
 
@@ -1689,7 +1694,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = held.0.hand().admit_routed_token(get, &reply);
         drop(held);
         if let Some(call) = call {
-            self.make_get_call(call, &reply);
+            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
         }
     }
 
@@ -1877,7 +1882,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let mut fan = PinnedFanOut::local(record.keyexpr);
-        self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
+        self.call_pinned(
+            Some(&mut calls),
+            true,
+            Walk::Sample(&record, &mut fan),
+            false,
+        );
     }
 
     /// The engine's router, `None` until one is made (`Self::route_faces`).

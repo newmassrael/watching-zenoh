@@ -615,7 +615,7 @@ mod get;
 /// A get's row of the tables and the calls begun on it ([`get::ReplyRow`]). A build that asks no
 /// query keeps no pending get, so it names none.
 #[cfg(feature = "query")]
-pub(crate) use get::{GetCall, GetShown, ReplyRow};
+pub(crate) use get::{EndedBy, EndedGet, GetCall, GetShown, ReplyRow};
 #[cfg(feature = "query")]
 use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
@@ -19063,36 +19063,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _owed = ended_walk.then(|| self.deliveries.owe());
             // The row's key is the key arena's, let go of under the session's lock: only its
             // callback leaves it.
-            let removal = taken.removal.map(get_callback::<Abi>);
-            drop(core);
-            // What it held, then its timeout, from its row in hand or through the call begun
-            // where one of it ran.
-            let hand_out = |row: &ReplyRow<Abi>| {
-                self.deliveries.within(|_| {
-                    // SAFETY: the tables stand and keep their rows apart from themselves
-                    // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
-                    unsafe { taken.held.each(|reply| row.hand(&reply.record())) };
-                    if let Some(reply) = &taken.timeout {
-                        row.hand(reply);
-                    }
-                });
+            let (by, after_calls) = match taken.removal.map(get_callback::<Abi>) {
+                Removal::Taken(row) => (EndedBy::Row(row), false),
+                Removal::AfterCalls => (
+                    taken
+                        .call
+                        .map_or(EndedBy::Nothing, |call| EndedBy::Call(GetCall::new(call))),
+                    true,
+                ),
             };
-            match removal {
-                Removal::Taken(row) => {
-                    hand_out(&row);
-                    // The callback is dropped here, with no lock held.
-                    drop(row);
-                }
-                Removal::AfterCalls => {
-                    if let Some(call) = taken.call.map(GetCall::new) {
-                        hand_out(call.row());
-                        self.end_get_call(call);
-                    }
-                    // Unjoined, the call that ends last lets the row go.
-                    self.let_go_when_joined(joined, |tables| {
-                        tables.release_get(taken.handle).map(get_callback::<Abi>)
-                    });
-                }
+            drop(core);
+            // What it held, then its timeout, by the end's walk of the one hand-out, from its row
+            // in hand or through the call begun where one of it ran.
+            {
+                let mut ended = EndedGet {
+                    held: &taken.held,
+                    timeout: taken.timeout.as_ref(),
+                    by,
+                };
+                self.call_pinned(None, true, pinned::Walk::Ended(&mut ended), false);
+            }
+            // Unjoined, the call that ends last lets the row go.
+            if after_calls {
+                self.let_go_when_joined(joined, |tables| {
+                    tables.release_get(taken.handle).map(get_callback::<Abi>)
+                });
             }
             if !taken.held.is_empty() {
                 lent = Some(taken.held);
@@ -19110,23 +19105,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             tables_mut(&mut self.lock().0.app).give_held_back(held);
         }
-    }
-
-    /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
-    /// form: hand it `reply`, then end it ([`Self::end_get_call`]). A callback that steps the
-    /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
-    /// enters after, does.
-    #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall<Abi>, reply: &ReplyRef<'_>) {
-        self.deliveries.within(|_| call.hand(reply));
-        self.end_get_call(call);
-    }
-
-    /// End `call`, made of a get's row: a get retired while it ran, whose last call it was, is let
-    /// go of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
-    #[cfg(feature = "query")]
-    fn end_get_call(&self, call: GetCall<Abi>) {
-        self.get_call_ended(call.end());
     }
 
     /// Act on how a call of a row of the one table of entities ended ([`CallEnd`]), with no lock
@@ -20964,7 +20942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(call) = call {
                 // A callback that steps the session from inside the reply hands out nothing
                 // itself, as one inside a delivery does.
-                self.make_get_call(call, &reply);
+                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
             }
             return Ok(());
         }
@@ -21654,7 +21632,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let call = held.0.hand().admit_own_token(get, &reply);
             drop(held);
             if let Some(call) = call {
-                self.make_get_call(call, &reply);
+                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
             }
         }
     }
