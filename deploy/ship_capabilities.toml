@@ -13,4 +13,3 @@
 "publication-reached-targets" = "flash 2236, ram 0: a put goes to those of a list of nodes that are reached and tells what each link made of it, where publication-targets sends to every node of a set or to none"
 "reader-never-waits" = "flash 0, ram 0: the read never waits for a link's room, so two sessions that fill each other's streams both go on; the release did this before the capability had a name"
 "rest-puts" = "flash 2028, ram 0: a plain put of 8 B to one face takes 1,910 instructions where zenoh-pico takes 2,548, and one of the batch window 1,196 where it takes 1,820 (callgrind, this profile on Linux); without the step a put took 3,354"
-"window-joins" = "flash 1444, ram 0: a put of the program's batch window joins the frame its link holds open with nothing asked of the link"
