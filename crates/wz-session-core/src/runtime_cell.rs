@@ -312,6 +312,7 @@ mod modelled {
         type Word = AtomicU64;
         #[cfg(feature = "alloc")]
         type Own = core::convert::Infallible;
+        type Head = wz_heap::chunks::NativeHead;
 
         // As the core's: one exchange, its `Acquire` ordering the claim after the last holder's
         // `Release`; a flag already taken is written the value it holds.
@@ -468,6 +469,13 @@ pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
     #[cfg(feature = "alloc")]
     type Own: crate::byte_cells::KeptOwn;
 
+    /// The head of the free list a table of byte cells of this form lends its cells from
+    /// ([`LentByteCells`]): a cell where one task claims and releases, the target's atomic word
+    /// where a cell may be given back on any thread.
+    ///
+    /// [`LentByteCells`]: crate::byte_cells::LentByteCells
+    type Head: wz_heap::chunks::HeadWord;
+
     /// Take the flag when it is free: `true` when this call took it, `false` when it was taken.
     fn take(&self) -> bool;
 }
@@ -477,6 +485,7 @@ impl CellFlag for Cell<bool> {
     type Word = Cell<u64>;
     #[cfg(feature = "alloc")]
     type Own = crate::byte_cells::OwnBuf;
+    type Head = Cell<u32>;
 
     #[inline]
     fn take(&self) -> bool {
@@ -494,6 +503,7 @@ impl CellFlag for AtomicBool {
     type Word = AtomicWord;
     #[cfg(feature = "alloc")]
     type Own = core::convert::Infallible;
+    type Head = wz_heap::chunks::NativeHead;
 
     #[inline]
     // One exchange, which takes a free flag and writes a taken one the value it holds: a claim

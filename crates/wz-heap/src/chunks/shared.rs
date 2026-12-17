@@ -629,7 +629,7 @@ impl<H: HeadWord> SharedChunks<H> {
         self.record
     }
 
-    fn laid(&self) -> &Record<H> {
+    const fn laid(&self) -> &Record<H> {
         // SAFETY: the record was laid at the span's start, which outlives every handle.
         unsafe { self.record.cast::<Record<H>>().as_ref() }
     }
@@ -642,12 +642,12 @@ impl<H: HeadWord> SharedChunks<H> {
     }
 
     /// The bytes of each chunk.
-    pub fn size(&self) -> usize {
+    pub const fn size(&self) -> usize {
         self.laid().size as usize
     }
 
     /// How many chunks the class has.
-    pub fn capacity(&self) -> usize {
+    pub const fn capacity(&self) -> usize {
         self.laid().count as usize
     }
 
