@@ -403,6 +403,10 @@ path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
 [[document]]
+path = "docs/size/steps/lease-two-tasks.md"
+about = "lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each"
+
+[[document]]
 path = "docs/size/steps/link-slots-area.md"
 about = "the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy"
 

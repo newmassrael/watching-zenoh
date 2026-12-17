@@ -1,0 +1,10 @@
+title = "the lease judged while the session's phase is established, with no flag"
+design = "docs/size/steps/lease-two-tasks.md"
+section = "4.3"
+status = "not-started"
+families = ["lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "lease-one"
+estimate = [40, 100]
+deletes = ["drive::lease_deadlines", "drive::lease_monitored", "LinkState::set_lease_armed", "LinkState::heard_words"]
+after = ["LO-2"]
