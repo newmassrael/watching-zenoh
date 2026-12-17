@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An advanced publisher or subscriber kept past its session answers what pico does: its place holds the engine by a non-counting child ref, and the last holder retires the children first.
+'''
+changes = '''
+- Lender, Beacon, cache keys and EngineSubscriber hold wz_own::Under; the C block holds state and EngineWeak; Under::upgrade is None on a closed session; the last holder walks the standing list and retires orphans.
+- Deleted old bodies: drop_advanced_publisher, advanced_publisher_filter, the EngineHold clones, the advanced doors' handle_at and handle_ref paths.
+'''
+verification = '''
+- nine advanced tests pass before and after the merge, each red on its named change; checks and clippy (no-deps) rc0; static gates and the test-layer gate rc0.
+- Kind: defect fix; advanced builds only gain 8 B per place, 8 B per cache key and 8 B per session.
+'''
+carry = '''
+- a deterministic close-while-put test; size measured with OK-1.
+'''
