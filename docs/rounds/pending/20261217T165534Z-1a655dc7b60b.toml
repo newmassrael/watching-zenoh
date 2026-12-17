@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement accept-one-outcome, steps AC-1..AC-4 on main: one accept path asks each port from its state and hold.
+'''
+changes = '''
+- accept_links takes main's FoundPorts; accept_at asks only a found port; Listening::ask_for reads state and hold; row size equal to main.
+- Deleted old bodies: TransportState::next_accepted, the Listening::ask field, the per-port writes of Ports::settle, two tests replaced by one.
+'''
+verification = '''
+- runtime-coop accept 4 passed, capi-coop accept 3 and app listen 2 passed; static gates rc0.
+- Kind: structural replacement accept-one-outcome; the merge commit alone does not compile, the branch lands whole.
+'''
+carry = '''
+- clippy after items 2616 and 2659; AC-5.
+'''
