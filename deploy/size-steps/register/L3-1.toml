@@ -15,4 +15,5 @@ deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNa
 # (b4): RowAsk's routed and named and entity_table deleted; Made answers the name.
 # (b3)+(b4) measured together against 04cee3cfa4: nostd +1,564, pdef +1,784,
 # api +1,772, RAM +0 on each; ship not measured. SessionTables::declare +1,349.
+# (b5): the take's listener, hosted, subscribed, asks_now and aggregate reads deleted.
 # Its deltas are recorded here once measured.
