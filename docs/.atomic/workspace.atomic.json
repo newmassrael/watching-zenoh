@@ -5855,6 +5855,98 @@
       "carry_forward_bullets": [
         "G0-f builds on this step."
       ]
+    },
+    "Round 6079": {
+      "decision_summary": "Read an IPv6 scope given by interface name the way pico does: a name is asked of the host's interface table where the build reads it.",
+      "changes_bullets": [
+        "session-core address_text: read_socket_addr_v6 reads %scope through scope_of (a number as it is, else host::interface_index = if_nametoindex where host-address-text is built, else none).",
+        "host module: c_text, posix libc and Windows iphlpapi raw-dylib.",
+        "The v6 doc names that a named scope differs from core; the locator_text refusal row uses wz-no-such-if0."
+      ],
+      "verification_bullets": [
+        "session-core host-address-text and default forms address_text:: ran=6 each; runtime-coop bracketed IPv6 dial ran=1.",
+        "clippy session-core (both forms) and runtime-coop rc0; static gates rc0.",
+        "Kind: preset defect fixed (we refused what pico accepts). Size of ee034d0c2c: nostd 0, pdef +176, api +176, ship +248."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows form is judged by the hosted run."
+      ]
+    },
+    "Round 6080": {
+      "decision_summary": "Repay the dead-code red of the one-lock queryable build: a face's told mark reader is built only where something reads it.",
+      "changes_bullets": [
+        "wz-capi-coop DirectFace::owes_told is built under all(not(wz_told_at_once), any(wz_plans, wz_window_joins, test)), the union of its readers; its doc names them.",
+        "No allow attribute; the owes field stays for owes_answers and owed.rs."
+      ],
+      "verification_bullets": [
+        "bx clippy -p wz-capi-coop --features queryable --all-targets -D warnings rc0, and the same with WZ_COOP_VALUE_LOCKS=off rc0.",
+        "Static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "When capability 155 (window-joins) retires, wz_window_joins leaves this any() too."
+      ]
+    },
+    "Round 6081": {
+      "decision_summary": "Read WW-ROW on main's image and name its five steps: a link becomes one row record, its session parts read from the machine binding and the row.",
+      "changes_bullets": [
+        "docs/size/steps/ww-u-row.md: main cc803f479b api reading (place_link_session 2,887, LinkRx take+serve 1,381, init_in+due_ms 531, link_cells 386, FaceSite 494) and pico placing line by line.",
+        "Steps R1-R5 with api targets summing to -1,200 to -2,500 B."
+      ],
+      "verification_bullets": [
+        "Document only; no image moves.",
+        "Kind: replacement WW-ROW design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R1 (LinkSession runtime, actions and clock deleted) lands next; the register estimate is revisited after R1 is measured."
+      ]
+    },
+    "Round 6082": {
+      "decision_summary": "Generated output stops being a merge surface: the statement vectors are printed by their one test instead of being committed (first step of the generated-output-at-build design).",
+      "changes_bullets": [
+        "crates/wz-conformance-build: the statement-vectors test runs wz_config.py --emit statement-vectors itself; statement_vectors.json is deleted.",
+        ".gitattributes, bx.toml wz-config-write outputs and [land.merge.derived] paths, and wz_config.py GENERATED lose the file together.",
+        "docs/design/generated-output-at-build.md: inventory, merge paths M1-M3, decisions Q1-Q4."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-conformance-build statement_vector: ran=1, passed.",
+        "clippy -p wz-conformance-build --all-targets -D warnings rc0.",
+        "wz_config.py --check rc0, --selftest 1020/1020; static gates rc0.",
+        "Test-only change: no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 (verify-once derives first) and step 3 (landing-only derive with keep-main for ABI files, fixtures and out/**) follow."
+      ]
+    },
+    "Round 6083": {
+      "decision_summary": "Record what the WW-L replacement step measured once it was on main.",
+      "changes_bullets": [
+        "deploy/size-steps/register/WW-L.toml: landed form, change named, owner link-slots, measured api -576 and client -488 with the client case added.",
+        "deploy/size-steps/pending/WW-L.toml: the step, its change and its main commit cd204b2f67."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc0.",
+        "Measured cd204b2f67 against 2fd49d54eb: nostd -488, pdef -680, api -576, ship -1,524.",
+        "Kind: replacement record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-ROW R1 follows."
+      ]
     }
   },
   "inventory_entries": {
