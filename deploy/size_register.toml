@@ -1107,6 +1107,28 @@ after = ["S2-2"]
 estimate = [2500, 4500]
 
 [[step]]
+id = "decl-D2"
+title = "a write filter's verdict written where its row moves, not walked at every let-go"
+design = "docs/design/declarations-one-batch.md"
+section = "2"
+status = "not-started"
+families = ["matching"]
+cases = ["*"]
+owner = "perf-tx"
+deletes = ["Declarations::publish_verdicts_at", "PreparedPuts::forget_all"]
+
+[[step]]
+id = "decl-D1"
+title = "the declarations of one call leave in one batch"
+design = "docs/design/declarations-one-batch.md"
+section = "3"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "perf-tx"
+after = ["decl-D2"]
+
+[[step]]
 id = "S3-1"
 title = "one walk of the links for a put"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
