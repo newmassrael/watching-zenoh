@@ -448,7 +448,6 @@ where
         runtime: CoopRuntime<C, D, K>,
         link: OwnedLinkParts<C, D, K, L>,
         entropy: EntropyOf<C, D, K>,
-        clock: CoopTime<C>,
         config: SessionDriveConfig,
     ) -> Option<Self> {
         let OwnedLinkParts {
@@ -456,7 +455,7 @@ where
             actions,
             held,
         } = link;
-        let pump = SessionPump::try_new(runtime, pump, actions, entropy, clock, config)?;
+        let pump = SessionPump::try_new(runtime, pump, actions, entropy, config)?;
         Some(Self { pump, held })
     }
 
@@ -500,7 +499,6 @@ async fn owned_session_steps<C, D, K, L, F>(
     runtime: CoopRuntime<C, D, K>,
     link: OwnedLinkParts<C, D, K, L>,
     entropy: EntropyOf<C, D, K>,
-    clock: CoopTime<C>,
     config: SessionDriveConfig,
     mut on_event: F,
 ) -> DriverOutcome
@@ -511,7 +509,7 @@ where
     L: SessionDatagramLink,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    let Some(mut pump) = OwnedPump::try_new(runtime, link, entropy, clock, config) else {
+    let Some(mut pump) = OwnedPump::try_new(runtime, link, entropy, config) else {
         return DriverOutcome::Refused;
     };
     loop {
@@ -530,7 +528,6 @@ pub fn spawn_owned_session<C, D, K, L, F>(
     local: &CoopLocalSet<C>,
     link: OwnedLinkParts<C, D, K, L>,
     entropy: EntropyOf<C, D, K>,
-    clock: CoopTime<C>,
     config: SessionDriveConfig,
     on_event: F,
 ) -> CoopLocalJoinHandle<DriverOutcome>
@@ -543,7 +540,7 @@ where
 {
     let runtime: CoopRuntime<C, D, K> = local.runtime().retyped();
     local.spawn_local(owned_session_steps(
-        runtime, link, entropy, clock, config, on_event,
+        runtime, link, entropy, config, on_event,
     ))
 }
 
@@ -601,7 +598,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     #[cfg(feature = "held-sessions")]
@@ -741,7 +738,7 @@ mod tests {
         let (key, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared, _>(
             crate::ip_link::owned_opened(whole),
             params(),
-            clock.clone(),
+            clock,
         )
         .expect("the heap has room");
         let entropy =
@@ -750,7 +747,6 @@ mod tests {
             runtime.retyped(),
             link,
             entropy,
-            clock,
             SessionDriveConfig {
                 timeouts: wz_session_core::session_timeouts::SessionTimeouts::from_build(),
                 role: crate::session_drive::SessionRole::Acceptor,

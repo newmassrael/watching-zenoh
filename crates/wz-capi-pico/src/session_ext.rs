@@ -28,8 +28,6 @@ use crate::prelude::String;
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "advanced")]
 use wz_node_time::node_clock::NodeHlcRef;
-#[cfg(feature = "connectivity")]
-use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{EntityKeyDeclaration, SessionPolicy};
@@ -43,8 +41,6 @@ pub(crate) type EntityKeys =
 use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
-#[cfg(feature = "connectivity")]
-use crate::connectivity::Connectivity;
 #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
 use crate::session::EngineHold;
 
@@ -64,11 +60,10 @@ pub(crate) struct PicoSessionExt {
     /// timestamps its writes reaches it.
     #[cfg(feature = "publisher-settings")]
     pub(crate) time: crate::session_value::TimeHold,
-    /// The engine whose faces this session's connectivity hub watches, which keeps the hub for its
-    /// life (`crate::session_value::SessionValue`), and the id it watches under, so the watch can be dropped
-    /// with the session.
+    /// The engine whose face plane holds this session's connectivity listeners, so they are let go
+    /// of with the session, closed or not.
     #[cfg(feature = "connectivity")]
-    watch: (EngineHold, u64),
+    faces: EngineHold,
     /// Whether the admin space runs, and what it reports as the transport's link.
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
@@ -160,31 +155,16 @@ pub(crate) enum ExtRefused {
     /// The heap had no room for the last time given, or the session keeps no place for its value:
     /// pico's out of memory. A build with neither the advanced plane nor a value the engine keeps
     /// makes the state with nothing that may be refused.
-    #[cfg(any(
-        feature = "advanced",
-        feature = "connectivity",
-        feature = "publisher-settings"
-    ))]
+    #[cfg(any(feature = "advanced", feature = "publisher-settings"))]
     NoRoom,
-    /// The engine would not tell the connectivity plane its faces.
-    #[cfg(feature = "connectivity")]
-    FaceWatch(wz_capi_port::Refusal),
 }
 
 impl ExtRefused {
     /// The code pico answers an open whose session's state was refused with.
     pub(crate) fn code(self) -> crate::result::ZResult {
         match self {
-            #[cfg(any(
-                feature = "advanced",
-                feature = "connectivity",
-                feature = "publisher-settings"
-            ))]
+            #[cfg(any(feature = "advanced", feature = "publisher-settings"))]
             Self::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            #[cfg(feature = "connectivity")]
-            Self::FaceWatch(refused) => {
-                crate::refusal::refusal_code(refused, crate::refusal::Door::Session)
-            }
         }
     }
 }
@@ -226,17 +206,10 @@ impl PicoSessionExt {
     /// router by default. A session that holds none stamps from the system clock,
     /// ordered by its last time given, as zenoh-pico's publisher does.
     ///
-    /// The connectivity hub is registered with the engine's faces HERE, once, and
-    /// not per listener: pico dispatches a peer's arrival or departure to every
-    /// listener itself, in an order of its own (see `Connectivity`), and a
-    /// registration per listener would leave that order to the engine.
-    ///
     /// Refused, with nothing written at `at`, as [`ExtRefused`] says: the heap with no room for
     /// the last time given the session shares with the advanced plane, or a session that keeps no
     /// place for its value (`crate::session_value::SessionValue::keep_in`), which the open answers
-    /// as pico answers a session it cannot allocate; or an engine that would not tell the
-    /// connectivity plane its faces, whose plane would list no transport and tell no listener
-    /// anything.
+    /// as pico answers a session it cannot allocate.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
@@ -278,24 +251,11 @@ impl PicoSessionExt {
             )
         )))]
         let _ = limits;
-        #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
-        let value = crate::session_value::SessionValue::keep_in(
-            engine,
-            limits,
-            #[cfg(feature = "publisher-settings")]
-            time,
-        )
-        .ok_or(ExtRefused::NoRoom)?;
+        #[cfg(feature = "publisher-settings")]
+        let value =
+            crate::session_value::SessionValue::keep_in(engine, time).ok_or(ExtRefused::NoRoom)?;
         #[cfg(feature = "publisher-settings")]
         let time = crate::session_value::TimeHold::of(value);
-        // A refused watch watches nothing, and the hub it would have fed was made with no listener
-        // (`SessionValue::keep_in`), so there is none to let go of: it goes with the session.
-        #[cfg(feature = "connectivity")]
-        let watch_id = wz_capi_port::SessionApi::watch_face_rows(
-            crate::session::EngineHold::as_ref(engine),
-            hub_watch(value.hub()),
-        )
-        .map_err(ExtRefused::FaceWatch)?;
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build; the cooperative engine's open built the session's in its place.
         let _ = zid;
@@ -315,7 +275,7 @@ impl PicoSessionExt {
                     clock: _,
                 time: _,
                 #[cfg(feature = "connectivity")]
-                    watch: _,
+                    faces: _,
                 #[cfg(feature = "admin-space")]
                     admin_space: _,
                 #[cfg(any(
@@ -373,7 +333,7 @@ impl PicoSessionExt {
             addr_of_mut!((*at).clock).write(NodeClockHold {});
             addr_of_mut!((*at).time).write(time);
             #[cfg(feature = "connectivity")]
-            addr_of_mut!((*at).watch).write((crate::session::EngineHold::clone(engine), watch_id));
+            addr_of_mut!((*at).faces).write(crate::session::EngineHold::clone(engine));
             #[cfg(feature = "admin-space")]
             addr_of_mut!((*at).admin_space)
                 .write(crate::admin_space::AdminSpaceSlot::new(transport_endpoint));
@@ -450,9 +410,7 @@ impl PicoSessionExt {
     /// delivers nothing, and pico clears its listener maps in `z_close`.
     pub(crate) fn close_listeners(&self) {
         #[cfg(feature = "connectivity")]
-        if let Some(hub) = Connectivity::of(&self.watch.0) {
-            hub.shutdown();
-        }
+        EngineHold::as_ref(&self.faces).close_face_watchers();
     }
 }
 
@@ -474,50 +432,11 @@ impl NodeClockHold {
     }
 }
 
-/// The watch of the session's faces its connectivity hub is told through: the hub, borrowed with
-/// nothing counted, since the engine drops the watchers of its faces, every copy of their sinks
-/// with them, before this ABI's places (`wz_capi_port::AbiPlaces`), which drop the hub.
-#[cfg(feature = "connectivity")]
-fn hub_watch(hub: &Connectivity) -> FaceRowSink {
-    // SAFETY: the hub is reached from any thread through its own locks, and stands while the
-    // engine that watches through this sink does; the sink counts nothing, so its retain and its
-    // release do nothing.
-    unsafe {
-        FaceRowSink::counted(
-            core::ptr::NonNull::from(hub).cast::<core::ffi::c_void>(),
-            tell_hub,
-            hold_nothing,
-            release_nothing,
-        )
-    }
-}
-
-/// Tell the hub at `raw` a row of a face.
-///
-/// # Safety
-/// `raw` is a hub its engine keeps, and the engine stands for the call.
-#[cfg(feature = "connectivity")]
-unsafe fn tell_hub(raw: *const core::ffi::c_void, kind: FaceEventKind, row: &NumberedRow) {
-    // SAFETY: the caller's.
-    unsafe { &*raw.cast::<Connectivity>() }.on_face_row(kind, row);
-}
-
-/// A copy of the hub's watch, which counts nothing.
-#[cfg(feature = "connectivity")]
-unsafe fn hold_nothing(_raw: *const core::ffi::c_void) {}
-
-/// A copy of the hub's watch let go of, which counted nothing.
-#[cfg(feature = "connectivity")]
-unsafe fn release_nothing(_raw: *mut core::ffi::c_void) {}
-
 #[cfg(feature = "connectivity")]
 impl Drop for PicoSessionExt {
-    /// Stop watching, then let go of every listener: their C contexts are
-    /// released no later than the session is, which is when pico clears the
-    /// session's listener maps.
+    /// Let go of every listener: their C contexts are released no later than the session is,
+    /// which is when pico clears the session's listener maps.
     fn drop(&mut self) {
-        let (engine, id) = &self.watch;
-        wz_capi_port::SessionApi::unwatch_faces(crate::session::EngineHold::as_ref(engine), *id);
         self.close_listeners();
     }
 }

@@ -205,8 +205,8 @@ use wz_session_core::owned_send::OwnedSend;
 // R311ma/R311mb/R311md — the no_std multicast reply backing (MulticastReplyQueue,
 // below): the observer drains its staged replies through the shared generic
 // wz_session_core::multicast_reply_sink::MulticastReplySink<MulticastReplyQueue>,
-// which constructs each owned reply and calls this backing's
-// MulticastReplyEnqueue::enqueue (push_back); the loop's next_tx seam drains them
+// which hands each reply to this backing to be queued as the send its writer wrote
+// (MulticastReplyEnqueue::enqueue_reply); the loop's next_tx seam drains them
 // back out via pop(). Backed by alloc (Rc<RefCell<VecDeque>>) rather than a tokio
 // mpsc, because the busy-poll loop is single-task (no cross-thread Send). R311md
 // folded the ResponseSink / DeclareReplySink construction into the shared sink,
@@ -339,8 +339,8 @@ pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 /// sink to `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
 /// session core's `interest-answer` is on; the group transport does not bring it), or to
 /// [`dispatch_event_replying`](wz_session_core::observer::ApplicationLayerObserver::dispatch_event_replying)
-/// as its replies as well (queryable, each written as it is made); the sink constructs each owned reply ([`OwnedSend`]) and
-/// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
+/// as its replies as well (queryable, each written as it is made); the sink hands each reply to
+/// this backing, which queues the send its writer wrote ([`OwnedSend`]), and the loop's
 /// `next_tx` seam drains them back out via [`Self::pop`], sending each through
 /// the group's transmit state.
 ///
@@ -512,15 +512,15 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
         self.push(item);
     }
 
-    // The queue holds owned items: a reply lent for the call is queued as its owned item, and one
-    // the wire cannot carry is not queued, and is the sink's to answer.
+    // The loop sends what the queue holds later: a reply lent for the call is queued as the send
+    // its writer wrote, and one the wire cannot carry is not queued, and is the sink's to answer.
     #[inline(always)]
     fn enqueue_reply(
         &self,
         reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
     ) -> wz_session_core::multicast_reply_sink::Enqueued {
         use wz_session_core::multicast_reply_sink::Enqueued;
-        match reply.owned() {
+        match reply.written() {
             Some(item) => {
                 self.push(item);
                 Enqueued::Taken
@@ -736,14 +736,14 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
         self.push(item);
     }
 
-    // As the heap form's: the reply lent for the call queued as its owned item.
+    // As the heap form's: the reply lent for the call queued as the send its writer wrote.
     #[inline(always)]
     fn enqueue_reply(
         &self,
         reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
     ) -> wz_session_core::multicast_reply_sink::Enqueued {
         use wz_session_core::multicast_reply_sink::Enqueued;
-        match reply.owned() {
+        match reply.written() {
             Some(item) => {
                 self.push(item);
                 Enqueued::Taken

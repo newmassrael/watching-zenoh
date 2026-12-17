@@ -162,16 +162,6 @@ pub trait FaceSession {
         false
     }
 
-    /// What a wait over the link's input found in its stack, `ready` or not, or, `true`, that the
-    /// session's links moved since ([`LinkSupervisor::links_moved`]). Told only of a link its
-    /// owner waits on. A link whose step passes over a stack that gave nothing reads it again once
-    /// told `true`, so a step reads only the stacks a wait found input in. The provided form
-    /// keeps nothing: the link is read at every step.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn input_seen(&self, ready: bool) {
-        let _ = ready;
-    }
-
     /// `resource-snapshot` — what the link's receive path has counted: its transport messages and
     /// how they were spaced, cumulative. Required, so no session of a link is left out of the
     /// session's reading by a provided zero.
@@ -5180,8 +5170,6 @@ mod tests {
         /// How often the link was told it ends.
         told: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
-        #[cfg(any(feature = "listen", feature = "group"))]
-        seen: Rc<Cell<Option<bool>>>,
         /// How many transport messages the link's receive path has counted.
         #[cfg(feature = "resource-snapshot")]
         messages: Rc<Cell<u64>>,
@@ -5224,11 +5212,6 @@ mod tests {
 
         fn close_reason(&self) -> Option<CloseReason> {
             self.closed
-        }
-
-        #[cfg(any(feature = "listen", feature = "group"))]
-        fn input_seen(&self, ready: bool) {
-            self.seen.set(Some(ready));
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -5603,13 +5586,8 @@ mod tests {
 
         /// Tell what `wait` found and put its buffer back, as the reader does.
         fn waited(&mut self, wait: IdleWait) {
-            self.links.seen(&self.table, &wait);
+            self.links.seen(&wait);
             self.room.put_back(wait);
-        }
-
-        #[cfg(any(feature = "listen", feature = "group"))]
-        fn links_moved(&self) {
-            self.links.links_moved(&self.table);
         }
 
         fn end_dials_and_ports(&mut self) {
@@ -5713,11 +5691,6 @@ mod tests {
 
         fn close_reason(&self) -> Option<CloseReason> {
             self.session.close_reason()
-        }
-
-        #[cfg(any(feature = "listen", feature = "group"))]
-        fn input_seen(&self, ready: bool) {
-            self.session.input_seen(ready);
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -5858,11 +5831,6 @@ mod tests {
 
         fn closed_whole(&self) -> bool {
             (**self).closed_whole()
-        }
-
-        #[cfg(any(feature = "listen", feature = "group"))]
-        fn input_seen(&self, ready: bool) {
-            (**self).input_seen(ready);
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -6626,8 +6594,6 @@ mod tests {
             ended: Rc::new(Cell::new(0)),
             told: Rc::new(Cell::new(0)),
             closed: None,
-            #[cfg(any(feature = "listen", feature = "group"))]
-            seen: Rc::new(Cell::new(None)),
             #[cfg(feature = "resource-snapshot")]
             messages: Rc::new(Cell::new(0)),
             #[cfg(feature = "lifetime-counts")]
@@ -12509,68 +12475,6 @@ mod tests {
                 _ => panic!("a wait on the link (owed {owed}, stopped {stopped})"),
             }
         }
-    }
-
-    /// A wait tells each link its owner waits on whether it found input in the link's stack, and a
-    /// move tells each that its stack is read again; a link that waits in its own loop is told
-    /// nothing, nor is any link by a read that made no wait. Turned red by a wait that tells a link
-    /// it found nothing in that it found input (each link read at every step again), by one that
-    /// tells a link it found input in that it found none (its input not read until a move), by a
-    /// move that leaves a link quiet (a stack a run of steps without a wait passed over not read
-    /// again), or by a link of its own loop told it is quiet.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[test]
-    fn a_wait_tells_each_waited_link_what_it_found_and_a_move_reads_them_all() {
-        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
-        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let waited = |session: Session, on: WaitOn| -> TestLink {
-            let task = local.spawn_local(async { DriverOutcome::Terminated });
-            Link::Placed(wire_over(session, task, Waited { on, owes: false }))
-        };
-        let (found, empty, own) = (
-            session(true, None),
-            session(true, None),
-            session(true, None),
-        );
-        let (found_seen, empty_seen, own_seen) =
-            (found.seen.clone(), empty.seen.clone(), own.seen.clone());
-        let mut faces = supervisor(waited(found, WaitOn::Socket(3)), 3);
-        let empty = TestFace {
-            life: idle_life(),
-            id: 1,
-            link: waited(empty, WaitOn::Socket(4)),
-        };
-        assert!(faces.place_face(1, empty).is_ok());
-        let own = TestFace {
-            life: idle_life(),
-            id: 2,
-            link: Link::Placed(wire(&local, own, false, false)),
-        };
-        assert!(faces.place_face(2, own).is_ok());
-        let seen = || (found_seen.get(), empty_seen.get(), own_seen.get());
-
-        faces.waited(IdleWait::None);
-        faces.waited(IdleWait::Sleep(1_000));
-        assert_eq!(
-            seen(),
-            (None, None, None),
-            "a read that made no wait tells nothing"
-        );
-        faces.waited(IdleWait::on(
-            vec![LinkWait::input(WaitOn::Socket(3))],
-            10_000,
-        ));
-        assert_eq!(
-            seen(),
-            (Some(true), Some(false), None),
-            "the link found ready reads its stack, the other not, and the own loop's is not told"
-        );
-        faces.links_moved();
-        assert_eq!(
-            seen(),
-            (Some(true), Some(true), None),
-            "a move reads every waited link's stack again"
-        );
     }
 
     /// A read with more to wait on than the open reserved room for waits on what fits and looks

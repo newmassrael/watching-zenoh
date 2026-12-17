@@ -528,6 +528,7 @@ mod tests {
 
     impl wz_capi_port::EngineCallbacks for BigCallbacks {
         type Places = wz_capi_port::NoPlaces;
+        type FaceListeners = ();
     }
 
     /// Does nothing with what it is handed: the callback of a row this test never calls.

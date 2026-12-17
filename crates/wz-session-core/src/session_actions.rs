@@ -237,10 +237,6 @@ use crate::parse_error::InboundParseError;
 use crate::metadata::{PushMetadata, QueryMetadata};
 
 // handshake encoders consumed by the wire-emit action bodies
-// (`encode_close` is the heap form the lend-only profile replaces with
-// `write_close` over a lent slot, so it is named only where it is called.)
-#[cfg(all(feature = "codec-close", not(feature = "tx-lend-only")))]
-use crate::handshake_encode::encode_close;
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
 use crate::handshake_encode::encode_init_with_caps;
 #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
@@ -254,7 +250,7 @@ use crate::auth_dispatch::AuthDispatch;
 // R311y530 — `build_final_reply` dropped: the `DeclFinal` terminator now comes
 // from the UNGATED `declare_build` twin so the same seam serves the
 // session-local subscriber chain (which exists without `liveliness-token`).
-#[cfg(all(feature = "liveliness-token", feature = "alloc"))]
+#[cfg(all(feature = "liveliness-token", feature = "routing-namespace"))]
 use crate::declare::local_token::build_token_reply;
 
 // Builder + frame-encode modules are imported by glob. The wire-emit action
@@ -2753,15 +2749,12 @@ struct DispatchPass {
 
 // Every declaration this session writes from its parts is one value of the one writer a group
 // writes its declarations with too.
-#[cfg(all(
-    any(not(feature = "alloc"), feature = "tx-lend-only"),
-    any(
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "liveliness-token"
-    )
+#[cfg(any(
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "liveliness-token"
 ))]
 use crate::lent_control::LentDeclaration;
 
@@ -3807,11 +3800,10 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     fn end_answer(&self, opened: bool) {
         ResponseSink::end_burst(self, opened)
     }
-    // With no allocator the reply is written into the lent slot by the one writer of the
-    // declarations a link and a group send (`LentDeclaration::TokenReply`): the bytes of the
-    // borrowed reply the heap form converts to its owned mirror (`build_token_reply`), on the
-    // control band with the default QoS a reply with no `ext_qos` reads as.
-    #[cfg(all(feature = "liveliness-token", not(feature = "alloc")))]
+    // The reply is written into the lent slot by the one writer of the declarations a link and a
+    // group send (`LentDeclaration::TokenReply`), on the control band with the default QoS a
+    // reply with no `ext_qos` reads as.
+    #[cfg(feature = "liveliness-token")]
     fn send_declare_token_reply(
         &self,
         token_id: u64,
@@ -3819,14 +3811,30 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
         // A keyexpr past the session's `MAX_KEYEXPR_BYTES` is not answered, as the subscriber
-        // reply skips one. A build that fixes the bound compares nothing here: the token
-        // table's rows refused such a key when it was registered.
+        // reply skips one: the chain's `DeclFinal` still terminates the interest. A build that
+        // fixes the bound compares nothing here: the token table's rows refused such a key when
+        // it was registered.
         if !self
             .params
             .limits
             .max_keyexpr_bytes_held()
             .admits(keyexpr.len())
         {
+            return Ok(());
+        }
+        // A namespace decorates the answer's key, which is done to the owned answer.
+        #[cfg(feature = "routing-namespace")]
+        if self.rewrites_originated_keys() {
+            return match build_token_reply(token_id, keyexpr, interest_id).and_then(|reply| {
+                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
+            }) {
+                Ok(declare) => self.send_declare(declare),
+                // An answer that cannot be built is consumed unsent, as one past the bound is.
+                Err(_) => Ok(()),
+            };
+        }
+        #[cfg(feature = "reply-egress-gate")]
+        if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
         }
         self.dispatch_declare_lent(&LentDeclaration::TokenReply {
@@ -3835,112 +3843,20 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             interest_id,
         })
     }
-    // A lend-only session writes the reply from its parts, as the session with no allocator
-    // does, and builds the owned one only for what reads it (`send_declare_from_parts`).
-    #[cfg(all(
-        feature = "liveliness-token",
-        feature = "alloc",
-        feature = "tx-lend-only"
-    ))]
-    fn send_declare_token_reply(
-        &self,
-        token_id: u64,
-        keyexpr: &str,
-        interest_id: u64,
-    ) -> crate::response_sink::ReplySent {
-        if !self
-            .params
-            .limits
-            .max_keyexpr_bytes_held()
-            .admits(keyexpr.len())
-        {
-            return Ok(());
-        }
-        self.send_declare_from_parts(
-            || {
-                build_token_reply(token_id, keyexpr, interest_id)
-                    .and_then(|reply| {
-                        reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-                    })
-                    .ok()
-            },
-            || {
-                self.dispatch_declare_lent(&LentDeclaration::TokenReply {
-                    token_id,
-                    keyexpr,
-                    interest_id,
-                })
-            },
-        )
-    }
-    #[cfg(all(
-        feature = "liveliness-token",
-        feature = "alloc",
-        not(feature = "tx-lend-only")
-    ))]
-    fn send_declare_token_reply(
-        &self,
-        token_id: u64,
-        keyexpr: &str,
-        interest_id: u64,
-    ) -> crate::response_sink::ReplySent {
-        // A keyexpr past the session's `MAX_KEYEXPR_BYTES` or the protocol's bound is not
-        // answered, as the subscriber reply below skips one: the chain's `DeclFinal` still
-        // terminates the interest. A build that fixes the bound compares nothing here.
-        if !self
-            .params
-            .limits
-            .max_keyexpr_bytes_held()
-            .admits(keyexpr.len())
-        {
-            return Ok(());
-        }
-        match build_token_reply(token_id, keyexpr, interest_id).and_then(|reply| {
-            reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-        }) {
-            Ok(declare) => self.send_declare(declare),
-            // An answer that cannot be built is consumed unsent, as one past the bound is.
-            Err(_) => Ok(()),
-        }
-    }
-    #[cfg(all(
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        not(feature = "alloc")
-    ))]
+    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
+        #[cfg(feature = "routing-namespace")]
+        if self.rewrites_originated_keys() {
+            return self.send_declare(crate::declare_build::build_declare_final_reply(
+                self.declare_form(),
+                interest_id,
+            ));
+        }
+        #[cfg(feature = "reply-egress-gate")]
+        if self.answer_refused(crate::judged::DeclareArm::Final, None) {
+            return Ok(());
+        }
         self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id })
-    }
-    #[cfg(all(
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "alloc",
-        feature = "tx-lend-only"
-    ))]
-    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
-        self.send_declare_from_parts(
-            || {
-                Some(crate::declare_build::build_declare_final_reply(
-                    self.declare_form(),
-                    interest_id,
-                ))
-            },
-            || self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id }),
-        )
-    }
-    #[cfg(all(
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "alloc",
-        not(feature = "tx-lend-only")
-    ))]
-    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
-        // R311y530 — built through the UNGATED `declare_build` twin rather than
-        // `local_token::build_final_reply`, so this arm compiles in a
-        // `declare-subscriber`-without-`liveliness-token` build (the
-        // `local_token` module is gated on the latter). Same bytes: both stamp
-        // the I-flag + interest_id onto a bodyless `DeclFinal`.
-        self.send_declare(crate::declare_build::build_declare_final_reply(
-            self.declare_form(),
-            interest_id,
-        ))
     }
     // With no allocator the reply is written from the caller's own text through the
     // borrowed writer of `lent_control`; a keyexpr longer than the session's
@@ -3962,18 +3878,17 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             keyexpr,
         })
     }
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "alloc",
-        feature = "tx-lend-only"
-    ))]
+    #[cfg(all(feature = "declare-subscriber", feature = "alloc"))]
     fn send_declare_subscriber_reply(
         &self,
         subscriber_id: u64,
         keyexpr: &str,
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
-        // The heap form's bound, below.
+        // A reply keyexpr past the session's `MAX_KEYEXPR_BYTES` is not answered; the chain's
+        // `DeclFinal` still terminates the peer's CURRENT interest, so a skipped reply degrades
+        // to "no matching subscriber" rather than leaving the peer's query unresolved. A build
+        // that fixes the bound compares nothing here.
         if !self
             .params
             .limits
@@ -3982,60 +3897,27 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         {
             return Ok(());
         }
-        self.send_declare_from_parts(
-            || {
-                crate::declare_build::build_declare_subscriber_reply_with_id(
-                    self.declare_form(),
-                    interest_id,
-                    subscriber_id,
-                    keyexpr,
-                )
-                .ok()
-            },
-            || {
-                self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
-                    interest_id,
-                    subscriber_id,
-                    keyexpr,
-                })
-            },
-        )
-    }
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "alloc",
-        not(feature = "tx-lend-only")
-    ))]
-    fn send_declare_subscriber_reply(
-        &self,
-        subscriber_id: u64,
-        keyexpr: &str,
-        interest_id: u64,
-    ) -> crate::response_sink::ReplySent {
-        // A reply keyexpr past the session's `MAX_KEYEXPR_BYTES`, or longer than the
-        // bounded codec field, is not answered; the chain's `DeclFinal` still terminates
-        // the peer's CURRENT interest, so a skipped reply degrades to "no matching
-        // subscriber" rather than leaving the peer's query unresolved. A build that fixes
-        // the bound compares nothing here, as before it could be stated: its codec field
-        // refuses what it cannot hold.
-        if !self
-            .params
-            .limits
-            .max_keyexpr_bytes_held()
-            .admits(keyexpr.len())
-        {
+        #[cfg(feature = "routing-namespace")]
+        if self.rewrites_originated_keys() {
+            return match crate::declare_build::build_declare_subscriber_reply_with_id(
+                self.declare_form(),
+                interest_id,
+                subscriber_id,
+                keyexpr,
+            ) {
+                Ok(declare) => self.send_declare(declare),
+                Err(_) => Ok(()),
+            };
+        }
+        #[cfg(feature = "reply-egress-gate")]
+        if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
         }
-        match crate::declare_build::build_declare_subscriber_reply_with_id(
-            self.declare_form(),
+        self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
             keyexpr,
-        ) {
-            Ok(declare) => self.send_declare(declare),
-            // An answer that cannot be built is consumed unsent, as one past the bound is.
-            Err(_) => Ok(()),
-        }
+        })
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
     fn send_undeclare_subscriber_reply(
@@ -4051,17 +3933,11 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     }
     // The queryable twin of the subscriber reply above: a QUERIER's interest is
     // answered with the queryables this session holds, each stamped with the
-    // interest's id. A key longer than the bounded codec field cannot be encoded;
-    // the chain's `DeclFinal` still terminates the interest, so a skipped reply
-    // degrades to "no matching queryable", as the subscriber reply does.
-    //
-    // `send_declare` below exists only where a declaration can be sent at all
-    // (`liveliness-token` or `declare-subscriber`, on the heap profile), so this
-    // override has the same reach as the observer's staging of the answer; a build
-    // without either keeps the trait's default and sends nothing.
+    // interest's id. The chain's `DeclFinal` still terminates the interest, so a skipped
+    // reply degrades to "no matching queryable", as the subscriber reply does. A build with
+    // no allocator keeps the trait's default and sends nothing.
     #[cfg(all(
         feature = "alloc",
-        feature = "tx-lend-only",
         feature = "declare-queryable",
         any(feature = "liveliness-token", feature = "declare-subscriber")
     ))]
@@ -4072,59 +3948,33 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         complete: bool,
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
-        let info = crate::queryable_info::QueryableInfo {
-            complete,
-            distance: 0,
-        };
-        self.send_declare_from_parts(
-            || {
-                crate::declare_build::build_declare_queryable_reply_with_id(
-                    self.declare_form(),
-                    interest_id,
-                    queryable_id,
-                    keyexpr,
-                    info,
-                )
-                .ok()
-            },
-            || {
-                self.dispatch_declare_lent(&LentDeclaration::QueryableReply {
-                    interest_id,
-                    queryable_id,
-                    keyexpr,
-                    complete,
-                })
-            },
-        )
-    }
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        feature = "declare-queryable",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    fn send_declare_queryable_reply(
-        &self,
-        queryable_id: u64,
-        keyexpr: &str,
-        complete: bool,
-        interest_id: u64,
-    ) -> crate::response_sink::ReplySent {
-        let info = crate::queryable_info::QueryableInfo {
-            complete,
-            distance: 0,
-        };
-        match crate::declare_build::build_declare_queryable_reply_with_id(
-            self.declare_form(),
+        #[cfg(feature = "routing-namespace")]
+        if self.rewrites_originated_keys() {
+            let info = crate::queryable_info::QueryableInfo {
+                complete,
+                distance: 0,
+            };
+            return match crate::declare_build::build_declare_queryable_reply_with_id(
+                self.declare_form(),
+                interest_id,
+                queryable_id,
+                keyexpr,
+                info,
+            ) {
+                Ok(declare) => self.send_declare(declare),
+                Err(_) => Ok(()),
+            };
+        }
+        #[cfg(feature = "reply-egress-gate")]
+        if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
+            return Ok(());
+        }
+        self.dispatch_declare_lent(&LentDeclaration::QueryableReply {
             interest_id,
             queryable_id,
             keyexpr,
-            info,
-        ) {
-            Ok(declare) => self.send_declare(declare),
-            // An answer that cannot be built is consumed unsent, as one past the bound is.
-            Err(_) => Ok(()),
-        }
+            complete,
+        })
     }
 }
 
@@ -4983,8 +4833,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // owes.
                     #[cfg(wz_link_keeps)]
                     self.route().offer_kept();
+                    // A link whose peer went quiet past its lease was told so where the lease
+                    // ended (`Self::lease_lost`), and its wait for room is naught.
                     if let Some(link) = self.link.tx.hold() {
-                        link.close_blocking();
+                        link.close(crate::link::CloseWait::Room);
                     }
                 }
             }
@@ -6164,8 +6016,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Hand this link the Close of `reason` as `message` says, its S flag derived
-    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack,
-    /// and the link copies them in behind what it holds: the session lends nothing for them.
+    /// ([`Self::close_scope_is_session`]).
     #[cfg(feature = "codec-close")]
     // Out of line: the session machine's close and a link taken down at once both reach it, and
     // each inlined the encode and the hand-over whole.
@@ -6175,25 +6026,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // link drains, and a message sent then would leave behind the Close, to a peer that let
         // the link go as it read it. An aggregate's sends go over the links that stand.
         self.link.tx.transport_available.close();
-        #[cfg(not(feature = "tx-lend-only"))]
+        self.send_close_bytes(reason, self.close_scope_is_session(), message);
+    }
+
+    /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
+    /// `message` says: its two bytes are copied in behind what the link holds, so no build keeps
+    /// a block of the heap for them, the close a lost link owes its peer included.
+    #[cfg(feature = "codec-close")]
+    fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
+        let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
+        let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
+        if crate::handshake_encode::write_close(
+            &mut crate::tx_buf::TxSink::new(&mut buf),
+            reason,
+            session,
+        )
+        .is_ok()
         {
-            let bytes = encode_close(reason, self.close_scope_is_session());
-            self.route().send_unframed(&bytes, message);
-        }
-        #[cfg(feature = "tx-lend-only")]
-        {
-            let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
-            let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-            if crate::handshake_encode::write_close(
-                &mut crate::tx_buf::TxSink::new(&mut buf),
-                reason,
-                self.close_scope_is_session(),
-            )
-            .is_ok()
-            {
-                self.route()
-                    .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
-            }
+            self.route()
+                .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
         }
     }
 
@@ -8155,9 +8006,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// dropped.
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
-        let bytes = crate::handshake_encode::encode_close(reason, /*session=*/ false);
-        self.route()
-            .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
+        self.send_close_bytes(
+            reason,
+            /*session=*/ false,
+            crate::transport_tx::Unframed::Close,
+        );
     }
 
     /// R311y839 — the SCOPE a teardown on THIS link should announce: `true` for a
@@ -11069,6 +10922,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.note_end(cause, false);
     }
 
+    /// The link's peer went quiet past its lease: told as why the link ended
+    /// ([`Self::note_end_cause`]), and told the link, whose close then waits for no room
+    /// ([`BoxedLinkDriver::peer_gone`]). The one place the lease's end is decided, so the close
+    /// that follows reads no cause.
+    pub(crate) fn lease_lost(&self) {
+        self.note_end_cause(crate::link::LinkCause::new(
+            crate::link::LinkCauseKind::Timeout,
+            0,
+        ));
+        if let Some(link) = self.link.tx.hold() {
+            link.peer_gone();
+        }
+    }
+
     /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where
     /// `peer_close`: the one record of why the link ended, which the cause and how a handshake
     /// ended ([`Self::handshake_loss`]) are both read from.
@@ -13735,12 +13602,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// [`Self::dispatch_declare`] for a declaration the caller writes itself, from its
-    /// own text, through the borrowed writers of [`crate::lent_control`]: the route a
-    /// session with no allocator sends a `Declare` by, since the owned
-    /// `DeclareOwned` that `dispatch_declare` takes is a heap object, and the route a
-    /// lend-only session sends one by, whose slot would take the owned one's bytes. The routing is
-    /// the same (`Priority::Control`, the QoS the declaration's envelope states,
+    /// A declaration the caller writes itself, from its own text, through the borrowed writers of
+    /// [`crate::lent_control`] straight into the slot the link lends: the route every `Declare`
+    /// the session originates leaves by, in every form, where an owned `DeclareOwned` would be a
+    /// heap object made only to be encoded. The routing is the one `dispatch_declare` gives a
+    /// declaration a namespace decorated (`Priority::Control`, the QoS the declaration's envelope states,
     /// [`LentDeclaration::qos`], the `Declare` stats label); only the body's source differs.
     /// Always reliable, as `dispatch_declare`'s callers pass it.
     ///
@@ -13751,16 +13617,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// caller: a caller that held it would carry its size in its own frame. Out of line for the
     /// same reason: each caller is a call to the one dispatch, not a copy of it.
     #[inline]
-    // Compiled where a caller is: a token's or a subscriber's reply to an Interest (the reply
-    // writers with no allocator or lend-only), or a lend-only retraction. A declaration a link
-    // sends of its own is written with its interest id and goes to `dispatch_written`.
+    // Compiled where a caller is: a reply to an Interest, a retraction, or a declaration the
+    // reconnect replay sends again. A declaration a link sends of its own is written with its
+    // interest id and goes to `dispatch_written`.
     #[cfg(any(
+        any(feature = "liveliness-token", feature = "declare-subscriber"),
+        all(feature = "session-reconnect", feature = "declare-keyexpr"),
         all(
-            any(feature = "liveliness-token", feature = "declare-subscriber"),
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ),
-        all(
-            feature = "tx-lend-only",
             feature = "declare-undeclare",
             any(
                 feature = "declare-keyexpr",
@@ -13777,15 +13640,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::dispatch_declare_lent`] of a declaration written already, its envelope as the
     /// caller settled it ([`crate::lent_control::WrittenDeclaration::in_interest`]).
     #[inline(never)]
-    #[cfg(all(
-        any(not(feature = "alloc"), feature = "tx-lend-only"),
-        any(
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token"
-        )
+    #[cfg(any(
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
     ))]
     fn dispatch_written(
         &self,
@@ -15187,37 +15047,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.withholds_declaration(declared.get(), suffix) {
             return Ok(());
         }
-        // A lend-only session writes it from its parts, unless a namespace is to decorate the key
-        // (below), which is done to the owned declaration.
-        #[cfg(feature = "tx-lend-only")]
-        if !self.rewrites_originated_keys() {
+        // §5.21 routing-namespace — bake the namespace into the wire alias DEFINITION, which is
+        // done to the owned declaration (this is a direct `dispatch_declare`, below the egress
+        // arm). The peer registers `id -> <ns>/<suffix>`, so a later aliased Push/Request (which
+        // the decorator passes through unchanged, id != 0) resolves UNDER the namespace at the
+        // peer instead of leaking to the bare keyexpr; the local `own_keyexprs` in the send keeps
+        // the BARE suffix for loopback resolution (transparent namespace, the zenoh model). The
+        // reconnect replay re-applies the same via `replay_one`.
+        #[cfg(feature = "routing-namespace")]
+        if self.rewrites_originated_keys() {
+            let declare = crate::declare_build::in_envelope_of(
+                build_declare_kexpr(self.declare_form(), declared.get(), suffix)?,
+                interest,
+            );
+            let declare = self.namespace_egress_declare(declare)?;
             return self
-                .dispatch_written(
-                    LentDeclaration::Keyexpr {
-                        mapping_id: declared,
-                        suffix,
-                    }
-                    .written_as(self.declare_form())
-                    .in_interest(interest),
-                )
+                .dispatch_declare(declare, /*reliable=*/ true)
                 .map_err(SendDeclareError::from);
         }
-        let declare = crate::declare_build::in_envelope_of(
-            build_declare_kexpr(self.declare_form(), declared.get(), suffix)?,
-            interest,
-        );
-        // §5.21 routing-namespace — bake the namespace into the wire alias
-        // DEFINITION (this is a direct `dispatch_declare`, below the egress
-        // arm). The peer registers `id -> <ns>/<suffix>`, so a later aliased
-        // Push/Request (which the decorator passes through unchanged, id != 0)
-        // resolves UNDER the namespace at the peer instead of leaking to the
-        // bare keyexpr; the local `own_keyexprs` in the send keeps the BARE
-        // suffix for loopback resolution (transparent namespace, the zenoh
-        // model). The reconnect replay re-applies the same via `replay_one`.
-        #[cfg(feature = "routing-namespace")]
-        let declare = self.namespace_egress_declare(declare)?;
-        self.dispatch_declare(declare, /*reliable=*/ true)
-            .map_err(SendDeclareError::from)
+        self.dispatch_written(
+            LentDeclaration::Keyexpr {
+                mapping_id: declared,
+                suffix,
+            }
+            .written_as(self.declare_form())
+            .in_interest(interest),
+        )
+        .map_err(SendDeclareError::from)
     }
 
     /// R121g — encode + dispatch a DECLARE-aliased `Push` (id != 0).
@@ -15430,10 +15286,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Declare the entity `id` of `kind` on `key` over the link, a queryable answering for the
-    /// whole of its key when `complete`: the one send of every entity's declaration. A lend-only
-    /// or heapless session writes it from its parts into the lent slot, after the outbound key
-    /// gate, and records it for the reconnect replay where the build keeps one; any other sends
-    /// its kind's owned declaration. `Err(FeatureDisabled)` is its kind's send's.
+    /// whole of its key when `complete`: the one send of every entity's declaration. It is written
+    /// from its parts into the lent slot, after the outbound key gate, and recorded for the
+    /// reconnect replay where the build keeps one; a session whose namespace decorates the key
+    /// sends its kind's owned declaration. `Err(FeatureDisabled)` is its kind's send's.
     #[cfg(any(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -15467,86 +15323,75 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
-        #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
+        // A namespace decorates the key, which is done to the owned declaration.
+        #[cfg(feature = "routing-namespace")]
+        if self.rewrites_originated_keys() {
+            return self.send_owned_declaration(kind, id, key, complete, interest);
+        }
+        // A declaration the link's egress gate refuses is consumed, and kept for no replay.
+        #[cfg(wz_egress_gate)]
+        if self.declaration_refused(kind, key) {
+            return Ok(());
+        }
+        key.check_outbound(self.params.key_gate)?;
+        let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
+        let what = match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
+                id: u64::from(id),
+                mapping_id,
+                suffix,
+            },
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => LentDeclaration::Queryable {
+                id: u64::from(id),
+                mapping_id,
+                suffix,
+                complete,
+            },
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => LentDeclaration::Token {
+                id: u64::from(id),
+                mapping_id,
+                suffix,
+            },
+        };
+        let written = what.written_as(self.declare_form()).in_interest(interest);
+        #[cfg(feature = "alloc")]
         {
-            // A namespace decorates the key, which is done to the owned declaration.
-            #[cfg(feature = "routing-namespace")]
-            if self.rewrites_originated_keys() {
-                return self.send_owned_declaration(kind, id, key, complete, interest);
-            }
-            // A declaration the link's egress gate refuses is consumed, and kept for no replay.
-            #[cfg(wz_egress_gate)]
-            if self.declaration_refused(kind, key) {
-                return Ok(());
-            }
-            key.check_outbound(self.params.key_gate)?;
-            let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-            let what = match kind {
-                #[cfg(feature = "declare-subscriber")]
-                DeclaredKind::Subscriber => LentDeclaration::Subscriber {
-                    id: u64::from(id),
-                    mapping_id,
-                    suffix,
-                },
-                #[cfg(feature = "declare-queryable")]
-                DeclaredKind::Queryable => LentDeclaration::Queryable {
-                    id: u64::from(id),
-                    mapping_id,
-                    suffix,
-                    complete,
-                },
-                #[cfg(feature = "declare-token")]
-                DeclaredKind::Token => LentDeclaration::Token {
-                    id: u64::from(id),
-                    mapping_id,
-                    suffix,
-                },
-            };
-            let written = what.written_as(self.declare_form()).in_interest(interest);
-            #[cfg(feature = "alloc")]
-            {
-                let send = || {
-                    self.dispatch_written(written)
-                        .map_err(SendDeclareError::from)
-                };
-                match kind {
-                    #[cfg(feature = "declare-subscriber")]
-                    DeclaredKind::Subscriber => {
-                        self.declare_subscriber_recorded(id, mapping_id, suffix, send)
-                    }
-                    #[cfg(feature = "declare-queryable")]
-                    DeclaredKind::Queryable => {
-                        self.declare_queryable_recorded(id, mapping_id, suffix, complete, send)
-                    }
-                    #[cfg(feature = "declare-token")]
-                    DeclaredKind::Token => {
-                        self.declare_token_recorded(id, mapping_id, suffix, send)
-                    }
-                }
-            }
-            #[cfg(not(feature = "alloc"))]
-            {
+            let send = || {
                 self.dispatch_written(written)
                     .map_err(SendDeclareError::from)
+            };
+            match kind {
+                #[cfg(feature = "declare-subscriber")]
+                DeclaredKind::Subscriber => {
+                    self.declare_subscriber_recorded(id, mapping_id, suffix, send)
+                }
+                #[cfg(feature = "declare-queryable")]
+                DeclaredKind::Queryable => {
+                    self.declare_queryable_recorded(id, mapping_id, suffix, complete, send)
+                }
+                #[cfg(feature = "declare-token")]
+                DeclaredKind::Token => self.declare_token_recorded(id, mapping_id, suffix, send),
             }
         }
-        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+        #[cfg(not(feature = "alloc"))]
         {
-            self.send_owned_declaration(kind, id, key, complete, interest)
+            self.dispatch_written(written)
+                .map_err(SendDeclareError::from)
         }
     }
 
     /// Declare the entity `id` of `kind` on `key` by its owned declaration, recorded for the
-    /// reconnect replay and sent: the heap form's one send of every entity's declaration, and a
-    /// lend-only session's where a namespace decorates the key. The cache keeps the key as the
-    /// session holds it; the declaration on the wire is decorated
+    /// reconnect replay and sent: the send of a session whose namespace decorates the key. The
+    /// cache keeps the key as the session holds it; the declaration on the wire is decorated
     /// ([`Self::namespace_egress_declare`]), as upstream's `Namespace` decorates every
     /// declaration its face sends
     /// (`zenoh/src/net/routing/namespace.rs` @
     /// `fn send_declare(&self, msg: &mut zenoh_protocol::network::Declare) {`).
     #[cfg(all(
-        feature = "alloc",
-        any(not(feature = "tx-lend-only"), feature = "routing-namespace"),
+        feature = "routing-namespace",
         any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
@@ -15599,8 +15444,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// declaration's id and the rest of the key) when its declaration asked to, in the form the
     /// session's `retraction-naming` gives it (`Self::retraction_names`): the one send of
     /// every entity's retraction. The reconnect replay's entry is dropped with it, and a
-    /// retraction of an entry a paced replay had not told is not sent. A lend-only session writes
-    /// it from its parts; any other sends its kind's owned retraction. What its send came to: `Ok`
+    /// retraction of an entry a paced replay had not told is not sent. It is written from its parts
+    /// ([`Self::write_retraction`]). What its send came to: `Ok`
     /// for one consumed with nothing to send (its gate refused it, a paced replay never told its
     /// declaration), and the link's refusal otherwise, `SendWireError::NoRoom` for a link with no
     /// room for it now, which its caller sends again once the link has room.
@@ -15633,41 +15478,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Ok(());
             }
         }
-        #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
+        #[cfg(feature = "declare-undeclare")]
         {
             let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
             let names = self.retraction_names(kind, names, &mut whole);
-            let emit = || -> Result<(), SendWireError> {
-                // The key a queryable's retraction names is decorated by a namespace, which is
-                // done to the owned retraction (`namespace::apply_egress_declare`); the
-                // retractions of the other kinds go undecorated, as upstream's do.
-                #[cfg(all(feature = "routing-namespace", feature = "declare-queryable"))]
-                if let (DeclaredKind::Queryable, Some((mapping_id, suffix)), true) =
-                    (kind, names, self.rewrites_originated_keys())
-                {
-                    // A key that cannot be named goes by the id alone, as the heap form's does.
-                    let declare = build_undeclare_queryable_on_wire(
-                        self.declare_form(),
-                        id,
-                        mapping_id,
-                        suffix,
-                    )
-                    .and_then(|declare| self.namespace_egress_declare(declare))
-                    .unwrap_or_else(|_| build_undeclare_queryable(self.declare_form(), id));
-                    return self.dispatch_declare(declare, /*reliable=*/ true);
-                }
-                let mut body = crate::lent_control::NamedKeyexpr::empty();
-                let key = self.named_key_body(&mut body, names);
-                let what = match kind {
-                    #[cfg(feature = "declare-subscriber")]
-                    DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
-                    #[cfg(feature = "declare-queryable")]
-                    DeclaredKind::Queryable => LentDeclaration::UndeclareQueryable { id, key },
-                    #[cfg(feature = "declare-token")]
-                    DeclaredKind::Token => LentDeclaration::UndeclareToken { id, key },
-                };
-                self.dispatch_declare_lent(&what)
-            };
+            let emit = || self.write_retraction(kind, id, names);
             // A retraction a paced replay never told the declaration of is not sent.
             match kind {
                 #[cfg(feature = "declare-subscriber")]
@@ -15683,29 +15498,55 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             .unwrap_or(Ok(()))
         }
-        #[cfg(not(all(feature = "tx-lend-only", feature = "declare-undeclare")))]
+        #[cfg(not(feature = "declare-undeclare"))]
         {
-            match (kind, names) {
-                #[cfg(feature = "declare-subscriber")]
-                (DeclaredKind::Subscriber, Some((mapping, suffix))) => {
-                    self.send_undeclare_subscriber_naming(id, mapping, suffix)
-                }
-                #[cfg(feature = "declare-subscriber")]
-                (DeclaredKind::Subscriber, None) => self.send_undeclare_subscriber(id),
-                #[cfg(feature = "declare-queryable")]
-                (DeclaredKind::Queryable, Some((mapping, suffix))) => {
-                    self.send_undeclare_queryable_naming(id, mapping, suffix)
-                }
-                #[cfg(feature = "declare-queryable")]
-                (DeclaredKind::Queryable, None) => self.send_undeclare_queryable(id),
-                #[cfg(feature = "declare-token")]
-                (DeclaredKind::Token, Some((mapping, suffix))) => {
-                    self.send_undeclare_token_naming(id, mapping, suffix)
-                }
-                #[cfg(feature = "declare-token")]
-                (DeclaredKind::Token, None) => self.send_undeclare_token(id),
-            }
+            let _ = (kind, id, names);
+            Ok(())
         }
+    }
+
+    /// The retraction of the entity `id` of `kind`, naming `names` beside its id as the
+    /// session's `retraction-naming` settled it ([`Self::retraction_names`]), written from its
+    /// parts and sent: the one write of a live retraction and of one the session owes.
+    #[cfg(all(
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn write_retraction(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        names: Option<(crate::wire_id::ExprId, &str)>,
+    ) -> Result<(), SendWireError> {
+        // The key a queryable's retraction names is decorated by a namespace, which is
+        // done to the owned retraction (`namespace::apply_egress_declare`); the
+        // retractions of the other kinds go undecorated, as upstream's do.
+        #[cfg(all(feature = "routing-namespace", feature = "declare-queryable"))]
+        if let (DeclaredKind::Queryable, Some((mapping_id, suffix)), true) =
+            (kind, names, self.rewrites_originated_keys())
+        {
+            // A key that cannot be named goes by the id alone, as the heap form's does.
+            let declare =
+                build_undeclare_queryable_on_wire(self.declare_form(), id, mapping_id, suffix)
+                    .and_then(|declare| self.namespace_egress_declare(declare))
+                    .unwrap_or_else(|_| build_undeclare_queryable(self.declare_form(), id));
+            return self.dispatch_declare(declare, /*reliable=*/ true);
+        }
+        let mut body = crate::lent_control::NamedKeyexpr::empty();
+        let key = self.named_key_body(&mut body, names);
+        let what = match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => LentDeclaration::UndeclareQueryable { id, key },
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => LentDeclaration::UndeclareToken { id, key },
+        };
+        self.dispatch_declare_lent(&what)
     }
 
     /// R121i — encode + dispatch a `Declare(DeclSubscriber)` on the
@@ -15737,25 +15578,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<(), SendDeclareError> {
-        // A lend-only or heapless session writes every entity's declaration in one body, from the
-        // caller's own text straight into the lent slot: no owned `DeclareOwned` is built.
-        #[cfg(all(
-            feature = "declare-subscriber",
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ))]
+        // Every entity's declaration is written in one body, from the caller's own text straight
+        // into the lent slot.
+        #[cfg(feature = "declare-subscriber")]
         {
             self.send_declare_entity(DeclaredKind::Subscriber, subscriber_id, key, false)
-        }
-        #[cfg(all(
-            feature = "declare-subscriber",
-            feature = "alloc",
-            not(feature = "tx-lend-only")
-        ))]
-        {
-            // The build half is the shared `prepare_declare_subscriber`, which the seam-routed
-            // `Session::declare_subscriber` calls too; the owned send records the declaration
-            // for the reconnect replay (pico `_z_cache_declaration` on `_Z_RES_OK`) and sends it.
-            self.send_owned_declaration(DeclaredKind::Subscriber, subscriber_id, key, false, None)
         }
         #[cfg(not(feature = "declare-subscriber"))]
         {
@@ -15792,24 +15619,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<(), SendDeclareError> {
-        // See `send_declare_subscriber`: the one body writes the local `QueryableInfo` the
-        // owned form stamps (omitted when it is the default).
-        #[cfg(all(
-            feature = "declare-queryable",
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ))]
+        // See `send_declare_subscriber`: the one body writes the local `QueryableInfo`, omitted
+        // when it is the default.
+        #[cfg(feature = "declare-queryable")]
         {
             self.send_declare_entity(DeclaredKind::Queryable, queryable_id, key, complete)
-        }
-        #[cfg(all(
-            feature = "declare-queryable",
-            feature = "alloc",
-            not(feature = "tx-lend-only")
-        ))]
-        {
-            // See `send_declare_subscriber`: the record carries `complete`, so a complete
-            // queryable survives the replay.
-            self.send_owned_declaration(DeclaredKind::Queryable, queryable_id, key, complete, None)
         }
         #[cfg(not(feature = "declare-queryable"))]
         {
@@ -15852,20 +15666,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         // See `send_declare_subscriber`: the one body, with no reconnect cache to copy the
         // keyexpr into in a heapless session.
-        #[cfg(all(
-            feature = "declare-token",
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ))]
+        #[cfg(feature = "declare-token")]
         {
             self.send_declare_entity(DeclaredKind::Token, token_id, key, false)
-        }
-        #[cfg(all(
-            feature = "declare-token",
-            feature = "alloc",
-            not(feature = "tx-lend-only")
-        ))]
-        {
-            self.send_owned_declaration(DeclaredKind::Token, token_id, key, false, None)
         }
         #[cfg(not(feature = "declare-token"))]
         {
@@ -16169,37 +15972,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.dispatch_declare(declare, /*reliable=*/ true)
     }
 
-    /// The answer to a peer's interest in a lend-only session: `lent` writes it from its parts
-    /// into the slot the link lends, where [`Self::send_declare`] would encode the owned one there.
-    /// The owned answer (`owned`, `None` for one that cannot be built, which is not sent either
-    /// way) is built only for what reads it: a namespace decorates the owned answer's key, so a
-    /// session that holds one sends it as `send_declare` does, and an egress policy asks its
-    /// verdict of the owned answer, which decides whether the one from parts leaves.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "tx-lend-only",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    fn send_declare_from_parts(
-        &self,
-        owned: impl FnOnce() -> Option<crate::transport_profile::owned::DeclareOwned>,
-        lent: impl FnOnce() -> Result<(), SendWireError>,
-    ) -> Result<(), SendWireError> {
-        if self.rewrites_originated_keys() {
-            return owned().map_or(Ok(()), |declare| self.send_declare(declare));
-        }
-        #[cfg(feature = "reply-egress-gate")]
-        if self.replies_judged() {
-            let Some(declare) = owned() else {
-                return Ok(());
-            };
-            if !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true)) {
-                return Ok(());
-            }
-        }
-        lent()
-    }
-
     /// R121i-c — encode + dispatch a `Declare(UndeclKexpr)` on the
     /// outbound link, retracting a previously declared keyexpr
     /// mapping (id) on the peer. The peer's inbound dispatch
@@ -16238,7 +16010,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter
             // on `_id`) and send the retraction, as one step: a retraction of an entry a paced
             // replay has not reached sends nothing, the peer never having heard of it.
-            // A lend-only session writes it from its parts. The id is the session's to forget
+            // It is written from its parts. The id is the session's to forget
             // whatever the send came to: a retraction the link had no room for is owed and sent
             // by the session once the link has room (`Self::send_owed_retractions`).
             let sent = self
@@ -16251,19 +16023,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !told {
                         return Ok(());
                     }
-                    #[cfg(feature = "tx-lend-only")]
-                    {
-                        self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr {
-                            mapping_id,
-                        })
-                    }
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    {
-                        self.dispatch_declare(
-                            build_undeclare_kexpr(self.declare_form(), mapping_id),
-                            /*reliable=*/ true,
-                        )
-                    }
+                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id })
                 })
                 .unwrap_or(Ok(()));
             // A later resolution of this id answers `None`, so the caller knows the alias is
@@ -16973,36 +16733,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: u64,
         key: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Result<(), SendWireError> {
-        // A lend-only session retracts every entity in one body.
-        #[cfg(feature = "tx-lend-only")]
-        {
-            self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key)
-        }
-        // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter on
-        // `_id`) and send the retraction, as one step: one for an entry a paced replay had not
-        // reached is not sent, the peer never having heard of it.
-        #[cfg(not(feature = "tx-lend-only"))]
-        {
-            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            let key = self.retraction_names(DeclaredKind::Subscriber, key, &mut whole);
-            self.retract_subscriber_recorded(subscriber_id, key.is_some(), || {
-                let declare = match key {
-                    Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
-                        self.declare_form(),
-                        subscriber_id,
-                        mapping_id,
-                        suffix,
-                    )
-                    .unwrap_or_else(|_| {
-                        build_undeclare_subscriber(self.declare_form(), subscriber_id)
-                    }),
-                    None => build_undeclare_subscriber(self.declare_form(), subscriber_id),
-                };
-                self.dispatch_declare(declare, /*reliable=*/ true)
-            })
-            // A retraction a paced replay never told the declaration of is not sent.
-            .unwrap_or(Ok(()))
-        }
+        // Every entity is retracted in one body, which drops the matching replay entry with it.
+        self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key)
     }
 
     /// The `ext_keyexpr` body a retraction written from its parts names `key` by, named in
@@ -17011,7 +16743,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is not named, and the retraction
     /// goes by the id alone, which the peer retracts by as well.
     #[cfg(all(
-        feature = "tx-lend-only",
         feature = "declare-undeclare",
         any(
             feature = "declare-subscriber",
@@ -17219,41 +16950,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         queryable_id: u64,
         key: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Result<(), SendWireError> {
-        // A lend-only session retracts every entity in one body.
-        #[cfg(feature = "tx-lend-only")]
-        {
-            self.send_undeclare_entity(DeclaredKind::Queryable, queryable_id, key)
-        }
-        // A4 — drop the matching replay entry and send the retraction, as one step: see
-        // [`Self::retract_subscriber`], whose key rule this follows.
-        #[cfg(not(feature = "tx-lend-only"))]
-        {
-            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            let key = self.retraction_names(DeclaredKind::Queryable, key, &mut whole);
-            self.retract_queryable_recorded(queryable_id, key.is_some(), || {
-                let declare = match key {
-                    Some((mapping_id, suffix)) => build_undeclare_queryable_on_wire(
-                        self.declare_form(),
-                        queryable_id,
-                        mapping_id,
-                        suffix,
-                    )
-                    .unwrap_or_else(|_| {
-                        build_undeclare_queryable(self.declare_form(), queryable_id)
-                    }),
-                    None => build_undeclare_queryable(self.declare_form(), queryable_id),
-                };
-                // The key a queryable's retraction names is decorated, as upstream's
-                // `Namespace` decorates it (`namespace::apply_egress_declare`).
-                #[cfg(feature = "routing-namespace")]
-                let Ok(declare) = self.namespace_egress_declare(declare) else {
-                    return Ok(());
-                };
-                self.dispatch_declare(declare, /*reliable=*/ true)
-            })
-            // A retraction a paced replay never told the declaration of is not sent.
-            .unwrap_or(Ok(()))
-        }
+        // Every entity is retracted in one body, which drops the matching replay entry with it.
+        self.send_undeclare_entity(DeclaredKind::Queryable, queryable_id, key)
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclToken)` on the
@@ -17308,35 +17006,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         token_id: u64,
         key: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Result<(), SendWireError> {
-        // A lend-only session retracts every entity in one body.
-        #[cfg(feature = "tx-lend-only")]
-        {
-            self.send_undeclare_entity(DeclaredKind::Token, token_id, key)
-        }
-        // A4 — drop the matching replay entry (first-match, pico `_z_prune_declaration` filter
-        // semantics) and send the retraction, as one step: see [`Self::retract_subscriber`]. The
-        // seam-routed teardown of a `LivelinessToken` goes through
-        // [`Self::retract_token_recorded`] too, so the rule is authored once.
-        #[cfg(not(feature = "tx-lend-only"))]
-        {
-            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            let key = self.retraction_names(DeclaredKind::Token, key, &mut whole);
-            self.retract_token_recorded(token_id, key.is_some(), || {
-                let declare = match key {
-                    Some((mapping_id, suffix)) => build_undeclare_token_on_wire(
-                        self.declare_form(),
-                        token_id,
-                        mapping_id,
-                        suffix,
-                    )
-                    .unwrap_or_else(|_| build_undeclare_token(self.declare_form(), token_id)),
-                    None => build_undeclare_token(self.declare_form(), token_id),
-                };
-                self.dispatch_declare(declare, /*reliable=*/ true)
-            })
-            // A retraction a paced replay never told the declaration of is not sent.
-            .unwrap_or(Ok(()))
-        }
+        // Every entity is retracted in one body, which drops the matching replay entry with it.
+        self.send_undeclare_entity(DeclaredKind::Token, token_id, key)
     }
 
     // R121i-c added `send_declare_final` here: encode + dispatch a bare
@@ -18386,6 +18057,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }) && (!self.judges_egress() || self.egress_gate_admits(reply))
     }
 
+    /// Whether a gate refuses the answer to an interest of `arm` on `keyexpr` (none for the
+    /// final), asked of the facts its parts give, as the answer leaves written from them.
+    #[cfg(all(
+        feature = "reply-egress-gate",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_refused(&self, arm: crate::judged::DeclareArm, keyexpr: Option<&str>) -> bool {
+        self.replies_judged()
+            && !self.reply_gate_admits(&crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Declare {
+                    arm,
+                    undeclare: false,
+                },
+                keyexpr.map(|suffix| crate::judged::JudgedKey::Wire {
+                    id: 0,
+                    suffix: Some(suffix),
+                    senders: true,
+                }),
+                true,
+            ))
+    }
+
     /// Whether a reply or an answer to an Interest is asked of a gate: of the gate of replies
     /// ([`Self::set_egress_reply_gate`]) or of the link's own ([`Self::set_egress_gate`]).
     #[cfg(wz_egress_gate)]
@@ -18707,7 +18400,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// End this link from outside the session machine, on a thread that reads no other link of the
     /// session: the peer is told ([`Self::tell_link_end`]), and the link then writes what it holds,
     /// ends its stream behind it and reads its peer to its end within its linger
-    /// ([`BoxedLinkDriver::close_lingering`]). Upstream's link drains its pipeline onto the wire
+    /// ([`BoxedLinkDriver::close`], [`crate::link::CloseWait::PeerEnd`]). Upstream's link drains its pipeline onto the wire
     /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
     pub fn end_link(&self, reason: CloseReason) {
@@ -18717,13 +18410,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_link_keeps)]
         self.route().offer_kept();
         if let Some(link) = self.link.tx.hold() {
-            link.close_lingering();
+            link.close(crate::link::CloseWait::PeerEnd);
         }
     }
 
     /// [`Self::end_link`] for one link among others of its session, whose thread may be the one
     /// that reads them: the link is closed as the machine's own close closes it
-    /// ([`BoxedLinkDriver::close_blocking`], carried as the machine's close intent is), so its
+    /// ([`BoxedLinkDriver::close`], carried as the machine's close intent is), so its
     /// peer's end is not waited for. Whoever ends every link of the session drains their closes
     /// side by side before.
     pub fn end_link_beside_others(&self, reason: CloseReason) {
@@ -19001,10 +18694,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
                 {
                     let _ = names_key;
-                    self.dispatch_declare(
-                        build_undeclare_kexpr(self.declare_form(), *mapping_id),
-                        /*reliable=*/ true,
-                    )
+                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr {
+                        mapping_id: *mapping_id,
+                    })
                 }
                 #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
                 {
@@ -19013,95 +18705,56 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             }
             CachedDeclaration::Subscriber {
-                subscriber_id,
+                subscriber_id: id,
                 mapping_id,
                 suffix,
-            } => {
-                #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-                {
-                    let form = self.declare_form();
-                    let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-                    let named =
-                        names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
-                    let declare =
-                        match self.retraction_names(DeclaredKind::Subscriber, named, &mut whole) {
-                            Some((mapping, rest)) => build_undeclare_subscriber_on_wire(
-                                form,
-                                *subscriber_id,
-                                mapping,
-                                rest,
-                            )
-                            .unwrap_or_else(|_| build_undeclare_subscriber(form, *subscriber_id)),
-                            None => build_undeclare_subscriber(form, *subscriber_id),
-                        };
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                }
-                #[cfg(not(all(feature = "declare-subscriber", feature = "declare-undeclare")))]
-                {
-                    let _ = (subscriber_id, mapping_id, suffix, names_key);
-                    Ok(())
-                }
             }
-            CachedDeclaration::Queryable {
-                queryable_id,
+            | CachedDeclaration::Token {
+                token_id: id,
+                mapping_id,
+                suffix,
+            }
+            | CachedDeclaration::Queryable {
+                queryable_id: id,
                 mapping_id,
                 suffix,
                 ..
             } => {
-                #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
+                #[cfg(all(
+                    feature = "declare-undeclare",
+                    any(
+                        feature = "declare-subscriber",
+                        feature = "declare-queryable",
+                        feature = "declare-token"
+                    )
+                ))]
                 {
-                    let form = self.declare_form();
-                    let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-                    let named =
-                        names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
-                    let declare =
-                        match self.retraction_names(DeclaredKind::Queryable, named, &mut whole) {
-                            Some((mapping, rest)) => build_undeclare_queryable_on_wire(
-                                form,
-                                *queryable_id,
-                                mapping,
-                                rest,
-                            )
-                            .unwrap_or_else(|_| build_undeclare_queryable(form, *queryable_id)),
-                            None => build_undeclare_queryable(form, *queryable_id),
-                        };
-                    // Decorated as the live retraction of a queryable is.
-                    #[cfg(feature = "routing-namespace")]
-                    let Ok(declare) = self.namespace_egress_declare(declare) else {
-                        return Ok(());
+                    let kind = match entry {
+                        #[cfg(feature = "declare-subscriber")]
+                        CachedDeclaration::Subscriber { .. } => DeclaredKind::Subscriber,
+                        #[cfg(feature = "declare-queryable")]
+                        CachedDeclaration::Queryable { .. } => DeclaredKind::Queryable,
+                        #[cfg(feature = "declare-token")]
+                        CachedDeclaration::Token { .. } => DeclaredKind::Token,
+                        // A kind the build does not declare is never kept, so never owed.
+                        _ => return Ok(()),
                     };
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                }
-                #[cfg(not(all(feature = "declare-queryable", feature = "declare-undeclare")))]
-                {
-                    let _ = (queryable_id, mapping_id, suffix, names_key);
-                    Ok(())
-                }
-            }
-            CachedDeclaration::Token {
-                token_id,
-                mapping_id,
-                suffix,
-            } => {
-                #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
-                {
-                    let form = self.declare_form();
                     let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
                     let named =
                         names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
-                    let declare =
-                        match self.retraction_names(DeclaredKind::Token, named, &mut whole) {
-                            Some((mapping, rest)) => {
-                                build_undeclare_token_on_wire(form, *token_id, mapping, rest)
-                                    .unwrap_or_else(|_| build_undeclare_token(form, *token_id))
-                            }
-                            None => build_undeclare_token(form, *token_id),
-                        };
-                    self.dispatch_declare(declare, /*reliable=*/ true)
+                    let names = self.retraction_names(kind, named, &mut whole);
+                    self.write_retraction(kind, *id, names)
                 }
-                #[cfg(not(all(feature = "declare-token", feature = "declare-undeclare")))]
+                #[cfg(not(all(
+                    feature = "declare-undeclare",
+                    any(
+                        feature = "declare-subscriber",
+                        feature = "declare-queryable",
+                        feature = "declare-token"
+                    )
+                )))]
                 {
-                    let _ = (token_id, mapping_id, suffix, names_key);
+                    let _ = (id, mapping_id, suffix, names_key);
                     Ok(())
                 }
             }
@@ -19958,14 +19611,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             CachedDeclaration::Keyexpr { mapping_id, suffix } => {
                 #[cfg(feature = "declare-keyexpr")]
                 if !self.withholds_declaration(mapping_id, &suffix) {
-                    let declare = build_declare_kexpr(self.declare_form(), mapping_id, &suffix)
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let declared = core::num::NonZero::new(mapping_id).ok_or(
+                        ReplayDeclarationsError::Declare(SendDeclareError::ReservedMappingIdZero),
+                    )?;
                     #[cfg(feature = "routing-namespace")]
-                    let declare = self
-                        .namespace_egress_declare(declare)
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    if self.rewrites_originated_keys() {
+                        let declare = build_declare_kexpr(self.declare_form(), mapping_id, &suffix)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        let declare = self
+                            .namespace_egress_declare(declare)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        return self
+                            .dispatch_declare(declare, /*reliable=*/ true)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
+                    }
+                    self.dispatch_declare_lent(&LentDeclaration::Keyexpr {
+                        mapping_id: declared,
+                        suffix: &suffix,
+                    })
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-keyexpr"))]
                 let _ = (mapping_id, suffix);
@@ -19977,19 +19641,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    let declare = build_declare_subscriber(
-                        self.declare_form(),
-                        subscriber_id,
-                        mapping_id,
-                        suffix.as_deref(),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
-                    let declare = self
-                        .namespace_egress_declare(declare)
+                    if self.rewrites_originated_keys() {
+                        let declare = build_declare_subscriber(
+                            self.declare_form(),
+                            subscriber_id,
+                            mapping_id,
+                            suffix.as_deref(),
+                        )
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        let declare = self
+                            .namespace_egress_declare(declare)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        return self
+                            .dispatch_declare(declare, /*reliable=*/ true)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
+                    }
+                    self.dispatch_declare_lent(&LentDeclaration::Subscriber {
+                        id: subscriber_id,
+                        mapping_id,
+                        suffix: suffix.as_deref(),
+                    })
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-subscriber"))]
                 let _ = (subscriber_id, mapping_id, suffix);
@@ -20002,26 +19675,38 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-queryable")]
                 {
-                    let mut declare = build_declare_queryable(
-                        self.declare_form(),
-                        queryable_id,
-                        mapping_id,
-                        suffix.as_deref(),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                    // Re-stamp the completeness so a complete queryable replays
-                    // complete, not silently incomplete (R311up).
-                    set_declare_queryable_info(
-                        &mut declare,
-                        crate::queryable_info::QueryableInfo::local(complete),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
-                    let declare = self
-                        .namespace_egress_declare(declare)
+                    if self.rewrites_originated_keys() {
+                        let mut declare = build_declare_queryable(
+                            self.declare_form(),
+                            queryable_id,
+                            mapping_id,
+                            suffix.as_deref(),
+                        )
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                    self.dispatch_declare(declare, /*reliable=*/ true)
+                        // Re-stamp the completeness so a complete queryable replays
+                        // complete, not silently incomplete (R311up).
+                        set_declare_queryable_info(
+                            &mut declare,
+                            crate::queryable_info::QueryableInfo::local(complete),
+                        )
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        let declare = self
+                            .namespace_egress_declare(declare)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        return self
+                            .dispatch_declare(declare, /*reliable=*/ true)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
+                    }
+                    // The completeness is written with it, so a complete queryable replays
+                    // complete, not silently incomplete (R311up).
+                    self.dispatch_declare_lent(&LentDeclaration::Queryable {
+                        id: queryable_id,
+                        mapping_id,
+                        suffix: suffix.as_deref(),
+                        complete,
+                    })
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-queryable"))]
                 let _ = (queryable_id, mapping_id, suffix, complete);
@@ -20033,19 +19718,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    let declare = build_declare_token(
-                        self.declare_form(),
-                        token_id,
-                        mapping_id,
-                        suffix.as_deref(),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
-                    let declare = self
-                        .namespace_egress_declare(declare)
+                    if self.rewrites_originated_keys() {
+                        let declare = build_declare_token(
+                            self.declare_form(),
+                            token_id,
+                            mapping_id,
+                            suffix.as_deref(),
+                        )
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        let declare = self
+                            .namespace_egress_declare(declare)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                        return self
+                            .dispatch_declare(declare, /*reliable=*/ true)
+                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
+                    }
+                    self.dispatch_declare_lent(&LentDeclaration::Token {
+                        id: token_id,
+                        mapping_id,
+                        suffix: suffix.as_deref(),
+                    })
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-token"))]
                 let _ = (token_id, mapping_id, suffix);
@@ -21127,11 +20821,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 }
 
 // The declarations a session writes from their parts, held to the writer of the kind each names.
-#[cfg(all(
-    test,
-    feature = "liveliness-token",
-    any(not(feature = "alloc"), feature = "tx-lend-only")
-))]
+#[cfg(all(test, feature = "liveliness-token"))]
 mod lent_declaration_tests {
     use super::LentDeclaration;
     use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};

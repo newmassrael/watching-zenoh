@@ -1049,6 +1049,72 @@ fn the_core_takes_a_slot_only_off_its_free_list() {
     assert_eq!((meta.len(), slots.held), (1, 1));
 }
 
+/// The free list is first in, first out: of two slots freed, the one freed first is taken first,
+/// and the other after it; a slot freed while the list is empty is its first and its last. Turned
+/// red by a free that links the slot first (`Core::link_free`), or a take that leaves the list's
+/// last link at the slot it took (`Core::take_free`).
+#[test]
+fn the_core_takes_again_the_slot_freed_longest_ago() {
+    let mut meta = BoundedVec::<Meta, 4, Static>::default();
+    let mut slots = Core::new(4);
+    for at in 0..3 {
+        assert!(meta.push(Meta::FREED).is_ok());
+        slots.adopt(&mut meta, at);
+    }
+    let taken: std::vec::Vec<_> = (0..3).filter_map(|_| slots.take_free(&mut meta)).collect();
+    assert_eq!(
+        taken,
+        [(0, 0), (1, 0), (2, 0)],
+        "CONTROL: added slots in order"
+    );
+    slots.free(&mut meta, 2);
+    slots.free(&mut meta, 0);
+    assert_eq!(slots.take_free(&mut meta), Some((2, 1)), "freed first");
+    slots.free(&mut meta, 1);
+    assert_eq!(slots.take_free(&mut meta), Some((0, 1)));
+    assert_eq!(slots.take_free(&mut meta), Some((1, 1)));
+    assert_eq!((slots.free, slots.last), (NIL, NIL), "the list is empty");
+    slots.free(&mut meta, 1);
+    assert_eq!(
+        slots.take_free(&mut meta),
+        Some((1, 2)),
+        "alone on the list"
+    );
+}
+
+/// A slot freed into its last generation is spent: off the free list for good, counted as holding
+/// no row, and a table that adds slots adds another for the next row. The slot two generations
+/// short of the last is freed as any other (the CONTROL). Turned red by a free that wraps the
+/// generation or links the slot at its last one (`LAST_GENERATION` in `Core::free`).
+#[test]
+fn a_slot_freed_into_its_last_generation_is_spent() {
+    let mut meta = BoundedVec::<Meta, 4, Static>::default();
+    let mut slots = Core::new(4);
+    assert!(meta.push(Meta::FREED).is_ok());
+    slots.adopt(&mut meta, 0);
+    assert_eq!(slots.take_free(&mut meta), Some((0, 0)));
+    if let Some(slot) = meta.get_mut(0) {
+        slot.generation = LAST_GENERATION - 2;
+    }
+    slots.free(&mut meta, 0);
+    let named = (LAST_GENERATION - 1) as u16;
+    assert_eq!(slots.take_free(&mut meta), Some((0, named)), "CONTROL");
+    slots.free(&mut meta, 0);
+    assert_eq!(slots.held, 0, "a spent slot holds no row");
+    assert!(
+        slots.take_free(&mut meta).is_none(),
+        "nor is it taken again"
+    );
+    assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
+    assert_eq!(
+        meta.first().map(|slot| slot.generation),
+        Some(LAST_GENERATION)
+    );
+    assert!(meta.push(Meta::FREED).is_ok());
+    slots.adopt(&mut meta, 1);
+    assert_eq!(slots.take_free(&mut meta), Some((1, 0)), "an added slot");
+}
+
 /// A table at its bound adds no slot to its columns: the refused insert leaves both as they were.
 /// Turned red by a table that grows its columns before it reads its bound.
 #[test]
@@ -2456,7 +2522,8 @@ fn a_placed_tables_insert_takes_a_freed_slot_before_it_adds_one() {
     assert!(!map.is_full());
     assert_eq!(
         map.insert([7; 4]).ok().map(|again| again.place()),
-        Some(c.place())
+        Some(d.place()),
+        "the slot freed first is taken first"
     );
 }
 
