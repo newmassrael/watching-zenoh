@@ -10134,7 +10134,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let port_found = back
                 .as_ref()
                 .is_some_and(|wait| wait.found().iter().any(|entry| entry.port_row().is_some()));
-            if (back.is_some() && (!told || port_found)) || kept_found.is_some() || came {
+            // A wait no look told is told here only where the build has anything to tell.
+            let untold = Self::TELLS_WAITS && back.is_some() && !told;
+            if untold || port_found || kept_found.is_some() || came {
                 return self.session_turn(
                     room,
                     back,
@@ -10227,11 +10229,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             };
             let core = &mut held.0;
-            if let Some(wait) = back.as_ref().filter(|_| !told) {
+            if let Some(wait) = back.as_ref().filter(|_| Self::TELLS_WAITS && !told) {
                 self.tell_found(core, wait);
             }
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            if let Some(wait) = kept_found {
+            if let Some(wait) = kept_found.filter(|_| Self::TELLS_WAITS) {
                 self.tell_found(core, wait);
             }
             let now_us = now_us.unwrap_or_else(|| core.now_us());
@@ -10339,13 +10341,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(wait) = wait else {
             return;
         };
-        if !told && matches!(wait, IdleWait::Input { .. }) {
+        if Self::TELLS_WAITS && !told && matches!(wait, IdleWait::Input { .. }) {
             if let Some(mut held) = self.live() {
                 self.tell_found(&mut held.0, &wait);
             }
         }
         room.put_back(wait);
     }
+
+    /// Whether a wait has anything to tell under the session's lock (`Self::tell_found`): a dial of
+    /// the stack's that names its answer to a wait, or a scout's answer read off it. Known when
+    /// compiled: a build with neither takes no lock to tell a wait, and no pass runs the session's
+    /// own entry for a wait no look told.
+    const TELLS_WAITS: bool =
+        <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
+            <L as SessionLinks<LinkCount>>::Pump,
+            LinkCount,
+        >>::NAMES_ANSWER
+            || cfg!(feature = "scout-answer");
 
     /// Tell the dials what `wait` found, under the session's lock `core`: each face whose dial it
     /// found answered is looked at next (`LinkSupervisor::dials_answered`). A port it found ready
