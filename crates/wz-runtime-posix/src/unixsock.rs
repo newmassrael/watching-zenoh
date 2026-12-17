@@ -193,10 +193,10 @@ mod tests {
         ));
         let dialled = open.connect(&path).expect("the listener takes it");
         let accepted = listener
-            .accepted()
+            .accept()
             .expect("a sound listener")
             .expect("the dial is queued");
-        assert!(matches!(listener.accepted(), Ok(None)));
+        assert!(matches!(listener.accept(), Ok(None)));
         assert_eq!(dialled.write(b"abc"), Ok(3));
         accepted.wait_readable(1_000);
         let mut got = [0u8; 8];

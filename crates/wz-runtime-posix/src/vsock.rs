@@ -159,7 +159,7 @@ mod tests {
         };
         let dialled = open.connect(at).expect("the listener takes it");
         let accepted = loop {
-            if let Some(accepted) = listener.accepted().expect("a sound listener") {
+            if let Some(accepted) = listener.accept().expect("a sound listener") {
                 break accepted;
             }
             // SAFETY: plain system call with a value argument.
