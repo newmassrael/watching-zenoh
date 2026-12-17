@@ -397,15 +397,9 @@ pub(super) fn namespace_egress_stage<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "routing-namespace")]
     {
         let mut msg = msg;
-        payload
-            .fact_namespace_egress(|slot| {
-                if let Some(ns) = slot.as_ref() {
-                    wz_session_core::namespace::apply_egress(ns, &mut msg)
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(SendWireError::Codec)?;
+        if let Some(ns) = payload.egress_namespace() {
+            wz_session_core::namespace::apply_egress(ns, &mut msg).map_err(SendWireError::Codec)?;
+        }
         Ok(msg)
     }
     #[cfg(not(feature = "routing-namespace"))]

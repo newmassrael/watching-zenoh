@@ -19,8 +19,8 @@
 //! strips BEFORE the drive loop's `on_event` (which feeds the forwarder), so a
 //! namespaced FORWARDING face would relay the already-stripped (relative)
 //! keyexpr — i.e. the real safety invariant is that a namespaced face is NEVER a
-//! forwarder face: `set_namespace` is reachable only from the client-open
-//! helpers, and the router/peer face path never installs a namespace. Wiring the
+//! forwarder face: a session is made in a namespace only by the client-open
+//! helpers (`HalvesMaking::made_in`), and the router/peer face path makes none in one. Wiring the
 //! multihat router (a future atom) must re-examine this strip-vs-forward ordering
 //! before that invariant can be lifted.
 //!

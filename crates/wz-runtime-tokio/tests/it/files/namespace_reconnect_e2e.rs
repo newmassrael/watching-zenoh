@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_glue::new_session_actions;
+use wz_runtime_tokio::session_glue::new_session_actions_made_in;
 use wz_runtime_tokio_test_support::{fixture_params_with_zid, LifecycleRecordingDriver};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 
@@ -40,19 +40,19 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 #[test]
 fn reconnect_replay_re_decorates_the_cached_declare() {
     let driver = Arc::new(LifecycleRecordingDriver::default());
-    let actions = new_session_actions(
+    // The session is made in the namespace, which it keeps for its life (a reconnect reuses the
+    // actions bundle).
+    let actions = new_session_actions_made_in(
         driver.clone(),
         fixture_params_with_zid(0x01),
         TokioTime::new(),
+        Some(wz_session_core::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+        )),
     )
     .expect("the heap has room");
     actions.enter_established();
-
-    // Install the namespace (survives reconnect — the actions bundle is reused).
-    actions.set_namespace(wz_session_core::namespace::Namespace::with_keys(
-        OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
-        wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
-    ));
 
     // Cache a subscriber declaration with the BARE keyexpr — exactly what the
     // live `Session::declare_subscriber` caches AFTER its egress-namespaced wire

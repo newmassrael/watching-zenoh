@@ -108,8 +108,8 @@ struct Dialer {
     /// What the node presents to a peer it dials (`transport/auth/usrpwd/{user,password}`),
     /// installed on every session this dialer opens before its first wire byte.
     auth: Option<crate::node_auth::NodeAuth>,
-    /// The prefix the node's keys carry on the wire, installed on every session this dialer opens
-    /// before its first wire byte.
+    /// The prefix the node's keys carry on the wire, which every session this dialer opens is
+    /// made in.
     #[cfg(feature = "routing-namespace")]
     namespace: Option<wz_session_core::namespace::Namespace>,
     /// The node's admission of a second link to a node it holds, taken by every link this dialer
@@ -238,8 +238,11 @@ impl Dialer {
         // authentication offer. A node that states no credential installs nothing and dials as
         // it always did.
         let auth = self.auth.clone();
+        // The session is made in the node's namespace and keeps it for its life.
         #[cfg(feature = "routing-namespace")]
-        let namespace = self.namespace.clone();
+        let made_in = self.namespace.clone();
+        #[cfg(not(feature = "routing-namespace"))]
+        let made_in = wz_runtime_tokio::session_glue::MadeIn::default();
         let admission = self.admission.clone();
         let stage = move |actions: &Arc<wz_runtime_tokio::session_glue::SessionLinkActions>| {
             if let Some(zid) = expected {
@@ -247,10 +250,6 @@ impl Dialer {
             }
             if let Some(admission) = &admission {
                 actions.install_link_admission(Arc::clone(admission), true);
-            }
-            #[cfg(feature = "routing-namespace")]
-            if let Some(namespace) = &namespace {
-                actions.set_namespace(namespace.clone());
             }
             #[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
             if let Some(dispatch) = auth.as_ref().and_then(|auth| auth.dial_dispatch()) {
@@ -264,6 +263,7 @@ impl Dialer {
             dialed,
             self.params.clone(),
             offer,
+            made_in,
             stage,
             self.clock,
             None,
@@ -4708,8 +4708,8 @@ pub struct OpenStance {
     /// compiles `access_control`, `low_pass_filter` and `downsampling` into it, and an inert
     /// policy is a node that states none. zenoh-pico's ABI reads no such keys and says inert.
     pub policy: crate::node_policy::NodePolicy,
-    /// The prefix the session's keys carry on the wire (`namespace`), installed on every link it
-    /// dials and every link it accepts before the first wire byte. `None` is a session whose keys
+    /// The prefix the session's keys carry on the wire (`namespace`), which every link it dials
+    /// and every link it accepts is made in. `None` is a session whose keys
     /// are the wire's. A build without `routing-namespace` has no decorator to install one with,
     /// and an open that is handed a prefix it cannot install fails ([`OpenError::DriveFailed`]).
     pub namespace: Option<String>,

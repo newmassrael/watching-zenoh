@@ -13995,6 +13995,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link's session is made under the session's lock, its pump in the row's receive
         // column, which the read that makes it holds.
         let (place, stage) = slot.rx_mut().placing(&state.engine.face_chains);
+        // The link's session is made in the session's namespace and keeps it for its life, as
+        // upstream's face takes it from its session's config at open.
+        #[cfg(feature = "routing-namespace")]
+        let made_in = state
+            .engine
+            .config
+            .link_namespace(&state.engine.namespace)
+            .cloned();
+        #[cfg(not(feature = "routing-namespace"))]
+        let made_in = wz_session_core::session_actions::MadeIn::default();
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "queryable")]
             plane: &state.plane,
@@ -14009,8 +14019,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             limits: resolve_limits(&state.engine.config),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
-            #[cfg(feature = "routing-namespace")]
-            namespace: state.engine.config.link_namespace(&state.engine.namespace),
             #[cfg(feature = "interceptors")]
             traffic_policy: state.engine.config.link_traffic_policy(),
             #[cfg(feature = "transport-stats")]
@@ -14035,6 +14043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             WireMaking {
                 params,
+                made_in,
                 local: &state.engine.local,
                 entropy: &mut state.engine.entropy,
                 clock: &state.engine.session_time,

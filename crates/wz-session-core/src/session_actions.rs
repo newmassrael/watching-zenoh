@@ -749,6 +749,14 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// without that feature. C1bz counted one of them.
     pub iteration_work: R::IterationWork,
     pub params: SessionInitParams,
+    /// §5.21 routing-namespace — the prefix the keys this session originates are written under,
+    /// set where the session is made and never after, as upstream's namespace is its runtime's
+    /// config at open
+    /// (`zenoh/src/net/runtime/mod.rs` @ `let namespace = config.namespace().clone();`):
+    /// read by reference with no lock, so a send holds it for as long as it writes
+    /// ([`SessionLinkActions::egress_namespace`]).
+    #[cfg(feature = "routing-namespace")]
+    namespace_egress: Option<OwnedNonWildKeyExpr>,
     /// R311kv — the lease window the peer advertised in its OPEN body
     /// (milliseconds; `parse_inbound` already projected the wire T-flag
     /// seconds form back, R311ku). Captured from BOTH OpenSyn (accepting
@@ -1564,31 +1572,13 @@ pub struct SessionFacts {
     /// needs no `DeclareKeyExpr` first.
     #[cfg(feature = "key-wire-forms")]
     link_keys: crate::shared_key_ids::LinkKeys,
-    /// §5.21 routing-namespace — the per-participant EGRESS prefix (the wz
-    /// mirror of zenoh's `Namespace` decorator value). `None` until the AP
-    /// layer installs it at session bring-up via `SessionLinkActions::set_namespace` (the
-    /// `is_lowlatency` config-set-at-bringup pattern). A non-`None` value makes
-    /// every LOCAL-ORIGIN send under this link relative to the namespace.
-    /// Applied at the THREE local-origin emit paths: the unicast
-    /// `Tp::send_network_message` arm (Push/Request/Declare/Interest) and the
-    /// `send_response` reply seam — both ABOVE the shared `send_network_message`
-    /// forwarder floor, so a router relay (which calls the floor directly) is
-    /// never re-namespaced — plus the reconnect declaration replay
-    /// (`SessionLinkActions::replay_one`), which re-decorates explicitly because it
-    /// dispatches BELOW the floor (it cannot share the floor's decoration without
-    /// also re-namespacing relays). Set once, but behind the runtime mutex
-    /// because the bundle is shared `Arc` by install time. Shared, so a declaration's send holds
-    /// the prefix it writes its key under for the send and not the lock
-    /// (`SessionLinkActions::dispatch_written`).
-    #[cfg(feature = "routing-namespace")]
-    pub namespace_egress: Option<alloc::sync::Arc<OwnedNonWildKeyExpr>>,
     /// §5.21 routing-namespace — the stateful per-session INGRESS decorator
     /// (the `ENamespace` mirror): strips the namespace from inbound keyexprs,
     /// drops out-of-namespace messages, and correlates id-only undeclares
     /// against the declares it dropped. Its blocked-id / incomplete-alias state
     /// persists ACROSS frames for the session lifetime, so it lives in this
-    /// per-unicast-link bundle (not a per-iteration local). `None` until
-    /// `SessionLinkActions::set_namespace` installs it; asked of each record the receive
+    /// per-unicast-link bundle (not a per-iteration local). `None` for a session
+    /// made in no namespace (`HalvesMaking::made_in`); asked of each record the receive
     /// walks where its frame lies (`NamespaceAdmit`).
     #[cfg(feature = "routing-namespace")]
     pub namespace_ingress: Option<NamespaceIngress>,
@@ -1684,8 +1674,6 @@ fact_doors! {
     #[cfg(feature = "transport-shm")]
     fact_is_shm => is_shm: bool,
     fact_inbound_peer_init_caps => handshake.inbound_peer_init_caps: Option<PeerInitCaps>,
-    #[cfg(feature = "routing-namespace")]
-    fact_namespace_egress => namespace_egress: Option<alloc::sync::Arc<OwnedNonWildKeyExpr>>,
     #[cfg(feature = "routing-namespace")]
     fact_namespace_ingress => namespace_ingress: Option<NamespaceIngress>,
     #[cfg(feature = "transport-multilink")]
@@ -3911,6 +3899,17 @@ impl LinkSeed {
     }
 }
 
+/// The namespace a session is made in, fixed for its life: `Option<Namespace>` in a build with
+/// `routing-namespace`, `()` in one without, so an opener states it in every build and
+/// `MadeIn::default()` makes a session in none.
+#[cfg(feature = "routing-namespace")]
+pub type MadeIn = Option<Namespace>;
+/// The namespace a session is made in, fixed for its life: `Option<Namespace>` in a build with
+/// `routing-namespace`, `()` in one without, so an opener states it in every build and
+/// `MadeIn::default()` makes a session in none.
+#[cfg(not(feature = "routing-namespace"))]
+pub type MadeIn = ();
+
 /// The two halves of a link's action bundle, not yet made: what
 /// [`SessionLinkActions::build_held`] hands the holder of the halves, which writes them where it
 /// keeps them ([`Self::write`]) or takes them as values ([`Self::into_values`]). Written in place,
@@ -3924,6 +3923,8 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     seed: LinkSeed,
     /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
     due: Option<DueLend<R::Word>>,
+    /// The namespace the session is made in (`Self::made_in`).
+    namespace: MadeIn,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -3932,6 +3933,17 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// (`crate::due_word`), rather than in a word of its own.
     pub fn lend_due(mut self, lend: DueLend<R::Word>) -> Self {
         self.due = Some(lend);
+        self
+    }
+
+    /// Make the session in `made_in`: the keys it originates are written under its namespace and
+    /// what it receives is read out of it, from its first byte, as upstream's session takes its
+    /// namespace from its config at open. `None` makes it in none.
+    ///
+    /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
+    /// caller drew of the session's source (`Namespace::draw`).
+    pub fn made_in(mut self, made_in: MadeIn) -> Self {
+        self.namespace = made_in;
         self
     }
 
@@ -3949,12 +3961,13 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             clock,
             seed,
             due,
+            namespace,
         } = self;
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
             SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
-            SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
+            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, namespace);
         }
     }
 
@@ -4003,7 +4016,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     where
         R: ShareValues + WrapsActions,
     {
-        R::wrap_actions(Self::build(driver, params, clock)?)
+        Self::new_generic_made_in(driver, params, clock, MadeIn::default())
+    }
+
+    /// [`Self::new_generic`] of a session made in `made_in` ([`HalvesMaking::made_in`]).
+    #[cfg(not(feature = "session-slot"))]
+    pub fn new_generic_made_in(
+        driver: R::LinkSink,
+        params: SessionInitParams,
+        clock: T,
+        made_in: MadeIn,
+    ) -> Result<R::ActionsHandle<T>, HeapRefused>
+    where
+        R: ShareValues + WrapsActions,
+    {
+        R::wrap_actions(Self::build_made_in(driver, params, clock, made_in)?)
     }
 
     /// The bundle itself, built from its parts: what [`Self::new_generic`] wraps
@@ -4032,8 +4059,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     where
         R: ShareValues,
     {
+        Self::build_made_in(driver, params, clock, MadeIn::default())
+    }
+
+    /// [`Self::build`] of a session made in `made_in` ([`HalvesMaking::made_in`]).
+    #[cfg(not(feature = "session-slot"))]
+    pub fn build_made_in(
+        driver: R::LinkSink,
+        params: SessionInitParams,
+        clock: T,
+        made_in: MadeIn,
+    ) -> Result<Self, HeapRefused>
+    where
+        R: ShareValues,
+    {
         Self::build_held(driver, params, clock, |halves| {
-            let (link, kernel) = halves.into_values();
+            let (link, kernel) = halves.made_in(made_in).into_values();
             Ok::<_, HeapRefused>((Self::hold_link(link)?, Self::hold_core(kernel)?))
         })
     }
@@ -4074,6 +4115,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             clock,
             seed,
             due: None,
+            namespace: MadeIn::default(),
         })?;
         Ok(Self {
             link,
@@ -4110,7 +4152,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 &seed,
                 crate::due_word::OwnDue::default(),
             );
-            Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
+            Self::init_core(
+                core::ptr::addr_of_mut!((*at).core),
+                params,
+                clock,
+                seed,
+                MadeIn::default(),
+            );
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             core::ptr::addr_of_mut!((*at).block_first_handoff).write(R::new_mutex(None));
@@ -4179,7 +4227,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: SessionInitParams,
         clock: T,
         seed: LinkSeed,
+        namespace: MadeIn,
     ) {
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = namespace;
+        // The two halves of the namespace are made of one validated prefix, so they never
+        // disagree on it.
+        #[cfg(feature = "routing-namespace")]
+        let namespace_ingress = namespace.clone().map(NamespaceIngress::new);
+        #[cfg(feature = "routing-namespace")]
+        let namespace_egress = namespace.map(Namespace::into_prefix);
         // R121e — seed the outbound Frame SN with `params.initial_sn`
         // so the first emitted Frame matches the value announced in
         // the OpenSyn/OpenAck body. The peer enforces this start
@@ -4221,6 +4278,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // with the value.
                 iteration_work: R::IterationWork::default(),
                 params: params,
+                #[cfg(feature = "routing-namespace")]
+                namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
                 peer: crate::peer_rx::PeerRx::new(own_sn_mask),
@@ -4291,13 +4350,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     egress_keys: crate::declared_keyexprs::DeclaredKeyexprs::default(),
                     #[cfg(feature = "key-wire-forms")]
                     link_keys,
-                    // §5.21 routing-namespace — `None` until the AP layer installs the
-                    // namespace via `set_namespace` at bring-up (the `is_lowlatency`
-                    // config-default pattern). Zero footprint when the feature is off.
+                    // §5.21 routing-namespace — the stateful half of the session's namespace,
+                    // made of the namespace the session is made in. Zero footprint when the
+                    // feature is off.
                     #[cfg(feature = "routing-namespace")]
-                    namespace_egress: None::<alloc::sync::Arc<OwnedNonWildKeyExpr>>,
-                    #[cfg(feature = "routing-namespace")]
-                    namespace_ingress: None::<NamespaceIngress>,
+                    namespace_ingress,
                     #[cfg(feature = "transport-multilink")]
                     multilink: None,
                     #[cfg(feature = "transport-multilink")]
@@ -8928,23 +8985,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Ok(())
     }
 
-    /// §5.21 routing-namespace — install the per-participant namespace on this
-    /// session bundle at AP bring-up, BEFORE the drive loop spins or any send
-    /// fires (the `set_lowlatency_offer` config-at-bringup discipline). Seeds
-    /// the EGRESS prefix and builds the stateful INGRESS [`NamespaceIngress`]
-    /// from the SAME validated [`OwnedNonWildKeyExpr`], so the two decorator
-    /// halves can never disagree on the prefix. zenoh installs the
-    /// `Namespace`/`ENamespace` pair on the session's own face at open
-    /// (`api/session.rs`).
-    ///
-    /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
-    /// caller drew of the session's source ([`Namespace::draw`]).
+    /// §5.21 routing-namespace — the prefix the keys this session originates are written under,
+    /// the one it was made in ([`HalvesMaking::made_in`]): `None` for a session made in
+    /// none. Borrowed from the session, which never changes it.
     #[cfg(feature = "routing-namespace")]
-    pub fn set_namespace(&self, namespace: Namespace) {
-        self.fact_namespace_ingress(|s| {
-            *s = Some(NamespaceIngress::new(namespace.clone()));
-        });
-        self.fact_namespace_egress(|s| *s = Some(alloc::sync::Arc::new(namespace.into_prefix())));
+    pub fn egress_namespace(&self) -> Option<&OwnedNonWildKeyExpr> {
+        self.namespace_egress.as_ref()
     }
 
     /// §5.21 routing-namespace — run `ingress` on the session's INGRESS decorator, under the facts'
@@ -8984,10 +9030,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         mut i: crate::transport_profile::owned::InterestOwned,
     ) -> Result<crate::transport_profile::owned::InterestOwned, sce_forge_runtime::codec::CodecError>
     {
-        self.fact_namespace_egress(|slot| match slot.as_ref() {
-            Some(ns) => crate::namespace::apply_egress_interest(ns, &mut i),
-            None => Ok(()),
-        })?;
+        if let Some(ns) = self.egress_namespace() {
+            crate::namespace::apply_egress_interest(ns, &mut i)?;
+        }
         Ok(i)
     }
 
@@ -13530,10 +13575,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         written: crate::lent_control::WrittenDeclaration<'_, '_>,
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "routing-namespace")]
-        let namespace = self.fact_namespace_egress(|slot| slot.clone());
-        #[cfg(feature = "routing-namespace")]
         let written =
-            written.under_namespace(namespace.as_deref().map(OwnedNonWildKeyExpr::as_str));
+            written.under_namespace(self.egress_namespace().map(OwnedNonWildKeyExpr::as_str));
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::declaration(
@@ -17427,10 +17470,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "routing-namespace")]
             let request = {
                 let mut request = request;
-                self.fact_namespace_egress(|slot| match slot.as_ref() {
-                    Some(ns) => crate::namespace::apply_egress_request(ns, &mut request),
-                    None => Ok(()),
-                })?;
+                if let Some(ns) = self.egress_namespace() {
+                    crate::namespace::apply_egress_request(ns, &mut request)?;
+                }
                 request
             };
             self.dispatch_request(request, /*reliable=*/ true)
@@ -17771,7 +17813,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn rewrites_originated_keys(&self) -> bool {
         #[cfg(feature = "routing-namespace")]
         {
-            self.fact_namespace_egress(|slot| slot.is_some())
+            self.egress_namespace().is_some()
         }
         #[cfg(not(feature = "routing-namespace"))]
         {
@@ -17789,10 +17831,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: &mut crate::network_message::NetworkMessage,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        self.fact_namespace_egress(|slot| match slot.as_ref() {
+        match self.egress_namespace() {
             Some(ns) => crate::namespace::apply_egress(ns, msg),
             None => Ok(()),
-        })
+        }
     }
 
     /// Whether the installed [`ReplyEgressGate`] admits `message`: `true` with none installed.
@@ -18059,11 +18101,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let mut response = response;
         #[cfg(feature = "routing-namespace")]
-        self.fact_namespace_egress(|slot| {
-            if let Some(ns) = slot.as_ref() {
-                let _ = crate::namespace::apply_egress_response(ns, &mut response);
-            }
-        });
+        if let Some(ns) = self.egress_namespace() {
+            let _ = crate::namespace::apply_egress_response(ns, &mut response);
+        }
         self.dispatch_response(response, /*reliable=*/ true)
     }
 
