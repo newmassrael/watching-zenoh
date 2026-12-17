@@ -459,6 +459,83 @@ fn told_code(told: Result<(), wz_capi_port::RedeclareRefusal>) -> ZResult {
     }
 }
 
+/// Run `run(context)` once the answer to `query` is over: its callbacks have returned, the program
+/// keeps no copy of it, and its final has left for the link, so what `run` sends is behind that
+/// final. It runs on the thread that ended the answer or found it over, as one of the program's
+/// callbacks and with no lock of the session held; a session closed first runs it as it closes. In
+/// a build with the replay cache, whose publisher sends what it held behind the answer it was held
+/// for. Added in minor version 10.
+///
+/// Returns `Z_OK` once `run` is to run, once. Every refusal runs nothing: `Z_ERR_NULL` for a null
+/// `query` or no `run`; `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for
+/// a session closed or gone; `Z_ERR_ENTITY_UNKNOWN` for a query whose answer is over already.
+///
+/// # Safety
+/// `query` is null or a live loaned query of this library; `run` is null or may be called with
+/// `context` once, on any thread.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_after_answer(
+    query: *const crate::query::z_loaned_query_t,
+    run: Option<unsafe extern "C" fn(context: *mut c_void)>,
+    context: *mut c_void,
+) -> ZResult {
+    use alloc::boxed::Box;
+    guarded(|| {
+        // SAFETY: the caller's.
+        let (Some(query), Some(run)) = (unsafe { crate::query::query_marshal(query) }, run) else {
+            return Z_ERR_NULL;
+        };
+        let Some((session, row)) = query.answered_on() else {
+            return crate::result::Z_ERR_GENERIC;
+        };
+        let Some(engine) = session.upgrade() else {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        };
+        let after = Box::into_raw(Box::new(AfterFinal {
+            node: None,
+            run,
+            context,
+        }));
+        // SAFETY: the box stands until `run_after_final` takes it, or until it is taken back here,
+        // where the engine keeps nothing of it.
+        unsafe {
+            let node = wz_capi_port::AfterAnswer::new(run_after_final, after.cast(), row);
+            let node = core::ptr::NonNull::from((*after).node.insert(node));
+            if wz_capi_port::SessionApi::after_answer(&*engine, node) {
+                return Z_OK;
+            }
+            drop(Box::from_raw(after));
+        }
+        if query.session_closed() {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        }
+        crate::result::Z_ERR_ENTITY_UNKNOWN
+    })
+}
+
+/// What [`zext_interface_after_answer`] runs, in a box the engine's list is linked through.
+#[cfg(feature = "replay-cache")]
+struct AfterFinal {
+    node: Option<wz_capi_port::AfterAnswer>,
+    run: unsafe extern "C" fn(context: *mut c_void),
+    context: *mut c_void,
+}
+
+/// Run the [`AfterFinal`] at `at`, whose box goes first: what it runs may end the session.
+///
+/// # Safety
+/// `at` is a box of one, which no list holds, run once.
+#[cfg(feature = "replay-cache")]
+unsafe fn run_after_final(at: *mut c_void) {
+    // SAFETY: the caller's.
+    let after = unsafe { alloc::boxed::Box::from_raw(at.cast::<AfterFinal>()) };
+    let AfterFinal { run, context, .. } = *after;
+    // `run` is a C function: nothing unwinds out of it into this frame.
+    // SAFETY: the contract of `zext_interface_after_answer`, which made the box.
+    InCallback::run(|| unsafe { run(context) });
+}
+
 /// Another hold of the program's time base, written to `out`, which the caller ends with
 /// `zext_time_base_drop`: a door that keeps its deadlines by the time base holds it for as long as
 /// it lives, as a config and a session do. Added in minor version 5.
@@ -597,6 +674,36 @@ mod tests {
             told_code(Err(RedeclareRefusal::Undeclared)),
             Z_ERR_ENTITY_UNKNOWN
         );
+    }
+
+    /// No query and a query no session answers are each refused, and nothing runs. Turned red by a
+    /// refusal read as `Z_OK`, whose caller waits for a run that never comes.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn nothing_runs_after_the_answer_to_no_query() {
+        unsafe extern "C" fn ran(context: *mut c_void) {
+            // SAFETY: the flag below.
+            unsafe { *context.cast::<bool>() = true };
+        }
+        let mut run = false;
+        let context = core::ptr::addr_of_mut!(run).cast::<c_void>();
+        // SAFETY: null is the case the door handles itself.
+        let null = unsafe { zext_interface_after_answer(core::ptr::null(), Some(ran), context) };
+        assert_eq!(null, Z_ERR_NULL);
+        crate::query::tests::with_a_query_no_session_answers(|query| {
+            // SAFETY: a loan that lives for the call.
+            unsafe {
+                assert_eq!(
+                    zext_interface_after_answer(query, None, context),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_interface_after_answer(query, Some(ran), context),
+                    crate::result::Z_ERR_GENERIC
+                );
+            }
+        });
+        assert!(!run);
     }
 
     #[test]

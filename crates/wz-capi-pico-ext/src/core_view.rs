@@ -309,6 +309,12 @@ pub mod ext_interface {
             pub fn zext_interface_tell_subscriber_first(
                 subscriber: *const super::pubsub::z_loaned_subscriber_t,
             ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_after_answer(
+                query: *const super::query::z_loaned_query_t,
+                run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
         }
     }
 }

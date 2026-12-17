@@ -16,9 +16,9 @@
  * same. Requires: any of those capabilities, without which the library has
  * none of these functions; zext_interface_session_facts also what reads it,
  * the query plane or a transfer endpoint's binding to a session,
- * zext_interface_declare_history_queryable and
- * zext_interface_tell_subscriber_first the replay cache, and the
- * zext_interface_time_base_* functions the time base.
+ * zext_interface_declare_history_queryable,
+ * zext_interface_tell_subscriber_first and zext_interface_after_answer the
+ * replay cache, and the zext_interface_time_base_* functions the time base.
  *
  * Each struct is sized (zext.h, SIZED STRUCTS): the caller sets struct_size
  * to the size of the struct it was compiled with; the library refuses a
@@ -253,6 +253,23 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_tell_subscriber_first(
     const z_loaned_subscriber_t *subscriber);
 #endif
 
+/* Runs run(context), once, when the answer to query is over: its callbacks
+ * have returned, no copy of it is kept, and its final has left for the link,
+ * so what run sends is behind that final. It runs on the thread that ended
+ * the answer or found it over, as a callback of the program's is run, and a
+ * session closed first runs it as it closes. query is read in the call
+ * alone. Added in minor version 10.
+ *
+ * Z_OK when run is to run. Otherwise it never does: ZEXT_ERR_NULL for a NULL
+ * query or run; ZEXT_ERR_GENERIC for a query no session answers;
+ * ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_ENTITY_UNKNOWN for a query whose answer
+ * is over already. */
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
+    const z_loaned_query_t *query, void (ZEXT_CALL *run)(void *context),
+    void *context);
+#endif
+
 /* The time base the program lent a function, as the functions of the
  * additional features keep it. zext_interface_time_base_hold writes out
  * another hold of time_base, which the caller ends with zext_time_base_drop,
@@ -310,6 +327,11 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_tell_subscriber_first_t)(
+    const z_loaned_subscriber_t *subscriber);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_after_answer_t)(
+    const z_loaned_query_t *query, void (ZEXT_CALL *run)(void *context),
+    void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_hold_t)(
     const zext_loaned_time_base_t *time_base, zext_owned_time_base_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms32_t)(

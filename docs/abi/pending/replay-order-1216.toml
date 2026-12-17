@@ -2,7 +2,9 @@ summary = '''
 A replay subscriber's declaration is told to each link before the query that asks a publisher for
 its history, whatever pace the session tells its declarations at, so what the publisher puts after
 its answer reaches the subscriber. A publisher whose link was lost and came back is asked again for
-what it sent meanwhile. A library of the additional features built apart asks the first of the core
-through zext_interface_tell_subscriber_first, which zext_spi.h adds.
+what it sent meanwhile. Under replay-serve-holds-sends on, what a replay publisher held while it
+answered goes out behind the answer's final, where it went out before it. A library of the
+additional features built apart asks the first and the last of the core through
+zext_interface_tell_subscriber_first and zext_interface_after_answer, which zext_spi.h adds.
 '''
 change = "addition"

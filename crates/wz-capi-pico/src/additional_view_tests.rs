@@ -397,6 +397,7 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
         _
     ));
     same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
+    same_fn!(ext_interface::zext_interface_after_answer(_, _, _));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
     same_fn!(get::z_get(_, _, _, _, _));

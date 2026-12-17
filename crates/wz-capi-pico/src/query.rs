@@ -523,8 +523,15 @@ impl QueryMarshal {
 
     /// Whether the session this query arrived on has been closed: the held query's answer for an
     /// escaped copy, the call's while the callback runs.
-    fn session_closed(&self) -> bool {
+    pub(crate) fn session_closed(&self) -> bool {
         self.route().is_some_and(|route| route.session_closed())
+    }
+
+    /// The session this query is answered on and its row there: the keep's for an escaped copy, the
+    /// call's while the callback runs, and none for one built outside a dispatch.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) fn answered_on(&self) -> Option<(EngineHandle, QueryRow)> {
+        self.route().map(|route| (route.session, route.row))
     }
 
     /// What a copy kept past the dispatch copies of this query: the bytes it reads that no row of
@@ -1810,7 +1817,7 @@ pub unsafe extern "C" fn z_query_clone(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::abi::z_view_string_t;
     use crate::prelude::*;
@@ -1890,6 +1897,20 @@ mod tests {
                 ..QueryRef::new(7, &self.keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
             }
         }
+    }
+
+    /// Hand `call` the loan of a query built outside a dispatch, which no session answers.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) fn with_a_query_no_session_answers(call: impl FnOnce(*const z_loaned_query_t)) {
+        let query = FakeQuery {
+            keyexpr: "demo/none".to_string(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        // SAFETY: the marshal is dropped before `query`.
+        let mut marshal = unsafe { QueryMarshal::new(&query.record()) };
+        marshal.bind();
+        call((&marshal as *const QueryMarshal).cast());
     }
 
     /// The cached views must point at THIS marshal's own fields — the address
