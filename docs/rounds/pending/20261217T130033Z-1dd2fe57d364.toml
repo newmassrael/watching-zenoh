@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+DTLS step 5a and the slot profile design: the target refusal becomes a library check, and both engines are to open a DTLS link through the session machine's one LinkOpening stage and one DtlsPort.
+'''
+changes = '''
+- 5a: the Linux and QNX compile_error in wz-tls-mbedtls and wz-capi-pico become a library #error check; feature docs follow.
+- docs/design/dtls-slot-profile.md: DatagramSocket::sealed lets the pump raise link.opened when a DTLS socket is connected; the heap engine's own dial stage is then deleted; the slot port lends records from PortMemory.
+- Register row dtls-slot, not-started.
+'''
+verification = '''
+- tls-mbedtls datagram 15 of 15; windows-gnu check of tls-mbedtls dtls rc0; capi-pico link-dtls check rc0; static gates rc0.
+- Kind: required feature, step 5 of 6 (5a and design).
+'''
+carry = '''
+- 5c-1 to 5c-5, then 5b.
+'''
