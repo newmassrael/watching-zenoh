@@ -43,9 +43,12 @@ const LOG_WIDTH: usize = 400;
 
 /// One scenario: the subscriber's key text and the texts put, each made by `z_keyexpr_from_str`
 /// and, where the scenario says, declared with `z_declare_keyexpr` and used through that; and,
-/// where it names one, a queryable's key and the texts asked by `z_get`.
+/// where it names one, a queryable's key and the texts asked by `z_get`. Where `relayed`, the
+/// publishing session reaches a second zenohd joined to the subscriber's, so the subscriber's
+/// declaration reaches it from a router, and its log shows the text that router was sent.
 struct Scenario {
     name: &'static str,
+    relayed: bool,
     sub: &'static str,
     sub_declared: bool,
     puts: &'static [&'static str],
@@ -54,9 +57,10 @@ struct Scenario {
     gets: &'static [&'static str],
 }
 
-const SCENARIOS: [Scenario; 10] = [
+const SCENARIOS: [Scenario; 11] = [
     Scenario {
         name: "s1",
+        relayed: false,
         sub: "nc/s1/**/**/b",
         sub_declared: false,
         puts: &["nc/s1/x/b", "nc/s1/x/y/b"],
@@ -66,6 +70,7 @@ const SCENARIOS: [Scenario; 10] = [
     },
     Scenario {
         name: "s2",
+        relayed: false,
         sub: "nc/s2/**/*",
         sub_declared: false,
         puts: &["nc/s2/x", "nc/s2/x/y"],
@@ -75,6 +80,7 @@ const SCENARIOS: [Scenario; 10] = [
     },
     Scenario {
         name: "s3",
+        relayed: false,
         sub: "nc/s3/x/b",
         sub_declared: false,
         puts: &["nc/s3/**/**/b"],
@@ -84,6 +90,7 @@ const SCENARIOS: [Scenario; 10] = [
     },
     Scenario {
         name: "s4",
+        relayed: false,
         sub: "nc/s4/**/**/b",
         sub_declared: true,
         puts: &["nc/s4/x/b"],
@@ -93,6 +100,7 @@ const SCENARIOS: [Scenario; 10] = [
     },
     Scenario {
         name: "s5",
+        relayed: false,
         sub: "nc/s5/x/b",
         sub_declared: false,
         puts: &["nc/s5/**/**/b"],
@@ -103,6 +111,7 @@ const SCENARIOS: [Scenario; 10] = [
     // The control: canon texts at every door, which every library and the router take.
     Scenario {
         name: "s6",
+        relayed: false,
         sub: "nc/s6/**/b",
         sub_declared: false,
         puts: &["nc/s6/x/b", "nc/s6/x/y/b"],
@@ -113,6 +122,7 @@ const SCENARIOS: [Scenario; 10] = [
     // The canon twins of s3 and s5: what a wildcard put the router takes is given.
     Scenario {
         name: "s7",
+        relayed: false,
         sub: "nc/s7/x/b",
         sub_declared: false,
         puts: &["nc/s7/**/b"],
@@ -122,6 +132,7 @@ const SCENARIOS: [Scenario; 10] = [
     },
     Scenario {
         name: "s8",
+        relayed: false,
         sub: "nc/s8/x/b",
         sub_declared: false,
         puts: &["nc/s8/**/b"],
@@ -132,6 +143,7 @@ const SCENARIOS: [Scenario; 10] = [
     // Texts with no canon form: an empty chunk, and a trailing `/`.
     Scenario {
         name: "s9",
+        relayed: false,
         sub: "nc/s9/**",
         sub_declared: false,
         puts: &["nc/s9/a//b"],
@@ -141,12 +153,25 @@ const SCENARIOS: [Scenario; 10] = [
     },
     Scenario {
         name: "s10",
+        relayed: false,
         sub: "nc/s10/**",
         sub_declared: false,
         puts: &["nc/s10/a/"],
         put_declared: false,
         queryable: Some("nc/s10/**"),
         gets: &["nc/s10/a/"],
+    },
+    // A subscriber not in canon form, passed on by one zenohd to another: the text a router
+    // re-declares it under, verbatim or its canon form, is the second router's to log.
+    Scenario {
+        name: "s11",
+        relayed: true,
+        sub: "nc/s11/**/**/b",
+        sub_declared: false,
+        puts: &["nc/s11/x/b", "nc/s11/x/y/b"],
+        put_declared: false,
+        queryable: None,
+        gets: &[],
     },
 ];
 
@@ -393,12 +418,21 @@ struct Router {
 
 impl Router {
     fn start() -> Self {
+        Self::start_joined(None)
+    }
+
+    /// A router that, when `to` names one, connects to it as a router of the same network.
+    fn start_joined(to: Option<&Router>) -> Self {
         let reservation = PortReservation::pick();
         let port = reservation.port();
         let log = NamedTempFile::new().expect("zenohd log file");
         let out = log.reopen().expect("zenohd log writer");
         let err = out.try_clone().expect("dup zenohd log writer");
-        let child = Command::new(zenohd_binary())
+        let mut command = Command::new(zenohd_binary());
+        if let Some(to) = to {
+            command.arg("-e").arg(format!("tcp/127.0.0.1:{}", to.port));
+        }
+        let child = command
             .arg("-l")
             .arg(format!("tcp/127.0.0.1:{port}"))
             .arg("--no-multicast-scouting")
@@ -533,9 +567,12 @@ fn arrived(given: &Given, key: &str) -> bool {
 /// `scenario` played by `lib` against a router of its own.
 unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row {
     let mut router = Router::start();
+    let second = scenario
+        .relayed
+        .then(|| Router::start_joined(Some(&router)));
     let endpoint = router.endpoint();
     let mut subscribing = connect(lib, &endpoint);
-    let mut publishing = connect(lib, &endpoint);
+    let mut publishing = connect(lib, &second.as_ref().unwrap_or(&router).endpoint());
     let mut row = Row {
         library,
         scenario: scenario.name,
@@ -663,6 +700,14 @@ unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row
     lib.close(&mut publishing);
     lib.close(&mut subscribing);
     row.log = router.lines_naming(scenario.name);
+    if let Some(second) = &second {
+        row.log.extend(
+            second
+                .lines_naming(scenario.name)
+                .into_iter()
+                .map(|line| format!("(second) {line}")),
+        );
+    }
     row
 }
 
