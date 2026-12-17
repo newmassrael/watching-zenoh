@@ -2239,30 +2239,29 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
     });
 }
 
-/// A put of a listener that states an admission retry and is one frame on one client's link and, at
-/// the second client's batch, a chain longer than its link's queue, which that link is refused
-/// (`FanoutError::RetriedChain`): answered as sent, since a link took it, and heard once by the
-/// first client and once by the session's own subscriber. The CONTROL is the same put with the
-/// second client alone: no link took it, so under `send-without-link = refuse` it is told refused
-/// and heard by nobody, and under `accept` the session's own subscriber hears it, its caller told
-/// the refusal only where the put keeps off the session's own subscribers. Turned red by an answer
-/// that tells one link's refusal past another that took the put (`SendWait::answer`,
-/// `Session::retry_on_links`), and by a put no link took that is handed on, or held back, under the
-/// other value.
+/// A put of a listener that states an admission retry and is, on each client's link, a chain
+/// longer than that link's queue, which every link is refused (`FanoutError::RetriedChain`): no
+/// link took it, so under `send-without-link = refuse` it is told refused and heard by nobody, and
+/// under `accept` the session's own subscriber hears it, its caller told the refusal only where
+/// the put keeps off the session's own subscribers. The CONTROL is a put that is one frame, which
+/// every link takes. A link's queue counts in the session's own batch, whatever the batch its peer
+/// asked for, so two links of one listener refuse one chain alike: a link's refusal past another
+/// link that took the put is `SendWait::answer`'s, held by its own test. Turned red by a put no
+/// link took that is handed on, or held back, under the other value (`Session::put_on_links`).
 #[cfg(all(
     feature = "push",
     feature = "admission-retry",
     feature = "local-subscriber"
 ))]
 #[test]
-fn a_retried_put_one_link_refuses_is_sent_where_another_took_it() {
+fn a_retried_put_every_link_refuses_is_handed_on_only_under_accept() {
     use wz_capi_port::FanoutError;
     use wz_session_core::admission_retry::AdmissionRetry;
     use wz_session_core::policy::{LocalSubscriber, PublisherAdmissionRetry, SendWithoutLink};
     use wz_session_core::qos::Priority;
 
-    /// One frame at the first client's batch and more than two at the second's.
-    const PAYLOAD: [u8; 900] = [b'c'; 900];
+    /// Some batches of the listener's, a chain longer than a queue of two.
+    const CHAIN: [u8; 6_000] = [b'c'; 6_000];
 
     each_seed(|seed| {
         for answer in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
@@ -2290,12 +2289,12 @@ fn a_retried_put_one_link_refuses_is_sent_where_another_took_it() {
             );
             let listener = sim.hand(listener);
             let own = counting(&listener, "demo/chain/**");
-            let put = |key: &str, locality| {
+            let put = |payload: &[u8], locality| {
                 let before = own.load(Ordering::SeqCst);
                 let answered = listener.publish_on_wire_all(
-                    key,
+                    "demo/chain/x",
                     &WireKey::literal(),
-                    &PAYLOAD,
+                    payload,
                     &PublishOptions::put()
                         .with_locality(locality)
                         .with_congestion_control(CongestionControl::Block)
@@ -2305,50 +2304,40 @@ fn a_retried_put_one_link_refuses_is_sent_where_another_took_it() {
                 );
                 (answered, own.load(Ordering::SeqCst) - before)
             };
-            let small = sim.open_handed(
-                host(3),
-                CoopConfig {
-                    endpoints: vec![endpoint.clone()],
-                    zid: config_zid(0xc1),
-                    batch_size: 256,
-                    ..client_config()
-                },
-            );
-            sim.turns_until("the small client's face", || listener.faces_up() == 1);
+            let clients = [
+                world_client(&sim, &endpoint, 3, 0xc1),
+                world_client(&sim, &endpoint, 4, 0xc2),
+            ];
+            let heard = clients
+                .each_ref()
+                .map(|client| counting(client, "demo/chain/**"));
+            let heard_each = || heard.each_ref().map(|n| n.load(Ordering::SeqCst));
+            sim.turns_until("both faces", || listener.faces_up() == 2);
             sim.turns_to_rest();
             assert_eq!(
-                put("demo/chain/alone", Locality::Remote),
+                put(b"one frame", Locality::Remote),
+                (Ok(0), 0),
+                "CONTROL: {answer:?}: every link took it"
+            );
+            sim.turns_until("both clients to hear it", || heard_each() == [1, 1]);
+            assert_eq!(
+                put(&CHAIN, Locality::Remote),
                 (Err(FanoutError::RetriedChain), 0),
-                "CONTROL: {answer:?}: no link took it, and none else may"
+                "{answer:?}: no link took it, and none else may"
             );
             assert_eq!(
-                put("demo/chain/alone", Locality::Any),
+                put(&CHAIN, Locality::Any),
                 match answer {
                     SendWithoutLink::Refuse => (Err(FanoutError::RetriedChain), 0),
                     SendWithoutLink::Accept => (Ok(1), 1),
                 },
-                "CONTROL: {answer:?}: no link took it"
+                "{answer:?}: no link took it"
             );
-            let large = world_client(&sim, &endpoint, 4, 0xc2);
-            let heard = [
-                counting(&small, "demo/chain/**"),
-                counting(&large, "demo/chain/**"),
-            ];
-            sim.turns_until("both faces", || listener.faces_up() == 2);
             sim.turns_to_rest();
             assert_eq!(
-                put("demo/chain/both", Locality::Any),
-                (Ok(1), 1),
-                "{answer:?}: the large client's link took it"
-            );
-            sim.turns_until("the large client to hear it", || {
-                heard[1].load(Ordering::SeqCst) == 1
-            });
-            sim.turns_to_rest();
-            assert_eq!(
-                heard.each_ref().map(|n| n.load(Ordering::SeqCst)),
-                [0, 1],
-                "{answer:?}: the small client's link was refused it"
+                heard_each(),
+                [1, 1],
+                "{answer:?}: no link was sent the chain"
             );
         }
     });
