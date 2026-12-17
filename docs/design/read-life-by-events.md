@@ -333,10 +333,28 @@ word packed from `WaitOn` under a count of its own, as the node is) and cleared 
 the wait over the rows (`SiteWire::input_wait`) and the read's claims (`Session::step_owed`, the
 owner's give) read it off the row with nothing of the session's record held. Deletes
 `LinkRx::input_on`, the read column's copy of the wait, and `PlacedLink::input`, the record's copy.
-The walk over the record's places stays for (a)2, which builds the wait from the rows alone. A link whose pump went while its wire stays placed (a face carried over its joined links, the
-engine's drop) names no wait from then on, so the wait over the rows looks at its row again after a
-short look (`own_loop`) where it waited on the dead link's socket before: no input is lost, as no
-pump reads that socket.
+The walk over the record's places stays for (a)2, which builds the wait from the rows alone.
+
+(a)2 builds each pass's wait with no take of the session's lock, in two steps:
+
+- **(a)2A, the faces' half off the rows.** Each row gives its entry (`row_wait`: its wait word, its
+  read's facts and, where the link's stack keeps a timer of its own, that timer through a try of the
+  place), and the entries are gathered in the reader's buffer (`face_waits`) before the session adds
+  the dials, the ports and its other entries under its lock (`LinkSupervisor::idle_wait`, which no
+  longer reads a face's wire). The word tells a link that waits in its own loop apart from no link:
+  a link placed with no handle is told so (`SiteFacts::tell_wait`), and a link whose pump went while
+  its wire stays placed (a face carried over its joined links, the engine's drop) is told none
+  (`SiteFacts::end_wait`), so the wait passes its row over where it waited on the dead link's
+  socket before: no input is lost, as no pump reads that socket. Deletes the walk of the record's
+  wires in `LinkSupervisor::idle_wait` and its `own_loop` branch on the wire.
+- **(a)2B, the session's half in the seat.** The session's entries (its ports, its dials' answer
+  words, its groups, its scouting socket, its wake) are written to the reader's seat by the session's
+  turn under the lock, and every change of one owes the session's own entry now
+  (`quiet_due_us`), as handing the seat to another read does; each pass gathers the rows' half and
+  the seat's half with nothing held, and takes the lock only where the session's own entry is due or
+  its wait found a session entry. Deletes `KeptWaits` and what judges it (`OnKept`, `Turned`,
+  `Session::pass_on_kept`, `step_kept`, `goes_on`, `end_at_bound`, `settle_kept`), the gather
+  under the lock in `Session::link_wait`, and `Session::unlent_due_us`'s walk.
 
 No wake is lost once the wait is built with no lock (a)2, by the sleep and wake rule: every writer of
 a row's entry wakes or tells the read after its write, and the read reads the entries once more
@@ -344,14 +362,20 @@ after it has put its wait in place, before it sleeps. Who keeps which half, and 
 
 | entry of the row | writer | its order | the reader's order |
 |---|---|---|---|
-| the wait on its input (`SiteFacts::tell_wait`) | the placing, holding the row's read slot and the session's lock | count odd, Release fence, the two words, count even (Release), then the pump armed due now (`arm_pump`), whose due wakes the read | count (Acquire), the words, Acquire fence, count again: a torn read reads none, a look again |
-| the same, cleared | the pump's drop (`drop_pump`), holding the slot; the place's clear (`FaceSite::fill`, `take`, `empty`), holding the place | as above, no wake: a row with no wait is looked at again, not slept on | as above |
+| the wait on its input (`SiteFacts::tell_wait`) | the placing, holding the row's read slot and the session's lock | count odd, Release fence, the two words, count even (Release), then the pump armed due now (`arm_pump`), whose due wakes the read | count (Acquire), the words, Acquire fence, count again: a torn read reads as a link in its own loop, a look again |
+| the same, ended or cleared | the pump's drop (`SiteFacts::end_wait`), holding the slot; the place's clear (`FaceSite::fill`, `take`, `empty`), holding the place | as above, no wake: a row with no link to read gives the wait nothing to miss | as above |
 | input held, buffer, a stop for room (`SiteFacts::tell`) | the read's own step, holding the slot | Release store, after the step; no wake, the read is the writer | Acquire load, after the wait is in place (a)2 |
 | a write left owed (`SiteFacts::wrote`) | a send of any thread, holding the place | AcqRel count, then the reader woken where the link begins to owe (`FaceSite::tell_written`) | Acquire loads of the two counts, after the wait is in place (a)2 |
 | input sorted for it by another link (`SiteFacts::tell_sorted`) | that link's read, any thread | AcqRel CAS, then `wake_reader_of` | Acquire load, after the wait is in place (a)2 |
 
 The invariant (a)2 keeps, stated for a model checker: for every row, a write to its entry that a read
-does not see before it sleeps is followed by a wake that ends that sleep.
+does not see before it sleeps is followed by a wake that ends that sleep. A writer that skips its
+wake on what it reads of the read's wait owes a `SeqCst` fence between its write and that read, and
+the read one between putting its wait in place and reading the entries again: a load after a store
+may pass the store. A writer that always wakes owes none only where its wake is a read-modify-write
+of the wait's word (a take, `AcqRel`) and the read puts its wait in place by one of the same word
+(a register); a wake that loads the word to decide is the fenced case. (a)2B states, for each writer
+of the table, which of the two it keeps (own-kernel I17).
 
 Targets, per case, R until each step is measured: `pico-api-coop-nostd`, the cell down by at least the
 bodies named above with bytes, 874 + 391 + 1,389 = 2,654 B, to at most 8,057 B; the rest of
