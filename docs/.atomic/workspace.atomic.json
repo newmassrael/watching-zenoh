@@ -5536,6 +5536,21 @@
       "carry_forward_bullets": [
         "perf-tx pays the T1 one-body size on its own line."
       ]
+    },
+    "Round 6060": {
+      "decision_summary": "G0-d: the group drive narrows its leg and records its measured step; the group step returns what it took.",
+      "changes_bullets": [
+        "crates/wz-session-mcu, crates/wz-capi-coop, deploy/size-steps/register (G0-d)"
+      ],
+      "verification_bullets": [
+        "size-verdict fda17e273f: nostd -32, pdef -240, api -128, ship -588, RAM 0; merge_keeps_parents rc0; size_register_gate and 16 static gates rc0; clippy capi-coop default and group form rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "l3-group: G0-f."
+      ]
     }
   },
   "inventory_entries": {
