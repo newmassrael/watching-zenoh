@@ -672,7 +672,15 @@ config WZ_CAP_LINK_TLS_PSK
 	default n
 	select WZ_CAP_TLS_MBEDTLS
 	help
-	  A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open.
+	  A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open.
+	  Exported by: pico.
+
+config WZ_CAP_LINK_TLS_PSK_LEGACY_SUITE
+	bool "link-tls-psk-legacy-suite"
+	default n
+	select WZ_CAP_LINK_TLS_PSK
+	help
+	  A tls/ endpoint of a pre-shared key (link-tls-psk) spoken on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), in place of TLS 1.3 with the ephemeral exchange beside the key, for a peer that speaks no other: no forward secrecy, and neither end meets an end of a build without it. The keys are read as link-tls-psk reads them.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_DTLS
@@ -681,7 +689,7 @@ config WZ_CAP_LINK_DTLS
 	select WZ_CAP_LINK_TLS_PSK
 	select WZ_CAP_UDP_LISTEN
 	help
-	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only.
+	  A dtls/ endpoint, or a tls/ endpoint whose transport key is dtls (tls, the default, being its stream), to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSPORT_TLS
@@ -1010,7 +1018,7 @@ config WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
 	select WZ_CAP_KEYEXPR_DECLARE_ON_USE
 	help
 	  The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_DECLARATION_SYNC_LOSE_LINK
 	bool "declaration-sync-lose-link"
@@ -1410,6 +1418,14 @@ config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	select WZ_CAP_GROUP_PORT_KEPT
 	help
 	  A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built.
+	  Exported by: pico.
+
+config WZ_CAP_CONNECT_JOINS_GROUP
+	bool "connect-joins-group"
+	default n
+	select WZ_CAP_MULTICAST_TRANSPORT
+	help
+	  A connect locator that names a group joined as the session's one transport, under the connect-joins-group policy (wz-own). Off, as zenoh-pico's connect has no multicast link, such a locator is dialled as a unicast UDP endpoint and a group is joined only from the listen locator.
 	  Exported by: pico.
 
 config WZ_CAP_GROUP_SHARED_PORT
