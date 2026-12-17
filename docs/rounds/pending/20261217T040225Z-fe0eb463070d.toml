@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link kind answers whether it is streamed, reliable or names its peer by certificate from one word folded from its row at build time; the per-question match over the kind's facts is gone. A DTLS sender is paced over its socket.
+'''
+changes = '''
+LinkKind and its facts in wz-session-core, the DTLS datagram link in wz-tls-mbedtls and wz-runtime-coop, and the pico DTLS round trip test.
+'''
+verification = '''
+Size verdict of 4c4b43a61a against 80538a862c: nostd -10, pdef -10, api -18, host DLL -16 B, RAM 0 on the four. each_kind_answers_its_own_row fails when the word is flipped and passes as committed; DTLS link, datagram and round trip tests pass; clippy of the two crates is clean.
+'''
+carry = '''
+None.
+'''

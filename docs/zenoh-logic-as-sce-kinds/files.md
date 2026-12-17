@@ -329,10 +329,12 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/crossing_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declaration_pace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declared_put.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/dtls_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/fragment_pacing.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/gap_after_sync.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/peer_dials.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
@@ -475,6 +477,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/walk_lookup.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/time_base.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls.rs` | S7 | |
+| `crates/wz-capi-coop/src/tls/dtls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/mbedtls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/rustls.rs` | S7 | |
 | `crates/wz-capi-core/src/codec.rs` | S7 | |
@@ -961,6 +964,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/cs.rs` | S5 | |
 | `crates/wz-runtime-coop/src/datagram_loss.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dial.rs` | S5 | |
+| `crates/wz-runtime-coop/src/dtls_link.rs` | S5 | |
+| `crates/wz-runtime-coop/src/dtls_link/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/either_links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
@@ -1754,6 +1759,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-switchboard-codegen/src/lib.rs` | S10 | |
 | `crates/wz-switchboard-schema/src/lib.rs` | S10 | |
 | `crates/wz-tls-mbedtls/src/channel.rs` | S9 | |
+| `crates/wz-tls-mbedtls/src/datagram.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/es256.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/ffi.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/lib.rs` | S9 | |

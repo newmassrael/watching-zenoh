@@ -2180,6 +2180,30 @@ abis = ["core", "pico"]
 implies = ["link-tls"]
 help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
+# A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates,
+# stated on the endpoint alone; a wz extension, off by default.
+[[capability]]
+id = "link-tls-psk"
+kconfig = "WZ_CAP_LINK_TLS_PSK"
+default = "off"
+os_needs = ["filesystem", "wall-clock"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["tls-mbedtls"]
+help = "A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
+
+# A `dtls/` endpoint: the session's batches as the datagrams of a DTLS session over UDP, sealed
+# with the endpoint's pre-shared key; a wz extension, off by default, built on Linux and QNX.
+[[capability]]
+id = "link-dtls"
+kconfig = "WZ_CAP_LINK_DTLS"
+default = "off"
+os_needs = ["sockets-udp", "filesystem", "wall-clock"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-tls-psk", "udp-listen"]
+help = "A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only."
+
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
 # is; the pico ABI forwards its links under names of its own and has none of these. The switches
