@@ -1856,7 +1856,10 @@ link-tls-psk-legacy-suite = ["link-tls-psk", "wz-capi-coop/link-tls-psk-legacy-s
 # or one beside mutual TLS or a certificate or key is refused at `z_open` with
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built
 # on Linux and QNX alone (`wz-tls-mbedtls` refuses any other target by name): without it a
-# `dtls/` endpoint is a scheme the build has no link for.
+# `dtls/` endpoint is a scheme the build has no link for. A `tls/` endpoint whose `transport` key
+# is `dtls` is the `dtls/` link of its address (`tls`, as with no such key, its stream; any other
+# value `_Z_ERR_CONFIG_INVALID_VALUE`), read from the endpoint alone, so one session's endpoints
+# may name both; without this feature such an endpoint is a link the build has none of.
 link-dtls = ["link-tls-psk", "udp-listen", "wz-capi-coop/link-dtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
