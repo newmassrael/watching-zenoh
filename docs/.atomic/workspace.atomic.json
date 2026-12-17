@@ -8365,6 +8365,23 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 6225": {
+      "decision_summary": "Repay wz-capi-coop check reds: each cfg of a face set, a kept Vec and a test seat matches the cfg of what reads it.",
+      "changes_bullets": [
+        "FACE_SLOT_WORDS sized wherever a get names its faces; wz_face_set_reads on only with get-legs-by-face; kept.rs collects into alloc::vec::Vec; SeatMark::new under all(test, std).",
+        "Takes' test counters, their writes in put.rs, slot_waits_begun and ended and SlotWaiting under all(test, std), the one predicate their readers use."
+      ],
+      "verification_bullets": [
+        "check --tests rc0 in six forms without std and two with it; clippy rc0; tx_pool and plain_put tests 22 passed; static gates rc0.",
+        "Kind: defect fix (attributed to 2dfac42d8a, 00044cc16b, 479b3153e7, 6041393bd8)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two no-std check forms in hosted CI's clippy and check list."
+      ]
     }
   },
   "inventory_entries": {
