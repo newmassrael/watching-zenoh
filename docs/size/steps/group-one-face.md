@@ -408,8 +408,9 @@ so the walk's one hand-making makes the group's `DirectSink` there too.
 |---|---|---|---|
 | G0-f1 | the stop made by a step's begin | `GroupStep::stop`, `GroupPlace::stop` | a stop flag in `Begun` |
 | G0-f2 | the walk's state kept by the step (session-core) | `Begun`, `StepReads`'s fields | `GroupStep`'s walk state, the view lent each call |
-| G0-f3 | the group a mode of the row's receive; the group's records beside it; the wait in the receive the mode's `take_held`, the lock let go through the hand | `Session::group_step`, `step_group`, `GroupHand`, `GroupStep::run` (engine), `StepReads::run`, `RunReader`, the second `walk_rx` | a group arm in each of `LinkRx`'s `FaceRx` methods; a hand hook for the wait |
-| G0-f4 | a leave a walk whose stop is asked | `LinkRx::leave_group`, `GroupPump::leave`, `Leaving` | - |
+| G0-f3a | the group's run of waits walked by the face's walk: the wait the receive's `take_held`, the lock let go and the turn owed through the hand (`EventSink::waits`, `EventSink::owes_turn`), the step settled by the walk's end (`FaceRx::end`) | `StepReads::run`, `RunReader`, `GroupHand`, `Leaving`, `FaceRead::walk_on` | `StepClock`; the run's state in the step's walk |
+| G0-f3 | the group a mode of the row's receive; the group's records beside it | `Session::group_step`, `step_group`, `GroupStep::run` (engine), the second `walk_rx` | a group arm in each of `LinkRx`'s `FaceRx` methods |
+| G0-f4 | a leave a walk whose stop is asked | `LinkRx::leave_group`, `GroupPump::leave` | - |
 | G0-f5 | the group's due armed by the walk's tail as a link's, from the row's word and its tick | `GroupFace::due_us`, `group_after`'s arm | the tick cases read off the row's cells |
 
 G0-f2 changes no image's code path: it moves state and keeps `StepReads` as a view, so the MCU's
