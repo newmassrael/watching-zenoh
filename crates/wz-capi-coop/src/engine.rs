@@ -8165,6 +8165,15 @@ struct StateHolds<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
 type SessionState<Rec, Abi, Eng = (), Held = ()> =
     wz_session_core::session_state::SessionState<CoopSession<Rec, Abi, Eng, Held>>;
 
+/// The row whose set a read door asks for (`Session::link_set_of`): an entity's, or the write
+/// filter's that keeps the set of a publisher's or a querier's writes.
+#[cfg(feature = "set-reads")]
+#[derive(Clone, Copy)]
+enum SetOf {
+    Entity(DeclaredRow),
+    Filter(FilterId),
+}
+
 /// The engine's record of each face as the face's place of the session's table of faces holds it
 /// beside the face's row (`SessionParts::Faces`): the face's link and its dial's row, or none
 /// while the place holds a row and no face.
@@ -24600,9 +24609,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::write_filter_link_set`].
     #[cfg(feature = "set-reads")]
     pub(crate) fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        self.link_set_of(SetOf::Filter(id))
+    }
+
+    /// The set the row `of` names keeps, an entity's or a write filter's: the one read of both
+    /// kinds, under one hold of the session, which each read door of a set calls.
+    #[cfg(feature = "set-reads")]
+    #[inline(never)]
+    fn link_set_of(&self, of: SetOf) -> Option<LinkRestriction> {
         let core = self.live()?;
-        let row = tables(&core.0.app).write_filter(row_of(id)?)?;
-        Some(row.links().restriction())
+        let tables = tables(&core.0.app);
+        match of {
+            SetOf::Filter(id) => Some(tables.write_filter(row_of(id)?)?.links().restriction()),
+            SetOf::Entity(declared) => {
+                // `links_of` answers every link for a row that stands no more; that one answers
+                // none.
+                tables.entity_of(declared)?;
+                Some(tables.links_of(declared).restriction())
+            }
+        }
     }
 
     /// The session's [`SessionApi::address_write_filter`].
@@ -24632,12 +24657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // build that reads one back (`set-reads`).
     #[cfg(feature = "set-reads")]
     pub(crate) fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
-        let declared = DeclaredRow::from_bits(row.bits())?;
-        let guard = self.live()?;
-        let tables = tables(&guard.0.app);
-        // `links_of` answers every link for a row that stands no more; that one answers none.
-        tables.entity_of(declared)?;
-        Some(tables.links_of(declared).restriction())
+        self.link_set_of(SetOf::Entity(DeclaredRow::from_bits(row.bits())?))
     }
 
     /// The session's [`SessionApi::token_state`].

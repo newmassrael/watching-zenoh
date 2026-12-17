@@ -161,8 +161,9 @@ Row c is `crates/wz-capi-pico/src/door.rs` @
 | L3 | the door's second row making, `table_of` per declaration | -80 to -160 |
 | L4 | one of the two reader walks and its face and group naming | -500 to -1,000 |
 | L5 | closed: each origin function is a one-line wrapper of a `LinkSlot` range, inlined as a few instructions where it is called, so no body goes | 0 |
+| L6 | the second read of a row's set: an entity's and a write filter's, each its own hold of the session | -80 to -200 |
 
-Ship total -880 to -1,660 B; off images -100 to -300 B each from L1. Each estimate is read
+Ship total -960 to -1,860 B; off images -100 to -300 B each from L1. Each estimate is read
 against the step's own verdict; a step that does not shrink its image is reverted.
 
 ## 4. Steps and their order
@@ -174,5 +175,6 @@ against the step's own verdict; a step that does not shrink its image is reverte
 | L3 | one row making, the peer mask at the open | ship | `crates/wz-capi-pico/src/link_table.rs` and `crates/wz-capi-coop/src/tests/link_sets.rs` |
 | L4 | one reader walk | ship | the matching-links and token-state tests (`crates/wz-capi-pico/src/link_reads.rs`, `crates/wz-capi-pico/src/token_state.rs`) |
 | L5 | closed, not a size step (3.4); the group's second numbering goes with the tokio engine (`docs/design/tokio-engine-exit.md`, T7) | none | `the_groups_are_numbered_by_their_row`, `the_open_joins_the_rows_after_the_keys_group` |
+| L6 | one read of a row's set, an entity's or a write filter's | ship | `an_entitys_set_is_read_back_off_its_row`, `each_entity_reads_back_the_set_it_was_declared_on` |
 
 L1 first: it is the contract's first line, and the only step that moves the three off images.
