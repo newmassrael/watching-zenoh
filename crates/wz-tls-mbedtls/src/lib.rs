@@ -82,6 +82,34 @@ pub mod quic;
 pub mod sha256;
 pub mod stream;
 
+/// Where the library's random bytes come from, as the build chose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RngSource {
+    /// The operating system's generator, read for each request with no generator of the
+    /// library's in front of it: a build of the pinned library, which is a host's
+    /// (`config/wz_tls_crypto_config.h`).
+    Os,
+    /// A DRBG of the library's over the entropy the platform's TRNG driver injects: an MCU
+    /// image, whose own build configures the library by Kconfig
+    /// (`CONFIG_MBEDTLS_PSA_CRYPTO_LEGACY_RNG`).
+    InjectedEntropy,
+}
+
+impl RngSource {
+    /// The source of a build: one of the pinned library (`vendored`) is a host's, and any other
+    /// is an MCU image's.
+    const fn of_build(vendored: bool) -> Self {
+        if vendored {
+            Self::Os
+        } else {
+            Self::InjectedEntropy
+        }
+    }
+}
+
+/// This build's source of random bytes.
+pub const RNG_SOURCE: RngSource = RngSource::of_build(cfg!(feature = "vendored"));
+
 // The tests run the channel, so they link the library `vendored` builds.
 #[cfg(all(test, feature = "vendored"))]
 mod tests;

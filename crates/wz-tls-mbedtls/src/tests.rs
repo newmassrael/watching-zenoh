@@ -393,40 +393,48 @@ fn the_key_store_takes_its_slots_from_the_arena_as_keys_are_made() {
     );
 }
 
+/// The configuration `vendored` builds the library with, for a host.
+const HOST_CRYPTO_CONFIG: &str = include_str!("../config/wz_tls_crypto_config.h");
+
+/// The Kconfig of each Zephyr image that builds the channel, by the image's name.
+const ZEPHYR_CHANNEL_IMAGES: [(&str, &str); 5] = [
+    (
+        "zephyr-tls-fit",
+        include_str!("../../../deploy/zephyr-tls-fit/prj.conf"),
+    ),
+    (
+        "zephyr-tls-loopback",
+        include_str!("../../../deploy/zephyr-tls-loopback/prj.conf"),
+    ),
+    (
+        "zephyr-admin-loopback",
+        include_str!("../../../deploy/zephyr-admin-loopback/prj.conf"),
+    ),
+    (
+        "zephyr-admin-node t2g_client_tls",
+        include_str!("../../../deploy/zephyr-admin-node/overlays/t2g_client_tls.conf"),
+    ),
+    (
+        "zephyr-admin-node qemu_admin_fixed_tls",
+        include_str!("../../../deploy/zephyr-admin-node/overlays/qemu_admin_fixed_tls.conf"),
+    ),
+];
+
+/// Whether `text` holds `line` as a line of its own.
+fn states(text: &str, line: &str) -> bool {
+    text.lines().any(|l| l.trim() == line)
+}
+
 /// AES's round tables are constants of the image in every build of the channel: the configuration
 /// `vendored` builds with and each Zephyr image that wants AES state it, so no build computes
 /// them into zeroed static memory before its first record.
 #[test]
 fn every_build_of_the_channel_keeps_aes_round_tables_as_constants() {
-    const HOST: &str = include_str!("../config/wz_tls_crypto_config.h");
-    const ZEPHYR: [(&str, &str); 5] = [
-        (
-            "zephyr-tls-fit",
-            include_str!("../../../deploy/zephyr-tls-fit/prj.conf"),
-        ),
-        (
-            "zephyr-tls-loopback",
-            include_str!("../../../deploy/zephyr-tls-loopback/prj.conf"),
-        ),
-        (
-            "zephyr-admin-loopback",
-            include_str!("../../../deploy/zephyr-admin-loopback/prj.conf"),
-        ),
-        (
-            "zephyr-admin-node t2g_client_tls",
-            include_str!("../../../deploy/zephyr-admin-node/overlays/t2g_client_tls.conf"),
-        ),
-        (
-            "zephyr-admin-node qemu_admin_fixed_tls",
-            include_str!("../../../deploy/zephyr-admin-node/overlays/qemu_admin_fixed_tls.conf"),
-        ),
-    ];
-    let states = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
     assert!(
-        states(HOST, "#define MBEDTLS_AES_ROM_TABLES"),
+        states(HOST_CRYPTO_CONFIG, "#define MBEDTLS_AES_ROM_TABLES"),
         "the vendored configuration computes AES's tables into RAM"
     );
-    for (image, conf) in ZEPHYR {
+    for (image, conf) in ZEPHYR_CHANNEL_IMAGES {
         assert!(
             states(conf, "CONFIG_PSA_WANT_KEY_TYPE_AES=y"),
             "{image} no longer wants AES: drop it from this list"
@@ -434,6 +442,78 @@ fn every_build_of_the_channel_keeps_aes_round_tables_as_constants() {
         assert!(
             states(conf, "CONFIG_MBEDTLS_AES_ROM_TABLES=y"),
             "{image} computes AES's tables into RAM"
+        );
+    }
+}
+
+/// The archive named one of `files` (its Unix and its MSVC name) in `dir`, read whole.
+fn archive_in(dir: &str, files: [&str; 2]) -> Vec<u8> {
+    let path = files
+        .iter()
+        .map(|file| std::path::Path::new(dir).join(file))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("none of {files:?} in {dir}"));
+    std::fs::read(path).expect("an archive the build wrote is readable")
+}
+
+/// A host build draws its random bytes from the operating system's generator for each request,
+/// with no DRBG and no entropy module of the library's built: the source the build names, the
+/// configuration and what the libraries define agree (CONTROL: each index is read). Turned red by
+/// a configuration that builds a DRBG again (`MBEDTLS_CTR_DRBG_C`, or
+/// `MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG` left out of `config/wz_tls_crypto_config.h`), or a channel
+/// that no longer supplies the generator (`mbedtls_psa_external_get_random`, `csrc/wz_tls.c`).
+#[test]
+fn a_host_build_reads_the_os_generator_and_builds_no_drbg() {
+    assert_eq!(crate::RNG_SOURCE, crate::RngSource::Os);
+    assert!(states(
+        HOST_CRYPTO_CONFIG,
+        "#define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG"
+    ));
+    let crypto = archive_in(
+        env!("WZ_TLS_LIBRARY_DIR"),
+        ["libtfpsacrypto.a", "tfpsacrypto.lib"],
+    );
+    assert!(
+        wz_cdylib_build::archive_defines(&crypto, "psa_generate_random"),
+        "CONTROL: the crypto library's index"
+    );
+    for drbg in [
+        "mbedtls_ctr_drbg_seed",
+        "mbedtls_ctr_drbg_random",
+        "mbedtls_entropy_func",
+    ] {
+        assert!(!wz_cdylib_build::archive_defines(&crypto, drbg), "{drbg}");
+    }
+    let channel = archive_in(env!("OUT_DIR"), ["libwz_tls.a", "wz_tls.lib"]);
+    assert!(
+        wz_cdylib_build::archive_defines(&channel, "wz_tls_session_open"),
+        "CONTROL: the channel's index"
+    );
+    assert!(wz_cdylib_build::archive_defines(
+        &channel,
+        "mbedtls_psa_external_get_random"
+    ));
+}
+
+/// An MCU image draws its random bytes from a DRBG of the library's over the entropy its TRNG's
+/// driver injects: a build that is not of the pinned library names that source, and each Zephyr
+/// image that builds the channel states the DRBG and hands the library no generator of its own.
+/// Turned red by an image that turns the DRBG off or states an external generator, or a source of
+/// such a build other than the injected entropy (`RngSource::of_build`).
+#[test]
+fn an_mcu_build_draws_from_a_drbg_over_the_entropy_its_platform_injects() {
+    assert_eq!(
+        crate::RngSource::of_build(false),
+        crate::RngSource::InjectedEntropy
+    );
+    for (image, conf) in ZEPHYR_CHANNEL_IMAGES {
+        assert!(
+            states(conf, "CONFIG_MBEDTLS_PSA_CRYPTO_LEGACY_RNG=y"),
+            "{image} has no DRBG over its entropy"
+        );
+        assert!(
+            !states(conf, "CONFIG_MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG=y"),
+            "{image} hands the library a generator of its own"
         );
     }
 }
