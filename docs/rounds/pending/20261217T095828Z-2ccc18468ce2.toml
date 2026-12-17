@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement gen-out step 3a: the package fixtures are written by the landing alone, a lane that writes them is refused, and main is checked to hold them current.
+'''
+changes = '''
+- bx.toml [actions.package-fixtures] as the second derive; wz_config --write and --check neither write nor judge the corpus (landing_writer_findings checks the landing rewrites it).
+- Lane refusal in land preflight TipGate 1l and pre-push gate 1l; main currency in pre-push gate 1m.
+- Deleted old bodies: package_fixture_findings, write_package_fixtures, cmd_write fixture writes, the wz_package generator and covers, two .gitattributes lines and 125 merge.derived paths, 125 bx output lines.
+'''
+verification = '''
+- derived_merge selftest 143 and check PASS; derive_outputs selftest and check 0; land_preflight and wz_package selftests OK (3 red, 4 green arms); wz_config check 0; wz-verify hook_ 32 passed; clippy wz-verify 0; shellcheck pre-push 0; deterministic_test_layer and static gates 0.
+- Kind: replacement gen-out, step 3a of 5; no image moves.
+'''
+carry = '''
+- A branch in flight that wrote fixtures is refused by 1l and repaid by the checkout line the gate prints.
+'''
