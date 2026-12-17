@@ -3961,65 +3961,6 @@ mod mandatory_extension_seam_tests {
 
 /// The walk of a frame asks its host's ingress of every record it reads, lent or owned, before it
 /// hands one: the one admission of the receive.
-/// The Request(Query) a peer writes for a request id on a literal key, laid out byte by byte so a
-/// build that writes no Query (`request-query` off) walks the same record, its body crossed, and
-/// checked against the session's own builder where it writes one.
-#[cfg(all(
-    test,
-    any(
-        all(
-            feature = "alloc",
-            feature = "codec-frame",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "codec-declare"
-        ),
-        all(
-            feature = "rx-shared-bytes",
-            feature = "codec-frame",
-            feature = "codec-request",
-            feature = "session-unicast"
-        )
-    )
-))]
-mod request_wire {
-    use alloc::vec::Vec;
-
-    /// The Request's header naming a literal key: MID 0x1C, N (a suffix) 0x20, M (the sender's
-    /// mapping) 0x40.
-    const REQUEST_LITERAL: u8 = 0x7C;
-    /// The bare Query body's header: MID 0x03, no flag.
-    const QUERY: u8 = 0x03;
-
-    /// The bytes of a Request(Query) numbered `rid` on the literal `key`, each of whose fields
-    /// fits one byte of its VLE.
-    pub(super) fn literal(rid: u8, key: &str) -> Vec<u8> {
-        assert!(rid < 0x80 && key.len() < 0x80, "one-byte VLE fields");
-        let mut wire = alloc::vec![REQUEST_LITERAL, rid, 0x00, key.len() as u8];
-        wire.extend_from_slice(key.as_bytes());
-        wire.push(QUERY);
-        wire
-    }
-
-    /// The bytes laid out by hand are the ones the session's builder writes. Turned red by a
-    /// header, field or body byte of `literal` the builder does not write.
-    #[cfg(feature = "request-query")]
-    #[test]
-    fn the_request_laid_out_by_hand_is_the_one_the_builder_writes() {
-        for rid in [1, 2] {
-            let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
-            let built =
-                crate::request_build::build_request_query(u32::from(rid), key).expect("request");
-            assert_eq!(
-                built.try_as_borrowed().expect("a view").encode_to_vec(),
-                literal(rid, "demo/q")
-            );
-        }
-    }
-}
-
 #[cfg(all(
     test,
     feature = "alloc",
@@ -4086,7 +4027,7 @@ mod walk_admission_tests {
     /// A Request, a kind every build of this module reads (`codec-request`), its Query body
     /// crossed where the build reads none (`request-query` off).
     fn request() -> Vec<u8> {
-        super::request_wire::literal(1, "demo/q")
+        crate::request_build::laid_out::literal(1, "demo/q")
     }
 
     /// One record of each kind a session reads, in the order a peer writes them one after another:
@@ -4324,7 +4265,7 @@ mod walk_frame_tests {
     fn each_record_of_a_lent_frame_carries_it() {
         let mut payload = alloc::vec::Vec::new();
         for rid in [1, 2] {
-            payload.extend(super::request_wire::literal(rid, "demo/q"));
+            payload.extend(crate::request_build::laid_out::literal(rid, "demo/q"));
         }
         let frame = RxBytes::lend(payload);
         let mut host = Frames {

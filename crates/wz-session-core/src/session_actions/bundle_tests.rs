@@ -2537,10 +2537,13 @@ mod reply_egress_gate {
 /// of message the link's owner sends is asked of it once, a refused one never reaches the link and
 /// an admitted one is written, a key named by an id the link declared while the gate judged it is
 /// read as its literal, and a link with no gate, or with the gate of replies alone, asks it nothing.
+/// Its sends include a query, which only a build that writes Query bodies makes (`send_get_parts`).
 #[cfg(all(
     wz_egress_gate,
     feature = "codec-push",
     feature = "codec-request",
+    feature = "request-query",
+    feature = "storage-profile",
     feature = "declare-subscriber",
     feature = "declare-keyexpr",
     feature = "declare-undeclare",
@@ -10959,10 +10962,7 @@ mod unicast_transport {
         let push = crate::push_build::build_push_literal("a/1", b"v")
             .expect("a literal put")
             .encode_to_vec();
-        let key = crate::wire_key::WireKey::from_parts(0, Some("a/2")).expect("a literal key");
-        let request = crate::request_build::build_request_query(7, key)
-            .expect("a query")
-            .encode_to_vec();
+        let request = crate::request_build::laid_out::literal(7, "a/2");
         // A reliable `Frame` at SN 1 that carries both.
         let head = [T_MID_FRAME | FLAG_T_FRAME_R, 0x01];
         let datagram = [&head[..], &push, &request].concat();

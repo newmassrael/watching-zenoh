@@ -7471,6 +7471,7 @@ mod tests {
         use crate::declare_build::{build_declare_kexpr, build_declare_queryable};
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
+        #[cfg(feature = "request-query")]
         use crate::request_build::build_request_query;
         use alloc::boxed::Box;
         use alloc::string::{String, ToString};
@@ -7481,7 +7482,7 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
         let mut named = |src, key: &str| -> Vec<Option<String>> {
-            let messages = [
+            let mut messages = vec![
                 NetworkMessage::Declare(Box::new(
                     build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 2, key).unwrap(),
                 )),
@@ -7489,32 +7490,35 @@ mod tests {
                     build_declare_queryable(crate::policy::DeclareQosExt::Stamped, 3, 2, None)
                         .unwrap(),
                 )),
-                NetworkMessage::Request(Box::new(
-                    build_request_query(
-                        1,
-                        crate::wire_key::WireKey::from_parts(2, None).expect("a key"),
-                    )
-                    .unwrap(),
-                )),
-                NetworkMessage::Interest(
-                    build_interest_exact(
-                        4,
-                        InterestKinds::QUERYABLES,
-                        true,
-                        false,
-                        Some((2, None)),
-                    )
-                    .unwrap(),
-                ),
             ];
+            // A Request is made only where its Query is: a build that writes none has no owned
+            // Request to hand the dispatcher.
+            #[cfg(feature = "request-query")]
+            messages.push(NetworkMessage::Request(Box::new(
+                build_request_query(
+                    1,
+                    crate::wire_key::WireKey::from_parts(2, None).expect("a key"),
+                )
+                .unwrap(),
+            )));
+            messages.push(NetworkMessage::Interest(
+                build_interest_exact(4, InterestKinds::QUERYABLES, true, false, Some((2, None)))
+                    .unwrap(),
+            ));
             lent_from(&mut d, src, &messages)
                 .into_iter()
                 .skip(1)
                 .map(|(_, key)| key)
                 .collect()
         };
-        // Each reaches the session as a literal, readable with no alias table at all.
-        let own = |key: &str| vec![Some(key.to_string()); 3];
+        // Each reaches the session as a literal, readable with no alias table at all: the
+        // queryable, the Request where the build makes one, and the Interest.
+        let named_after_the_alias = if cfg!(feature = "request-query") {
+            3
+        } else {
+            2
+        };
+        let own = |key: &str| vec![Some(key.to_string()); named_after_the_alias];
         assert_eq!(named(SRC_A, "test/A"), own("test/A"));
         assert_eq!(named(SRC_B, "test/B"), own("test/B"));
     }

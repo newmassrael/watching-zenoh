@@ -4325,13 +4325,12 @@ mod rejoined_frame_tests {
     use crate::reassembly_dispatch::ChainBytes;
     use alloc::vec::Vec;
 
-    /// Two Requests, as one rejoined message's bytes.
+    /// Two Requests, as one rejoined message's bytes, their Query crossed where the build reads
+    /// none.
     fn two_requests() -> Vec<u8> {
-        let key = || crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
         let mut message = Vec::new();
         for rid in [1, 2] {
-            let request = crate::request_build::build_request_query(rid, key()).expect("request");
-            message.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+            message.extend(crate::request_build::laid_out::literal(rid, "demo/q"));
         }
         message
     }
