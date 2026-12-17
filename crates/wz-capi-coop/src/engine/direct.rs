@@ -6852,20 +6852,11 @@ enum Looked {
 /// (`Session::serve_session`): the session's own work, which no face's look carries.
 #[cfg(any(feature = "listen", feature = "group"))]
 struct SessionServed {
-    /// When a periodic job is due by the bookkeeping's reading (`Session::run_due_tickers`).
-    jobs_due_ms: Option<u64>,
+    /// The program calls it left, made with no lock held (`Session::make_seat_calls`).
+    calls: SeatCalls,
     /// Whether a port is to be asked for a connection (`Session::accept_links`).
     #[cfg(feature = "listen")]
     accepts: bool,
-    /// Whether a lost link left tokens its peer declared to retract
-    /// (`Session::hand_lost_tokens`).
-    #[cfg(feature = "liveliness")]
-    retracts: bool,
-    /// The gets the bookkeeping ended past their deadline (`Session::end_gets`).
-    gets_ended: SeatGets,
-    /// Whether the bookkeeping moved a matching listener's verdict
-    /// (`Session::tell_matching`).
-    matching: bool,
     /// Whether the dial role's face settled with endpoints besides it owed their faces, dialled
     /// once the session's lock is let go of (`Session::dial_besides`).
     #[cfg(feature = "listen")]
@@ -6908,17 +6899,6 @@ pub(super) struct SeatCalls {
 
 #[cfg(any(feature = "listen", feature = "group"))]
 impl SeatCalls {
-    /// The calls `served` left.
-    fn of(served: &SessionServed) -> Self {
-        Self {
-            #[cfg(feature = "liveliness")]
-            lost_tokens: served.retracts,
-            gets_ended: served.gets_ended,
-            matching: served.matching,
-            jobs_due_ms: served.jobs_due_ms,
-        }
-    }
-
     /// Whether any call is left.
     #[cfg(wz_leaders)]
     fn any(&self) -> bool {
@@ -8603,7 +8583,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.serve_session(&mut held.0, now_us)
         };
-        let jobs_due_ms = self.make_seat_calls(SeatCalls::of(&served));
+        let jobs_due_ms = self.make_seat_calls(served.calls);
         #[cfg(feature = "router")]
         self.carry_router(served.router);
         if let Some(started_ms) = jobs_due_ms {
@@ -10239,7 +10219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let now_us = now_us.unwrap_or_else(|| core.now_us());
             self.serve_session(core, now_us)
         };
-        let calls = SeatCalls::of(&served);
+        let calls = served.calls;
         // A read that leads makes them once it stood up (`Self::lead_read`), so the next read
         // leads while a callback runs; the one reader of a session makes them here.
         #[cfg(not(wz_leaders))]
@@ -10419,7 +10399,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.settle_ledger();
         }
         SessionServed {
-            jobs_due_ms: core.jobs_due_at(now_us),
+            calls: SeatCalls {
+                #[cfg(feature = "liveliness")]
+                lost_tokens: core.faces.retracting(),
+                #[cfg(not(wz_owners))]
+                gets_ended: self.ended_gets(core),
+                #[cfg(wz_owners)]
+                gets_ended: tables_mut(&mut core.app).leave_ended_gets(),
+                matching,
+                jobs_due_ms: core.jobs_due_at(now_us),
+            },
             // A port whose time to be listened on again came is listened on where ports are asked.
             #[cfg(feature = "listen")]
             accepts: core.engine.transport.links.ports_to_ask()
@@ -10430,13 +10419,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             gossip: core.engine.gossip_owes(),
             #[cfg(feature = "router")]
             router: self.router_turn(&mut core.engine.router_tick_us, now_us),
-            #[cfg(feature = "liveliness")]
-            retracts: core.faces.retracting(),
-            #[cfg(not(wz_owners))]
-            gets_ended: self.ended_gets(core),
-            #[cfg(wz_owners)]
-            gets_ended: tables_mut(&mut core.app).leave_ended_gets(),
-            matching,
         }
     }
 
