@@ -186,7 +186,10 @@ begun and the read returns, the holder lets go, and the look that follows begins
 **A new face never waits.** A face taken off a port, or dialled beside the dial role's, is given
 the face table's first free place whose row's place is free (`Session::row_for`): a row whose
 last link's parts a send still holds is not a free place yet, and is passed over unless the try
-lets them go. With every free row held, the link is refused as one past `max_faces` is, the
+lets them go. A row that owes the parts of a joined link it lost (`Left::JoinedOwed`, step L7a of
+`l3-W1`) is such a row too: one guard (`Session::room_takes_link`) pays them first by a try of
+the joined face's place, for a dial's begin and a taken link's row alike, so the handshake's
+placing never meets owed parts and keeps no wait of its own. With every free row held, the link is refused as one past `max_faces` is, the
 answer it would have had had it come before the last link went: the connection is taken into a
 place of the read's frame and closed there. A dial beside the dial role's is refused the same
 way, so nothing keeps its endpoint's name to begin it later. Tests hold both cases: with one row,
