@@ -35,6 +35,28 @@
 
 /// Types of the core's values (`crate::abi`).
 pub mod abi {
+    // The one rule of an owned type's null, take and drop, which this library compiles as the
+    // core does (`crate::owned_rule`): the doors drop their own types by it. Which of it a build
+    // uses is its doors' choice.
+    #[allow(unused_imports)]
+    pub(crate) use crate::owned_rule::*;
+
+    /// The row a door enters in the registry the core's test of the gravestones walks (the
+    /// core's `owned_rows`): this library enters none, as the core's library does not.
+    #[allow(unused_macros)]
+    macro_rules! owned_row {
+        ($($row:tt)*) => {};
+    }
+    #[allow(unused_imports)]
+    pub(crate) use owned_row;
+
+    /// Whether a drop is counted instead of let go: never in this library, which has no test
+    /// of the gravestones of its own.
+    #[cfg(test)]
+    pub(crate) fn counted_instead() -> bool {
+        false
+    }
+
     /// An owned string (pico `z_owned_string_t`), four words of the core's.
     #[repr(C)]
     pub struct z_owned_string_t {

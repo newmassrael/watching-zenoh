@@ -77,6 +77,13 @@ mod ffi;
 #[path = "../../wz-capi-pico/src/door_reads.rs"]
 mod door_reads;
 
+// The rule every owned type's null, take and drop follows, compiled here as the core compiles it:
+// the doors drop their own types by it, named through the view's `abi` as the core's `abi` names
+// it. Which of it a build uses is its doors' choice, as the panic guard's.
+#[allow(dead_code, unused_macros, unused_imports)]
+#[path = "../../wz-capi-pico/src/owned_rule.rs"]
+mod owned_rule;
+
 // The macro each block of imports from the core is written in, naming the core library the build
 // names (`build.rs`).
 include!(concat!(env!("OUT_DIR"), "/core_imports.rs"));
