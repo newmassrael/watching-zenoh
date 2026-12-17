@@ -2,7 +2,7 @@
   "schema": 1,
   "catalog_version": 2,
   "built_from": {
-    "commit": "b6b7cedb653f7f78a9931b92f7cfd668f576dc93",
+    "commit": "26b45aba250faed2db8a0be77d60f44e2d5d6b16",
     "tree_clean": true
   },
   "platform": {
@@ -16,7 +16,7 @@
   },
   "profile": null,
   "toolchain": {
-    "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
     "cc": "aarch64-poky-linux-gcc (GCC) 11.5.0",
     "sdk": {
       "kind": "yocto",
@@ -39,8 +39,8 @@
       "name": "libwz_capi_pico.so",
       "kind": "shared-library",
       "path": "lib/libwz_capi_pico.so",
-      "sha256": "b12ef9fae21cf721dfcd46e0deb66132737fa95968aeaf98ba9143fd221d56e6",
-      "size": 5519184,
+      "sha256": "8533a6ef421243c11432e68fd80bd199442b1cd51dd94c61f51f9e7373fca2cb",
+      "size": 448448,
       "elf": {
         "class": 64,
         "machine": "aarch64",
@@ -51,14 +51,6 @@
         "rpath": null,
         "needed": [
           {
-            "soname": "libgcc_s.so.1",
-            "provided_by": "system"
-          },
-          {
-            "soname": "libm.so.6",
-            "provided_by": "system"
-          },
-          {
             "soname": "libc.so.6",
             "provided_by": "system"
           }
@@ -67,29 +59,21 @@
           "glibc": "GLIBC_2.34",
           "android_api_note": null,
           "symbol_version_tags": [
-            "GCC_3.0",
-            "GCC_3.3",
-            "GCC_4.2.0",
             "GLIBC_2.17",
-            "GLIBC_2.18",
             "GLIBC_2.25",
-            "GLIBC_2.28",
-            "GLIBC_2.29",
-            "GLIBC_2.30",
-            "GLIBC_2.32",
-            "GLIBC_2.33",
             "GLIBC_2.34"
           ]
         }
       },
       "abi": {
         "family": "capi-pico",
-        "revision": 1,
+        "revision": 108,
         "layout": {
           "multi_thread": true,
-          "unstable_api": true,
+          "unstable_api": false,
           "local_subscriber": false,
-          "local_queryable": false
+          "local_queryable": false,
+          "admin_space": false
         }
       },
       "provides": [
@@ -98,128 +82,35 @@
         }
       ],
       "features": [
-        "advanced",
-        "connectivity",
-        "default",
-        "engine-tokio",
-        "gossip",
+        "lease-expiry-close",
+        "link-tcp",
         "link-udp",
         "liveliness",
         "liveliness-get",
         "multi-thread",
         "multicast-transport",
+        "os-host",
         "peer",
         "query",
         "queryable",
-        "rx-busy-poll",
         "scout",
-        "serial-drive-own-thread",
-        "unstable-api"
+        "tables-on-use"
       ],
       "resolved_features": {
-        "wz-runtime-tokio": [
-          "attachment-bytes",
-          "codec-close",
-          "codec-declare",
-          "codec-fragment",
-          "codec-frame",
-          "codec-hello",
-          "codec-init-body",
-          "codec-join",
-          "codec-keep-alive",
-          "codec-open-body",
-          "codec-push",
-          "codec-request",
-          "codec-response",
-          "codec-response-final",
-          "codec-scout",
-          "declare-final",
-          "declare-interest",
-          "declare-keyexpr",
-          "declare-queryable",
-          "declare-subscriber",
-          "declare-token",
-          "declare-undeclare",
-          "ext-pubsub-advanced-cache",
-          "ext-pubsub-advanced-history",
-          "ext-pubsub-advanced-publisher",
-          "ext-pubsub-advanced-recovery",
-          "ext-pubsub-advanced-subscriber",
-          "ext-pubsub-sample-miss-detection",
-          "ext-pubsub-serde-codec",
-          "keyexpr-canon",
-          "keyexpr-dollar-star",
-          "keyexpr-includes",
-          "keyexpr-wildcard-double",
-          "keyexpr-wildcard-single",
-          "link-interfaces",
-          "liveliness-get",
-          "liveliness-history",
-          "liveliness-subscriber",
-          "liveliness-token",
-          "locator-iface",
-          "pubsub-allow-loop",
-          "pubsub-attachment",
-          "pubsub-congestion-control",
-          "pubsub-delete",
-          "pubsub-encoding",
-          "pubsub-express",
-          "pubsub-priority",
-          "pubsub-put",
-          "pubsub-qos",
-          "pubsub-source-info",
-          "pubsub-timestamp",
-          "query-attachment",
-          "query-consolidation",
-          "query-get",
-          "query-queryable",
-          "query-reply",
-          "query-reply-err",
-          "query-selector-parameters",
-          "query-source-info",
-          "query-target",
-          "query-timeout",
-          "query-value",
-          "reassembly",
-          "reply-source-info",
-          "routing-accept",
-          "routing-gossip",
-          "scouting-active",
-          "scouting-responder",
-          "session-matching",
-          "session-reconnect",
-          "session-unicast-accept",
-          "session-unicast-open",
-          "storage-backend",
-          "time-hlc",
-          "timestamp-wall-clock",
-          "transport-batching",
-          "transport-fragmentation",
-          "transport-keepalive",
-          "transport-link-tcp",
-          "transport-link-udp",
-          "transport-multicast",
-          "transport-unicast",
-          "zenoh-config"
-        ],
         "wz-capi-pico": [
-          "advanced",
-          "connectivity",
-          "default",
-          "engine-tokio",
-          "gossip",
+          "lease-expiry-close",
+          "link-tcp",
           "link-udp",
           "liveliness",
           "liveliness-get",
           "multi-thread",
           "multicast-transport",
+          "os-host",
           "peer",
           "query",
           "queryable",
-          "rx-busy-poll",
           "scout",
-          "serial-drive-own-thread",
-          "unstable-api"
+          "tables-on-use"
         ]
       },
       "device_requires": [
@@ -251,8 +142,8 @@
       "name": "libwz_capi_c.so",
       "kind": "shared-library",
       "path": "lib/libwz_capi_c.so",
-      "sha256": "ef3c65b1543dcc02792ad66fe0bd7388e962d5e4f313ba7fc9d8ca88230d3761",
-      "size": 11742152,
+      "sha256": "2259ecacbb2fd89f0edb8b869889b48f98584862f99ffd117ced22badbefdd12",
+      "size": 6329392,
       "elf": {
         "class": 64,
         "machine": "aarch64",
@@ -300,7 +191,7 @@
       },
       "abi": {
         "family": "capi-c",
-        "revision": 6,
+        "revision": 31,
         "layout": {
           "unstable_api": true,
           "shared_memory": false
@@ -312,23 +203,38 @@
         }
       ],
       "features": [
-        "advanced",
+        "accept-pending-close",
         "auth_pubkey",
         "auth_usrpwd",
-        "default",
-        "e2e-sender",
+        "concurrent-reads",
         "gossip",
-        "group",
+        "handshake-sieve",
         "interceptors",
+        "interest-answer",
+        "interest-future",
+        "link-accessors",
+        "link-admission",
         "link-udp",
+        "listen-in-background",
         "liveliness",
         "liveliness-get",
+        "local-queryable",
+        "local-subscriber",
         "multicast-transport",
+        "os-host",
         "peer",
+        "peer-close-final",
+        "peer-scouting",
         "query",
         "queryable",
+        "reconnect-pace",
+        "router-node",
         "scout",
+        "scout-wildcard-ask",
+        "thread-names",
         "timestamping",
+        "tls-empty-roots-refused",
+        "tls-material-at-link",
         "transport_compression",
         "transport_multilink",
         "transport_quic",
@@ -337,110 +243,7 @@
         "transport_unixsock-stream",
         "transport_ws"
       ],
-      "resolved_features": {
-        "wz-runtime-tokio": [
-          "access-acl",
-          "access-downsampling",
-          "access-extauth-pubkey",
-          "access-extauth-usrpwd",
-          "access-quota",
-          "attachment-bytes",
-          "codec-close",
-          "codec-declare",
-          "codec-fragment",
-          "codec-frame",
-          "codec-hello",
-          "codec-init-body",
-          "codec-join",
-          "codec-keep-alive",
-          "codec-open-body",
-          "codec-push",
-          "codec-request",
-          "codec-response",
-          "codec-response-final",
-          "codec-scout",
-          "declare-final",
-          "declare-interest",
-          "declare-keyexpr",
-          "declare-queryable",
-          "declare-subscriber",
-          "declare-token",
-          "declare-undeclare",
-          "ext-pubsub-advanced-cache",
-          "ext-pubsub-advanced-history",
-          "ext-pubsub-advanced-publisher",
-          "ext-pubsub-advanced-recovery",
-          "ext-pubsub-advanced-subscriber",
-          "ext-pubsub-group-membership",
-          "ext-pubsub-sample-miss-detection",
-          "ext-pubsub-serde-codec",
-          "keyexpr-canon",
-          "keyexpr-dollar-star",
-          "keyexpr-includes",
-          "keyexpr-wildcard-double",
-          "keyexpr-wildcard-single",
-          "link-interfaces",
-          "liveliness-get",
-          "liveliness-history",
-          "liveliness-subscriber",
-          "liveliness-token",
-          "locator-iface",
-          "pubsub-allow-loop",
-          "pubsub-attachment",
-          "pubsub-congestion-control",
-          "pubsub-delete",
-          "pubsub-encoding",
-          "pubsub-express",
-          "pubsub-priority",
-          "pubsub-put",
-          "pubsub-qos",
-          "pubsub-source-info",
-          "pubsub-timestamp",
-          "query-attachment",
-          "query-consolidation",
-          "query-get",
-          "query-queryable",
-          "query-reply",
-          "query-reply-err",
-          "query-selector-parameters",
-          "query-source-info",
-          "query-target",
-          "query-timeout",
-          "query-value",
-          "reassembly",
-          "reply-source-info",
-          "routing-accept",
-          "routing-gossip",
-          "scouting-active",
-          "scouting-responder",
-          "session-extauth",
-          "session-extcompression",
-          "session-extqos",
-          "session-matching",
-          "session-reconnect",
-          "session-unicast-accept",
-          "session-unicast-open",
-          "storage-backend",
-          "time-hlc",
-          "timestamp-wall-clock",
-          "transport-batching",
-          "transport-fragmentation",
-          "transport-keepalive",
-          "transport-link-quic",
-          "transport-link-quic-datagram",
-          "transport-link-tcp",
-          "transport-link-tls",
-          "transport-link-udp",
-          "transport-link-unixsock",
-          "transport-link-ws",
-          "transport-lowlatency",
-          "transport-multicast",
-          "transport-multilink",
-          "transport-qos",
-          "transport-unicast",
-          "zenoh-config"
-        ]
-      },
+      "resolved_features": {},
       "device_requires": [
         "entropy",
         "filesystem",
@@ -474,8 +277,8 @@
       "name": "wz-ap-demo",
       "kind": "executable",
       "path": "bin/wz-ap-demo",
-      "sha256": "be2dfac0840fca8b34ef101364799c71699c1a665ff4bf45b5869478ab729d62",
-      "size": 5021648,
+      "sha256": "e202f0378ffea9d755d7a9de9e05b9cf53ad7d9e455957a26e4db35d5f7b5a0a",
+      "size": 4815376,
       "elf": {
         "class": 64,
         "machine": "aarch64",
@@ -574,6 +377,8 @@
           "declare-subscriber",
           "declare-token",
           "declare-undeclare",
+          "interest-answer",
+          "interest-future",
           "keyexpr-canon",
           "keyexpr-dollar-star",
           "keyexpr-includes",
@@ -584,6 +389,8 @@
           "liveliness-history",
           "liveliness-subscriber",
           "liveliness-token",
+          "local-queryable",
+          "local-subscriber",
           "pubsub-delete",
           "pubsub-encoding",
           "pubsub-put",
@@ -616,31 +423,1025 @@
           "switchboard"
         ]
       },
-      "device_requires": [
-        "entropy",
-        "filesystem",
-        "interface-list",
-        "multicast",
-        "name-resolution",
-        "sockets-tcp",
-        "sockets-udp",
-        "threads",
-        "wall-clock"
-      ],
+      "device_requires": null,
       "requires": [
         "entropy",
         "threads"
       ],
-      "may_require": [
-        "filesystem",
-        "interface-list",
-        "multicast",
-        "name-resolution",
-        "sockets-tcp",
-        "sockets-udp",
-        "wall-clock"
-      ],
-      "unassessed_features": []
+      "may_require": null,
+      "unassessed_features": [
+        "wz-runtime-tokio/interest-answer",
+        "wz-runtime-tokio/interest-future",
+        "wz-runtime-tokio/local-queryable",
+        "wz-runtime-tokio/local-subscriber"
+      ]
+    }
+  ],
+  "headers": [
+    {
+      "path": "include/zenoh-pico.h",
+      "sha256": "763fc3933fd219fcd6f6094042695ccb3e23ec050fde2588bf732c549b433eec",
+      "size": 1170
+    },
+    {
+      "path": "include/zenoh-pico/api/admin_space.h",
+      "sha256": "0c3ee0aed4e136b4bda1b9e7f2b1421b0e06fb392f5d4052317125cbec3ba16f",
+      "size": 2111
+    },
+    {
+      "path": "include/zenoh-pico/api/advanced_publisher.h",
+      "sha256": "d3f15da4f31d17554cae38bddec634a9c8f2a68100e687cdf75c8a709670ace7",
+      "size": 15292
+    },
+    {
+      "path": "include/zenoh-pico/api/advanced_subscriber.h",
+      "sha256": "124a4091d0e69d2646462c18a8152185169d9e239a3569346e9b7716901370b2",
+      "size": 21598
+    },
+    {
+      "path": "include/zenoh-pico/api/constants.h",
+      "sha256": "698d62d245d082f53e08d7d7a3c9a0784a982bc3a8db172d04ff4056d70b1c83",
+      "size": 11539
+    },
+    {
+      "path": "include/zenoh-pico/api/encoding.h",
+      "sha256": "c10ee73b1fc0ea87ec4c3a62a0114242231ac667a3d9ab07795e75c2a1ee5674",
+      "size": 14607
+    },
+    {
+      "path": "include/zenoh-pico/api/handlers.h",
+      "sha256": "01ab9c130af7f1fcff705dca431311db42b656340ffbcb0edbff5dfbe70e9c22",
+      "size": 19632
+    },
+    {
+      "path": "include/zenoh-pico/api/liveliness.h",
+      "sha256": "c7c88d0f65db69ed0bbc1e843372bcdb01babaa69dc31faeb9702d30f6611958",
+      "size": 6272
+    },
+    {
+      "path": "include/zenoh-pico/api/macros.h",
+      "sha256": "9feea55f61b69513c7f1c6e9d8332624c22b97f5dfbfe446d7dff03fade9e909",
+      "size": 96928
+    },
+    {
+      "path": "include/zenoh-pico/api/olv_macros.h",
+      "sha256": "ca9961b7f392dcc515022b4a11e6441567bdfa6b4f373a5e57ef6f241f00b64e",
+      "size": 18808
+    },
+    {
+      "path": "include/zenoh-pico/api/primitives.h",
+      "sha256": "d6711e3877ff1e35664768cd0e444cb739bafe2d6622ad6c1419e42aa1309be6",
+      "size": 121462
+    },
+    {
+      "path": "include/zenoh-pico/api/serialization.h",
+      "sha256": "df538a9a3b38f8195c58bb9f59c8329d94f13bab7c5d87f5e2c1c5baeffde2c6",
+      "size": 29046
+    },
+    {
+      "path": "include/zenoh-pico/api/types.h",
+      "sha256": "83639448af89671af5acc3421ecacdcb0a2c0979ebdb27a907b522127197e5bc",
+      "size": 28387
+    },
+    {
+      "path": "include/zenoh-pico/collections/README.md",
+      "sha256": "684e28de1f786a2411a5342c017dd8fb2b57db8a24495306498c91a09ca8d67c",
+      "size": 99873
+    },
+    {
+      "path": "include/zenoh-pico/collections/advanced_cache.h",
+      "sha256": "c478e387fa96d35e58f9ccb9d9dd70d7489c0a6b1d0f39cb2d51adf45bdf8b89",
+      "size": 2660
+    },
+    {
+      "path": "include/zenoh-pico/collections/algorithms_template.h",
+      "sha256": "1f981380a47093b67dd8b5fca5fb6a1f5c153162fb69731327dd4854a1c0ff27",
+      "size": 11412
+    },
+    {
+      "path": "include/zenoh-pico/collections/arc_slice.h",
+      "sha256": "74bb4f36583b885a59dccccaa767dbb297ebf4597f985385dcaf8989231d2331",
+      "size": 2561
+    },
+    {
+      "path": "include/zenoh-pico/collections/array.h",
+      "sha256": "05c00bb525505f48fab7ece8fef013cfba686968af93aefedbcc9f5c98703e94",
+      "size": 5788
+    },
+    {
+      "path": "include/zenoh-pico/collections/atomic.h",
+      "sha256": "5e432f640edc562c30f05f7d75232bbc28732615c01b76f15a63dd2315da9ba0",
+      "size": 3024
+    },
+    {
+      "path": "include/zenoh-pico/collections/bytes.h",
+      "sha256": "8e7589b46bd246a3aa4193bc9cd856b25b15459ecfee8a4a088c0d9266fcb52b",
+      "size": 4519
+    },
+    {
+      "path": "include/zenoh-pico/collections/cat.h",
+      "sha256": "9a7a096e682e2ea9300422131b1337fcae28a165506ab7e0fd7ed2161b775e09",
+      "size": 1235
+    },
+    {
+      "path": "include/zenoh-pico/collections/element.h",
+      "sha256": "0001dd98d4a2039c0f8f3e089085216a09a63704fbb6eee21299ca0966cf1dc3",
+      "size": 5549
+    },
+    {
+      "path": "include/zenoh-pico/collections/fifo.h",
+      "sha256": "b445fa12f64351c5f70b1ce1ac6251d31de4dcc8c872893a329a5f7af2d39604",
+      "size": 3310
+    },
+    {
+      "path": "include/zenoh-pico/collections/fifo_mt.h",
+      "sha256": "c501f25af1218a7005fa1878747353edbb2a671cf004eb53adf94125f7719701",
+      "size": 1621
+    },
+    {
+      "path": "include/zenoh-pico/collections/hashmap.h",
+      "sha256": "369b31182f281c98b98ec216b098dd1a9a2e004a8426fa5fef5499fc6ce9ce86",
+      "size": 13050
+    },
+    {
+      "path": "include/zenoh-pico/collections/hashmap_template.h",
+      "sha256": "371f16bf1370716d65ff150e0695607e07abcc15f5852438639349325cc607ef",
+      "size": 3538
+    },
+    {
+      "path": "include/zenoh-pico/collections/hashset_template.h",
+      "sha256": "7c6fdda24d43ffbcbb82422a66322916725cd27e73f8ae402a74a289ec58546c",
+      "size": 5201
+    },
+    {
+      "path": "include/zenoh-pico/collections/internal/hashmap_template_internal.h",
+      "sha256": "be3ae6b19ef3ddafdf3c505ec06997cc0b8a059cbb1a7552943de5d48a8438ac",
+      "size": 42912
+    },
+    {
+      "path": "include/zenoh-pico/collections/intmap.h",
+      "sha256": "bdf38fe27d3dfa4a346da2b8a1d2ce3f4038a64a22ceead4af78c5a8952661f6",
+      "size": 14039
+    },
+    {
+      "path": "include/zenoh-pico/collections/lifo.h",
+      "sha256": "e7604e0df1bd791606a59ba5415c537b3ecad63b3fe1225459a82570672fe13b",
+      "size": 3304
+    },
+    {
+      "path": "include/zenoh-pico/collections/list.h",
+      "sha256": "a14049dd4d37ae7e586227574d802b526987df66aaba7d37eaa172fb8385e470",
+      "size": 13577
+    },
+    {
+      "path": "include/zenoh-pico/collections/lru_cache.h",
+      "sha256": "a40a41e8acaf7201fe66c30eef0d321b76e8af2b08dbec67fd1561b56153af71",
+      "size": 3506
+    },
+    {
+      "path": "include/zenoh-pico/collections/refcount.h",
+      "sha256": "90f50517c5af5e3e4b97fdd6838a55f55c82a5d5cd766c48304dec0748f5b108",
+      "size": 27319
+    },
+    {
+      "path": "include/zenoh-pico/collections/ring.h",
+      "sha256": "2e9e9434ec6593fce1c710d93abf34593da19e9a1fa4f13ef142e4de33838442",
+      "size": 6796
+    },
+    {
+      "path": "include/zenoh-pico/collections/ring_mt.h",
+      "sha256": "c062f619017739007c53ce15de3332fd0bb0dc7d165c8f2d8124ac3ddff8931d",
+      "size": 1590
+    },
+    {
+      "path": "include/zenoh-pico/collections/seqnumber.h",
+      "sha256": "bd62954db58b21d52741f6041090f1526ae66a62b73f1d467d4c2c22a5b1a5fe",
+      "size": 2096
+    },
+    {
+      "path": "include/zenoh-pico/collections/slice.h",
+      "sha256": "71c52d8e446809e3587d5ce9a701c5cfbf0cbc3254705718fccce6b91fc65ead",
+      "size": 3780
+    },
+    {
+      "path": "include/zenoh-pico/collections/sortedmap.h",
+      "sha256": "7cda8f17e7c2557f466463de3f16f34cccc39a95827327f4e9ca2c08ac037d30",
+      "size": 12484
+    },
+    {
+      "path": "include/zenoh-pico/collections/static_bit_vector_template.h",
+      "sha256": "6506f9e7b1702ac9d9a6c54f9371a4b690916b503b1b03c82a7ce20ecd2cb17a",
+      "size": 28102
+    },
+    {
+      "path": "include/zenoh-pico/collections/static_deque_template.h",
+      "sha256": "13869a6e001bef315eb020c10662e3a9400af348e998bef750b465b5a1753219",
+      "size": 8285
+    },
+    {
+      "path": "include/zenoh-pico/collections/static_hashmap_template.h",
+      "sha256": "85d854e1b6420867eb1fa4d1209bf2fca122b471b0fdde1ef9dcfcc716e19bed",
+      "size": 5204
+    },
+    {
+      "path": "include/zenoh-pico/collections/static_hashset_template.h",
+      "sha256": "7387da31b1d8997ac302810edefba125d67679f4fd7b198e84cd9561392683f2",
+      "size": 4390
+    },
+    {
+      "path": "include/zenoh-pico/collections/static_pqueue_template.h",
+      "sha256": "a6b150d63eb52303b9f239f1db29f357e9ee9e23b4afa2d304a822945fa0bcf2",
+      "size": 9789
+    },
+    {
+      "path": "include/zenoh-pico/collections/static_vector_template.h",
+      "sha256": "ded2c37d150041cc181fae1cff04b3a51775ceeee34b7cf697edb8616a61d217",
+      "size": 16421
+    },
+    {
+      "path": "include/zenoh-pico/collections/string.h",
+      "sha256": "009de96d2afab84deda7f16ebf3a8331b01dd6c83a5548b8034234b0fdaa2b77",
+      "size": 6092
+    },
+    {
+      "path": "include/zenoh-pico/collections/sync_group.h",
+      "sha256": "f222732ca9fae344d55e0d87d936264c6afe2eb0057f2da12e6393b373454bf2",
+      "size": 2548
+    },
+    {
+      "path": "include/zenoh-pico/collections/variant_template.h",
+      "sha256": "dcaba749d92f3407edb37a5a433de75ac9522f5c38268be069879f9db6e72987",
+      "size": 53328
+    },
+    {
+      "path": "include/zenoh-pico/collections/vec.h",
+      "sha256": "b045edf7c70b2982bfd259cc9b223c8d699c3275d97d5fe69ac04e7111c20e7a",
+      "size": 11623
+    },
+    {
+      "path": "include/zenoh-pico/collections/vector_template.h",
+      "sha256": "a3c46eda3d84fa7c0ea86a7d4a5508e9cc8461fd08aa38ab1060bce81b39eee1",
+      "size": 20203
+    },
+    {
+      "path": "include/zenoh-pico/config.h",
+      "sha256": "348dd2296cb221e8bb0cd3e94a91a2b08e60c0e37fcb7079a402445a8a4bbd44",
+      "size": 23754
+    },
+    {
+      "path": "include/zenoh-pico/config.h.in",
+      "sha256": "dca3b974aaee600e82d58c1bcd2405441d93d04e4c846e6d54e5b2d708d0ef51",
+      "size": 11509
+    },
+    {
+      "path": "include/zenoh-pico/link/config/bt.h",
+      "sha256": "d818e43feecc5dc2551a5b8b256a28fd5ef8d4b25df4babb727e61b1ba32dd61",
+      "size": 1844
+    },
+    {
+      "path": "include/zenoh-pico/link/config/raweth.h",
+      "sha256": "e3ca6c6dd202dcc13cde30f80589164d1ab5cab616647f125f88a74bea446fde",
+      "size": 1258
+    },
+    {
+      "path": "include/zenoh-pico/link/config/serial.h",
+      "sha256": "b85b3b1f988e923f0095df5b6dca9c072f3f8c6ea365bac8f1334278b4f8a004",
+      "size": 2516
+    },
+    {
+      "path": "include/zenoh-pico/link/config/tcp.h",
+      "sha256": "cb099e20a5a2aa310409158a045f252eac168de75e1a30e406cf89b8851a3a76",
+      "size": 1453
+    },
+    {
+      "path": "include/zenoh-pico/link/config/tls.h",
+      "sha256": "efc4fa4dc2ad167f76bc07da5033104b1da9b5495c3b717ceee053428cdb4473",
+      "size": 4525
+    },
+    {
+      "path": "include/zenoh-pico/link/config/udp.h",
+      "sha256": "478a0fade452b10b4f4d170ef44da316231adf7d876cc51491fc953b82c7cafe",
+      "size": 1817
+    },
+    {
+      "path": "include/zenoh-pico/link/config/ws.h",
+      "sha256": "aa65f362b2ed4e6a95ae17e0968ea23056260d82b7fcbd3b515f03cd44daa463",
+      "size": 1423
+    },
+    {
+      "path": "include/zenoh-pico/link/endpoint.h",
+      "sha256": "165328592d634b2702ea29e23d9305db0f46d92a1f84a58a97f503abfae7d466",
+      "size": 2631
+    },
+    {
+      "path": "include/zenoh-pico/link/link.h",
+      "sha256": "7f56103d1cbd074f09250fe266984619d168314847e2851fd72cf42a845ef124",
+      "size": 5670
+    },
+    {
+      "path": "include/zenoh-pico/link/manager.h",
+      "sha256": "c041663364d7457f0322aff43cf149ef314045670a64b8c5c590ec50e694c007",
+      "size": 2094
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/bt.h",
+      "sha256": "8d8194b17109d7562d6fddd874b89457bf5a4c7b2610c347dabe479d78c983a7",
+      "size": 1526
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/lwip_socket.h",
+      "sha256": "d555846beae065ae2110ab2ebd509ba778dd759e03e2659a7e184d0d5dd1e204",
+      "size": 944
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/raweth.h",
+      "sha256": "cf72219fb0d31219711edb5ff5cb77d96caeae75c60b787187c8fc7cb97940c0",
+      "size": 3403
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/serial.h",
+      "sha256": "9d3b1bb827fe8ceb418155fa6a3b91442d198da33e1df96472728a77e4765ad3",
+      "size": 1413
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/serial_protocol.h",
+      "sha256": "ec003d6793ee9e12b73cd945a6ee5691a4133cf774a8f30c58655b8a767c38a5",
+      "size": 1895
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/socket.h",
+      "sha256": "2ef584d2c650800340e675c5562685e31a7f1c667af51680ad4921be8683a98b",
+      "size": 2415
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/tcp.h",
+      "sha256": "48b143a4575eb75659843bd988ebd7b1cff038ac755448badfb455c5d93507f9",
+      "size": 1873
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/tls_stream.h",
+      "sha256": "30dbcc08a8f88fb4dec11cbca1039ad04051bf60592b29ec618d9306f10b876e",
+      "size": 2378
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/udp_multicast.h",
+      "sha256": "d1cf7301feb341863b5b581e6ac323e968f912be9a3cc1f6c75fd06673284134",
+      "size": 2546
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/udp_unicast.h",
+      "sha256": "cb7e02e697c0d812e65a7176ee89f81df7b70d211854a75acdf9835af1f99e5f",
+      "size": 3104
+    },
+    {
+      "path": "include/zenoh-pico/link/transport/ws.h",
+      "sha256": "23a0abf7b2913627d5bf2f2d643348592a00cbf0942bd8148f5a1cc49557b67d",
+      "size": 1574
+    },
+    {
+      "path": "include/zenoh-pico/net/config.h",
+      "sha256": "dbb3ff704deabb6ab01723f4364d64fb0879e0ffd134cf44b045658b7cd292ef",
+      "size": 1781
+    },
+    {
+      "path": "include/zenoh-pico/net/encoding.h",
+      "sha256": "8e98b0be2d5503852374005a8d57207ce3f29f28031a46bc279f845dacee40e0",
+      "size": 2115
+    },
+    {
+      "path": "include/zenoh-pico/net/filtering.h",
+      "sha256": "b22fb2b94b7f20ed86f8f7427e63fcb6e98f13baa1abe17c6655f47116217ed9",
+      "size": 3678
+    },
+    {
+      "path": "include/zenoh-pico/net/liveliness.h",
+      "sha256": "a81dc37850f6f792105cdbfdbf126447de319d63ba36122d9a03788e8b320b44",
+      "size": 3839
+    },
+    {
+      "path": "include/zenoh-pico/net/logger.h",
+      "sha256": "f10c5abf5a603999502975ee811dd1d298381ef3a8f81a9cd7571b3c4f295978",
+      "size": 721
+    },
+    {
+      "path": "include/zenoh-pico/net/matching.h",
+      "sha256": "76ac94387fdb2cb8c6a1e613d70dc951fd2716d54a88d7a93e05560d886cc776",
+      "size": 1900
+    },
+    {
+      "path": "include/zenoh-pico/net/primitives.h",
+      "sha256": "a6257b72864e2beb78867648d29e7cbfb9e96822ad8fa6a8b13c52a1e8165c1b",
+      "size": 15748
+    },
+    {
+      "path": "include/zenoh-pico/net/publish.h",
+      "sha256": "2e9cf961b2600eedf95f6ac0d0c7d785bfdeda910d93077e6c08c38eb5eede6d",
+      "size": 1565
+    },
+    {
+      "path": "include/zenoh-pico/net/query.h",
+      "sha256": "bf869491277ffd5224ad9653b908e43ca39c6a53d59cc07400819e19aed419f4",
+      "size": 4492
+    },
+    {
+      "path": "include/zenoh-pico/net/reply.h",
+      "sha256": "f7cc1caea61709ba60b81074f534a2744a04fddf76c565e9b324c9ebb10aa74c",
+      "size": 3934
+    },
+    {
+      "path": "include/zenoh-pico/net/sample.h",
+      "sha256": "e4e4972365edf1d4b1e836090edf8a3b10a7789407b0b42b978cb30cb948bbeb",
+      "size": 3421
+    },
+    {
+      "path": "include/zenoh-pico/net/session.h",
+      "sha256": "1bee4b32d2e9446e02cf281b5f8f5fa12210c26d321f446496a39a7ea26878ff",
+      "size": 11652
+    },
+    {
+      "path": "include/zenoh-pico/net/subscribe.h",
+      "sha256": "256296477d78dda680bf404e0e2fca111053ff729e551191ddc25dafd027694a",
+      "size": 1384
+    },
+    {
+      "path": "include/zenoh-pico/net/zenoh-pico.h",
+      "sha256": "a069fb94c20f42bf099b7644dbea9f4427b9f3f45c8d00422de61af2f5521ba1",
+      "size": 833
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec.h",
+      "sha256": "15485a2e51c8b4e39e0df3fdbfad2fb641af6f8c81215d691a7b46fdc8431db3",
+      "size": 694
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/core.h",
+      "sha256": "a7a1af72a1ac1acd49e0efdc1ad518dd18721c7ec138ee6f56052ee5e8596f1b",
+      "size": 5800
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/declarations.h",
+      "sha256": "b149d05cdc653c69901d876f46a0fe5faeaeb44279986a3ce006b408533478cc",
+      "size": 2944
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/ext.h",
+      "sha256": "8619299020265216d7c492a42e66a41af6bce7feb74e202607fa9f759f1aa565",
+      "size": 3309
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/interest.h",
+      "sha256": "452766540d607ede95c33793b65f8ac9580bf36031352ea9eecf68f91c7eee74",
+      "size": 1008
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/message.h",
+      "sha256": "77b950a8d1d891d382b40fc78e0c82d1e977ad6fe0c933fac272ca6006e85041",
+      "size": 1789
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/network.h",
+      "sha256": "c12bd692c22989e26b8250a2eb3c62b863a83f0e0ea43704fc77541a55dfa68e",
+      "size": 2477
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/serial.h",
+      "sha256": "9e08994160cfaee270e6f638b9d9776d524be1bdcb81a7d2c15a78f8dcce5a8e",
+      "size": 1089
+    },
+    {
+      "path": "include/zenoh-pico/protocol/codec/transport.h",
+      "sha256": "a21f875990188f4bef6ab2b035e696ac5017d40acb7ab72cfd3f37853075834d",
+      "size": 2695
+    },
+    {
+      "path": "include/zenoh-pico/protocol/core.h",
+      "sha256": "519a1b63a31aa07f9887abc480df26a118c00893fac1c05c43733bdc68de0db0",
+      "size": 9421
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/core.h",
+      "sha256": "ebf8fa47599841294b6f4409b6c2229143464c1320777ea17ad5bdd587a392c8",
+      "size": 1965
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/declarations.h",
+      "sha256": "a2651e3b93f22e9249de65a85c9844723f583505431ada01c678ac7610895019",
+      "size": 4920
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/interest.h",
+      "sha256": "56c5b40b852d14adc2f3ca5b1ad52f350ac17c3b266b010b5711a26e87265f94",
+      "size": 1697
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/message.h",
+      "sha256": "e366b1603189d1bf9643b85b0584f956d5fa0708e9c6727d6f868e711a6f32f1",
+      "size": 4508
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/network.h",
+      "sha256": "87808558da7189e888bac57bb83fa0384d49ea7c032fd0c073e0bf1c61175561",
+      "size": 14879
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/serial.h",
+      "sha256": "dd36fb2e93e1b030764f30fc68e8dd477f94f926cac88d63ad3f7be37c7e6f0f",
+      "size": 1494
+    },
+    {
+      "path": "include/zenoh-pico/protocol/definitions/transport.h",
+      "sha256": "ebde6b0656fb73c2d1335af0727d47bf5da2fe1a42e926f6d5c8e2ecdc2fd7b6",
+      "size": 21957
+    },
+    {
+      "path": "include/zenoh-pico/protocol/ext.h",
+      "sha256": "0e33ea4b935c7b82174ac776f96e896b2035ea47c696eca449f6727254d662a7",
+      "size": 3856
+    },
+    {
+      "path": "include/zenoh-pico/protocol/iobuf.h",
+      "sha256": "559398bc0bfb4dc03204ffac39071e83682b1e2e3114b0c1009f812420c4c8ee",
+      "size": 7986
+    },
+    {
+      "path": "include/zenoh-pico/runtime/background_executor.h",
+      "sha256": "1d661e8813502c47e58c525204f037b82eb57b44c7a1e23cbdc1bfe8fcd0b443",
+      "size": 3523
+    },
+    {
+      "path": "include/zenoh-pico/runtime/executor.h",
+      "sha256": "6ab9b469b118bcb631813b50f18ab3eaf0f3187b38b7f4ce78255b045b62c6a6",
+      "size": 9002
+    },
+    {
+      "path": "include/zenoh-pico/runtime/runtime.h",
+      "sha256": "b23f167cacb6fe1916272f0e8de0c5a341b34f55617f23e3339030fa255cb19e",
+      "size": 2914
+    },
+    {
+      "path": "include/zenoh-pico/session/cancellation.h",
+      "sha256": "9919f7d778f3df82b3c0f0b553af8ebd4129648ecea1bf83529b407356b87ce9",
+      "size": 3715
+    },
+    {
+      "path": "include/zenoh-pico/session/interest.h",
+      "sha256": "8ecfdaa79579006b7b76bc25705f1c2e7231bcfa4855ed23422a43b49ffb18b8",
+      "size": 2215
+    },
+    {
+      "path": "include/zenoh-pico/session/keyexpr.h",
+      "sha256": "d302e0c95bb27ae73fa0363ac24549f6d70d2abf8681a4f5eb7480bf705c72c1",
+      "size": 9249
+    },
+    {
+      "path": "include/zenoh-pico/session/keyexpr_match_template.h",
+      "sha256": "c1f29b8d49edb52c119db46f2cb0e9b4d27d0f0be6e13aeb1b5eeddd3d7c66a0",
+      "size": 24740
+    },
+    {
+      "path": "include/zenoh-pico/session/liveliness.h",
+      "sha256": "7a0f1f54ca8bcb0e3a5f0f0d46bf9a696070e9c0249981e6679cac3f5ac9a8c4",
+      "size": 2850
+    },
+    {
+      "path": "include/zenoh-pico/session/loopback.h",
+      "sha256": "7c849830e8ab6288c7284983c29c4ef0ebeeadf4ee28fa26b7b2a7b027f6e528",
+      "size": 3249
+    },
+    {
+      "path": "include/zenoh-pico/session/matching.h",
+      "sha256": "ad5af5ee1a737413cc13eca81f69456441aca284a6c8af75cf4545bc46e3bf7e",
+      "size": 1702
+    },
+    {
+      "path": "include/zenoh-pico/session/push.h",
+      "sha256": "ae697b215e07880b381ba2b247f4b1c123d433a85d6ff8f2ccd1c2aa2a4be94d",
+      "size": 952
+    },
+    {
+      "path": "include/zenoh-pico/session/query.h",
+      "sha256": "78bdbf8fb02cf911c19f503b891cd31c97f621667e7e3bebd005c3f0ed176cd6",
+      "size": 1827
+    },
+    {
+      "path": "include/zenoh-pico/session/queryable.h",
+      "sha256": "11cd31648bb4fc46887eab63751e99b2469b28613677283e3ba14c427151025d",
+      "size": 2375
+    },
+    {
+      "path": "include/zenoh-pico/session/reply.h",
+      "sha256": "fedf284380f64f5c9ac464d9fdcc32ab253d769c96507ce4d488591fc046b4b4",
+      "size": 1281
+    },
+    {
+      "path": "include/zenoh-pico/session/resource.h",
+      "sha256": "cd6c26f254867edf4ac592c53a4f622d5246990c3951e5056b90de7fa0cdcaf9",
+      "size": 1466
+    },
+    {
+      "path": "include/zenoh-pico/session/session.h",
+      "sha256": "631ae8de72d3a6b02d6b6ac6b1b1857d5fad0ac7a039714587194e8e47d00e42",
+      "size": 10838
+    },
+    {
+      "path": "include/zenoh-pico/session/subscription.h",
+      "sha256": "98c07565070cb6e6cba2e3c9193eb60ed921da8f5011afa65839c4d479d31684",
+      "size": 6487
+    },
+    {
+      "path": "include/zenoh-pico/session/utils.h",
+      "sha256": "5f38a26abe2a10b42bdfb06a39fbaaf174aa986e8b56e661cabe9e431aeb2bec",
+      "size": 4041
+    },
+    {
+      "path": "include/zenoh-pico/session/weak_session.h",
+      "sha256": "8ec2ff8f61af80fd8c4e02cbd0cd7cfb79d3540c46dfb97fdf10e0d056ae241c",
+      "size": 932
+    },
+    {
+      "path": "include/zenoh-pico/system/common/platform.h",
+      "sha256": "af07a5d5bc10d2cc542419090957c9951541a97d638884ae755d52ec7897b419",
+      "size": 16959
+    },
+    {
+      "path": "include/zenoh-pico/system/common/system_error.h",
+      "sha256": "01993b3fd56434a0ce20a5d8d1dcda53dda4e9a6884a34d7fae70ea37c3e9b36",
+      "size": 1209
+    },
+    {
+      "path": "include/zenoh-pico/system/platform.h",
+      "sha256": "f6e86a4073127a4181ca36ad525bc305113c78b15713e355af6d9ee9b59ace99",
+      "size": 726
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/arduino/esp32.h",
+      "sha256": "685f1b12232b4c6b96b84ef12a0fe1fd847f6446d38a5984d5be109948a0cfd7",
+      "size": 2403
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/arduino/opencr.h",
+      "sha256": "1084973a8ac8f64bdeabc1029a28363bb8bc8e6c6766574db90a98a602a1897d",
+      "size": 1989
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/emscripten.h",
+      "sha256": "8cf22e52868b3837faa901938137f71cd19aa466f780b371eb50874e6aed5e72",
+      "size": 1373
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/espidf.h",
+      "sha256": "c949eb5da6ab81725383bafb1ba70c46371bbec9704b738126530972f18d9788",
+      "size": 2072
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/flipper.h",
+      "sha256": "8cf66ed14daa4cc61a73e952df9d29ad4ea9d2ef8d16a631cea776c9f90f5330",
+      "size": 1414
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/freertos/freertos_plus_tcp.h",
+      "sha256": "19c5339e556b65714d304ad136dcb3c3f2204ad59131270259ba747887cf7146",
+      "size": 2188
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/freertos/lwip.h",
+      "sha256": "942ad3ba51986a4a2efdd1b71bdc6879fc3c7179a9b5e05b7a963af56d990b3d",
+      "size": 2892
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/mbed.h",
+      "sha256": "aef733492ca18e12f7750564b3e596c2bcfe92e4f6fec5983c83b6a50d83c5ab",
+      "size": 2459
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/rpi_pico.h",
+      "sha256": "0b73d36cf54412e059656cf8cc6b8ce440c2fa00af0ea844c0a631dd7512a7ff",
+      "size": 2624
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/threadx/stm32.h",
+      "sha256": "c3fa6a5280371796c44b607156d648adf25171ede0e44cb94741f99d8ebae895",
+      "size": 2314
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/unix.h",
+      "sha256": "0f5db662443a3873f6ecdd139fc70ffd9f60fb35403e84e01b972bb0ab02dcce",
+      "size": 1763
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/void.h",
+      "sha256": "60dac155342074d551bab985e42a3373af4be4ec1872e0a0bb42c15d10c1d7cc",
+      "size": 960
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/windows.h",
+      "sha256": "8aeba99076bbba182f165e36eb8f224e2946927198c7dab419f1da3fd0633b04",
+      "size": 1583
+    },
+    {
+      "path": "include/zenoh-pico/system/platform/zephyr.h",
+      "sha256": "1afd7612902195745ed20deb2d8bf13706628f003b142e82065f23dbc87f2ee4",
+      "size": 1535
+    },
+    {
+      "path": "include/zenoh-pico/transport/common/lease.h",
+      "sha256": "cf3443561fffc3ac5a1cdd8e470bbf9745726c83f659b168ca7d8cd5b82f27a0",
+      "size": 794
+    },
+    {
+      "path": "include/zenoh-pico/transport/common/read.h",
+      "sha256": "c1ac40c9fc6437341603442aa637c6ebf05721c156c65d865723d42b9359c9f1",
+      "size": 753
+    },
+    {
+      "path": "include/zenoh-pico/transport/common/rx.h",
+      "sha256": "e25ea4ad0426cc926f481863a7e171bf628160df7b03ea1e7f203dcd480da00b",
+      "size": 1126
+    },
+    {
+      "path": "include/zenoh-pico/transport/common/transport.h",
+      "sha256": "2e355d0de85d664ac32818ab5809eeeb18b1662c2c867ccbc1bd3f8e42db65f2",
+      "size": 760
+    },
+    {
+      "path": "include/zenoh-pico/transport/common/tx.h",
+      "sha256": "67510d5a0e4d52c524f4ccbae6c418d06333ebea38c03b7b438a68e763cc04dc",
+      "size": 2109
+    },
+    {
+      "path": "include/zenoh-pico/transport/manager.h",
+      "sha256": "e281df3f58ee1215f8a452793847c8f68dfade3f24725155329c66001dc0051a",
+      "size": 1698
+    },
+    {
+      "path": "include/zenoh-pico/transport/multicast.h",
+      "sha256": "4fd035a8246bb203d94a7689fee16e547b2da35b05984e3bb9134431770aa399",
+      "size": 830
+    },
+    {
+      "path": "include/zenoh-pico/transport/multicast/lease.h",
+      "sha256": "eec2882213e7e42fa475b00878bb9ae6193a08f2616e4eb31451d4f5cba217d1",
+      "size": 1336
+    },
+    {
+      "path": "include/zenoh-pico/transport/multicast/read.h",
+      "sha256": "e2ab8f280dbeebc83c84a1bfb2eb026ef224644feb3a01b9243de8e51d6cb458",
+      "size": 901
+    },
+    {
+      "path": "include/zenoh-pico/transport/multicast/rx.h",
+      "sha256": "91600bd75c9cb676b1311565d3f8aa0f19e8545c23ee4209dd773a9822999f5c",
+      "size": 1127
+    },
+    {
+      "path": "include/zenoh-pico/transport/multicast/transport.h",
+      "sha256": "005c84202b80af3c2ceef548a22906113563a35a0e4092c19f37e8ac6d7c8dd8",
+      "size": 1453
+    },
+    {
+      "path": "include/zenoh-pico/transport/raweth/read.h",
+      "sha256": "d98e25d7fe5d823adb33beb555ecd86ae4925455c2214d8dab0d1e116b366086",
+      "size": 930
+    },
+    {
+      "path": "include/zenoh-pico/transport/raweth/rx.h",
+      "sha256": "4175cda0f036777a5f6aed1b3b2949834630f081881dd5d903eabeb32a7dc748",
+      "size": 977
+    },
+    {
+      "path": "include/zenoh-pico/transport/raweth/tx.h",
+      "sha256": "11bc3718c319f2c91ac16bc4fc245bab6d2c7c22c13182de9561ac8c73626b72",
+      "size": 1091
+    },
+    {
+      "path": "include/zenoh-pico/transport/transport.h",
+      "sha256": "b9c45618b9c1807bb8e58aac6d5c39e6160671a54c1e341e5e94a7fa93191680",
+      "size": 12918
+    },
+    {
+      "path": "include/zenoh-pico/transport/unicast.h",
+      "sha256": "e70fd38915e891e99b69f65a3852aa328ec54b72cd0647a317495cf489f90ddb",
+      "size": 830
+    },
+    {
+      "path": "include/zenoh-pico/transport/unicast/accept.h",
+      "sha256": "fa8ba0f0454a6b5e5e2e6af766aacc89dcc1b761e4d8e1670b7181b008925b2c",
+      "size": 959
+    },
+    {
+      "path": "include/zenoh-pico/transport/unicast/lease.h",
+      "sha256": "03ab63e53cdf38616580f71b2fb51b940663e1503d3064600c0e8733acce23ac",
+      "size": 1134
+    },
+    {
+      "path": "include/zenoh-pico/transport/unicast/read.h",
+      "sha256": "77e18c0f209dbf89228ef4c016c6d1676a58c23cb74c4ebc95f304383a7fcaa4",
+      "size": 934
+    },
+    {
+      "path": "include/zenoh-pico/transport/unicast/rx.h",
+      "sha256": "153dc82b7117e7933583d7de2bc1080c210be059b48f9533360c91fbb3f340b4",
+      "size": 1036
+    },
+    {
+      "path": "include/zenoh-pico/transport/unicast/transport.h",
+      "sha256": "29ee01ede480760dd6a45ecc8d7319268770c4d02a70fbc31e32c779513ee8ac",
+      "size": 1680
+    },
+    {
+      "path": "include/zenoh-pico/transport/utils.h",
+      "sha256": "e04939de87576c50d02e354586565dcda291585a678bbbf5589ace4e7b65bfdb",
+      "size": 1485
+    },
+    {
+      "path": "include/zenoh-pico/utils/checksum.h",
+      "sha256": "1d3d2b82eca8c3e16a7e395d37dfab84cd3667b82b42571d5afe2bd00cca5295",
+      "size": 746
+    },
+    {
+      "path": "include/zenoh-pico/utils/config.h",
+      "sha256": "b4e7befdabfa5b704ef8a2a3a2e3fa5e5486926286e88c92be4afbf757a1475e",
+      "size": 4087
+    },
+    {
+      "path": "include/zenoh-pico/utils/encoding.h",
+      "sha256": "32aace7a9c504cc6c6f05155f37900af97d1c5bcd4f2eb1c02a09522f3dc5c6e",
+      "size": 851
+    },
+    {
+      "path": "include/zenoh-pico/utils/endianness.h",
+      "sha256": "819940b0c1f2787e4f349356953df5d7866bc2a8bbb893ca0515fec5b44d4037",
+      "size": 5496
+    },
+    {
+      "path": "include/zenoh-pico/utils/hash.h",
+      "sha256": "714477ed2185a2de7e63674780c0569ec019ed39c455b114585791686ebe6196",
+      "size": 1094
+    },
+    {
+      "path": "include/zenoh-pico/utils/json_encoder.h",
+      "sha256": "4bcd1a1637651fcf84d6566249b4d58bfadd8cb97356d9906f4f9d4f863e8df0",
+      "size": 2449
+    },
+    {
+      "path": "include/zenoh-pico/utils/locality.h",
+      "sha256": "0d3486d7915b713ba791095192c48430f79db55654ef6b291752079199971796",
+      "size": 1158
+    },
+    {
+      "path": "include/zenoh-pico/utils/logging.h",
+      "sha256": "68dfd69acae58eca1d8e254b13e8e8a14bdd282e95fb610aec11f3a993acab00",
+      "size": 4373
+    },
+    {
+      "path": "include/zenoh-pico/utils/mutex.h",
+      "sha256": "296d3f78ecfb949ccc7b44a7e3ca654e570bc4ffd56b35afde15fa843309cd5a",
+      "size": 1149
+    },
+    {
+      "path": "include/zenoh-pico/utils/pointers.h",
+      "sha256": "0e759a1ef24d3b232158a6e7a935b7c3fddbe014fed88e9074427aade7414d58",
+      "size": 3027
+    },
+    {
+      "path": "include/zenoh-pico/utils/query_params.h",
+      "sha256": "94bbce7875e3dafc818892f09cbafe22a984c4ffc3100d99516ceba1a28a4bb4",
+      "size": 2060
+    },
+    {
+      "path": "include/zenoh-pico/utils/result.h",
+      "sha256": "7094297d6eaf38980a2ce22a7ccd490f30c362b8c5230cffca48a6e1d7a60cca",
+      "size": 4818
+    },
+    {
+      "path": "include/zenoh-pico/utils/sleep.h",
+      "sha256": "18c832c4e6c40dbe628511bb558ae14693710b0de8d413be9e02bfe598f435bc",
+      "size": 1643
+    },
+    {
+      "path": "include/zenoh-pico/utils/string.h",
+      "sha256": "de9710b0ad48d07aec41c443ae92e350b087b480089bf78fc62793c4b25afe86",
+      "size": 4431
+    },
+    {
+      "path": "include/zenoh-pico/utils/time_range.h",
+      "sha256": "b418ccf03b47830bd0dd23830fb8f3c7ddaa36b83da92f28355d298cc842270d",
+      "size": 2550
+    },
+    {
+      "path": "include/zenoh-pico/utils/uuid.h",
+      "sha256": "f6c29ca45f68e640ac24ed3c45d6e628c2775b41efdb2b81c537f6e6ee1057c5",
+      "size": 1413
+    },
+    {
+      "path": "include/zext.h",
+      "sha256": "5e3a929b8fa1819c1ae0448845304079f226bc881e33184e1c884b71ad58faed",
+      "size": 3351
+    },
+    {
+      "path": "include/zext/api.h",
+      "sha256": "0fd67d034270c9431907061ab7c0d1842c1239f9c008f23453b57a981cb9011d",
+      "size": 2504
+    },
+    {
+      "path": "include/zext/catalog.h",
+      "sha256": "1fd40c4bd72c553edd9cadfe8f51e171873072b8c4de9903be117db6666b8fbe",
+      "size": 13513
+    },
+    {
+      "path": "include/zext/config.h",
+      "sha256": "945c34bbe332ac5b9e8a01ab8ab9178aebba089b9b01affe2cec564a8d7cf796",
+      "size": 15699
+    },
+    {
+      "path": "include/zext/e2e.h",
+      "sha256": "1c48bb8b1b5d2a78c48badc856ca52aad1de68616736c712905bc709041baaab",
+      "size": 42349
+    },
+    {
+      "path": "include/zext/errors.h",
+      "sha256": "995d54851de4a065846d61c39049543f0d50ce9aed624bd2b7293ff78eaae516",
+      "size": 13307
+    },
+    {
+      "path": "include/zext/handles.h",
+      "sha256": "f152c010e041c9384909c4de4f0ab08e13e8ee231390b71dda26a197d9e4ee81",
+      "size": 95778
+    },
+    {
+      "path": "include/zext/links.h",
+      "sha256": "835f18c28b2158176cd3b05e6279e497657be3d9fb611a3463fb5cf9b2c09c4a",
+      "size": 61123
+    },
+    {
+      "path": "include/zext/memory.h",
+      "sha256": "05cafd1cf685efc970b95c61a3518aaffeadd96d3b9adb4a0c1269a50999c643",
+      "size": 73659
+    },
+    {
+      "path": "include/zext/node.h",
+      "sha256": "a59fa9b482f320fbd99f02661f0cdd68f8d69b3e2a1ad5095bc77efc872b10f7",
+      "size": 41416
+    },
+    {
+      "path": "include/zext/payload.h",
+      "sha256": "4a5e59d35d6064ad10ab8a6aef2055e8c64d411f33d7570dcd0792b0df127afc",
+      "size": 36122
+    },
+    {
+      "path": "include/zext/publication.h",
+      "sha256": "ea76cdc85168b5f8e1469453d004aa2dcaeddf8de0e0653a63f5ad83f10ed73a",
+      "size": 52159
+    },
+    {
+      "path": "include/zext/replay.h",
+      "sha256": "4fb03ee1573db7ef5668a1e96e8389efcb05509b10d6dff445c1b2f2038218da",
+      "size": 23062
+    },
+    {
+      "path": "include/zext/revision.h",
+      "sha256": "15e66ca713add371580801c84101d6e3d68232e368295a1be0c8bc93eee4cb05",
+      "size": 10714
+    },
+    {
+      "path": "include/zext/routing.h",
+      "sha256": "0d8b82fbe7f55418942e8e14035d6f90ef23cbe86c56c536745f8689bf7f0f30",
+      "size": 45168
+    },
+    {
+      "path": "include/zext/session.h",
+      "sha256": "ff47a840db76e80271a27d9f1403552644d2847df291bb826b5cb21a8fcbe400",
+      "size": 40358
+    },
+    {
+      "path": "include/zext/transfer.h",
+      "sha256": "a1b3ff4b44edcaa47600ecb55babad71d31ac90b6b67a789c4fd07e57e8a4ac5",
+      "size": 29592
+    },
+    {
+      "path": "include/zext/transfer_endpoint.h",
+      "sha256": "0a637c2795bdf8692b200397bd97660ab3ac595b81fcec175383a7a55fb764b4",
+      "size": 40818
+    },
+    {
+      "path": "include/zext/transport.h",
+      "sha256": "bed8eb3271e0ff94778825bbe5fa5ce89efbb7090ba67123538b0ef52a7a2a20",
+      "size": 27707
+    },
+    {
+      "path": "include/zext/version.h",
+      "sha256": "eeec97914580d50047635d9205ea4f45a1ddad711d66b6a6d2e172f58728a19b",
+      "size": 9873
+    },
+    {
+      "path": "include/zext_spi.h",
+      "sha256": "610843aeb32000e1c800c39a30772be7460613d1fae52eca963150629f6f04c1",
+      "size": 15911
+    },
+    {
+      "path": "include/zext_testing.h",
+      "sha256": "51f55f4d45f81f12c0ed2282c4716c3927af901eda48960af291782bee339ee1",
+      "size": 2345
     }
   ]
 }

@@ -1702,6 +1702,40 @@ fn put_one_by_one(peer: &Engine, heard: &AtomicUsize, to: usize) {
     }
 }
 
+/// A `udp/` listener whose reads lead and follow each other hears each put of its two peers as it
+/// arrives, whichever reader of the port's one socket took the put's datagram off it: the port's
+/// look for a new source, or the read of the other peer's link. Its waits are longer than
+/// [`STALL`], so a put left to one of them stalls the run. Turned red by a port that sorts a
+/// datagram for a link and tells nobody (`UdpPort::sort`): the link's reader waits on a socket the
+/// datagram is no longer on.
+#[cfg(all(feature = "udp-listen", wz_leaders))]
+#[test]
+fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
+    const PUTS: usize = 200;
+    let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
+        config.listen = vec!["udp/127.0.0.1:0".to_owned()];
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 240_000;
+    });
+    let heard = hearing(&listener);
+    // A peer's KeepAlive would bring the socket ready again: none is due in the run.
+    let peers = [0xc1, 0xc2].map(|id| {
+        Stepped::new(open_with(CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(id),
+            lease_ms: 240_000,
+            ..client_config()
+        }))
+    });
+    for peer in &peers {
+        until_known(peer);
+    }
+    for n in 0..PUTS {
+        put(&peers[n % peers.len()]);
+        until("the put heard", || heard.load(Ordering::SeqCst) == n + 1);
+    }
+}
+
 /// The read task of a session with one reader (its `concurrent-reads` policy off) sits in the
 /// reader's seat across its messages: one that its kept set serves takes the session's lock for no
 /// seat, so the seat's takes are those of the passes turned whole, at most two sits and two
@@ -3359,7 +3393,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
-#[cfg(wz_owners)]
+#[cfg(any(wz_owners, all(feature = "udp-listen", wz_leaders)))]
 fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();

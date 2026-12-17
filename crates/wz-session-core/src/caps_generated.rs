@@ -74,6 +74,8 @@ pub(super) const DELIVERY_LANE_BYTES: usize =
 pub(super) const DELIVERY_LANE_CALLBACKS: usize =
     limit(option_env!("WZ_LIMIT_DELIVERY_LANE_CALLBACKS"), 256);
 pub(super) const MAX_QUERYABLES: usize = limit(option_env!("WZ_LIMIT_MAX_QUERYABLES"), 100);
+pub(super) const LINK_TX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_TX_BATCHES"), 1);
+pub(super) const LINK_RX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_RX_BATCHES"), 1);
 pub(super) const MAX_HISTORY_QUERYABLES: usize =
     limit(option_env!("WZ_LIMIT_MAX_HISTORY_QUERYABLES"), 0);
 pub(super) const MAX_PENDING_QUERIES: usize =

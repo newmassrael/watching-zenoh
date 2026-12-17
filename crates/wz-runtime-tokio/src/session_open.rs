@@ -343,8 +343,9 @@ pub struct DialConfig {
     /// ([`Self::with_runtime_limits`]).
     pub runtime_limits: RuntimeLimits,
     /// `tcp-keepalive` of the session that dials with this config: whether each stream socket a
-    /// dial opens is kept alive. The build's (`TcpKeepalive::default`) unless the session states
-    /// its own ([`Self::with_tcp_keepalive`]).
+    /// dial opens is kept alive. A config holds no build's value: the session that dials hands
+    /// its snapshot's ([`Self::with_tcp_keepalive`]), and one made apart from any session sets
+    /// nothing on its sockets (`os-default`), as upstream's do.
     pub tcp_keepalive: TcpKeepalive,
 }
 
@@ -360,7 +361,7 @@ impl Default for DialConfig {
             #[cfg(feature = "transport-link-app")]
             app: None,
             runtime_limits: RuntimeLimits::BUILD,
-            tcp_keepalive: TcpKeepalive::default(),
+            tcp_keepalive: TcpKeepalive::OsDefault,
         }
     }
 }
@@ -682,7 +683,6 @@ impl QuicDialConfig {
 /// `Default` (all `None`) is the cert-free tcp/ws/udp path, which is why the
 /// cert-free multi-peer `bind_endpoint` passes `AcceptConfig::default()` (a mesh
 /// caller threading a cert uses `bind_endpoint_with_config`, R311y405).
-#[derive(Default)]
 #[non_exhaustive]
 pub struct AcceptConfig {
     /// TLS server material for a `tls/...` acceptor. `None` (the default) => a
@@ -709,6 +709,21 @@ pub struct AcceptConfig {
     /// `tcp-keepalive` of the session that listens with this config, the accept mirror of
     /// [`DialConfig::tcp_keepalive`]: the listening socket's, which a stream it accepts takes.
     pub tcp_keepalive: TcpKeepalive,
+}
+
+impl Default for AcceptConfig {
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "transport-link-tls")]
+            tls: None,
+            #[cfg(feature = "transport-link-quic")]
+            quic: None,
+            link_defaults: LinkDefaults::default(),
+            #[cfg(feature = "transport-link-app")]
+            app: None,
+            tcp_keepalive: TcpKeepalive::OsDefault,
+        }
+    }
 }
 
 impl AcceptConfig {
@@ -7196,8 +7211,9 @@ mod tests {
 
     /// A dial and a listen made with a config keep their stream sockets alive as the session's
     /// `tcp-keepalive` states, whichever value the build defaults to; the CONTROL is a config that
-    /// states none, which keeps the build's. Turned red by a `link_socket` that resolves the
-    /// locator's options with the build's value whatever the config holds.
+    /// states none, which sets nothing on its sockets whatever the build's value. Turned red by a
+    /// `link_socket` that resolves the locator's options with the build's value whatever the
+    /// config holds, or by a config whose `Default` reads the build.
     #[tokio::test]
     async fn a_config_keeps_its_stream_sockets_alive_as_its_session_states() {
         let options = LinkSocketOptions::NONE;
@@ -7206,8 +7222,16 @@ mod tests {
                 .link_socket(&options, Proto::Tcp)
                 .await
                 .expect("a tcp dial's options"),
-            LinkSocket::NONE,
-            "CONTROL: the build's"
+            LinkSocket::NONE.keeping_alive(TcpKeepalive::OsDefault),
+            "CONTROL: a dial config apart from any session sets nothing"
+        );
+        assert_eq!(
+            AcceptConfig::default()
+                .link_socket(&options, Proto::Tcp)
+                .await
+                .expect("a tcp listen's options"),
+            LinkSocket::NONE.keeping_alive(TcpKeepalive::OsDefault),
+            "CONTROL: a listen config apart from any session sets nothing"
         );
         for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
             let dial = DialConfig::default().with_tcp_keepalive(keepalive);
