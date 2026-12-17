@@ -1,0 +1,7 @@
+value = "6d7c144e3f732544a83c34a6eaa8f4d195e5005f"
+at = 1797502020
+
+[[prefixes]]
+items = [2543, 2544]
+verdict = "derive-failed"
+said = "an action of wz-config-write package-fixtures abi-file file-round size-view regen-codegen crossimpl-links failed (status 1); the account says which"
