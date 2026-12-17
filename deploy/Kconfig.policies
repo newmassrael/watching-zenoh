@@ -159,6 +159,46 @@ config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_SEND_WITHOUT_LINK
+	prompt "send-without-link"
+	default WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
+	help
+	  What a client's write tells its program where its link failed it: a put, a
+	  delete, a publisher's put or a get whose link was gone or failed the write,
+	  and the flush or the stop of a batch window whose link failed what it held,
+	  where no other link or group took it. `refuse`, as zenoh-pico's client does,
+	  answers that the transport did not send it, and hands the session's own
+	  subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
+	  a get so answered reached nobody. A peer writes to each of its peers and
+	  answers by none of their writes under either value.
+	  Upstream: Answers a put or a get its transport did not send as sent: the
+	  session hands the message to its primitives, a call that answers nothing
+	  (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+
+config WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
+	bool "refuse"
+
+config WZ_POLICY_SEND_WITHOUT_LINK_ACCEPT
+	bool "accept"
+
+endchoice
+
+config WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_REFUSE
+	bool "send-without-link allows refuse" if !WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
+	default y
+	help
+	  Whether `refuse` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT
+	bool "send-without-link allows accept" if !WZ_POLICY_SEND_WITHOUT_LINK_ACCEPT
+	default y
+	help
+	  Whether `accept` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_DECLARATION_SYNC_PACING
 	bool "declaration-sync-pacing"
 	default n

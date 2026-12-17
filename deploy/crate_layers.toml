@@ -233,6 +233,7 @@ members = [
   "wz-cdylib-build",
   "wz-codegen-build",
   "wz-conformance-build",
+  "wz-decl-build",
   "wz-switchboard-codegen",
 ]
 build_only = true

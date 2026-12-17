@@ -65,6 +65,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_room_promises");
     }
     println!("cargo:room_promises={}", u8::from(room_promises));
+    // A link whose own layer keeps a timer no input wakes its owner for: a QUIC connection's on
+    // the heap form, and a DTLS socket's handshake on either form. Its owner bounds its wait by it.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_steps)");
+    if (set("CARGO_FEATURE_QUIC") && !set("CARGO_FEATURE_SESSION_SLOT"))
+        || set("CARGO_FEATURE_DTLS")
+    {
+        println!("cargo:rustc-cfg=wz_link_steps");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_wrap_actions)");
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {
