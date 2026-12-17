@@ -930,7 +930,7 @@ mod in_place_tests {
         // test cannot declare (the emit's constructor is not `const`).
         let placed: &'static mut ReassemblyPoolMcu =
             match PoolStorage::try_owned().expect("the heap has room") {
-                PoolStorage::Owned(table) => Block::leak(table),
+                PoolStorage::Owned(table) => wz_heap::Block::leak(table),
                 PoolStorage::Static(_) => unreachable!("try_owned() owns"),
             };
         let placed_at = placed as *const ReassemblyPoolMcu as usize;
