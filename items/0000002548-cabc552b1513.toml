@@ -1,0 +1,8 @@
+seq = 2548
+id = "cabc552b1513"
+
+[submit]
+commit = "95264ba5f255127e84e726900def4d8866e47ea8"
+base = "dd0324a1a0196ec39e692a567df7d4ca80cf4a38"
+machine = "mf977c53d872e"
+at = 1797502722
