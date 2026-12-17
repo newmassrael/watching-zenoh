@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Perf-tx T1 merged onto main: one transport send body for every message kind.
+'''
+changes = '''
+- Resolution merge of the T1 branch onto origin/main; deletes the statement vectors file main no longer carries.
+'''
+verification = '''
+- validate-workspace rc0 on the merge; the T1 branch's own checks as reported by perf-tx.
+- Kind: structural replacement OL-8d1 (perf-tx T1).
+'''
+carry = '''
+- D2 7b98ef6b71 next.
+'''
