@@ -218,6 +218,13 @@ pub(super) enum LinkUp<'a, F> {
     },
 }
 
+/// What the one walk of the numbering hands each link to, with the link a set names it by.
+#[cfg(any(
+    feature = "filter-links",
+    all(feature = "link-sets", feature = "liveliness")
+))]
+pub(super) type LinkVisit<'v, F> = dyn FnMut(LinkUp<'_, F>, FaceLink) + 'v;
+
 /// Say the link of the face whose row is `row`: what its peer's messages are heard through and
 /// what it is told by. Nothing in a build that keeps no slot.
 pub(super) fn set_face_link(row: &mut FaceRow, link: FaceLink) {

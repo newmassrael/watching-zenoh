@@ -21816,10 +21816,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn each_link_in(
         core: &EngineState<L, C, Abi>,
-        visit: &mut dyn FnMut(
-            link_sets::LinkUp<'_, Face<C, L, Abi>>,
-            wz_session_core::link_restriction::FaceLink,
-        ),
+        visit: &mut link_sets::LinkVisit<'_, Face<C, L, Abi>>,
     ) {
         for (at, place) in core.faces.placed() {
             if place.face.up(place.row).is_none() {
