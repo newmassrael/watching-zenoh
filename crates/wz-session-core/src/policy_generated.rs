@@ -2569,17 +2569,17 @@ impl Default for LinkActivation {
     }
 }
 
-/// `lease-expiry`: When a link whose peer has gone quiet, or a group member that has, is
-/// let go for its lease. `after-last-receipt` is zenoh's: a message received stamps its
-/// time, the lease counts from the later of the establishment and the last message, and
-/// ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease
-/// after the judgment before, the establishment standing for the first one before (for a
-/// group, its first walk of the members), and a judgment keeps a peer heard since the one
-/// before and lets go of one that was not. A message received stamps its time under either
-/// value. So a peer is let go after between one and two leases of quiet. Either way the
-/// lease is the one the two ends adopted, or a member's capped by the group's; under
-/// `once-a-lease` a group judges its members together, the least of their leases apart. The
-/// library is built with one value, which no session or document chooses.
+/// `lease-expiry`: When a link whose peer has gone quiet is let go for its lease.
+/// `after-last-receipt` is zenoh's: a message received stamps its time, the lease counts
+/// from the later of the establishment and the last message, and ends once it has passed.
+/// `once-a-lease` is zenoh-pico's: the lease is judged a lease after the judgment before,
+/// the establishment standing for the first one before, and a judgment keeps a peer heard
+/// since the one before and lets go of one that was not. A message received stamps its time
+/// under either value. So a peer is let go after between one and two leases of quiet.
+/// Either way the lease is the one the two ends adopted. A group member is let go a lease
+/// after it was last heard under either value, its lease bounded as `link-lease` says, so
+/// no member outlives its own. The library is built with one value, which no session or
+/// document chooses.
 /// Upstream: Ends a link whose peer has sent nothing for the lease since the last batch it
 /// read: a link's reader restarts a tracker on each batch, and the tracker, woken at its
 /// last restart plus the lease, finds no restart since and expires the link
