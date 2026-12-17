@@ -11,7 +11,11 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
+#[cfg(feature = "replay-cache")]
+use wz_capi_port::SessionApi;
 use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, WireKey};
+#[cfg(feature = "replay-cache")]
+use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
@@ -434,6 +438,191 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
             router.seen(|s| s.answers.len()) >= 2
         });
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
+/// What [`after`] was told as it ran: whether the session held no query's row then, each run once.
+#[cfg(feature = "replay-cache")]
+pub(super) type RanAfter = Arc<Mutex<Vec<bool>>>;
+
+/// Ask `engine` to tell `ran` once the answer to the query `row` names is over: whether it will.
+#[cfg(feature = "replay-cache")]
+pub(super) fn after<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &EngineHold<Session<L, C>>,
+    row: QueryRow,
+    ran: &RanAfter,
+) -> bool {
+    struct After<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
+        node: Option<wz_capi_port::AfterAnswer>,
+        engine: crate::EngineHandle<Session<L, C>>,
+        ran: RanAfter,
+    }
+    unsafe fn run<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+        at: *mut core::ffi::c_void,
+    ) {
+        // SAFETY: the box leaked below, run once.
+        let after = unsafe { Box::from_raw(at.cast::<After<L, C>>()) };
+        let settled = after
+            .engine
+            .upgrade()
+            .is_some_and(|engine| engine.is_settled());
+        after.ran.lock().unwrap().push(settled);
+    }
+    let at = Box::into_raw(Box::new(After {
+        node: None,
+        engine: EngineHold::downgrade(engine),
+        ran: ran.clone(),
+    }));
+    // SAFETY: the box stands until `run` takes it, or is taken back here where none will.
+    unsafe {
+        let node = wz_capi_port::AfterAnswer::new(run::<L, C>, at.cast(), row);
+        let node = core::ptr::NonNull::from((*at).node.insert(node));
+        let kept = engine.after_answer(node);
+        if !kept {
+            drop(Box::from_raw(at));
+        }
+        kept
+    }
+}
+
+/// What the program runs after an answer runs once its Final left, and not while the query is kept
+/// or its callback runs; asked of the query once answered, it is refused and runs nothing. The
+/// CONTROL is the wait while the program keeps the query. Turned red by a run as the callback
+/// returns or the keep is let go of before the Final is written (`Session::run_answered`).
+#[cfg(feature = "replay-cache")]
+#[test]
+fn what_runs_after_an_answer_runs_once_its_final_left() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let (kept, ran): (Arc<Mutex<Option<QueryRow>>>, RanAfter) = Default::default();
+        let (slot, told) = (kept.clone(), ran.clone());
+        declare(&engine, "demo/after/**", move |engine, query, row| {
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+            assert!(after(engine, row, &told), "the query is being answered");
+            assert!(told.lock().unwrap().is_empty(), "and its callback runs");
+            if query.keyexpr.ends_with("/kept") {
+                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(7, "demo/after/a"));
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(*ran.lock().unwrap(), [true], "once, with no Final owed");
+
+        router.send(Command::Query(9, "demo/after/kept"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        assert_eq!(ran.lock().unwrap().len(), 1, "CONTROL: kept, so not over");
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine.release_query(held);
+        sim.rest(&engine);
+        assert_eq!(*ran.lock().unwrap(), [true, true]);
+        assert!(!after(&engine, held, &ran), "answered already");
+        sim.rest(&engine);
+        assert_eq!(ran.lock().unwrap().len(), 2, "so nothing runs");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final", "reply", "final"]
+        );
+    });
+}
+
+/// A Final its link has no room for leaves later, and what runs after the answer waits for it. The
+/// CONTROL is the callback, which returned. Turned red by a run as the answer ends whatever its
+/// Final's send, or by a walk of what the links are owed that runs nothing after it sent one.
+#[cfg(all(feature = "replay-cache", wz_owes_answers))]
+#[test]
+fn what_runs_after_an_answer_waits_for_a_final_its_link_has_no_room_for() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf6),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let (kept, ran): (Arc<Mutex<Option<QueryRow>>>, RanAfter) = Default::default();
+        let (slot, told) = (kept.clone(), ran.clone());
+        declare(&engine, "demo/room/**", move |engine, query, row| {
+            if query.keyexpr.ends_with("/kept") {
+                assert!(after(engine, row, &told), "the query is being answered");
+                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            } else {
+                let _ = reply_own(engine, query, row, b"one");
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(1, "demo/room/kept"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        // The link's buffers are filled by the answers of the queries sent meanwhile.
+        let mut sent = 1;
+        while !engine.reads_stopped_for_room() {
+            assert!(sent < 8192, "the read stops past a batch");
+            sent += 1;
+            router.send(Command::Query(sent, "demo/room/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query to be read", || {
+                sim.waiting_for_the_session() == 0 || engine.reads_stopped_for_room()
+            });
+        }
+        engine.release_query(kept.lock().unwrap().take().expect("the kept query"));
+        let mut steps = 0;
+        sim.steps_until(&engine, 0, "steps with no room", || {
+            steps += 1;
+            steps > 20
+        });
+        assert!(ran.lock().unwrap().is_empty(), "its Final has not left");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(ran.lock().unwrap().len(), 1, "it left, and so it ran once");
+    });
+}
+
+/// A session closed with a query kept runs what waited for its answer, which no Final ends now,
+/// and one asked after is refused. The CONTROL is the wait before the close. Turned red by a close
+/// that leaves the list, whose nodes nothing would run, or by one kept on a closed session.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn a_close_runs_what_waits_for_an_answer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let (kept, ran): (Arc<Mutex<Option<QueryRow>>>, RanAfter) = Default::default();
+        let (slot, told) = (kept.clone(), ran.clone());
+        declare(&engine, "demo/closed/**", move |engine, _query, row| {
+            assert!(after(engine, row, &told), "the query is being answered");
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(9, "demo/closed/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        assert!(ran.lock().unwrap().is_empty(), "CONTROL: kept");
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        SessionDrive::close(&*engine);
+        assert_eq!(ran.lock().unwrap().len(), 1, "the close ran it");
+        assert!(!after(&engine, held, &ran), "closed");
+        engine.release_query(held);
+        assert_eq!(ran.lock().unwrap().len(), 1, "once");
     });
 }
 

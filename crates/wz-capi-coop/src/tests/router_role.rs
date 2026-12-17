@@ -2030,6 +2030,54 @@ mod routed_queries {
         });
     }
 
+    /// What the program runs after the answer to a query the router handed runs with the release
+    /// that has the router send its Final, not while the program keeps it. The CONTROL is the get
+    /// that asked, which ends. Turned red by a routed query's release that runs nothing
+    /// (`Session::answer`), or by one read as a link's, which holds no row (`Session::answers`).
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn what_runs_after_a_routed_answer_runs_with_its_release() {
+        use super::super::queryable::{after, RanAfter};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let (kept, ran): (Arc<Mutex<Option<QueryRow>>>, RanAfter) = Default::default();
+            let (slot, told) = (kept.clone(), ran.clone());
+            let session = EngineHold::downgrade(hub.holder());
+            hub.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        assert!(after(&engine, row, &told), "the query is being answered");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let (_replies, ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || kept.lock().unwrap().is_some());
+            sim.turns_to_rest();
+            assert!(ran.lock().unwrap().is_empty(), "kept");
+            let row = kept.lock().unwrap().take().expect("the kept query");
+            hub.release_query(row);
+            assert_eq!(ran.lock().unwrap().len(), 1, "the release ran it");
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert!(!after(hub.holder(), row, &ran), "answered already");
+        });
+    }
+
     /// The routing session's get is asked of the faces by the router, and ends with the router's
     /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
     /// ends, with nothing. Turned red by a get the router is not asked (`Session::route_get` in

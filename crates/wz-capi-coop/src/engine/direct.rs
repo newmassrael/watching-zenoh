@@ -13410,6 +13410,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = self.send_owed_at(at);
             from = at.saturating_add(1);
         }
+        #[cfg(feature = "replay-cache")]
+        self.run_answered(None);
     }
 
     /// Send what place `at` is owed (`Self::write_owed`) under its face's send place: whether all

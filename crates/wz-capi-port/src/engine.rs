@@ -686,6 +686,22 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Run what `node` names once the answer to the query it names is over: its callbacks returned,
+    /// nothing keeps it, and its link took its Final, or will take none of this session any more. So
+    /// what the program sends from there goes out behind the Final. Run with no lock of the engine
+    /// held, on the thread that ended the answer or found it ended; the close of the session runs
+    /// what waits still. `false`, running nothing, for a query that is answered no more, on a
+    /// session closed, and from an engine that keeps no such list, the provided answer.
+    ///
+    /// # Safety
+    /// `node` stands, unmoved, until its function has run, and is handed to one engine once; its
+    /// function may then be called on any thread.
+    #[cfg(feature = "replay-cache")]
+    unsafe fn after_answer(&self, node: core::ptr::NonNull<crate::AfterAnswer>) -> bool {
+        let _ = node;
+        false
+    }
+
     /// Return once every let-go this engine owes has run: what it deferred
     /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
     /// to come on another thread (a get its deadline retired while its last call runs). What an

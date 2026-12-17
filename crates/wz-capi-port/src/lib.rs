@@ -123,6 +123,8 @@ pub use declare_request::{
     FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OrderCallback, OrderCallbacks,
     OrderKind, OwnDeclaration, OwnKeyStep, OwnPrefix,
 };
+#[cfg(feature = "replay-cache")]
+pub use deliveries::AfterAnswer;
 pub use deliveries::DeferredLetGo;
 pub use drive::{
     AttributeRefusal, BesideNext, BesideTurns, CalledFromReadTask, DriveHandle, DrivenOwner,

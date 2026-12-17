@@ -1809,6 +1809,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         staged
     }
 
+    /// Whether the query the router handed that `rid` names is being answered: its callback runs
+    /// or the program keeps it.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn answers_routed(&self, rid: wz_session_core::wire_id::RequestId) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.local.answers(rid))
+    }
+
     /// Let go of what `release` names of the query the router handed that `rid` names: its
     /// callback's hold as the call returns, or one keep of it as the program lets it go. The last
     /// let go of drops the router's hold, out of the list's lock, and the router sends the Final.

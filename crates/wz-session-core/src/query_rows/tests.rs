@@ -441,6 +441,27 @@ fn a_final_owed_keeps_its_row_until_its_link_takes_it() {
     );
 }
 
+/// A query holds its row from its arrival until its link took its Final, whatever the row's stage;
+/// another query's id and another link's hold none. The CONTROL is the query's own id, which finds
+/// the row no more once the Final is owed. Turned red by a row read by the stages a reply goes to
+/// alone, which says an answer is over while its Final waits for room.
+#[test]
+fn a_query_holds_its_row_until_its_final_left() {
+    let mut holds = holds(2);
+    assert!(!holds.has_row(1, 7), "no query came");
+    assert!(holds.arrive(1, 7, 3));
+    assert!(holds.has_row(1, 7), "dispatched now");
+    assert!(!holds.has_row(1, 8) && !holds.has_row(2, 7));
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    let due = holds.keeping_finals(|holds| holds.end_arrival(1, 7));
+    assert_eq!(due, Some(QosLevel::DEFAULT));
+    assert_eq!(holds.place_of(1, 7), None, "CONTROL: answered no more");
+    assert!(holds.has_row(1, 7), "its Final has not left");
+    let unsent = holds.owed_at(3).expect("the Final owed");
+    assert!(holds.final_left(&unsent));
+    assert!(!holds.has_row(1, 7), "over once its link took it");
+}
+
 /// A place owes its link while a Final of a query that came by it is owed, and no more once the
 /// link took it; a query still held, and a Final of another place, owe nothing there. Turned red
 /// by an `owed_at` that reads a live row as owed, reads another place's row, or keeps a row the

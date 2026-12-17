@@ -107,6 +107,41 @@ fn get_for(destination: Locality) -> QueryOptions {
     get_unconsolidated().with_allowed_destination(destination)
 }
 
+/// What the program runs after the answer to the session's own get runs inside that get, once the
+/// Final ended it and not while its queryable's callback runs. The CONTROL is the get, which ended
+/// with the callback's reply. Turned red by an answer to the session's own get that runs nothing
+/// (`Session::answer`), which no walk of the links' rows comes by.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn what_runs_after_an_answer_runs_inside_the_sessions_own_get() {
+    use super::queryable::{after, RanAfter};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let ran = RanAfter::default();
+        let (told, session) = (ran.clone(), EngineHold::downgrade(&engine));
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::SessionLocal,
+            move |engine, query, row| {
+                let held = session.upgrade().expect("the session answering its query");
+                assert!(after(&held, row, &told), "the query is being answered");
+                assert!(told.lock().unwrap().is_empty());
+                reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+                assert!(told.lock().unwrap().is_empty(), "its callback runs");
+            },
+        );
+        let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+        assert_eq!(issued, Ok(1));
+        assert!(leg.lock().unwrap().ended, "CONTROL: the get ended");
+        assert_eq!(*ran.lock().unwrap(), [true], "once its Final ended it");
+    });
+}
+
 /// A get made for the session alone reaches its own queryables inside the call and ends there,
 /// with nothing stepped and no router asked: the one that admits any origin and the one that
 /// admits only the session's own answer, and not the one that admits only a peer's.
