@@ -12976,19 +12976,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
     /// for (`DirectFace::told_owed`), read with no lock.
     ///
-    /// Its readers: a plan's write (`wz_plans`), every send path of a build whose faces share one
-    /// send place under the session's lock, and the test that holds the reads by face to the reads
-    /// by place. A send under the send lock reads it off the face it holds
-    /// (`DirectFace::owes_told`), and a build of face places with no plans (no `threads`) has
-    /// none of them.
-    #[cfg(all(
-        not(wz_told_at_once),
-        any(
-            all(wz_one_lock, feature = "query"),
-            wz_plans,
-            all(test, feature = "std")
-        )
-    ))]
+    /// Its readers: a plan's write (`wz_plans`) and the test that holds the reads by face to the
+    /// reads by place. A send under the send lock reads it off the face it holds
+    /// (`DirectFace::owes_told`), a get's request waits for none of it (`SendTo::to_face`), and a
+    /// build of face places with no plans (no `threads`) has none of them.
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, all(test, feature = "std"))))]
     pub(super) fn told_owes(&self, at: usize) -> bool {
         self.direct.get(at).is_some_and(DirectFace::owes_told)
     }
@@ -14759,6 +14751,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             took: core::cell::Cell::new(false),
         });
         let noted = own.as_ref().map(|own| own as &dyn SendTo<C, SinkOf<L>>);
+        // A message that names its key by what each face's link was told waits for nothing the
+        // face is owed (`SendTo::to_face`).
+        let ahead = own.as_ref().is_some_and(|own| own.own.to_face(at));
         // The entries of the leg this write leaves for want of room, and those the session's reader
         // gave up for it.
         let mut left = 0u16;
@@ -14795,7 +14790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender))
                 // A face still owed changes of the declarations is written them first, as one with
                 // no room while it owes any: the leg may name what they declare.
-                || (self.told_owes(at) && self.tell_owed_for(slot, at, &wire.actions))
+                || (self.told_owes(at) && self.tell_owed_for(slot, at, &wire.actions) && !ahead)
             {
                 (false, leg.entries)
             } else {

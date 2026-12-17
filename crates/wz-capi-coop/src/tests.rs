@@ -633,6 +633,9 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "query")]
     request_wire: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// As `undeclared_pushes`, of the queries.
+    #[cfg(feature = "query")]
+    undeclared_requests: Vec<wz_session_core::wire_id::ExprId>,
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
@@ -1519,6 +1522,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &request.keyexpr.body,
                             );
+                        if id != 0 && !seen.keyexprs.contains(&u64::from(id)) {
+                            seen.undeclared_requests.push(id);
+                        }
                         seen.request_wire.push((id, rest.map(str::to_owned)));
                         seen.request_qos.push(
                             wz_session_core::sample::extract_qos_in(
@@ -8211,6 +8217,8 @@ mod region;
 #[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
 mod late_rows;
 mod replay;
+#[cfg(all(feature = "push", feature = "std"))]
+mod replay_names;
 // What a new link's peer reads of the session's declarations, for each value of the pace.
 mod declaration_pace;
 #[cfg(all(
