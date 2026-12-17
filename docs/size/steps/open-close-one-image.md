@@ -1045,8 +1045,25 @@ Deleted by OI-Z, inlined in `Session::assemble` (3,108 / 4,774 / 5,808 B), read 
 
 Moved, not deleted: the handles stored into the engine and the links (`region.rs` 353-359,
 397-400, 423, 439, 473, 490: 203 / 282 / 385) go with the owners that stop holding a handle and
-are counted only where a step removes the field; the runtime made in its span (`lend_session`'s
-closure, 484 / 573 / 573) stays, its place reached as any table is. The access paths
+are counted only where a step removes the field.
+
+The runtime made in its span (`lend_session`'s closure, 484 / 573 / 573) is a target too. Its
+rows are no task and no timer (`RuntimeTables::ROWS`, `TASKS_SLEEP` false), so what
+`CoopRuntime::placed` does there (`wz-runtime-coop/src/runtime_impl.rs` @ `pub fn placed(`) is
+lay empty tables: test the span's size and alignment the plan already fixed, lay a store of no
+cell, an empty timer queue, the runtime's state and its local set's owner, each a claim taking a
+count of the block, and map a short span to a refusal (`lend_exhausted`). Reached as a table
+is, the runtime's parts lie at offsets the plan fixes, the arena's own count of the block holds
+them all, and every part but the clock is empty in zeros: the closure becomes the store of the
+clock into the state's place, and the claims, the counts, the tests and the refusal go. Its
+measured remainder is read at Z3; until then it is not counted in (a).
+
+The bound of this replacement is (a), about 2.5 kB in peer and api. The rest of `assemble` and of
+the sessions area is the session layer's own lane's; the two share `assemble` and
+`engine/open/region.rs`, and the boundary is: OI-Z owns the lend and the making of tables at the
+open (`region.rs` 147-215, 311-312, the handle stores listed above, `Placer`,
+`TransportRows::lent_from`, the places' `lent_from`/`placed`, the runtime's making), the
+session layer's lane everything else in those two bodies. The access paths
 (`SharedChunks::take_place` 106 / 106 / 189, `give_place` 138 / 138 / 211,
 `CountedByteCells::claim` 73 / 73 / 78) are kept and take the first-reach check (3).
 
