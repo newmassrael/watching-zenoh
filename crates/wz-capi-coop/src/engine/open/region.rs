@@ -187,7 +187,7 @@ pub(in crate::engine) fn lend_session<
     );
     // The rows of the ports the config lists, one for each port (`ArenaPlan::lay_port_rows`).
     #[cfg(feature = "listen")]
-    let port_rows = ListenRows::placed(&mut lend, transport.endpoints.listens());
+    let port_rows = ListenRows::placed(&mut lend, plan.transport().port_rows());
     // The places the open fills once nothing after it refuses: the link admission's
     // (`ArenaPlan::lay_admission`) and the faces' rooms'.
     #[cfg(feature = "link-admission")]
