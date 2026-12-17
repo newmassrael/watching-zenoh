@@ -665,6 +665,37 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.read_to_bound
     }
 
+    /// The session's end, where the begin of the step its walk is at found it ended
+    /// ([`Self::begin`]).
+    pub fn ended(&self) -> Option<MulticastOutcome> {
+        self.walk.ended.clone()
+    }
+
+    /// The reading of the session's clock the step's walk is at, in milliseconds: what its reads
+    /// stamp their datagrams with, the reading after the last wait of a run that waits.
+    pub fn walk_ms(&self) -> u64 {
+        self.walk.now_ms
+    }
+
+    /// Whether the step's walk may read another datagram ([`StepReads`]'s `FaceRx::holds_input`):
+    /// its begin did not end the session, its reads are below their bound, and none stopped inside
+    /// a datagram the socket keeps.
+    pub fn holds_input(&self) -> bool {
+        self.walk.reads_on()
+    }
+
+    /// Whether the step's walk goes on past the datagram it read last ([`StepReads`]'s
+    /// `FaceRx::holds_whole_unit`): as [`Self::holds_input`] for reads of what the socket holds,
+    /// and, for a run that waits, past the bound of the reads after a wait, to its next wait.
+    pub fn holds_whole_unit(&self) -> bool {
+        let walk = &self.walk;
+        match walk.run {
+            StepRun::Held => walk.reads_on(),
+            StepRun::Waits | StepRun::Reads => walk.ended.is_none() && !walk.kept,
+            StepRun::Over => false,
+        }
+    }
+
     /// Whether a datagram the socket keeps is to be walked on at the next step, which no wait on
     /// the socket would see.
     pub fn resumes(&self) -> bool {
@@ -1199,7 +1230,7 @@ where
 {
     /// The session's end, where the step's begin found it ended.
     pub fn ended(&self) -> Option<MulticastOutcome> {
-        self.step.walk.ended.clone()
+        self.step.ended()
     }
 }
 
@@ -1320,21 +1351,15 @@ where
     }
 
     fn time_now(&mut self) -> (u64, bool) {
-        (self.step.walk.now_ms, false)
+        (self.step.walk_ms(), false)
     }
 
     fn holds_input(&self) -> bool {
-        self.step.walk.reads_on()
+        self.step.holds_input()
     }
 
-    // A run that waits goes on past the bound of the reads after a wait, to its next wait.
     fn holds_whole_unit(&self) -> bool {
-        let walk = &self.step.walk;
-        match walk.run {
-            StepRun::Held => walk.reads_on(),
-            StepRun::Waits | StepRun::Reads => walk.ended.is_none() && !walk.kept,
-            StepRun::Over => false,
-        }
+        self.step.holds_whole_unit()
     }
 
     // A group's session is open from its join: what it reads is the session's from the first.
