@@ -4570,6 +4570,42 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     );
 }
 
+/// A request is answered by a face that still owes a standing query its Final, and by no other:
+/// not by a face the query was not asked of, nor after its Final, nor by a request no row or a
+/// snapshot's row answers to. Turned red by `SessionTables::awaits_answer` reading no leg, no end
+/// or no kind. A build holds a snapshot's row only where it takes liveliness gets.
+#[test]
+fn an_answer_is_awaited_from_the_faces_that_owe_a_standing_query_its_final() {
+    let mut tables = latched_tables();
+    let mut begun = |kind| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: 10,
+                    told: DeadlineTold::Reply,
+                },
+                latched(4),
+            )
+            .unwrap();
+        assert!(tables.owe_leg(get.handle, ASKED_AT, crate::get_legs::LegOwes::Final));
+        get
+    };
+    let query = begun(GetKind::Query);
+    #[cfg(feature = "liveliness-get")]
+    let snapshot = begun(GetKind::Snapshot);
+    assert!(tables.awaits_answer(query.request, ASKED_AT), "CONTROL");
+    assert!(!tables.awaits_answer(query.request, ASKED_AT + 1));
+    #[cfg(feature = "liveliness-get")]
+    assert!(!tables.awaits_answer(snapshot.request, ASKED_AT));
+    assert!(!tables.awaits_answer(query.request ^ (1 << 16), ASKED_AT));
+    assert!(!tables.awaits_answer(0, ASKED_AT));
+    assert!(tables.answer_leg(query.handle, ASKED_AT).is_some());
+    assert!(!tables.awaits_answer(query.request, ASKED_AT));
+}
+
 /// The one admission takes a reply only from a face that still owes the get its Final: a reply
 /// from the face whose Final came is refused, and so is one from a face the get never asked, while
 /// the face that still owes one is admitted (the CONTROL). Turned red by an admission that reads

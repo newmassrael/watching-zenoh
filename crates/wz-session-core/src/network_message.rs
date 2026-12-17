@@ -2296,6 +2296,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         handed
     }
 
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
+        self.each.leave_undecoded(undecoded);
+    }
+
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",
@@ -2409,6 +2414,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
 
     fn read_alone(&mut self, wire: &[u8]) {
         self.each.read_alone(wire);
+    }
+
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
+        self.each.leave_undecoded(undecoded);
     }
 
     fn admit(
@@ -2534,6 +2544,11 @@ pub(crate) trait EachRecord<'f> {
 
     /// The Push just handed is `wire` ([`Self::asks_known`]).
     fn read_alone(&mut self, _wire: &[u8]) {}
+
+    /// The walk found `undecoded`, a message of a kind the build reads nothing of, and passed
+    /// over it and the rest of the payload, which it then hands as [`WalkedRecord::Skipped`].
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, _undecoded: crate::dropped::Undecoded) {}
 
     /// Whether the record is kept: what `ask` answers of the session's namespace, which strips the
     /// record's key in place or drops it, and `true` for a consumer with none. Asked only by the
