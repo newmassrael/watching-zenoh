@@ -1514,8 +1514,10 @@ outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pendin
 when = ["deploy/opcount-ratchet/pending/*.json"]
 
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
-# the register rendered, a function of deploy/size_register.toml and the landed rows
-# (deploy/size-steps/landed.toml, the filing's) alone, written whole on every landing. A lane commits the register and never the view, so two lanes that change different rows
+# the register rendered, a function of its files (deploy/size_register.toml, a file a step under
+# deploy/size-steps/register/, a file a case's reading under deploy/size-steps/readings/) and the
+# landed rows (deploy/size-steps/landed.toml, the filing's) alone, written whole on every landing.
+# A lane commits the register and never the view, so two lanes that change different rows
 # of the register do not meet in the view; two that do carry it merge with no conflict there
 # (`[land.merge.derived]` keeps the tip's copy), and a merge's difference in it is no finding of
 # gate 0m: the view is derived again on the merged tree. The inputs are the register and the files the run reads: the
@@ -1526,6 +1528,8 @@ when = ["deploy/opcount-ratchet/pending/*.json"]
 run = "python3 -I scripts/lib/size_register_gate.py --write-view"
 inputs = [
     "deploy/size_register.toml",
+    "deploy/size-steps/register/*.toml",
+    "deploy/size-steps/readings/*.toml",
     "deploy/size-steps/landed.toml",
     "scripts/lib/size_register_gate.py",
     "scripts/lib/wz_config.py",

@@ -1,0 +1,9 @@
+title = "the open a plan of the build, the close a Close per face, one endpoint form"
+design = "docs/design/sessions-remainder.md"
+section = "4e"
+status = "branch"
+branch = "sessionsback-p5-1210"
+families = ["open-close", "text"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [3000, 4500]

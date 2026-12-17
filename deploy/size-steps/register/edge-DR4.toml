@@ -1,0 +1,9 @@
+title = "the write family"
+design = "docs/design/edge-parity-2.md"
+section = "8.5"
+status = "branch"
+branch = "sz-edge-land"
+families = ["doors"]
+cases = ["*"]
+owner = "sz-edge"
+estimate = [300, 500]

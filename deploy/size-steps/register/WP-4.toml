@@ -1,0 +1,9 @@
+title = "the put to many faces the put to one: one plan, one leg a row"
+design = "docs/size/win-design/win-peer.md"
+section = "5.4"
+status = "not-started"
+families = ["publish-tx", "rest"]
+cases = ["pico-peer-coop"]
+owner = "perf-tx-struct-1215"
+estimate = [1500, 2900]
+deletes = ["Session::put_on_links", "Session::wait_links_room", "Session::send_by_passes"]

@@ -1,0 +1,9 @@
+title = "a group's transmit state framed by the link's one framer"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1500, 2400]
+after = ["GK3"]

@@ -5190,7 +5190,8 @@ layer_c0_test_discipline() {
     # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
     # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
-    # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
+    # The size register (deploy/size_register.toml, a file a step under deploy/size-steps/register,
+    # a file a case's reading under deploy/size-steps/readings; docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
     # name; not the view, which the landing derives. Reads the explain reports only when a lane
     # hands them over.

@@ -1,0 +1,8 @@
+title = "one chain walk per entry type"
+design = "docs/size/steps/codec-parity.md"
+section = "11.1"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-codec-1210"
+estimate = [400, 700]

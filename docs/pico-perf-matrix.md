@@ -496,7 +496,7 @@ python3 scripts/lib/opcount_lowered.py --pend --base origin/main <file>   # name
 A cell above its row past the tolerance of section 3.1 is red. One inside it leaves the row where it was, so a drift
 of several landings is held against the figure it began at. A row goes up only by a person's
 commit, `--write --raise CELL --reason WHY --owner ID`, the owner an open debt of the store's inventory or a step of
-`deploy/size_register.toml`, and `--check` refuses a change whose table holds a higher figure than the one it began
+`deploy/size-steps/register`, and `--check` refuses a change whose table holds a higher figure than the one it began
 from without that. A raise is a new row, so it ends the lowered one, and a receipt read below the old row does not undo
 it.
 
@@ -1007,7 +1007,7 @@ with `since`, unnamed. A landing that changes a board's instrument begins it ane
 
 **Goals.** Every figure a measurement read is a row of a board with its baseline, its target and, while it
 falls short, the id of the recorded item that pays the gap (`deploy/perf_goals.json`): an open debt of the
-store's inventory or a step of `deploy/size_register.toml`. A board judged by a table of its own (the
+store's inventory or a step of `deploy/size-steps/register`. A board judged by a table of its own (the
 ceilings of section 5, the MCU, AP and engine swap tables) names that table, whose rows carry their owners: a
 held row its `debt`, an engine swap's cell the debt its `loses` mark is filed under. `perf_landings.py
 --check` refuses a goal or a row short of its target (a table's: of a WIN; a tie is none) with no owner, or

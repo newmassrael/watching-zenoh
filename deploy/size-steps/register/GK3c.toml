@@ -1,0 +1,9 @@
+title = "a group's transmit state written field by field, for the MCU images"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+branch = "gk3d-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+measured = ["pico-api-coop-nostd=+0"]
+after = ["GK3"]

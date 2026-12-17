@@ -1,0 +1,10 @@
+title = "an address, a row's texts, a span's pairs and an asking socket one body each"
+design = "docs/size/steps/step-choice.md"
+section = "4"
+status = "branch"
+branch = "size-scout-text-1214"
+change = "I8d455598389e77e0eb555208aedc85794ed09e99"
+families = ["text", "scouting", "interfaces"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "a27f"
+measured = ["pico-client-coop-nostd=-16", "pico-api-coop-nostd=-1680"]
