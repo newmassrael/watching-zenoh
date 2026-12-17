@@ -692,6 +692,7 @@ mod tests {
             PosixNetError::Write(1),
             PosixNetError::Buffer(1),
             PosixNetError::KeepAlive(1),
+            PosixNetError::BindDevice(1),
         ];
         for failure in every {
             let debug = std::format!("{failure:?}");

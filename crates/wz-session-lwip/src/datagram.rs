@@ -476,8 +476,15 @@ mod tests {
         let link: Link = Box::leak(Box::new(link));
         let net = net(link);
         let local = IpAddr::from([0, 0, 0, 0]);
-        let dial =
-            |endpoint: &str| dial_socket::<LwipDatagram<Link>>(&net, local, at(7447), endpoint);
+        let dial = |endpoint: &str| {
+            dial_socket::<LwipDatagram<Link>>(
+                &net,
+                local,
+                at(7447),
+                endpoint,
+                wz_session_core::policy::UdpInterfaceBind::Address,
+            )
+        };
 
         let named = dial("udp/127.0.0.1:7447#iface=lo0").expect("bound out of lo0");
         assert_eq!(named.local().ip(), IpAddr::from([127, 0, 0, 1]));

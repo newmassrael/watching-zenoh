@@ -93,6 +93,7 @@ mod host {
         layer: wz_session_core::locator_grammar::StreamBuffers,
     ) -> Joined {
         let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy, layer))
+            .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted

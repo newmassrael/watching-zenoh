@@ -105,6 +105,9 @@ pub enum PosixNetError {
     Buffer(c_int),
     /// `setsockopt(SO_KEEPALIVE)` failed with this `errno`.
     KeepAlive(c_int),
+    /// `setsockopt(SO_BINDTODEVICE)` failed with this `errno` (`ENODEV`: no device of the
+    /// name).
+    BindDevice(c_int),
 }
 
 impl PosixNetError {
@@ -129,7 +132,8 @@ impl PosixNetError {
             | Self::PeerName(errno)
             | Self::Write(errno)
             | Self::Buffer(errno)
-            | Self::KeepAlive(errno) => Some(errno),
+            | Self::KeepAlive(errno)
+            | Self::BindDevice(errno) => Some(errno),
             Self::InterfaceFamily | Self::NoPortChosen | Self::NoInterface => None,
         }
     }
@@ -160,6 +164,7 @@ impl crate::group::CallFailure for PosixNetError {
             Self::Write(_) => "Write",
             Self::Buffer(_) => "Buffer",
             Self::KeepAlive(_) => "KeepAlive",
+            Self::BindDevice(_) => "BindDevice",
         }
     }
 
@@ -928,6 +933,29 @@ impl PosixUdpSocket {
         Ok(socket)
     }
 
+    /// Bind this socket to the device `iface` names, so it sends and receives by that device
+    /// alone, as zenoh's UDP link does on Linux and Android
+    /// (`commons/zenoh-util/src/net/mod.rs` @ `socket.bind_device(Some(iface.as_bytes()))?;`). The
+    /// kernel reads the name by the length passed, as that call passes it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
+        // SAFETY: the name's bytes are live for the call and the length passed is theirs.
+        let rc = unsafe {
+            libc::setsockopt(
+                self.fd,
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                iface.as_ptr().cast(),
+                iface.len() as libc::socklen_t,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(PosixNetError::BindDevice(errno()))
+        }
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
     /// what lets a group's receiver bind the port another member on this host already holds.
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
@@ -1151,6 +1179,12 @@ impl DatagramSocket for PosixUdpSocket {
         Some(Self::bind_on_interface(at, iface))
     }
 
+    // On another system the name is passed over, as zenoh passes it there (the provided answer).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
+        Self::bind_to_device(self, iface)
+    }
+
     fn local(&self) -> SocketAddr {
         self.local
     }
@@ -1306,6 +1340,66 @@ mod tests {
                 "{absent:?}"
             );
         }
+    }
+
+    /// Under `device` a dial whose endpoint names the loopback binds its socket to that device
+    /// itself, which the kernel reads back by its name, at the address a dial that names none
+    /// binds; a device the host has not is refused, a refusal tried again; a dial that names none
+    /// (the CONTROL) is bound to no device. Turned red by a socket bound out of the device's
+    /// address, or bound to no device.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_device_dial_binds_its_socket_to_the_device_by_name() {
+        use wz_runtime_coop::udp_link::dial_socket;
+        use wz_session_core::policy::UdpInterfaceBind;
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let device_of = |socket: &PosixUdpSocket| {
+            let mut name = [0u8; libc::IFNAMSIZ];
+            let mut len = name.len() as libc::socklen_t;
+            // SAFETY: `name` holds `len` bytes, and `len` is live for the call.
+            let rc = unsafe {
+                libc::getsockopt(
+                    socket.fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_BINDTODEVICE,
+                    name.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0);
+            let end = name.iter().position(|b| *b == 0).unwrap_or(len as usize);
+            std::string::String::from_utf8_lossy(&name[..end]).into_owned()
+        };
+        let node = IpAddr::from([0, 0, 0, 0]);
+        let peer = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let device = UdpInterfaceBind::Device;
+        let on_lo =
+            dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
+                .expect("bound to lo");
+        assert_eq!(device_of(&on_lo), "lo");
+        assert_eq!(
+            on_lo.local().ip(),
+            node,
+            "on the address a dial naming none binds"
+        );
+        let plain = dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", device)
+            .expect("CONTROL");
+        assert_eq!(device_of(&plain), "", "CONTROL");
+        assert_eq!(
+            dial_socket::<PosixUdpSocket>(
+                &(),
+                node,
+                peer,
+                "udp/127.0.0.1:7447#iface=wz-no-such-if0",
+                device,
+            )
+            .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(
+            plain.bind_to_device("wz-no-such-if0"),
+            Err(PosixNetError::BindDevice(libc::ENODEV))
+        );
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no

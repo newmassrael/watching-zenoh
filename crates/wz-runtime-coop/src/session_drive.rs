@@ -2599,7 +2599,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// address alone, the provided form; a stack that carries a secure channel hands `peer` to it,
     /// which checks the server by the host the endpoint names and takes that endpoint's material,
     /// and a stack that wraps another hands `peer` on. The provided form refuses an endpoint
-    /// that names the NIC its socket is bound to (`crate::udp_link::dial_interface`), as a stack
+    /// that names the NIC its socket is bound to (`crate::udp_link::endpoint_interface`), as a stack
     /// that hands no text on binds no socket by it.
     fn begin_initiator_for(
         &self,
@@ -2609,7 +2609,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         // A stack that does not hand the endpoint on sizes no stream by it.
         #[cfg(feature = "stream-socket-buffers")]
         crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
-        if crate::udp_link::dial_interface(peer.endpoint()).is_some() {
+        if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
             return Err(LinkOpenError::Unsupported);
         }
         self.begin_initiator(to)
@@ -4769,7 +4769,7 @@ pub trait Bind<D> {
     /// links know their peer by more than an address hands the endpoint on as the heap profile's
     /// dial does (`StreamDial::dial_for`), so a secure channel reads the host name the endpoint
     /// writes by the one reading. The default dials `to` as no endpoint's, and refuses an endpoint
-    /// that names the NIC its socket is bound to (`crate::udp_link::dial_interface`), as a stack
+    /// that names the NIC its socket is bound to (`crate::udp_link::endpoint_interface`), as a stack
     /// that hands no text on binds no socket by it.
     fn bind_in_for(
         &mut self,
@@ -4777,7 +4777,7 @@ pub trait Bind<D> {
         peer: crate::stream_link::DialPeer<'_>,
         out: &mut MaybeUninit<D>,
     ) -> Result<(), LinkOpenError> {
-        if crate::udp_link::dial_interface(peer.endpoint()).is_some() {
+        if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
             return Err(LinkOpenError::Unsupported);
         }
         self.bind_in(to, out)

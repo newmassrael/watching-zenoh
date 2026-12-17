@@ -10,8 +10,9 @@
 //! [`parse_listen_locator`], refuse a name as [`DialRefused::BadAddress`]. Another scheme, or a
 //! `#config` part no link here reads, as [`DialRefused::Unsupported`]: a config key sets how a
 //! link is made, and opening one without it would quietly drop what the writer asked for. A
-//! dial of a `udp/` text reads the `iface` its socket is bound to (`reads_config`), which the
-//! dial's stack binds its socket by or refuses (`crate::udp_link::dial_socket`). A
+//! dial of a `udp/` text, and a port to listen on, read the `iface` its socket is bound by
+//! (`reads_config`), which the stack binds the socket by or refuses as the session's
+//! `udp-interface-bind` says (`crate::udp_link::dial_socket`, `crate::udp_link::listen_socket`). A
 //! `?metadata` span is read on every scheme as upstream's endpoint carries one, each key a
 //! reader here knows read and every other key passed over (`metadata_part`), in a build that
 //! reads one (`endpoint-metadata`), and refused as a part no link reads in one that does not. A build
@@ -344,7 +345,7 @@ fn is_host_name(host: &[u8]) -> bool {
 /// names: an IPv4 address or a bracketed IPv6 one, as zenoh writes them. A port of 0 names
 /// nothing to dial.
 pub fn parse_locator(endpoint: &str) -> Result<Locator, DialRefused> {
-    parse_endpoint::<true>(endpoint, false)
+    parse_endpoint::<true>(endpoint, false, false)
 }
 
 /// [`parse_locator`] for a stack that opens IPv6 links only when `ipv6` says so, its
@@ -356,16 +357,16 @@ pub fn parse_locator(endpoint: &str) -> Result<Locator, DialRefused> {
 #[inline(always)]
 pub fn parse_locator_for(endpoint: &str, ipv6: bool) -> Result<Locator, DialRefused> {
     if ipv6 {
-        parse_endpoint::<true>(endpoint, false)
+        parse_endpoint::<true>(endpoint, false, false)
     } else {
-        parse_endpoint::<false>(endpoint, false)
+        parse_endpoint::<false>(endpoint, false, false)
     }
 }
 
 /// Read the locator of a port to listen on: [`parse_locator`]'s text, where a port of 0 is
 /// the stack's to choose and the locator it is bound to then names the port it chose.
 pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
-    parse_endpoint::<true>(endpoint, true)
+    parse_endpoint::<true>(endpoint, true, true)
 }
 
 /// The host a text to listen on names, where [`parse_listen_locator`] finds no address in it:
@@ -375,7 +376,7 @@ pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
 /// address it dials is listened on as any other: no peer is named by a listener.
 #[cfg(feature = "listen-host-names")]
 pub fn read_listen_host(endpoint: &str) -> Option<NamedHost<'_>> {
-    let Reading::Ip(link, parts) = reading(endpoint, false) else {
+    let Reading::Ip(link, parts) = reading(endpoint, true) else {
         return None;
     };
     if parts.tail {
@@ -388,12 +389,14 @@ pub fn read_listen_host(endpoint: &str) -> Option<NamedHost<'_>> {
     is_host_name(host.as_bytes()).then_some(NamedHost { host, port, link })
 }
 
-/// An endpoint's text, read for a stack that opens IPv6 links when `IPV6` is true.
+/// An endpoint's text, read for a stack that opens IPv6 links when `IPV6` is true; `opens` for
+/// the text of a port to listen on, whose config keys are a link's to open ([`reads_config`]).
 fn parse_endpoint<const IPV6: bool>(
     endpoint: &str,
     any_port: bool,
+    opens: bool,
 ) -> Result<Locator, DialRefused> {
-    match reading(endpoint, false) {
+    match reading(endpoint, opens) {
         Reading::Read(read) => read,
         Reading::Ip(link, parts) => {
             socket_addr::<IPV6>(&parts, any_port).map(|at| link.locator(at))
@@ -415,11 +418,11 @@ enum Reading<'a> {
 
 /// The one reading of an endpoint's text, for the reader of an address and the reader of a dial's
 /// text alike: the text read by the grammar's one reader of an endpoint, and its scheme's tag
-/// matched once; `dial` for the reading of a dial, whose config keys are a dial's
-/// ([`reads_config`]). Out of line: in line, each reader carried the comparison of the scheme of
-/// its own.
+/// matched once; `opens` for the reading of the text of a link to open, a dial's or a port's to
+/// listen on, whose config keys are a link's to open ([`reads_config`]). Out of line: in line,
+/// each reader carried the comparison of the scheme of its own.
 #[inline(never)]
-fn reading(endpoint: &str, dial: bool) -> Reading<'_> {
+fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
     let view = read_endpoint(endpoint);
     let link = match view.scheme {
         Scheme::Udp => NamedLink::Ip(LinkProto::Udp),
@@ -452,7 +455,7 @@ fn reading(endpoint: &str, dial: bool) -> Reading<'_> {
         Scheme::QuicDatagram => return quic_reading(view, true),
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
-    let view = match parts_view(view, link, dial) {
+    let view = match parts_view(view, link, opens) {
         Ok(view) => view,
         Err(refused) => return Reading::Read(Err(refused)),
     };
@@ -469,11 +472,11 @@ fn reading(endpoint: &str, dial: bool) -> Reading<'_> {
 fn parts_view(
     view: EndpointView<'_>,
     link: NamedLink,
-    dial: bool,
+    opens: bool,
 ) -> Result<EndpointView<'_>, DialRefused> {
     let metadata = cfg!(feature = "endpoint-metadata") && !view.metadata.is_empty();
     let config = !view.config.is_empty();
-    if !(metadata || config) || (config && !reads_config(view.config, link, dial)) {
+    if !(metadata || config) || (config && !reads_config(view.config, link, opens)) {
         return Ok(view);
     }
     #[cfg(feature = "endpoint-metadata")]
@@ -500,13 +503,15 @@ fn parts_view(
 /// on a `tcp/` or a `udp/` link, which both presets open with whatever its value
 /// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
 /// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them.
-/// A `dial` of a `udp/` link reads the interface its socket is bound to too (`iface`), as
-/// zenoh-pico's unicast UDP open does (`vendor/zenoh-pico/src/link/unicast/udp.c` @
-/// `const char *iface = _z_str_intmap_get(&self->_endpoint._config, UDP_CONFIG_IFACE_KEY);`), which
-/// the dial's stack binds its socket by (`crate::udp_link::dial_socket`); every other reading of a
-/// `udp/` text refuses the key, as no listener and no stack that reads an address alone binds a
-/// socket to an interface.
-fn reads_config(config: &str, link: NamedLink, dial: bool) -> bool {
+/// The text of a `udp/` link to open (`opens`), a dial's or a port's to listen on, reads the
+/// interface its socket is bound by too (`iface`), as zenoh-pico's unicast UDP open does
+/// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+/// `const char *iface = _z_str_intmap_get(&self->_endpoint._config, UDP_CONFIG_IFACE_KEY);`) and
+/// zenoh's dial and listener do (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+/// `let iface = config.get(BIND_INTERFACE);`), which the stack binds the socket by as the session's
+/// `udp-interface-bind` says (`crate::udp_link::dial_socket`, `crate::udp_link::listen_socket`);
+/// an address read alone refuses the key, as nothing binds a socket for it.
+fn reads_config(config: &str, link: NamedLink, opens: bool) -> bool {
     use wz_session_core::group_locator::IFACE_KEY;
     use wz_session_core::locator_grammar::{names_only, TOUT_KEY};
     #[cfg(feature = "stream-socket-buffers")]
@@ -518,7 +523,7 @@ fn reads_config(config: &str, link: NamedLink, dial: bool) -> bool {
         }
         #[cfg(not(feature = "stream-socket-buffers"))]
         NamedLink::Ip(LinkProto::Tcp) => names_only(config, &[TOUT_KEY]),
-        NamedLink::Ip(LinkProto::Udp) if dial => names_only(config, &[TOUT_KEY, IFACE_KEY]),
+        NamedLink::Ip(LinkProto::Udp) if opens => names_only(config, &[TOUT_KEY, IFACE_KEY]),
         NamedLink::Ip(LinkProto::Udp) => names_only(config, &[TOUT_KEY]),
         #[cfg(feature = "stream-socket-buffers")]
         NamedLink::Ip(LinkProto::Tls) => names_only(config, &[SO_SNDBUF_KEY, SO_RCVBUF_KEY]),
@@ -1648,11 +1653,11 @@ mod tests {
         );
     }
 
-    /// A dial of a `udp/` text reads the interface its socket is bound to, beside the link
-    /// timeout, by every reader of a dial, as zenoh-pico's unicast UDP open reads it; a port to
-    /// listen on, an address read alone and a dial of a `tcp/` or `tls/` text refuse the key as
-    /// before. Turned red by a dial's reader that refuses `iface` on `udp/`, or a reader other
-    /// than a dial's that takes it.
+    /// A dial of a `udp/` text reads the interface its socket is bound by, beside the link
+    /// timeout, by every reader of a dial, as zenoh-pico's unicast UDP open reads it, and so does
+    /// the reader of a port to listen on, as zenoh's listener reads it; an address read alone and a
+    /// dial of a `tcp/` or `tls/` text refuse the key as before. Turned red by a dial's or a
+    /// listener's reader that refuses `iface` on `udp/`, or the reader of an address that takes it.
     #[test]
     fn a_udp_dial_reads_the_interface_its_socket_is_bound_to() {
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
@@ -1666,11 +1671,7 @@ mod tests {
             std::assert_eq!(read_dial_target(text, false), read, "{text}");
             std::assert!(read_dial_host(text).is_ok(), "{text}");
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
-            std::assert_eq!(
-                parse_listen_locator(text),
-                Err(DialRefused::Unsupported),
-                "{text}"
-            );
+            std::assert_eq!(parse_listen_locator(text), Ok(Locator::udp(at)), "{text}");
         }
         for text in [
             "tcp/127.0.0.1:7447#iface=lo",
