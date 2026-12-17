@@ -803,12 +803,12 @@ unsafe fn let_go_set(row: &mut RowHold) {
     };
 }
 
-/// One link of a face as its watchers are told it changed: its row and the texts the row names,
-/// copied as the change was made.
+/// One link of a face as its watchers are told it changed: its row and the names of its ends the
+/// row names, kept as the change was made, which its ends are written from as it is told.
 #[cfg(all(feature = "connectivity", wz_face_joins))]
 pub(super) type JoinedLink = (
     wz_session_core::face::FaceLinkRow,
-    wz_session_core::face::LinkTexts,
+    wz_session_core::face::EndNames,
 );
 
 /// What a face's watchers are still to be told of it, a column of its place: its arrival and
@@ -825,12 +825,12 @@ pub(super) struct Told {
     pub(super) said: Option<wz_session_core::face::SnapshotFacts>,
     /// The arrival and the departure of one link of a face that stands its watchers are not told
     /// yet: a link that joined the face of another place, held in its own place, or the face's own
-    /// link, lost while joined links carry the face. A departure holds the texts its row names as
+    /// link, lost while joined links carry the face. A departure holds the names its row names as
     /// they read when the link went: the place's names may name another link by its telling.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) links: wz_session_core::face_plane::Untold<JoinedLink>,
-    /// The link of this place that joined the face of another, as it joined, with the texts its
-    /// row names copied then: what its arrival is told by and its departure goes as.
+    /// The link of this place that joined the face of another, as it joined, with the names its
+    /// row names kept then: what its arrival is told by and its departure goes as.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) joined: Option<JoinedLink>,
     /// The face went: its place, with its set, is kept for what it still owes, and holds no face

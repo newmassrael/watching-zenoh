@@ -14161,9 +14161,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         } = *self;
         if let Some(place) = self.engine.transport.links.place_mut(faces, at) {
-            // The texts are copied as the link joins: its arrival is told by them whenever it is
+            // The names are kept as the link joins: its arrival is told by them whenever it is
             // handed out.
-            place.told.joined = Some(LinkTexts::copied(&row, &names));
+            place.told.joined = Some((row, names.clone()));
             // A joined link is told by its row alone.
             #[cfg(feature = "told-link-facts")]
             {
@@ -14244,9 +14244,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         row.cause = cause;
-        // The texts are copied as the link goes: the face's place may name the link that joined
+        // The names are kept as the link goes: the face's place may name the link that joined
         // it by the time the departure is handed out, where that link goes with the face.
-        let told = LinkTexts::copied(&row, &place.up.names);
+        let told = (row, place.up.names.clone());
         watchers.went(&mut place.told.links, told);
     }
 
