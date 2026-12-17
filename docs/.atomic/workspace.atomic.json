@@ -4785,6 +4785,21 @@
       "carry_forward_bullets": [
         "The next trait solver of rustc refuses two generated lines of wz-codecs: SceList::last_mut and try_project_bounded_into are called on a list whose element type the call does not name. The pinned 1.100.0 builds them; a release that makes that solver the default will not. The lines are the code generator's to write with the element type stated. Until then a QNX package is built by a nightly no later than 2026-08-20."
       ]
+    },
+    "Round 6010": {
+      "decision_summary": "A record in the link's transmit ring carries its own turn and its reservation's life: the ring's lead, hold, forget and take paths and the book's per-round index are gone. The bytes a partly written record has taken come back at once, and a frame longer than its reservation is refused instead of cut.",
+      "changes_bullets": [
+        "The transmit ring and its book in wz-session-core, the link records and lanes, and the stream link's keep-alive question in wz-runtime-coop, which folds into the seal."
+      ],
+      "verification_bullets": [
+        "Size verdict of 30beff1f52 against a4c604bc48: nostd -16, pdef -256, api -208, host DLL -684 B, RAM 0 on the four. On the merge e08923aa4d: wz-capi-coop ring and transmit tests 40 passed, wz-session-core transmit ring tests 42 passed, both behaviour changes held by named tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
