@@ -8382,6 +8382,40 @@
       "carry_forward_bullets": [
         "the two no-std check forms in hosted CI's clippy and check list."
       ]
+    },
+    "Round 6226": {
+      "decision_summary": "Repay wz-capi-coop check reds: each cfg of a face set, a kept Vec and a test seat matches the cfg of what reads it.",
+      "changes_bullets": [
+        "FACE_SLOT_WORDS sized wherever a get names its faces; wz_face_set_reads on only with get-legs-by-face; kept.rs collects into alloc::vec::Vec; SeatMark::new under all(test, std).",
+        "Takes' test counters, their writes in put.rs, slot_waits_begun and ended and SlotWaiting under all(test, std), the one predicate their readers use.",
+        "reduced-features-gate.sh grades two no-std test points of wz-capi-coop with clippy --all-targets in its nightly sweep only."
+      ],
+      "verification_bullets": [
+        "check --tests rc0 in six forms without std and two with it; clippy rc0; tx_pool and plain_put tests 22 passed; static gates rc0.",
+        "Kind: defect fix (attributed to 2dfac42d8a, 00044cc16b, 479b3153e7, 6041393bd8)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6227": {
+      "decision_summary": "Structural replacement OI-R design: a session's region is laid out once by its plan as offsets and lent without a cursor, as zenoh-pico lays out its session; Placer and its refusals go.",
+      "changes_bullets": [
+        "open-close-one-image.md 8.1: zenoh-pico's session setup read line by line with bytes, the wz bodies with bytes, the offset design and its soundness, the deletes; OI-R1 and OI-R2 register rows."
+      ],
+      "verification_bullets": [
+        "static gates rc0 but prose_feature (main's, repaid by item 2724); documents only.",
+        "Kind: structural replacement design (register OI-R1, OI-R2)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OI-R1 code."
+      ]
     }
   },
   "inventory_entries": {
