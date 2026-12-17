@@ -12930,14 +12930,14 @@ mod tests {
 
     /// A network whose ports answer each ask for a connection with `.0`, writing no link.
     #[cfg(feature = "listen")]
-    struct SaysPorts(Taken);
+    struct AcceptSaysPorts(Taken);
 
     #[cfg(feature = "listen")]
-    impl SessionLinks for SaysPorts {
+    impl SessionLinks for AcceptSaysPorts {
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
-        type Listener = Says;
+        type Listener = AcceptSays;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -12952,17 +12952,17 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(&self, _at: Locator) -> Result<Says, LinkOpenError> {
-            Ok(Says(self.0))
+        fn open_listener(&self, _at: Locator) -> Result<AcceptSays, LinkOpenError> {
+            Ok(AcceptSays(self.0))
         }
     }
 
     /// A port that answers each ask for a connection with `.0`, writing no link.
     #[cfg(feature = "listen")]
-    struct Says(Taken);
+    struct AcceptSays(Taken);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<OwnedHeapLink> for Says {
+    impl LinkListener<OwnedHeapLink> for AcceptSays {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
@@ -13001,9 +13001,9 @@ mod tests {
 
     /// A port listened on, row 0, whose stack answers each ask with `says`.
     #[cfg(feature = "listen")]
-    fn says_port(says: Taken) -> Supervised<SaysPorts> {
-        let mut faces: Supervised<SaysPorts> = Supervised::new(
-            SaysPorts(says),
+    fn says_port(says: Taken) -> Supervised<AcceptSaysPorts> {
+        let mut faces: Supervised<AcceptSaysPorts> = Supervised::new(
+            AcceptSaysPorts(says),
             TestFace {
                 life: idle_life(),
                 id: 100,
