@@ -567,6 +567,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
+            "carries-connect-joins-group",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
             "carries-zenoh-session-rules",

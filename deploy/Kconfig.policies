@@ -3232,6 +3232,44 @@ config WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_CONNECT_JOINS_GROUP
+	bool "connect-joins-group"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONNECT_JOINS_GROUP
+	help
+	  Whether a connect locator that names a group is joined. Off, as zenoh-pico's
+	  open, it is dialled as a unicast UDP endpoint, whose handshake no member of the
+	  group answers, so the open fails on it as on any endpoint nobody answers, and a
+	  group is joined only from the listen locator. On, the first locator the open
+	  opens a transport on is joined as the session's one transport when it names a
+	  group, the connect locator of a client or a peer too. A build without the
+	  connect-joins-group capability has only off.
+	  Upstream: zenoh-pico joins a group only from its listen locator: its connect
+	  opens a link of `_z_open_link`, which has no multicast link, so a group's
+	  locator is dialled as a unicast UDP endpoint whose handshake no member answers
+	  (`vendor/zenoh-pico/src/link/link.c` @
+	  `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`).
+	  zenoh refuses a multicast endpoint in its connect list
+	  (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `bail!("Forbidden multicast endpoint in connect list!")`).
+
+config WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_OFF
+	bool "connect-joins-group allows off" if WZ_POLICY_CONNECT_JOINS_GROUP
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_ON
+	bool "connect-joins-group allows on" if !WZ_POLICY_CONNECT_JOINS_GROUP
+	default y
+	depends on WZ_CAP_CONNECT_JOINS_GROUP
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GOVERN_MULTICAST
 	bool "govern-multicast"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

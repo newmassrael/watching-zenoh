@@ -1,0 +1,9 @@
+summary = '''
+z_open of a config whose connect locator names a multicast group, a client's or a peer's, dials
+that locator as a unicast UDP endpoint and joins no group, as zenoh-pico's open does; a group is
+joined only from the listen locator, or from a connect locator under the connect-joins-group
+policy, which only a build with the capability of that name allows.
+'''
+change = "meaning"
+reason = "a connect locator naming a group dials it as UDP unicast, as zenoh-pico does; joining stays behind connect-joins-group, off by default"
+approved_by = "the owner's delegate, 2026-12-18"
