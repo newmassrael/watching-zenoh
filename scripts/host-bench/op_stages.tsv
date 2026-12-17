@@ -259,7 +259,6 @@ get	P	executor	_z_fut_*
 # the batch read from the stream and walked to its records
 get	W	read	<wz_runtime_coop::link_body::LinkBody*
 get	W	read	<wz_runtime_coop::stream_link::StreamFlow*
-get	W	read	<wz_runtime_coop::*DatagramFlow*
 get	W	read	*UdpDriver*
 get	W	read	*LinkSession*>::take_input*
 get	W	read	*UnicastRx*

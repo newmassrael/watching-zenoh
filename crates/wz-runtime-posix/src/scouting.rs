@@ -659,6 +659,7 @@ mod tests {
 
     impl DatagramSocket for Scripted {
         type Error = Broken;
+        type Carried = wz_runtime_coop::erased_socket::Present;
 
         wz_runtime_coop::with_heap_link_seams! {
             type Waits = wz_runtime_coop::session_drive::NoWaits;

@@ -300,9 +300,10 @@ mod tests {
         let opened = test_links(link.clone())
             .open_acceptor(session_port)
             .expect("bind the session's port");
-        let LinkBody::Datagram(flow) = &**opened.sink() else {
-            panic!("a udp/ link is the datagram body");
+        let LinkBody::Flow(flow) = &**opened.sink() else {
+            panic!("a udp/ link is the stack's own body");
         };
+        std::assert!(flow.is_datagram(), "over its datagram socket");
         std::assert_eq!(flow.peer(), None);
 
         let speaker = plain(&net, speaker_port);

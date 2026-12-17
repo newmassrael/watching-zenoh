@@ -1,10 +1,9 @@
 title = "one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers"
-design = "docs/size/win-design/win-wire.md"
-section = "5.1"
-status = "not-started"
+design = "docs/size/steps/ww-u-row.md"
+section = "4"
+status = "folded"
+into = ["WW-ROW"]
 families = ["transport", "inbound", "read-turn", "peers", "rest"]
 cases = ["pico-api-coop-nostd"]
-owner = "ww-unit-link-1216"
-estimate = [500, 1500]
-deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with", "LinkRx::take_held", "LinkRx::serve"]
+owner = "link-slots"
 after = ["WW-L"]
