@@ -92,7 +92,7 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     place: SendCell<R::Word, OwnBatch<GroupBatch>>,
     pub(super) driver: D,
     /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
-    /// the batch, which the transport's datagram may cut (`Self::new`'s `framing`).
+    /// the batch, which the transport's datagram may cut (`Self::new`'s `datagram`).
     pub(super) params: MulticastParams,
     /// The most replies the group holds (`MAX_MULTICAST_REPLIES`), as the creator of its session
     /// resolved it.
@@ -310,9 +310,8 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
 
 impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// The state of the group `params` describes, sending through `driver`, its batch written
-    /// into `batch`: its conduits numbered from 0, its frames cut by the frame budget of `framing`
-    /// (the group's parameters cut to the transport's datagram, `params` itself where the
-    /// datagram carries the group's batch) and numbered on its ring, no chain refused for its
+    /// into `batch`: its conduits numbered from 0, its frames cut to the transport's `datagram` where it
+    /// carries less than the group's batch (`MulticastParams::frame_budget`) and numbered on its ring, no chain refused for its
     /// length (a member's reassembly cap is its own), its replies held to the
     /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. A datagram the
     /// socket refuses is kept for the next write where `holds` and the build keeps one
@@ -324,13 +323,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         batch: GroupBatch,
         holds: bool,
         params: &MulticastParams,
-        framing: &MulticastParams,
+        datagram: u16,
         limits: &SessionLimits,
     ) -> Self {
         let holds = holds && cfg!(feature = "multicast-send-hold");
         let place = SendPlace::new(
             OwnBatch::new(batch),
-            GroupTxLimits::of_group(framing),
+            GroupTxLimits::of_group(params, datagram),
             holds,
         );
         let mut made = core::mem::MaybeUninit::<Self>::uninit();

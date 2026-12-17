@@ -10872,12 +10872,11 @@ mod group_tx_tests {
             compression: true,
             tx_queue: waits(),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
         };
-        let limits = GroupTxLimits::of_group(&params);
+        let limits = GroupTxLimits::of_group(&params, u16::MAX);
         assert_eq!(
             limits.frame_budget, 511,
             "the batch less the compression header"

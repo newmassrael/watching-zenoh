@@ -5771,13 +5771,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// Give the group's row's send place, empty, the parts of the join's send part `tx`: with the
     /// session let go of and the row's read slot held, in the order a link's parts are placed, so
-    /// a send that holds the place waits for the session, never for that slot.
-    fn place_group_tx(&self, key: PlaceKey<'_>, tx: GroupTxOf<L, C>) {
+    /// a send that holds the place waits for the session, never for that slot. `seated` reads the
+    /// part under the same hold, before the place holds it: what a holder of the place writes
+    /// before it takes the place is read there, and what it writes after finds the part placed.
+    fn place_group_tx(
+        &self,
+        key: PlaceKey<'_>,
+        tx: GroupTxOf<L, C>,
+        seated: impl FnOnce(&GroupTxOf<L, C>),
+    ) {
         let carried = OnThisThread(tx);
-        drop(self.site.hold_under(
-            key,
-            FaceHeld::gather(move || DirectParts::group(carried.get())),
-        ));
+        self.site.fill_under(key, move || {
+            seated(&carried.0);
+            FaceHeld::gather(move || DirectParts::group(carried.get()))
+        });
     }
 
     /// Give the group's row's send place the send part `tx` where it holds none yet, as its parts
@@ -5786,7 +5793,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(wz_one_lock)]
     fn seat_group_tx(&self, key: PlaceKey<'_>, tx: GroupTxOf<L, C>) {
         if self.group_place(key).is_none() {
-            self.place_group_tx(key, tx);
+            // The session's lock is the place's here, under which the caller read the window.
+            self.place_group_tx(key, tx, |_| ());
         }
     }
 }
@@ -11028,6 +11036,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
         #[cfg(wz_one_lock)]
         if let Some(tx) = joined.take() {
+            // The session's lock is the place's here.
+            self.open_group_window(&tx);
             face.seat_group_tx(PlaceKey::under(state), tx);
         }
         (joined, asks)
@@ -11064,9 +11074,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // through its row, whichever join the row holds (`group::GroupFace::send_part`).
         #[cfg(not(wz_one_lock))]
         {
-            if let (None, Some(tx)) = (&row, joined) {
-                let turn = self.place_turn();
-                face.place_group_tx(turn.key(), tx);
+            if let Some(tx) = joined {
+                if row.is_some() {
+                    // The look holds the place, and the part placed before reaches this join
+                    // through the row, as `tx` does.
+                    self.open_group_window(&tx);
+                } else {
+                    let turn = self.place_turn();
+                    face.place_group_tx(turn.key(), tx, |tx| self.open_group_window(tx));
+                }
             }
             drop(row);
         }
@@ -11241,52 +11257,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// `step` on the batch window of each group the session joined, where the read steps each
-    /// group itself: through each group's row's send place, the one reach of the group's transmit
-    /// state, with the session's lock not taken, for a group whose link is open (a join seated, its
-    /// session not ended). How many groups' windows took it.
+    /// `send` on the send part of each group the session joined, through the group's row's send
+    /// place, the one reach of the group's transmit state, waited for with the session's lock not
+    /// taken, for a group whose link is open (a join seated, its session not ended): a step of the
+    /// batch window (`Self::batch_all`) and a JOIN sent now (`Self::send_join_on_groups`). Each
+    /// send is ended as every holder of the place ends one (`group::GroupTx::left`). How many
+    /// groups it reached.
     #[cfg(feature = "group")]
-    pub(super) fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+    pub(super) fn on_group_rows(&self, send: &mut dyn FnMut(&GroupTxOf<L, C>)) -> usize {
         if !self.joins_groups {
             return 0;
         }
-        let mut stepped = 0usize;
-        for (_, row) in self.direct.group_rows() {
-            if self.closed.load(Ordering::Acquire) {
-                break;
-            }
-            let turn = self.place_turn();
-            // A row whose place holds no send part is a group no join was seated in yet.
-            let Some(mut place) = row.group_place(turn.key()) else {
-                continue;
-            };
-            #[cfg(test)]
-            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
-                continue;
-            };
-            match step {
-                wz_capi_port::BatchStep::Start => tx.batch_start(),
-                wz_capi_port::BatchStep::Flush => tx.batch_flush(),
-                wz_capi_port::BatchStep::Stop => tx.batch_stop(),
-            }
-            tx.left();
-            stepped = stepped.saturating_add(1);
-        }
-        stepped
-    }
-
-    /// Send each group the session joined its JOIN now (`Session::send_join_on_groups`): through
-    /// each group's row's send place, waited for, with the session's lock not taken, for a group
-    /// whose link is open (a join seated, its session not ended). A JOIN the socket had no room for
-    /// is owed to the row (`group::GroupTx::join_or_owe`) and the row marked due, so its next turn
-    /// sends it. How many groups were sent or owed one.
-    #[cfg(feature = "group")]
-    pub(super) fn join_group_rows(&self) -> usize {
-        if !self.joins_groups {
-            return 0;
-        }
-        let mut asked = 0usize;
+        let mut reached = 0usize;
         for (_, row) in self.direct.group_rows() {
             if self.closed.load(Ordering::Acquire) {
                 break;
@@ -11298,13 +11280,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut place) = row.group_place(turn.key()) else {
                 continue;
             };
+            #[cfg(test)]
+            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
             let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
                 continue;
             };
-            tx.join_now();
-            asked = asked.saturating_add(1);
+            send(tx);
+            tx.left();
+            reached = reached.saturating_add(1);
         }
-        asked
+        reached
+    }
+
+    /// Open the program's batch window on the group's send part `tx` of a join just seated, where
+    /// the program holds one open (`Session::batching`), as a link brought up takes it
+    /// (`DirectIo::bring_up`). Read with the row's send place held, which a step of the window
+    /// takes after it writes the window: a step before this hold is read here, and one after it
+    /// finds the part in the place.
+    #[cfg(feature = "group")]
+    fn open_group_window(&self, tx: &GroupTxOf<L, C>) {
+        if self.batching.load(Ordering::SeqCst) {
+            tx.batch(BatchStep::Start);
+        }
     }
 
     /// One step of a group's session, `pump` in `face`'s row, whose slot the read holds, reading
@@ -13146,84 +13143,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         owing
-    }
-
-    /// Whether the face at `at` may be sent a message that names the key expression declaration
-    /// `id` (`Replays::names_on`), under the session's lock `core` is held by, its link reached as
-    /// `reach` says: a face whose link was not told it yet is written what it is owed first, as a
-    /// replay's turn writes it (`Replays::tell_owed`), each change asked for room once, and holds
-    /// it once that write reached it. One that does not hold it still, its link with no room for
-    /// the declaration or its replay waiting for the time of its next turn, is sent nothing that
-    /// names it: a message that may not be dropped waits for it as for room, and one that may is
-    /// not taken on that link. Every form's leg asks this one body.
-    #[cfg(any(
-        all(feature = "push", not(wz_told_at_once), not(wz_one_link)),
-        all(wz_send_lock, wz_send_legs, not(wz_in_place))
-    ))]
-    fn declare_first_on(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        reach: &super::replay::Reach<'_, C, L>,
-    ) -> bool {
-        if core.names_on(at, id) {
-            return true;
-        }
-        let _ = core.tell_owed(at, None, reach, None);
-        let _ = self.note_owing(core);
-        core.names_on(at, id)
-    }
-
-    /// [`Self::declare_first_on`] through the hold of the face's send place `tx`.
-    #[cfg(all(
-        feature = "push",
-        not(wz_told_at_once),
-        not(wz_send_lock),
-        not(wz_one_link)
-    ))]
-    pub(super) fn declare_first(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        tx: LinkTxOf<'_, C, L>,
-    ) -> bool {
-        let reach = super::replay::Reach::Held {
-            tx,
-            #[cfg(not(wz_plans))]
-            waits: false,
-        };
-        self.declare_first_on(core, at, id, &reach)
-    }
-
-    /// [`Self::declare_first_on`] over the link `actions` lent under the session's send lock the
-    /// caller holds, under a take of the session's lock of its own (`Self::legs_after_take`). A
-    /// closed session holds nothing back: the send finds it closed.
-    #[cfg(all(wz_send_lock, wz_send_legs, not(wz_in_place)))]
-    pub(super) fn declared_first_lent(
-        &self,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        actions: &LinkHandle<C, SinkOf<L>>,
-    ) -> bool {
-        self.live().is_none_or(|mut live| {
-            self.declare_first_on(&mut live.0, at, id, &super::replay::Reach::Lent(actions))
-        })
-    }
-
-    /// [`Self::declare_first`] under a take of the session's lock of its own, for a leg sent with
-    /// nothing of the session held (`Self::legs_unheld`). A closed session holds nothing back: the
-    /// send finds it closed.
-    #[cfg(all(feature = "push", wz_face_places))]
-    pub(super) fn declared_first(
-        &self,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        tx: LinkTxOf<'_, C, L>,
-    ) -> bool {
-        self.live()
-            .is_none_or(|mut live| self.declare_first(&mut live.0, at, id, tx))
     }
 
     /// Write the face at place `at` what it is owed of the declarations, under its own send place
@@ -16795,11 +16714,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ) -> LegSent {
                 self.0.set(self.0.get() + 1);
                 LegSent::of(Ok(0), LegFate::Took)
-            }
-
-            #[cfg(not(wz_in_place))]
-            fn names(&self) -> wz_session_core::wire_id::ExprId {
-                0
             }
         }
         let legs = core::cell::Cell::new(0);
