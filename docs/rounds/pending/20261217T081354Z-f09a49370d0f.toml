@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Verification judges the tree the landing will have: a merged tree is derived first, the way the landing derives it, and the lanes run on that commit.
+'''
+changes = '''
+- scripts/verify-once.sh: in run mode, after the dirty check, derive_first runs the [land] derive actions (wz-config-write, regen-codegen) through bx, numbers the ABI register for the verify tree, and commits what changed before planning lanes.
+- A bx.toml without those derive actions stops the run (exit 2).
+- Deleted old body: the second copy of the bx lookup, now find_bx.
+'''
+verification = '''
+- shellcheck 0; bash -n rc0; static gates rc0.
+- Kind: replacement gen-out step 2 of 5 (build plumbing, no image moves).
+'''
+carry = '''
+- Step 3 makes the ABI files, out/** and fixtures landing-only with keep-main merges.
+'''
