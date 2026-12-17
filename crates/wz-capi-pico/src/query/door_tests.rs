@@ -872,6 +872,73 @@ fn a_kept_copy_asks_its_session_whether_it_closed() {
     answering.end();
 }
 
+/// What each reply costs the answering session, counted as its sends on the link, for n = 1, 8 and
+/// 64 replies: each reply leaves in a send of its own as it is made, whether inside the callback
+/// or to a query kept past it, and the Final in one more after them, at the dispatch's end or as
+/// the last copy goes. Inside the callback the world turns nothing, so the asking session takes
+/// in nothing until the callback returns, and its reception holds about fifty of these replies:
+/// that count is asked as at most 32. The kept replies are each followed by a rest of the world,
+/// as a program's would be by its read. The get hears every reply. Turned red by replies held
+/// into one send, or by a kept reply that is sent only with the next.
+#[test]
+fn each_reply_leaves_in_a_send_of_its_own_kept_or_not() {
+    /// The most replies asked inside one callback (above).
+    const INSIDE_MOST: usize = 32;
+    let mut counted = Vec::new();
+    for n in [1_usize, 8, 64] {
+        let answering = Answering::open(c"demo/turns");
+        let sends = || answering.world.sends_of(&answering.listener);
+        let inside = n.min(INSIDE_MOST);
+        let before = sends();
+        let mut codes = Vec::new();
+        let heard = answering.ask(c"", &mut |query| {
+            for _ in 0..inside {
+                // SAFETY: the query the callback was handed and its own key.
+                codes.push(unsafe { put_reply(query, z_query_keyexpr(query)) });
+            }
+        });
+        let inside_sends = sends() - before;
+        assert_eq!(codes, vec![Z_OK; inside], "each reply inside is taken");
+        assert_eq!(heard.len(), inside, "the get hears each reply made inside");
+
+        // SAFETY: an owned element's null value is all zero bits.
+        let mut owned: z_owned_query_t = unsafe { core::mem::zeroed() };
+        let mut code = crate::result::Z_ERR_GENERIC;
+        // SAFETY: the query the callback was handed, and a null owned query of this frame.
+        answering.ask_open(c"", &mut |query| code = unsafe { keep(query, &mut owned) });
+        assert_eq!(code, Z_OK, "CONTROL: the query is kept");
+        answering.world.turns_to_rest();
+        let before = sends();
+        // SAFETY: the kept query is live and owned here, and dropped once.
+        unsafe {
+            let query = z_query_loan(&owned);
+            for _ in 0..n {
+                assert_eq!(put_reply(query, z_query_keyexpr(query)), Z_OK);
+                answering.world.turns_to_rest();
+            }
+            let kept = sends() - before;
+            z_query_drop(z_query_move(&mut owned));
+            answering
+                .world
+                .turns_until("the kept get to end", || answering.state.ended.get());
+            let finals = sends() - before - kept;
+            counted.push((n, inside_sends, kept, finals));
+        }
+        assert_eq!(
+            answering.state.heard.borrow().len(),
+            n,
+            "the get hears each kept reply"
+        );
+        answering.end();
+    }
+    assert_eq!(
+        counted,
+        [(1, 2, 1, 1), (8, 9, 8, 1), (64, 33, 64, 1)],
+        "(replies, sends of a callback's replies and its Final, sends of the kept replies, sends at \
+         the last drop)"
+    );
+}
+
 /// A refused escape gives back what it took: the query's place and its copies go back at the
 /// refusal, so refusals past any pool's size leave the next escape its place and its room. Each
 /// refused one is the escape of a copy of the asked query whose route names a session gone, which
