@@ -46,6 +46,8 @@ use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
+#[cfg(feature = "listen")]
+use crate::faces::FoundPorts;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
@@ -1334,7 +1336,8 @@ impl<T: TransportFaces> TransportState<T> {
         })
     }
 
-    /// The next connection that waits on the ports the session listens on, from port `*at` on,
+    /// The next connection that waits on the ports the session listens on: first on the ports
+    /// `found` names, each asked until it holds none, then from port `*at` on,
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
@@ -1348,10 +1351,25 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn next_accepted(
         &mut self,
         at: &mut usize,
+        found: &mut FoundPorts<'_>,
     ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
-        while let Some(accepted) = self.links.accept_at(*at) {
+        loop {
+            let found_row = found.row();
+            let accepted = match self
+                .links
+                .accept_at(found_row.unwrap_or(*at), found_row.is_some())
+            {
+                Some(accepted) => accepted,
+                // A row past the ports' rows names no port of the session's.
+                None if found_row.is_some() => {
+                    found.pass();
+                    continue;
+                }
+                None => return None,
+            };
             match accepted {
                 Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
+                Accepted::Idle | Accepted::Broken if found_row.is_some() => found.pass(),
                 Accepted::Idle | Accepted::Broken => *at = at.saturating_add(1),
                 Accepted::Refused(row, why) => {
                     return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
@@ -1361,7 +1379,6 @@ impl<T: TransportFaces> TransportState<T> {
                 }
             }
         }
-        None
     }
 
     /// Whether a group took a datagram its next step reads (`group`): it is stepped again at

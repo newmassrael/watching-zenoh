@@ -69,6 +69,8 @@ mod wait;
 
 #[cfg(feature = "listen")]
 use ports::Ports;
+#[cfg(feature = "listen")]
+pub use wait::FoundPorts;
 pub use wait::{IdleWait, LentRows, NoRowsLent, RowsLent, WaitRoom, WaitedFaces};
 
 /// The number a session knows one of its faces by.
@@ -2799,8 +2801,6 @@ struct Listening<T> {
     /// connection only once a wait found it ready (`LinkListener::asked_when_ready`); `None` for
     /// a port asked at every step.
     on: Option<WaitOn>,
-    /// Whether a wait found the port ready since it last had no connection to give.
-    ready: bool,
     /// Whether the port gives no wait now and is asked only once its own work wakes the session
     /// (`LinkListener::wake_on_progress`): it answered that it is asked when ready with nothing to
     /// wait on, as a line a link holds does, and the session gave it its wake, which ends the
@@ -3764,8 +3764,8 @@ impl<
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
-    /// step or that a wait found ready (`accept_at`), unless the ports are held
-    /// (`Self::hold_ports`); one whose open is under way; and one whose refusal the session
+    /// step, unless the ports are held (`Self::hold_ports`), a port a wait found ready being asked
+    /// off that wait (`FoundPorts`); one whose open is under way; and one whose refusal the session
     /// has not judged yet. A port to be listened on again is due at its time instead
     /// (`Self::ports_again_at`), so a session that waits for it is not stepped before. Never
     /// in a build without `listen`, which holds no port.
@@ -3970,7 +3970,6 @@ impl<
             again.listener = Some(listener);
             again.endpoint = endpoint;
             again.on = None;
-            again.ready = false;
             again.sleep(false);
             again.state = state;
             if state == PortState::Listening {
@@ -3991,7 +3990,6 @@ impl<
             listener: Some(listener),
             endpoint,
             on: None,
-            ready: false,
             #[cfg(any(feature = "quic", feature = "serial"))]
             asleep: false,
             state,
@@ -4083,7 +4081,6 @@ impl<
                 listening.state = PortState::Again(at_us);
                 listening.pace = Some(pace);
                 listening.on = None;
-                listening.ready = false;
                 listening.sleep(false);
                 self.moves = self.moves.wrapping_add(1);
             }
@@ -4189,13 +4186,14 @@ impl<
         }
     }
 
-    /// Take a connection off the port in row `at`: `None` past the ports' rows, and `Idle` for a
+    /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready
+    /// (`LinkWait::port_row`): `None` past the ports' rows, and `Idle` for a
     /// row that holds no port, or one kept to be listened on again, and for a port that listens
     /// while the ports are held ([`Self::hold_ports`]). A port broken for good is let go of, its
     /// row left free. A port whose open is still under way is asked for no connection; its open
     /// is looked at held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
-    pub fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump, N>> {
+    pub fn accept_at(&mut self, at: usize, found: bool) -> Option<Accepted<L::Pump, N>> {
         let mut ports = self.ports.edit();
         let held = ports.held();
         let slot = ports.rows().get_mut(at)?;
@@ -4227,10 +4225,10 @@ impl<
         if held {
             return Some(Accepted::Idle);
         }
-        // A port a wait names is asked only once a wait found it ready: under a stream of input
-        // a step a batch would otherwise ask the stack for a connection that is not there. One
-        // asleep is asked once a wait gathered after its wake finds it awake.
-        if (listening.on.is_some() && !listening.ready) || listening.asleep() {
+        // A port a wait names is asked only where the read's wait found it ready: under a stream of
+        // input a step a batch would otherwise ask the stack for a connection that is not there.
+        // One asleep is asked once a wait gathered after its wake finds it awake.
+        if (listening.on.is_some() && !found) || listening.asleep() {
             return Some(Accepted::Idle);
         }
         let accepted = listener.accept();
@@ -4249,10 +4247,7 @@ impl<
             Ok(Some(opened)) => {
                 Accepted::Link(opened, listening.endpoint.map(DialEndpoint::Port), at)
             }
-            Ok(None) => {
-                listening.ready = false;
-                Accepted::Idle
-            }
+            Ok(None) => Accepted::Idle,
             // The connection still waits on the port, which the next step asks again; one the
             // memory had no room for goes, and the port that took it stands as well.
             Err(LinkOpenError::Exhausted | LinkOpenError::NoMemory) => Accepted::Idle,
@@ -5369,6 +5364,10 @@ mod tests {
         /// The session's endpoints, none written: a dial these tests ask reaches an endpoint of
         /// no text.
         texts: EndpointTexts<OnUse>,
+        /// The rows of the ports the last wait found ready that have not yet answered that they
+        /// hold no connection, as the reader asks them in its pass (`LinkWait::port_row`).
+        #[cfg(feature = "listen")]
+        found: Vec<usize>,
     }
 
     impl<L, F, const NP: usize> Supervised<L, F, NP>
@@ -5383,6 +5382,8 @@ mod tests {
                 room: WaitRoom::reserved(waits)?,
                 table: table(dial, places),
                 texts: EndpointTexts::counted(0, 0),
+                #[cfg(feature = "listen")]
+                found: Vec::new(),
             })
         }
 
@@ -5444,7 +5445,13 @@ mod tests {
             self.links.generation()
         }
 
+        /// Whether the reader asks a port at its next step: one the session asks at every step, or
+        /// one the last wait found ready.
         fn ports_to_ask(&self) -> bool {
+            #[cfg(feature = "listen")]
+            if !self.found.is_empty() {
+                return true;
+            }
             self.links.ports_to_ask()
         }
 
@@ -5457,9 +5464,16 @@ mod tests {
             self.links.listen(at, "", 0, endpoint)
         }
 
+        /// Ask the port in row `at` for a connection as the reader does: as found ready while the
+        /// last wait found it and it has not answered that it holds none.
         #[cfg(feature = "listen")]
         fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump>> {
-            self.links.accept_at(at)
+            let found = self.found.contains(&at);
+            let accepted = self.links.accept_at(at, found);
+            if found && !matches!(accepted, Some(Accepted::Link(..))) {
+                self.found.retain(|row| *row != at);
+            }
+            accepted
         }
 
         fn next_face_id(&self) -> FaceId {
@@ -5602,9 +5616,12 @@ mod tests {
             )
         }
 
-        /// Tell what `wait` found and put its buffer back, as the reader does.
+        /// Keep the ports `wait` found ready to ask and put its buffer back, as the reader does.
         fn waited(&mut self, wait: IdleWait) {
-            self.links.seen(&wait);
+            #[cfg(feature = "listen")]
+            {
+                self.found = wait.found().iter().filter_map(LinkWait::port_row).collect();
+            }
             self.room.put_back(wait);
         }
 
@@ -6953,7 +6970,7 @@ mod tests {
             match bound {
                 Some(bound) => assert!(
                     matches!(wait, IdleWait::Input { us, ref on, .. }
-                        if us == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
+                        if us == bound && *on == [LinkWait::input(WaitOn::Socket(3)).of_face(0)]),
                     "a timer due in {due_ms:?}"
                 ),
                 None => assert!(
@@ -7054,7 +7071,7 @@ mod tests {
             let wait = faces.idle_wait(&(), 10_000, [], None);
             assert!(
                 matches!(wait, IdleWait::Input { us, ref on, .. }
-                    if us == bound && *on == [LinkWait::input(WaitOn::Socket(9))]),
+                    if us == bound && *on == [LinkWait::port(WaitOn::Socket(9), 0, false)]),
                 "a timer due in {due_ms:?}"
             );
             faces.waited(wait);
@@ -7194,18 +7211,14 @@ mod tests {
             let mut wait = faces.idle_wait(&(), 10_000, [], None);
             assert!(
                 matches!(&wait, IdleWait::Input { on, .. }
-                    if *on == [LinkWait::input(WaitOn::Socket(9))]),
+                    if *on == [LinkWait::port(WaitOn::Socket(9), 0, false)]),
                 "CONTROL: nothing under way, input alone"
             );
             wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
             faces.waited(wait);
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
             let wait = faces.idle_wait(&(), 10_000, [], None);
-            let expected = if starts {
-                LinkWait::input_or_room(WaitOn::Socket(9))
-            } else {
-                LinkWait::input(WaitOn::Socket(9))
-            };
+            let expected = LinkWait::port(WaitOn::Socket(9), 0, starts);
             assert!(
                 matches!(&wait, IdleWait::Input { on, .. } if *on == [expected]),
                 "work under way waits for room too: {starts}"
@@ -12288,7 +12301,7 @@ mod tests {
             .expect("a port");
         match faces.idle_wait(&(), 10_000, [], None) {
             IdleWait::Input { on, us, .. } => {
-                assert_eq!(on, [LinkWait::input(WaitOn::Socket(7))]);
+                assert_eq!(on, [LinkWait::port(WaitOn::Socket(7), 0, false)]);
                 assert_eq!(us, 10_000);
                 faces.waited(IdleWait::on(on, us));
             }
@@ -12404,7 +12417,7 @@ mod tests {
         };
         let wait = wait_with(&mut faces, &none);
         assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)), group]),
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)).of_face(0), group]),
             "CONTROL: the face not lent is waited on"
         );
         faces.waited(wait);
@@ -12442,8 +12455,8 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let group = LinkWait::input(WaitOn::Socket(9));
         for (owes, first) in [
-            (false, LinkWait::input(WaitOn::Socket(3))),
-            (true, LinkWait::input_or_room(WaitOn::Socket(3))),
+            (false, LinkWait::input(WaitOn::Socket(3)).of_face(0)),
+            (true, LinkWait::input_or_room(WaitOn::Socket(3)).of_face(0)),
         ] {
             let mut faces = supervisor(
                 Link::Placed(waited_wire(&local, WaitOn::Socket(3), owes)),
@@ -12472,9 +12485,9 @@ mod tests {
     fn a_link_owed_answers_is_waited_on_for_its_input_and_its_room() {
         let on = WaitOn::Socket(3);
         for (owed, stopped, waited) in [
-            (false, false, LinkWait::input(on)),
-            (true, false, LinkWait::input_or_room(on)),
-            (true, true, LinkWait::room(on)),
+            (false, false, LinkWait::input(on).of_face(0)),
+            (true, false, LinkWait::input_or_room(on).of_face(0)),
+            (true, true, LinkWait::room(on).of_face(0)),
         ] {
             let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
             let end = Rc::new(HeldEnd::default());
@@ -12511,7 +12524,7 @@ mod tests {
     fn a_read_past_its_reserved_room_looks_again_and_grows_nothing() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let first = LinkWait::input(WaitOn::Socket(3));
+        let first = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let group = LinkWait::input(WaitOn::Socket(9));
         for (room, waited, us) in [(2, vec![first, group], 10_000), (1, vec![first], 1_000)] {
             let link = Link::Placed(waited_wire(&local, WaitOn::Socket(3), false));
@@ -12822,6 +12835,123 @@ mod tests {
         }
     }
 
+    /// A port's wait names its row, one past it in a tag held in the room the entry's flags leave,
+    /// and no other entry names one: the read asks the port a wait found ready by that row alone
+    /// (`FoundPorts`). A row past what the tag holds names none. CONTROL: the entry is no larger
+    /// than what it waits on and its flags. Turned red by a tag that drops the row or the one past
+    /// it (`LinkWait::port_row` off by one), or a link's entry that names a port.
+    #[test]
+    fn a_ports_wait_names_its_row_and_no_other_entry_names_one() {
+        let on = WaitOn::Socket(9);
+        assert_eq!(LinkWait::port(on, 0, false).port_row(), Some(0));
+        assert_eq!(LinkWait::port(on, 3, true).port_row(), Some(3));
+        assert!(
+            LinkWait::port(on, 3, true).room,
+            "a port's wait for room too"
+        );
+        assert_eq!(
+            LinkWait::port(on, crate::session_drive::TAGGED_ROWS - 1, false).port_row(),
+            Some(crate::session_drive::TAGGED_ROWS - 1)
+        );
+        assert_eq!(
+            LinkWait::port(on, crate::session_drive::TAGGED_ROWS, false).port_row(),
+            None,
+            "a row past the tag names no port"
+        );
+        for link in [
+            LinkWait::input(on),
+            LinkWait::input_or_room(on),
+            LinkWait::room(on),
+        ] {
+            assert_eq!(link.port_row(), None, "{link:?}");
+        }
+        assert_eq!(
+            core::mem::size_of::<LinkWait>(),
+            core::mem::size_of::<WaitOn>() + core::mem::align_of::<WaitOn>(),
+            "CONTROL: the tag takes no room of its own"
+        );
+    }
+
+    /// A face's entry names its row as a port's does, and a wait gathered over the faces is steady
+    /// where every face names its input by its row and no entry waits for room. CONTROL: a face
+    /// that owes nothing, with room for its entry, is steady. Turned red by an entry gathered with
+    /// no row (`LinkWait::of_face` unread in `LinkSupervisor::idle_wait`), by a wait that asks for
+    /// room read as steady, or by one that left an entry out for want of room read so.
+    #[test]
+    fn a_faces_wait_names_its_row_and_a_wait_over_every_face_is_steady() {
+        let on = WaitOn::Socket(3);
+        assert_eq!(LinkWait::input(on).of_face(4).face_row(), Some(4));
+        assert_eq!(LinkWait::input(on).of_face(4).port_row(), None);
+        assert_eq!(
+            LinkWait::input(on)
+                .of_face(crate::session_drive::TAGGED_ROWS)
+                .face_row(),
+            None,
+            "a row past the tag names no face"
+        );
+        assert_eq!(LinkWait::port(on, 2, false).face_row(), None);
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let group = LinkWait::input(WaitOn::Socket(9));
+        for (owes, room, steady) in [(false, 2, true), (true, 2, false), (false, 1, false)] {
+            let link = Link::Placed(waited_wire(&local, on, owes));
+            let mut faces: Supervised<Net> = Supervised::new(
+                Net,
+                TestFace {
+                    id: 100,
+                    link,
+                    life: idle_life(),
+                },
+                1,
+                room,
+            )
+            .expect("the heap holds the waits");
+            let wait = faces.idle_wait(&(), 10_000, [group], None);
+            assert_eq!(
+                wait.found().first().and_then(LinkWait::face_row),
+                Some(0),
+                "the face's entry names its row (owes {owes}, room {room})"
+            );
+            assert_eq!(wait.steady(), steady, "owes {owes}, room {room}");
+            faces.waited(wait);
+        }
+    }
+
+    /// The ports a read's waits found ready are asked in the order the waits found them, its own
+    /// wait's before its kept set's, each until it is passed, the entries that name no port passed
+    /// over; a wait not made on entries finds none. Turned red by a pass that skips the port after
+    /// the one passed, or a second wait not read once the first is done.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_ports_the_waits_found_are_asked_in_turn() {
+        let own = IdleWait::on(
+            vec![
+                LinkWait::input(WaitOn::Socket(3)),
+                LinkWait::port(WaitOn::Socket(9), 2, false),
+                LinkWait::input(WaitOn::Wake(1)),
+                LinkWait::port(WaitOn::Socket(8), 0, false),
+            ],
+            0,
+        );
+        let kept = IdleWait::on(vec![LinkWait::port(WaitOn::Socket(7), 1, true)], 0);
+        let mut found = FoundPorts::of([Some(&own), Some(&kept)]);
+        assert_eq!(found.row(), Some(2));
+        assert_eq!(found.row(), Some(2), "asked again until passed");
+        found.pass();
+        assert_eq!(found.row(), Some(0), "the wake passed over");
+        found.pass();
+        assert_eq!(found.row(), Some(1), "the kept set's after the read's own");
+        found.pass();
+        assert_eq!(found.row(), None);
+        let sleep = IdleWait::Sleep(5);
+        assert_eq!(
+            FoundPorts::of([Some(&sleep), None]).row(),
+            None,
+            "a sleep finds no port"
+        );
+        assert_eq!(FoundPorts::of([None, None]).row(), None);
+    }
+
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as
     /// `when_ready` says: one before any wait, three after a wait that found nothing ready, three
     /// after one whose stack cannot tell. How often the port was asked.
@@ -12848,7 +12978,7 @@ mod tests {
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         let mut wait = faces.idle_wait(&(), 10_000, [], None);
         assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(9))]),
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::port(WaitOn::Socket(9), 0, false)]),
             "the read waits on the port"
         );
         wait.wait(&NoneReady, |_| panic!("no sleep"));
@@ -13018,7 +13148,7 @@ mod tests {
             1,
             "CONTROL: asked once before any wait, and not after one that found nothing"
         );
-        let port = LinkWait::input(WaitOn::Socket(9));
+        let port = LinkWait::port(WaitOn::Socket(9), 0, false);
         let mut look = faces.idle_wait(&(), 0, [], None);
         assert!(
             matches!(look, IdleWait::Input { ref on, us: 0, .. } if *on == [port]),
@@ -13399,7 +13529,7 @@ mod tests {
                 None,
             )
             .expect("the port is bound");
-        let port = LinkWait::input(WaitOn::Socket(9));
+        let port = LinkWait::port(WaitOn::Socket(9), 0, false);
         // The wait a read makes now, handed back.
         let wait_of = |faces: &mut Supervised<Ports>| {
             let wait = faces.idle_wait(&(), 10_000, [], None);
@@ -13491,7 +13621,7 @@ mod tests {
 
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let link = LinkWait::input(WaitOn::Socket(3));
+        let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let mut faces = supervisor(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
@@ -13514,7 +13644,7 @@ mod tests {
     fn a_wait_is_gathered_in_the_room_it_is_handed_and_put_back_serves_the_next() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let link = LinkWait::input(WaitOn::Socket(3));
+        let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let mut faces = supervisor(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
@@ -13571,7 +13701,7 @@ mod tests {
     fn a_read_bounded_at_nothing_looks_at_its_links_for_no_time() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let link = LinkWait::input(WaitOn::Socket(3));
+        let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let mut faces = supervisor(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,

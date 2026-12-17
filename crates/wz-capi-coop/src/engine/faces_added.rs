@@ -668,7 +668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
     /// a face of its own, under the session's lock, once the look found that face up or held
     /// ([`Besides::Due`]): called once a pass whose session's entry said so has turned its rows
-    /// (`LinkTurn::besides`), and by the open. One past `max_faces`, or not reached, is passed
+    /// (`Session::session_turn`), and by the open. One past `max_faces`, or not reached, is passed
     /// over, as pico's peer open goes on past a peer it could not add.
     pub(super) fn dial_besides(&self) {
         // Asked once for the pass, ahead of the lock: a closing session dials none of them.
