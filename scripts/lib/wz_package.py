@@ -12,6 +12,7 @@ describe what was built.
     wz_package.py --verify DIR
     wz_package.py --sdk-bundle-check ID
     wz_package.py --write-fixtures | --check-fixtures | --record-measured DIR
+    wz_package.py --item-writes BASE HEAD | --landed-writes OLD..NEW
     wz_package.py --selftest
     wz_package.py ... --print-cargo-argv
                   the cargo commands that run would make, one JSON object a line ({"cwd", "env",
@@ -36,7 +37,14 @@ its own, with that workspace's `release`. `debug` is the dev profile.
 `deploy/fixtures/manifests/` is a conformance corpus a consumer's reader and `--verify` are both held
 to: synthetic packages made here (valid ones, and each with one defect, at the level a reader sees it:
 `shape`, `manifest` or `files`), measured manifests of real builds, and an `index.json` of verdicts.
-`--check-fixtures` (in the selftest) holds the corpus to what the entry makes now.
+`--check-fixtures` holds the corpus to what the entry makes now, and the landing to writing it on
+every landing that moves what it is made from (`landing_writer_findings`). The landing is its one
+writer (`[actions.package-fixtures]` of bx.toml): `wz_config.py --write` does not write it, a lane
+leaves it as main gave it, and its check is main's (pre-push gate 1m), since a lane that changes
+the declaration holds a corpus the landing writes again. `--item-writes BASE HEAD` names what a
+lane changed of it against main's `BASE` (land preflight), `--landed-writes OLD..NEW` what a push
+of main carries into it from any writer but the landing's derive (gate 1l); each exits 1 on a
+finding.
 
 ## Bundling (T5)
 
@@ -1829,6 +1837,7 @@ UNKNOWN_WORD = "@UNKNOWN@"
 #: The modes of `main` other than `package`: each reads, checks or prints, and none runs cargo.
 NO_BUILD_MODES = frozenset({"--sdk-bundle-check",
                             "--write-fixtures", "--check-fixtures", "--record-measured", "--selftest",
+                            "--item-writes", "--landed-writes",
                             "--verify"})
 
 
@@ -2533,6 +2542,123 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
                                 f"{'not ' if not in_shape else ''}what breaks")
     return findings + measured_findings(decl, root)
 
+
+
+# ---------------------------------------------------------------------------
+# The corpus's one writer: the landing (docs/design/generated-output-at-build.md, step 3)
+# ---------------------------------------------------------------------------
+
+#: The landing's derive of the corpus, `[actions.<FIXTURE_ACTION>]` of bx.toml, and its command.
+FIXTURE_ACTION = "package-fixtures"
+WRITE_FIXTURES_RUN = "python3 -I scripts/lib/wz_package.py --write-fixtures"
+
+
+def corpus_specs() -> list[str]:
+    """The paths of the corpus the landing writes, as git pathspecs from the root: the synthetic
+    cases and the index (`derived_merge.LANDING_ONLY`). The measured manifests are a lane's."""
+    import derived_merge
+    return [p.removesuffix("/**") for p in derived_merge.LANDING_ONLY]
+
+
+def _git_out(root: pathlib.Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+
+def _corpus_changed(root: pathlib.Path, start: str, end: str) -> list[str]:
+    return _git_out(root, "diff", "--name-only", "--no-renames", start, end, "--", *corpus_specs()).split()
+
+
+def item_writes(root: pathlib.Path, base: str, head: str) -> list[str]:
+    """What the commit `head` of a lane changes of the corpus that main's `base` did not give it:
+    its change from the commit of main it last took (their merge base). A merge of main into the
+    lane takes main's corpus, so that is no change of the lane's."""
+    start = _git_out(root, "merge-base", base, head).strip()
+    changed = _corpus_changed(root, start, head)
+    if not changed:
+        return []
+    shown = ", ".join(changed[:3]) + (", ..." if len(changed) > 3 else "")
+    return [f"{head[:10]}: a lane wrote the package fixtures ({len(changed)} path(s): {shown}). "
+            f"wz_config.py --write no longer writes them and the landing's {FIXTURE_ACTION} derive is "
+            f"their one writer, so take the change out: git checkout {start[:10]} -- {' '.join(corpus_specs())}"]
+
+
+def landed_writes(root: pathlib.Path, range_: str, derive_message: str) -> list[str]:
+    """What a push of main over `range_` (`<old>..<new>`) carries into the corpus from any writer
+    but the landing: each lane a merge on main's first parents brings (`item_writes`), and each other
+    commit there that changes it and is no derive commit (its subject the `[land] derive_message`)."""
+    base, _, head = range_.partition("..")
+    out: list[str] = []
+    for line in _git_out(root, "rev-list", "--first-parent", "--parents", f"{base}..{head}").splitlines():
+        commit, *parents = line.split()
+        if len(parents) > 1:
+            for other in parents[1:]:
+                out += item_writes(root, parents[0], other)
+            continue
+        if not parents or _git_out(root, "log", "-1", "--format=%s", commit).strip() == derive_message.strip():
+            continue
+        changed = _corpus_changed(root, parents[0], commit)
+        if changed:
+            out.append(f"{commit[:10]}: a commit on main that is no derive of the landing writes the package "
+                       f"fixtures ({', '.join(changed[:3])}); the landing's {FIXTURE_ACTION} derive is their "
+                       f"one writer")
+    return out
+
+
+def derive_message(bx_text: str) -> str:
+    """The message of the landing's derived commit, `[land] derive_message` of a bx.toml text."""
+    import derived_merge
+    message = wz_config.read_decl_toml(derived_merge.bx_section(bx_text, "land")).get("land", {}).get("derive_message")
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("bx.toml: [land] has no derive_message, so a derived commit cannot be told from a lane's")
+    return message
+
+
+def landing_writer_findings(bx_text: str) -> list[str]:
+    """Where the landing of a bx.toml text is not sure to write the corpus whole on every landing
+    that moves what it is made from: `[land] derive` does not name `FIXTURE_ACTION`, its command is
+    not `WRITE_FIXTURES_RUN`, it is kept by no key or waits on a `when`, its outputs are not the
+    corpus, an input covers an output, it does not read the declaration, the measured manifests or what
+    the generator of the declaration's files reads, or that generator writes into the corpus.
+    main's corpus is then what the declaration makes, which a reader outside this tree takes from
+    the pinned tree. ValueError where the tables do not read so."""
+    import derived_merge
+    land = wz_config.read_decl_toml(derived_merge.bx_section(bx_text, "land")).get("land", {})
+    name = f"[actions.{FIXTURE_ACTION}]"
+    if FIXTURE_ACTION not in (land.get("derive") or []):
+        return [f"bx.toml: [land] derive does not name {FIXTURE_ACTION}, so no landing writes the package fixtures "
+                f"and main's corpus stays as the last writer left it"]
+    table = wz_config.read_decl_toml(derived_merge.bx_section(bx_text, f"actions.{FIXTURE_ACTION}")) \
+        .get("actions", {}).get(FIXTURE_ACTION, {})
+    inputs, outputs = list(table.get("inputs") or []), list(table.get("outputs") or [])
+    out: list[str] = []
+    if table.get("run") != WRITE_FIXTURES_RUN:
+        out.append(f"bx.toml: {name} run is {table.get('run')!r}, not {WRITE_FIXTURES_RUN!r}")
+    if table.get("cache") is not True:
+        out.append(f"bx.toml: {name} is not cached, so no key serves it to the actions whose inputs meet its outputs")
+    if table.get("when"):
+        out.append(f"bx.toml: {name} has a `when`, so a landing that moves only what the corpus is made from "
+                   f"leaves it stale")
+    if sorted(outputs) != sorted(derived_merge.LANDING_ONLY):
+        out.append(f"bx.toml: {name} outputs are {sorted(outputs)}, not the corpus "
+                   f"{sorted(derived_merge.LANDING_ONLY)}")
+    for path in sorted(p for p in outputs if derived_merge.covered(inputs, p.removesuffix("/**"))):
+        out.append(f"{path}: an input of {name} covers this output, so the landing does not write it whole")
+    corpus = FIXTURES.relative_to(ROOT).as_posix()
+    for path in (wz_config.DECL.relative_to(wz_config.ROOT).as_posix(), f"{corpus}/measured/x.json"):
+        if not derived_merge.covered(inputs, path):
+            out.append(f"{path}: the corpus is made from it, and no input of {name} names it, so a landing that "
+                       f"moves it does not write the corpus again")
+    # The entry reads what the generator of the declaration's files reads, whose inputs
+    # derived_merge.py --check holds to its imports, the entry's among them.
+    made = derived_merge.generation(bx_text)
+    for path in sorted(set(made[0] if made else ()) - set(inputs)):
+        out.append(f"{path}: [actions.{derived_merge.GENERATE_ACTION}] reads it, and no input of {name} names it, so "
+                   f"a landing that moves it does not write the corpus again")
+    for path in sorted(p for p in (made[1] if made else ())
+                       if derived_merge.covered(list(derived_merge.LANDING_ONLY), p)):
+        out.append(f"{path}: [actions.{derived_merge.GENERATE_ACTION}] writes it, and the corpus has one writer, "
+                   f"{name}")
+    return out
 
 def measured_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
     """What is wrong with the measured manifests of the corpus, each kept without its files: a shape that
@@ -3616,14 +3742,24 @@ def _selftest_cases() -> int:
 
     _selftest_measured_headers(decl, expect)
 
-    # The fixture corpus: the tracked one is what this entry makes now and is judged as its index says,
-    # and the check sees a corpus that drifted, an index that went, and a measured manifest it cannot
-    # trust.
-    found = fixture_findings(decl)
-    expect(f"the tracked fixture corpus is current ({found})", found == [])
+    # The fixture corpus: one this entry writes is current and judged as its index says, and the
+    # check sees a corpus that drifted, an index that went, and a measured manifest it cannot trust.
+    # The tracked corpus is main's to judge (gate 1m): a lane that moves the declaration holds one the
+    # landing writes again.
     with tempfile.TemporaryDirectory(prefix="wz-package-fixtures-") as fixture_work:
         root = pathlib.Path(fixture_work) / "corpus"
-        shutil.copytree(FIXTURES, root)
+        shutil.copytree(FIXTURES / "measured", root / "measured")
+        write_fixtures(decl, root)
+        found = fixture_findings(decl, root)
+        expect(f"a corpus this entry writes is current ({found})", found == [])
+        import derived_merge
+        corpus = FIXTURES.relative_to(ROOT).as_posix()
+        written = [f"{corpus}/{p.relative_to(root).as_posix()}" for p in root.rglob("*")
+                   if p.is_file() and p.relative_to(root).parts[0] != "measured"]
+        # Red if the entry writes a path of the corpus the merge declarations still leave to a lane.
+        outside = [w for w in written if not derived_merge.covered(list(derived_merge.LANDING_ONLY), w)]
+        expect(f"every path the entry writes is one only the landing writes ({outside[:3]})",
+               bool(written) and not outside)
         drifted = root / "synthetic" / "host-library-and-executable" / "lib" / "libwz_capi_pico.so"
         drifted.write_bytes(_flip_last(drifted.read_bytes()))
         expect("a fixture that is not what the entry makes is reported",
@@ -3654,6 +3790,8 @@ def _selftest_cases() -> int:
         expect("a measured manifest of another shape is reported",
                any("record it again" in f for f in fixture_findings(decl, root)))
 
+    _selftest_corpus_writers(expect)
+
     expect("the list module a link by a list reads is not hidden by a name of this file",
            callable(getattr(run_text, "same", None)) and callable(getattr(run_text, "check", None)))
     _selftest_artifact_root(decl, expect, refuses)
@@ -3667,6 +3805,95 @@ def _selftest_cases() -> int:
            all("/" not in a["file"] for a in decl["artifacts"]))
     print("wz-package: selftest OK")
     return 0
+
+
+def _selftest_corpus_writers(judge) -> None:
+    """The corpus's one writer: a lane's change of it is named with the way to take it out, a merge of
+    main into a lane and the landing's derived commit are not, and the landing declared here writes
+    the corpus whole on every landing that moves what it is made from."""
+    def expect(name: str, ok: bool, detail: object = "") -> None:
+        judge(name if ok else f"{name} ({detail})", ok)
+
+    import derived_merge
+    from git_tree import FIXTURE_COMMIT_ENV, Fixture, git
+
+    derived = "docs: File the landed item's round"
+    case = f"{FIXTURES.relative_to(ROOT).as_posix()}/synthetic/one/config.h"
+    index = f"{FIXTURES.relative_to(ROOT).as_posix()}/{FIXTURE_INDEX}"
+    measured = f"{FIXTURES.relative_to(ROOT).as_posix()}/measured/one.json"
+    with Fixture() as fx:
+        def commit(files: dict[str, str], message: str = "lane") -> str:
+            for path, text in files.items():
+                (fx.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (fx.root / path).write_text(text, encoding="utf-8")
+                git(fx.root, "add", "--", path)
+            git(fx.root, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", message,
+                env=FIXTURE_COMMIT_ENV)
+            return git(fx.root, "rev-parse", "HEAD").decode().strip()
+
+        def merge(other: str) -> str:
+            git(fx.root, "-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "--no-edit", other,
+                env=FIXTURE_COMMIT_ENV)
+            return git(fx.root, "rev-parse", "HEAD").decode().strip()
+
+        start = commit({case: "a\n", index: "[1]\n", "deploy/wz-config.toml": "x = 1\n"}, "start")
+        git(fx.root, "branch", "-q", "-M", "main")
+        # A lane that moves the declaration and a measured manifest, and leaves the corpus to the landing.
+        git(fx.root, "checkout", "-q", "-b", "lane")
+        clean = commit({"deploy/wz-config.toml": "x = 2\n", measured: "{}\n"})
+        expect("a lane that leaves the corpus as main gave it writes none of it",
+               item_writes(fx.root, start, clean) == [], item_writes(fx.root, start, clean))
+        # main moves on: another lane landed, and the landing's derive wrote the corpus again.
+        git(fx.root, "checkout", "-q", "main")
+        moved = commit({case: "b\n", index: "[2]\n"}, derived)
+        git(fx.root, "checkout", "-q", "lane")
+        taken = merge(moved)
+        # Red if the corpus a merge of main brings into the lane is read as the lane's own writing.
+        expect("a lane that merged main holds main's corpus and wrote none of it",
+               item_writes(fx.root, moved, taken) == [], item_writes(fx.root, moved, taken))
+        # The landing: the lane merged onto main, then the derive's commit of the corpus it makes.
+        git(fx.root, "checkout", "-q", "main")
+        landed = merge(taken)
+        tip = commit({case: "c\n"}, derived)
+        # Red if the landing's own derive, or a lane that wrote nothing, is refused on main.
+        expect("a landing whose corpus only its derive wrote carries no other writer",
+               landed_writes(fx.root, f"{moved}..{tip}", derived) == [],
+               landed_writes(fx.root, f"{moved}..{tip}", derived))
+        # A lane that writes the corpus, as wz_config.py --write did, refused before and at its landing.
+        git(fx.root, "checkout", "-q", "-b", "writer", tip)
+        wrote = commit({case: "d\n", "deploy/wz-config.toml": "x = 3\n"})
+        found = item_writes(fx.root, tip, wrote)
+        # Red if a lane's commit that changes the corpus passes, or the refusal does not say how to undo it.
+        expect("a lane's commit that changes the corpus is refused with the way to take it out",
+               len(found) == 1 and "a lane wrote the package fixtures" in found[0]
+               and f"git checkout {tip[:10]} -- " in found[0] and "no longer writes them" in found[0], found)
+        git(fx.root, "checkout", "-q", "main")
+        bad = merge(wrote)
+        found = landed_writes(fx.root, f"{tip}..{bad}", derived)
+        expect("a landing that merges a lane which wrote the corpus is refused",
+               len(found) == 1 and wrote[:10] in found[0], found)
+        direct = commit({index: "[3]\n"}, "hand edit")
+        found = landed_writes(fx.root, f"{bad}..{direct}", derived)
+        expect("a commit on main that is no derive and changes the corpus is refused",
+               len(found) == 1 and "no derive of the landing" in found[0], found)
+
+    # The landing this tree declares writes the corpus whole on every landing that moves what it is made
+    # from, so the corpus main holds (and a reader outside this tree takes from the pinned tree) is current.
+    bx_text = (ROOT / "bx.toml").read_text(encoding="utf-8")
+    found = landing_writer_findings(bx_text)
+    expect("the landing of this tree writes the corpus on every landing", found == [], found)
+    expect("the landing's derived commit has a message to tell it by", bool(derive_message(bx_text).strip()))
+    head = f"[actions.{FIXTURE_ACTION}]\n"
+    section = derived_merge.bx_section(bx_text, f"actions.{FIXTURE_ACTION}")
+    for what, text, words in (
+            ("an action no landing runs", bx_text.replace(f'"{FIXTURE_ACTION}", ', "", 1), "does not name"),
+            ("an action that waits on a `when`", bx_text.replace(head, f'{head}when = ["x"]\n', 1), "has a `when`"),
+            ("an action that does not read the declaration",
+             bx_text.replace(section, section.replace('"deploy/wz-config.toml",', "", 1), 1),
+             "deploy/wz-config.toml: the corpus is made from it")):
+        got = landing_writer_findings(text)
+        # Red if a landing that would leave main's corpus stale is let past.
+        expect(f"found: {what}", any(words in g for g in got), got)
 
 
 def _selftest_measured_headers(decl: dict, expect) -> None:
@@ -4344,7 +4571,11 @@ def by_words(argv: list[str]) -> int:
         if argv == ["--write-fixtures"]:
             return write_fixtures(decl)
         if argv == ["--check-fixtures"]:
-            findings = fixture_findings(decl)
+            try:
+                findings = (fixture_findings(decl)
+                            + landing_writer_findings((ROOT / "bx.toml").read_text(encoding="utf-8")))
+            except (OSError, ValueError) as err:
+                findings = [f"bx.toml does not say how the landing writes the corpus: {err}"]
             for finding in findings:
                 print(f"  wz-package FAIL: {finding}", file=sys.stderr)
             if not findings:
@@ -4355,6 +4586,20 @@ def by_words(argv: list[str]) -> int:
         except Refusal as err:
             print(f"wz-package: REFUSED -- {err}", file=sys.stderr)
             return 2
+    if (len(argv) == 3 and argv[0] == "--item-writes") or (len(argv) == 2 and argv[0] == "--landed-writes"):
+        try:
+            if argv[0] == "--item-writes":
+                findings = item_writes(ROOT, argv[1], argv[2])
+            else:
+                findings = landed_writes(ROOT, argv[1], derive_message((ROOT / "bx.toml").read_text(encoding="utf-8")))
+        except (OSError, ValueError, subprocess.CalledProcessError) as err:
+            print(f"wz-package: REFUSED -- the corpus's writers cannot be read: {err}", file=sys.stderr)
+            return 2
+        for finding in findings:
+            print(f"  wz-package FAIL: {finding}", file=sys.stderr)
+        if not findings:
+            print("  wz-package: no writer but the landing changes the package fixtures")
+        return 1 if findings else 0
     if argv == ["--selftest"]:
         try:
             return _selftest()

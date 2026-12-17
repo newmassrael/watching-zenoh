@@ -189,7 +189,7 @@ whose commit the clone could not fetch is named and not judged, since an item th
 the two reads is such an item.
 
 **The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j and 1k read
+candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j, 1k and 1l read
 the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
 refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
 starts at the merge base with main, not at its tip, where what main gained since would read as what

@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- the merge of the files this tree derives: every Cargo.lock, the files
-scripts/lib/wz_config.py generates from deploy/wz-config.toml, the package fixtures
-scripts/lib/wz_package.py writes from it, and the files the landing derives.
+scripts/lib/wz_config.py generates from deploy/wz-config.toml, and the files the landing derives.
 
 ## Why a derived file has a merge of its own
 
@@ -63,19 +62,20 @@ a lock its manifests move, so it pins nothing to fetch by), each with cargo's ow
 
 ## A generated file
 
-A generated file is written by one generator of the table (`GENERATORS`, `generator_of`): the
-package fixtures under deploy/fixtures/manifests (each synthetic package and the corpus's index)
-by scripts/lib/wz_package.py --write-fixtures, every other one by scripts/lib/wz_config.py --write,
-which writes the fixtures too. The merged tree's own generator writes it there, and the merge of
+A generated file is written by one generator of the table (`GENERATORS`, `generator_of`):
+scripts/lib/wz_config.py --write. The merged tree's own generator writes it there, and the merge of
 the path is the file it wrote. A path the merged declaration no longer generates is refused:
-neither side's copy is the merge. A fixture's bytes need not be UTF-8 (a synthetic library), and
-are carried as they are.
+neither side's copy is the merge. A file's bytes need not be UTF-8, and are carried as they are.
+
+The package fixtures under deploy/fixtures/manifests are no generated file of a lane: the landing
+writes them (`[actions.package-fixtures]`, `LANDING_ONLY`), no lane does (pre-push gate 1l), so no
+merge meets two copies of them and none is declared for them.
 
 git runs the driver once for each path, and one run of a generator writes every path of the
-merge it writes (a switch moves each fixture's config.h and manifest). So the merge's first path
+merge it writes (a switch moves several generated files). So the merge's first path
 derives them all: the nested merge names to the driver the paths git hands it (`ASKED`), each
-generator those paths need runs once, in the table's order, a run of wz_config.py standing for
-wz_package.py's, and what they wrote is kept in the git directory (`KEPT`), named by our HEAD,
+generator those paths need runs once, in the table's order, and what they wrote is kept in the git
+directory (`KEPT`), named by our HEAD,
 the commit merged and the drivers and attributes, where the merge's other paths read it with no
 tree written out and no generator run. The next merge's derivations replace it.
 
@@ -162,8 +162,8 @@ not left to git's text merge unseen.
 
 ## The tools of a generator
 
-A generator may fail without a program that is neither python, git nor the account's Rust: both
-resolve a library's build with the pinned kconfiglib, and an integrator's account that lacked it
+A generator may fail without a program that is neither python, git nor the account's Rust: it
+resolves a library's build with the pinned kconfiglib, and an integrator's account that lacked it
 returned every item whose generated files met another's as a conflict. `GENERATORS` names the
 tools of bx.toml each one fails without. bx builds a tool in the integrator's account when its
 `needed_by` names a hook, before each git command that may run the hook, so --check holds the tool
@@ -200,7 +200,8 @@ it, and names the modules the hooks' scripts would lose.
                                     cargo's fetch and resolution and the merged tree's
                                     generator (GitHost)
     landing_derived(bx_text) -> frozenset[str]
-                                    the files every landing derives whole from other files
+                                    the files every landing derives whole from other files and a
+                                    lane writes too
     generation(bx_text) -> (inputs, outputs) | None
                                     what the landing's derive of the generated files reads and
                                     writes, where [land] derive names it
@@ -271,11 +272,14 @@ from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, read_decl_t
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 LOCK = "Cargo.lock"
-#: The generators whose files this merge derives, from the root of a tree.
+#: The generator whose files this merge derives, from the root of a tree.
 WZ_CONFIG = "scripts/lib/wz_config.py"
-WZ_PACKAGE = "scripts/lib/wz_package.py"
 #: Where wz_package.py writes its corpus of package fixtures, from the root of a tree.
 FIXTURES = "deploy/fixtures/manifests"
+#: What of the corpus the landing writes and no lane does (wz_package.py, `landing_writer_findings`
+#: and `--landed-writes`, pre-push gate 1l): a path one side alone ever changes is no merge, so it
+#: is no derived file of a merge (`landing_derived`), and its derive's outputs are these patterns.
+LANDING_ONLY = (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json")
 #: Which Rust sources the commit hook formats and with which edition, from the root of a tree.
 FMT_SCOPE = "scripts/lib/rust-fmt-scope.sh"
 #: The name .gitattributes gives the driver.
@@ -330,13 +334,9 @@ class Generator:
     tools: tuple[str, ...] = ()
 
 
-#: The generators, in the order a merge runs them. wz_config.py --write writes the package
-#: fixtures after its own files (`write_package_fixtures`), so a merge that runs it does not run
-#: wz_package.py again.
+#: The generators, in the order a merge runs them.
 GENERATORS = (
-    Generator("wz_config", (WZ_CONFIG, "--write"), covers=("wz_package",), tools=(KCONFIG_TOOL,)),
-    Generator("wz_package", (WZ_PACKAGE, "--write-fixtures"), (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json"),
-              tools=(KCONFIG_TOOL,)),
+    Generator("wz_config", (WZ_CONFIG, "--write"), tools=(KCONFIG_TOOL,)),
 )
 
 #: The entry of bx.toml that gives the repository's hooks what a generator's tool gives its runs, where
@@ -718,7 +718,7 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
             why = "no one commit is merged (a pick, a rebase or an octopus merge), so there is no merged tree"
         else:
             tree, unmerged = host.merged_tree(commit)
-            read = unmerged if reads is None else [p for p in unmerged if _covered(list(reads), p)]
+            read = unmerged if reads is None else [p for p in unmerged if covered(list(reads), p)]
             if read:
                 shown = ", ".join(read[:3]) + (", ..." if len(read) > 3 else "")
                 why = f"the merge leaves {len(read)} path(s) it derives from unmerged ({shown})"
@@ -1243,7 +1243,7 @@ def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, pa
     """A git merge driver's work: the merge written into `ours` and 0, or git's text merge written
     there and 1 with the reason printed last."""
     try:
-        # A generated file may be no UTF-8 (a package fixture's library): its bytes are carried.
+        # A generated file may be no UTF-8: its bytes are carried.
         texts = [p.read_bytes().decode("utf-8", "surrogateescape") for p in (base, ours, theirs)]
     except OSError as err:
         out = Outcome(None, refused=f"a copy is not readable: {err}")
@@ -1286,7 +1286,7 @@ def _strings(table: dict, key: str, name: str) -> list[str]:
     return value
 
 
-def _covered(patterns: list[str], path: str) -> bool:
+def covered(patterns: list[str], path: str) -> bool:
     """Whether one of `patterns` covers `path`: what it matches and what is under it, as bx reads one."""
     parts = path.split("/")
     above = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
@@ -1307,10 +1307,12 @@ def landing_actions(bx_text: str) -> list[tuple[list[str], list[str]]]:
 
 
 def landing_derived(bx_text: str) -> frozenset[str]:
-    """The files every landing writes whole from other files, of a bx.toml text: each output that
-    is one path of an action `landing_actions` gives, none of whose inputs covers it."""
+    """The files every landing writes whole from other files and a merge may meet, of a bx.toml
+    text: each output that is one path of an action `landing_actions` gives, none of whose inputs
+    covers it, and which a lane writes too (none of `LANDING_ONLY`)."""
     return frozenset(path for inputs, outputs in landing_actions(bx_text) for path in outputs
-                     if "*" not in path and "?" not in path and not _covered(inputs, path))
+                     if "*" not in path and "?" not in path and not covered(inputs, path)
+                     and not covered(list(LANDING_ONLY), path))
 
 
 def generation(bx_text: str) -> tuple[list[str], frozenset[str]] | None:
@@ -1328,7 +1330,7 @@ def landing_writes(actions: list[tuple[list[str], list[str]]], path: str) -> boo
     """Whether one of `actions` (`landing_actions`) writes `path`, under a pattern of its outputs or
     by name, and reads it under none of its inputs: a conflict there the landing queue settles by
     running the action on the candidate (bx RFC 0024, 4.5a)."""
-    return any(_covered(outputs, path) and not _covered(inputs, path) for inputs, outputs in actions)
+    return any(covered(outputs, path) and not covered(inputs, path) for inputs, outputs in actions)
 
 
 def derived_paths(root: pathlib.Path = ROOT, generated: dict[str, str] | None = None) -> set[str]:
@@ -1342,19 +1344,12 @@ def derived_paths(root: pathlib.Path = ROOT, generated: dict[str, str] | None = 
 
 def generated_paths(root: pathlib.Path = ROOT) -> dict[str, str]:
     """Every file a generator of the table writes, from the root, and the generator's name: the
-    declaration's generated files (wz_config.py) and the package fixtures (wz_package.py)."""
+    declaration's generated files (wz_config.py)."""
     sys.path.insert(0, str(root / "scripts" / "lib"))
-    import wz_config  # noqa: E402  (siblings: the generators whose files these are)
-    import wz_package  # noqa: E402
+    import wz_config  # noqa: E402  (a sibling: the generator whose files these are)
     decl = wz_config.load_decl()
-    out = {path.relative_to(wz_config.ROOT).as_posix(): "wz_config"
-           for path, _text in wz_config.generated_files(decl).values()}
-    corpus = wz_package.FIXTURES.relative_to(wz_package.ROOT).as_posix()
-    for case in wz_package.fixture_corpus(decl):
-        for name in case["files"]:
-            out[f"{corpus}/{case['path']}/{name}"] = "wz_package"
-    out[f"{corpus}/{wz_package.FIXTURE_INDEX}"] = "wz_package"
-    return out
+    return {path.relative_to(wz_config.ROOT).as_posix(): "wz_config"
+            for path, _text in wz_config.generated_files(decl).values()}
 
 
 def attributed_paths(root: pathlib.Path, paths: set[str]) -> set[str]:
@@ -1502,14 +1497,14 @@ def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
         static.append(part)
     base = root.joinpath(*static)
     if base.is_file():
-        if _covered([pattern], "/".join(static)):
+        if covered([pattern], "/".join(static)):
             yield "/".join(static)
         return
     for here, dirs, names in os.walk(base):
         dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__"]
         for name in names:
             rel = pathlib.Path(here, name).relative_to(root).as_posix()
-            if name != ".git" and _covered([pattern], rel):
+            if name != ".git" and covered([pattern], rel):
                 yield rel
 
 
@@ -1567,13 +1562,13 @@ def generation_findings(bx_text: str, root: pathlib.Path, generated: dict[str, s
         out.append(f"{p}: a generated file {name} of {BX_TOML} does not name among its outputs")
     for p in sorted(outputs - set(generated)):
         out.append(f"{p}: {name} of {BX_TOML} names it among its outputs, but the generator writes no such file")
-    for p in sorted(p for p in outputs if _covered(inputs, p)):
+    for p in sorted(p for p in outputs if covered(inputs, p)):
         out.append(f"{p}: an input of {name} of {BX_TOML} covers this output, so the landing does not derive it "
                    f"whole")
     scripts, _outside = import_closure(root, sorted({pathlib.PurePosixPath(g.argv[0]).stem for g in GENERATORS}))
     for script in sorted(scripts):
         path = f"scripts/lib/{script}.py"
-        if not _covered(inputs, path):
+        if not covered(inputs, path):
             out.append(f"{path}: the generator imports it, and no input of {name} of {BX_TOML} names it, so the "
                        f"landing's run of the generator is refused for reading it")
     return out
@@ -2517,23 +2512,24 @@ def selftest() -> int:
         where = pathlib.Path(seen.read_text(encoding="utf-8").strip()) if seen.exists() else None
         expect("a nested merge killed while its driver runs is refused and leaves no file in the checkout",
                ended and where is not None and left() == [] and not where.exists(), (ended, where, left()))
-    # The generator table: the package fixtures are wz_package.py's, every other generated file
-    # wz_config.py's, whose --write writes the fixtures too.
-    corpus = f"{FIXTURES}/synthetic/host-library-and-executable/include/zenoh-pico/config.h"
-    # Red if a fixture's merge runs a program that does not write it, or a run of wz_config.py is
-    # followed by a second run of the fixtures.
-    expect("a package fixture and the corpus's index are wz_package.py's, other files wz_config.py's",
-           [generator_of(p).name for p in (corpus, f"{FIXTURES}/index.json", "deploy/Kconfig",
-                                            f"{FIXTURES}/measured/x.json")]
-           == ["wz_package", "wz_package", "wz_config", "wz_config"])
-    expect("a merge runs each generator its paths need once, in the table's order",
-           [g.name for g in generators_to_run([corpus, "deploy/Kconfig", corpus])] == ["wz_config", "wz_package"])
+    # The generator table: every generated file is wz_config.py's.
+    expect("a generated file is wz_config.py's", [generator_of(p).name for p in ("deploy/Kconfig", "a/b_generated.rs")]
+           == ["wz_config", "wz_config"])
+    expect("a merge runs the generator its paths need once",
+           [g.name for g in generators_to_run(["deploy/Kconfig", "a/b_generated.rs", "deploy/Kconfig"])]
+           == ["wz_config"])
     # Red if --check passes a table that gives a generated file to a program that does not write it.
     expect("a file the table gives to another generator than its writer is named",
-           generator_findings({corpus: "wz_config", "deploy/Kconfig": "wz_config"})
-           == [f"{corpus}: wz_config writes it, but GENERATORS gives it to wz_package"])
+           generator_findings({"deploy/Kconfig": "other"})
+           == ["deploy/Kconfig: other writes it, but GENERATORS gives it to wz_config"])
+    # The package fixtures: the landing writes them and no lane does, so no merge meets them.
+    lone = ('[actions.f]\nrun = "x"\ninputs = ["decl.toml"]\n'
+            f'outputs = ["{FIXTURES}/index.json", "gen/view.txt"]\n\n[land]\nref = "main"\nderive = ["f"]\n')
+    # Red if a path of the corpus only the landing writes is read as a derived file a merge declares.
+    expect("an output of the landing no lane writes is no derived file of a merge, and another output is",
+           landing_derived(lone) == frozenset({"gen/view.txt"}), landing_derived(lone))
 
-    both = ["wz_config.py", "wz_package.py"]
+    both = ["wz_config.py"]
 
     def tools_bx(name: str = KCONFIG_TOOL, hook: str = KCONFIG_HOOK_TOOL, runs: list[str] | None = None,
                  by: list[str] | None = None, pin: str = "pin.txt") -> str:
@@ -2561,12 +2557,12 @@ def selftest() -> int:
          ["git merge runs the merge drivers with"]),
         ("the hooks' tool at another pin", tools_bx(pin="other.txt"), here,
          [f"version_file of [tools.{KCONFIG_HOOK_TOOL}] is not that of [tools.{KCONFIG_TOOL}]"]),
-        ("a generator the tool does not name", tools_bx(runs=["wz_config.py"]), here, ["does not name wz_package.py"]),
+        ("a generator the tool does not name", tools_bx(runs=["other.py"]), here, ["does not name wz_config.py"]),
         ("a tool no table declares", tools_bx(name="other", runs=["x.py"]), here,
-         [f"wz_config.py fails without {KCONFIG_TOOL}", f"wz_package.py fails without {KCONFIG_TOOL}"]),
+         [f"wz_config.py fails without {KCONFIG_TOOL}"]),
         ("a tool for a generator the table does not give it",
-         tools_bx() + '\n[tools.more]\nneeded_by = ["wz_package.py"]\n', here,
-         ["[tools.more] names wz_package.py, and GENERATORS gives"]),
+         tools_bx() + '\n[tools.more]\nneeded_by = ["wz_config.py"]\n', here,
+         ["[tools.more] names wz_config.py, and GENERATORS gives"]),
     ):
         got = tool_findings(bx_tools_text, hooks)
         expect(f"found: {name}", len(got) == len(words) and all(w in g for w, g in zip(words, got)), got)
@@ -2639,41 +2635,25 @@ def selftest() -> int:
                shutil.which("python3", path=str(link / "bin")) is not None
                and shutil.which("python3", path=str(door.parent)) is None)
 
-    # git's own merge of two branches that each turn on a switch and write the package fixtures
-    # again: the generators are the fixture's, each run counted.
-    package = '''import os, pathlib
-root = pathlib.Path(__file__).resolve().parents[2]
-
-
-def write_fixtures():
-    on = sorted(p.name for p in (root / "switches").iterdir())
-    for case in ("one", "two"):
-        place = root / "deploy/fixtures/manifests/synthetic" / case
-        place.mkdir(parents=True, exist_ok=True)
-        (place / "config.h").write_text("".join(f"#define {n} 1\\n" for n in on))
-        (place / "lib.so").write_bytes(b"\\x7fELF\\xff\\xfe" + ",".join(on).encode())
-    (root / "deploy/fixtures/manifests/index.json").write_text("[1, 2]\\n")
-
-
-if __name__ == "__main__":
-    with open(os.environ["FX_RUNS"], "a") as runs:
-        runs.write("wz_package\\n")
-    write_fixtures()
-'''
-    config = '''import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-import wz_package
+    # git's own merge of two branches that each turn on a switch and write the generated files again,
+    # a library's bytes that are no UTF-8 among them: the generator is the fixture's, each run counted.
+    config = '''import os, pathlib
 root = pathlib.Path(__file__).resolve().parents[2]
 with open(os.environ["FX_RUNS"], "a") as runs:
     runs.write("wz_config\\n")
 (root / "gen").mkdir(exist_ok=True)
 (root / "gen/kconfig.out").write_text("".join(sorted(p.name + "\\n" for p in (root / "kconfig").iterdir())))
-wz_package.write_fixtures()
+on = sorted(p.name for p in (root / "switches").iterdir())
+for case in ("one", "two"):
+    place = root / "gen" / case
+    place.mkdir(parents=True, exist_ok=True)
+    (place / "config.h").write_text("".join(f"#define {n} 1\\n" for n in on))
+    (place / "lib.so").write_bytes(b"\\x7fELF\\xff\\xfe" + ",".join(on).encode())
 '''
-    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-derived-fixtures-") as held:
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-derived-generated-") as held:
         runs = pathlib.Path(held, "runs")
         env = {**clean_env(), **FIXTURE_COMMIT_ENV, "FX_RUNS": str(runs), "PYTHONDONTWRITEBYTECODE": "1"}
-        derived = [f"{FIXTURES}/synthetic/{c}/{n}" for c in ("one", "two") for n in ("config.h", "lib.so")]
+        derived = [f"gen/{c}/{n}" for c in ("one", "two") for n in ("config.h", "lib.so")]
 
         def commit(files: dict[str, str]) -> str:
             """A commit of `files` with what the fixture's wz_config.py writes for them, as a branch
@@ -2689,9 +2669,8 @@ wz_package.write_fixtures()
             """Ours checked out and theirs committed, each a switch of its own on, and with `kconfig` a
             file only wz_config.py writes moved by both, from a start that holds `also` too; theirs'
             commit."""
-            start = commit({".gitattributes": f"{FIXTURES}/synthetic/** -text merge={DRIVER}\n"
-                                              f"{FIXTURES}/index.json merge={DRIVER}\ngen/kconfig.out merge={DRIVER}\n",
-                            WZ_PACKAGE: package, WZ_CONFIG: config, "switches/base": "", "kconfig/k0": "",
+            start = commit({".gitattributes": f"gen/** -text merge={DRIVER}\n",
+                            WZ_CONFIG: config, "switches/base": "", "kconfig/k0": "",
                             **(also or {})})
             other = commit({f"switches/{theirs}": "", **({f"kconfig/{theirs}": ""} if kconfig else {})})
             git(fx.root, "reset", "-q", "--hard", start)
@@ -2709,21 +2688,21 @@ wz_package.write_fixtures()
         other = branches("sb", "sa", kconfig=False)
         status, left, ran = merged(other)
         git(fx.root, "merge", "--abort")
-        # Red unless two branches that each write the fixtures again meet in them as a conflict
-        # where no driver merges them: the case this merge is for.
-        expect("with no driver registered the fixtures two switches wrote again conflict",
+        # Red unless two branches that each write the generated files again meet in them as a
+        # conflict where no driver merges them: the case this merge is for.
+        expect("with no driver registered the generated files two switches wrote again conflict",
                status != 0 and set(derived) <= set(left), (status, left))
         git(fx.root, "config", f"merge.{DRIVER}.driver",
             f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'scripts/lib/derived_merge.py'))} "
             "--merge %O %A %B %P --marker-size=%L")
         status, left, ran = merged(other)
-        subprocess.run([sys.executable, str(fx.root / WZ_PACKAGE)], cwd=fx.root,
+        subprocess.run([sys.executable, str(fx.root / WZ_CONFIG)], cwd=fx.root,
                        env={**env, "FX_RUNS": str(pathlib.Path(held, "again"))}, check=True)
         again = git(fx.root, "status", "--porcelain").decode()
-        # Red if the driver leaves the fixtures to git's text merge, writes them other than the
-        # merged tree's generator, or runs it once for each fixture.
-        expect("the fixtures merge as the merged tree's wz_package.py writes them, with one run of it",
-               status == 0 and left == [] and again == "" and ran == ["wz_package"], (status, left, again, ran))
+        # Red if the driver leaves the generated files to git's text merge, writes them other than
+        # the merged tree's generator, or runs it once for each file.
+        expect("the generated files merge as the merged tree's wz_config.py writes them, with one run of it",
+               status == 0 and left == [] and again == "" and ran == ["wz_config"], (status, left, again, ran))
         other = branches("sd", "sc", kconfig=True)
         # The driver as a clone registers it, each start of it in a nested merge told of in a file.
         nested = pathlib.Path(held, "nested")
@@ -2738,9 +2717,9 @@ wz_package.write_fixtures()
         again = git(fx.root, "status", "--porcelain").decode()
         kept = sorted(p.name for p in (fx.root / ".git" / KEPT).iterdir())
         expect("the merge the driver asked for starts this driver for no path", named == [], named)
-        # Red if a merge that needs wz_config.py runs wz_package.py again after it, or keeps the
+        # Red if a merge of many paths runs the generator again for one of them, or keeps the
         # derivations of an earlier merge beside its own.
-        expect("a merge that needs both generators runs wz_config.py once, which writes the fixtures",
+        expect("a merge of many generated paths runs wz_config.py once, kept for each path",
                status == 0 and left == [] and again == "" and ran == ["wz_config"] and len(kept) == 1,
                (status, left, again, ran, kept))
         # A merged tree whose generator imports the pinned kconfiglib and looks for it nowhere else, as a
@@ -2753,7 +2732,7 @@ wz_package.write_fixtures()
         places = "".join(f"[platform.{BX_PLATFORM}.tools.{name}]\nversion_file = \"pin.txt\"\n"
                          f"version_pattern = 'k==([0-9.]+)'\nprefix_link = \"~/{place}/{{version}}\"\n"
                          for name, place in ((KCONFIG_TOOL, "runs-tool"), (KCONFIG_HOOK_TOOL, "hooks-tool")))
-        package = "import kconfiglib\n" + package
+        config = "import kconfiglib\n" + config
         env["HOME"] = str(home)
         for what, pin, on, derives in (("finds the hooks' kconfiglib", "9.1", ("sf", "se"), True),
                                        ("is given no other version than its own pin", "9.2", ("sh", "sg"), False)):
@@ -2762,7 +2741,7 @@ wz_package.write_fixtures()
             other = branches(*on, kconfig=False, also={"pin.txt": f"k=={pin}\n", BX_TOML: places})
             del env["PYTHONPATH"]
             status, left, ran = merged(other)
-            expect(f"a merged tree's generator {what}", (status == 0 and left == [] and ran == ["wz_package"])
+            expect(f"a merged tree's generator {what}", (status == 0 and left == [] and ran == ["wz_config"])
                    if derives else (status != 0 and set(derived) <= set(left)), (status, left, ran))
     if not _rustfmt_case(expect):
         print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")

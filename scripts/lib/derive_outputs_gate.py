@@ -48,8 +48,11 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
   python3 -I scripts/lib/wz_config.py --write
-      every file the declaration generates and every package fixture, each whole, one path each:
-      what derived_merge.generated_paths reads off the generators of the tree.
+      every file the declaration generates, each whole, one path each: what
+      derived_merge.generated_paths reads off the generators of the tree.
+  python3 -I scripts/lib/wz_package.py --write-fixtures
+      the package fixtures, whole: the corpus's synthetic cases and its index
+      (derived_merge.LANDING_ONLY), which no lane writes.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -102,6 +105,7 @@ import gate_provenance_lint  # noqa: E402
 import opcount_lowered  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
+import wz_package  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -120,6 +124,7 @@ CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
+FIXTURES_RUN = wz_package.WRITE_FIXTURES_RUN
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
@@ -295,6 +300,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
+    if run.strip() == FIXTURES_RUN:
+        return writes([(pattern, WHOLE) for pattern in derived_merge.LANDING_ONLY])
     if run.strip() == GENERATE_RUN:
         if generated is None:
             raise Unreadable("the generated files of the tree were not read, so what the generator writes cannot be")
@@ -605,6 +612,11 @@ def selftest() -> int:
         expect("the generator's derive with no generated files read is refused", False)
     except Unreadable:
         expect("the generator's derive with no generated files read is refused", True)
+    # Red if the corpus's derive is read as writing a part of a file an item edits, or as other paths
+    # than the corpus no lane writes.
+    expect("the fixtures' derive writes the corpus whole, by its patterns",
+           writes_of(FIXTURES_RUN, read) == {p: WHOLE for p in derived_merge.LANDING_ONLY},
+           writes_of(FIXTURES_RUN, read))
     gen_bx = ('[actions.gen]\nrun = "' + GENERATE_RUN + '"\noutputs = ["deploy/Kconfig"]\ncache = true\n\n'
               '[land]\nderive = ["gen"]\n')
     found = check(gen_bx, read, [], lambda: ["deploy/Kconfig", "deploy/Kconfig.limits"])

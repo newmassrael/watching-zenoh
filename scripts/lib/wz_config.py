@@ -10685,7 +10685,7 @@ def cmd_check() -> int:
         findings += package_feature_findings(
             {"package_features": [r for r in decl["package_features"] if r["package"] == package]},
             lambda _p, names=manifest_names: names)
-    findings += package_fixture_findings(decl)
+    findings += package_writer_findings()
     # The environment a stand-in build is given comes from its original's configuration, and the
     # comparison profile is one, both read on the pinned interpreter; without it that is said, as
     # --check-presets says it.
@@ -10724,20 +10724,17 @@ def cmd_check() -> int:
     return 0
 
 
-def package_fixture_findings(decl: dict, root: pathlib.Path | None = None) -> list[str]:
-    """What is wrong with the package fixtures (`wz_package.py`'s corpus, at `root` or the tracked
-    one). Each synthetic package's `config.h` states the declaration's limits and switches, so the
-    corpus is derived from the declaration as the generated files are, and the one check and the one
-    write that follow a change of the declaration judge and write it with them."""
+def package_writer_findings() -> list[str]:
+    """Where the landing is not sure to write the package fixtures (`wz_package.py`'s corpus) on every
+    landing that moves what they are made from. The corpus itself is not judged here: the landing is
+    its one writer and `--write` does not write it, so a lane that moves the declaration holds a
+    corpus the landing writes again, and main's is judged by pre-push gate 1m."""
     import wz_package  # it reads this module at its import, so it is read where it is used
-    return [f"package fixtures: {finding}"
-            for finding in wz_package.fixture_findings(decl, root or wz_package.FIXTURES)]
-
-
-def write_package_fixtures(decl: dict, root: pathlib.Path | None = None) -> None:
-    """Write the package fixtures at `root` or the tracked corpus (`package_fixture_findings`)."""
-    import wz_package
-    wz_package.write_fixtures(decl, root or wz_package.FIXTURES)
+    try:
+        found = wz_package.landing_writer_findings((ROOT / "bx.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        found = [f"bx.toml does not say how the landing writes them: {exc}"]
+    return [f"package fixtures: {finding}" for finding in found]
 
 
 def cmd_write() -> int:
@@ -10753,11 +10750,6 @@ def cmd_write() -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
-    try:
-        write_package_fixtures(decl)
-    except (ValueError, KeyError, OSError) as exc:
-        print(f"  wz-config FAIL: the package fixtures cannot be derived: {exc}", file=sys.stderr)
-        return 1
     return 0
 
 
@@ -16111,20 +16103,13 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            not set(EMITTED) & set(generated_files(decl))
            and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
            and mode("--emit", "statement-vectors", "x")[0] == 2)
-    # Red if the check does not see a package fixture that drifted from the declaration, or the
-    # write does not make the corpus current.
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="wz-config-fixtures-") as fixture_work:
-        corpus = pathlib.Path(fixture_work) / "corpus"
-        write_package_fixtures(decl, corpus)
-        expect("the package fixtures the write makes are current", package_fixture_findings(decl, corpus) == [])
-        drifted = next(corpus.glob("synthetic/*/include/zenoh-pico/config.h"))
-        drifted.write_text(drifted.read_text(encoding="utf-8") + "#define WZ_DRIFT 1\n", encoding="utf-8")
-        expect("a package fixture that drifted from the declaration is a finding of the check",
-               any("config.h" in f and f.startswith("package fixtures: ")
-                   for f in package_fixture_findings(decl, corpus)))
-        write_package_fixtures(decl, corpus)
-        expect("the write makes a drifted corpus current again", package_fixture_findings(decl, corpus) == [])
+    # Red if --write writes into the package fixtures again, whose one writer is the landing, or the
+    # check stops holding the landing to writing them.
+    import wz_package
+    expect("no file --write writes is a package fixture",
+           not any(path.is_relative_to(wz_package.FIXTURES) for path, _text in generated_files(decl).values()))
+    writer = package_writer_findings()
+    expect(f"the check holds the landing to writing the package fixtures ({writer})", writer == [])
     print(f"  wz-config selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 

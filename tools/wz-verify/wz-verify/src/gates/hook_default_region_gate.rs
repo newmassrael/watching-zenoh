@@ -233,6 +233,26 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/wz_package.py --landed-writes"],
+        seconds: "a git rev-list and one git diff for each lane the push merges onto main; not \
+                  measured, since a lane may not run the hook's command (2026-12-17)",
+        why: "the package fixtures are made from the declaration, and every lane that moved it \
+              wrote them again, so two lanes met in them at each landing; the landing's derive \
+              is their one writer, and this refuses a landing to main that carries a lane's \
+              change of them",
+        judges: true,
+    },
+    Required {
+        needles: &["scripts/lib/wz_package.py --check-fixtures"],
+        seconds: "not measured, since a lane may not run the hook's command (2026-12-17); it \
+                  verifies each of the corpus's synthetic packages and builds nothing",
+        why: "a reader outside this repository takes the package fixtures from the pinned tree, \
+              and no lane judges them any more, since a lane that moves the declaration holds a \
+              corpus the landing writes again; this refuses a landing to main whose corpus is \
+              not what its declaration makes",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/wz-verify.sh", "retired_script_gate"],
         seconds: "0.3 (its --check over this repository in the test profile, 2026-12-11, on the \
                   binary the test layer's check beside it runs)",

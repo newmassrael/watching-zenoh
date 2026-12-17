@@ -24,7 +24,8 @@
 # landing carries is in the layer its table says), 1h (the pico ABI crate's `pinning-lock`
 # names every feature of the crate), 1i (a script a ported gate keeps changes with
 # its port), 1j (no capability macro a profile turned on without a record), 1k (each non-default
-# feature decided in the feature-gate tables) and 2 (SSOT):
+# feature decided in the feature-gate tables), 1l (no lane writes the package fixtures), 1m
+# (main's package fixtures current) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -737,6 +738,48 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
+# ─── gate 1l — the package fixtures have one writer, the landing ───
+# grades: pushed-range
+# The corpus under deploy/fixtures/manifests is made from the declaration, and a reader outside this
+# tree takes it from the pinned tree. Every lane that moved the declaration wrote it again, so two
+# lanes met in it at each landing (docs/design/generated-output-at-build.md). The landing's
+# `package-fixtures` derive is its one writer: a lane that carries a change of it is refused with the
+# way to take the change out (`wz_package.py --landed-writes`, read from the commits the push
+# lands: each lane a merge on main's first parents brings is read as the land preflight reads an
+# item before it is submitted, `--item-writes`); gate 1m holds main's corpus to what the
+# declaration makes.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1l] main has no tip on origin to read the landing's commits from;" >&2
+        echo "          the writers of the package fixtures were NOT read." >&2
+    elif ! _prepush_judged python3 -I -B scripts/lib/wz_package.py --landed-writes "$main_base..$main_sha"; then
+        echo "pre-push: [gate 1l] a lane wrote the package fixtures (above); take the change out:" >&2
+        echo "          wz_config.py --write no longer writes them, the landing's derive does." >&2
+        _prepush_refuse
+    fi
+fi
+
+# ─── gate 1m — main's package fixtures are what its declaration makes ─
+# grades: worktree
+# The landing's derive writes the corpus from the declaration (gate 1l), and a reader outside this
+# tree takes it from the pinned tree, so main's must be current: `wz_package.py --check-fixtures`
+# holds it to what the declaration makes and the landing to writing it on every landing that moves
+# what it is made from. It reads the checkout, so it is read only when that is the commit for
+# main's, as gate 1g.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+        || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
+            -- deploy scripts/lib bx.toml)" ]]; then
+        echo "pre-push: [gate 1m] the checkout is not the commit for main ($main_sha), clean;" >&2
+        echo "          its package fixtures were NOT read against the declaration." >&2
+        _prepush_refuse 2
+    elif ! _prepush_judged python3 -I -B scripts/lib/wz_package.py --check-fixtures; then
+        echo "pre-push: [gate 1m] main's package fixtures are not what its declaration makes (above)." >&2
+        echo "          The landing's package-fixtures derive writes them; see that it ran." >&2
+        _prepush_refuse
+    fi
+fi
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -770,7 +813,7 @@ if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k and 2 record their refusals (item 742); they are settled here,
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m and 2 record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."
