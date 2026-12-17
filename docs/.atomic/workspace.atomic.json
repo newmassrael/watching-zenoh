@@ -5966,6 +5966,43 @@
       "carry_forward_bullets": [
         "Q5a builds on this tip."
       ]
+    },
+    "Round 6085": {
+      "decision_summary": "Replacement WW-ROW step R1a: a link session reads its actions through the one handle its machine binding holds.",
+      "changes_bullets": [
+        "LinkSession loses its actions field; SessionActionsBinding::actions_handle names the handle; new_session_engine_in takes it without a clone.",
+        "Places that pass the engine by &mut copy the handle (on_time, due_ms, check_out_of_band, datagram).",
+        "Deleted old body: the per-session actions copy."
+      ],
+      "verification_bullets": [
+        "bx check -p wz-runtime-coop; wz-runtime-coop changed tests ran 9 passed.",
+        "clippy wz-session-core and wz-runtime-coop -D warnings rc0; static gates, deterministic_test_layer and size_register rc0.",
+        "Kind: replacement WW-ROW, step 1 of 5 (R1a). Measured bytes are filed after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R1b removes the clock arguments across six crates; runtime leaves with R2."
+      ]
+    },
+    "Round 6086": {
+      "decision_summary": "Replacement query step Q5a, first part: a request the dispatch leaves owed ends where it is left, by the body a walk query ends with, so no walk of arrivals by generation remains.",
+      "changes_bullets": [
+        "coop Arriving holds the plane and a &dyn QueryFace; an owed Request ends through owe_query_final (keep_final to end_owing).",
+        "Deleted old bodies: QueryPlane::end_arrivals, end_arrivals_unsent, QueryPlane::arrivals, query_plane::Arrivals and its RequestFinals impl, DirectFace end_arrivals and its call in DirectSink::request, two tests and their CountedLocks/Counted."
+      ],
+      "verification_bullets": [
+        "session-core query_plane::tests 7/7; coop --features \"queryable request-put-del push\" tests::queryable:: 46/46.",
+        "clippy session-core and coop rc0; deterministic_test_layer and static gates rc0.",
+        "Kind: replacement query, step Q5a part 1. Its bytes are filed after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q5a rest: Stage::Arriving as one row hold; then Q5b."
+      ]
     }
   },
   "inventory_entries": {

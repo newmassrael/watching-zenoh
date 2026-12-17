@@ -20198,6 +20198,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         &self.inner.link
     }
 
+    /// The handle on the bundle this binding acts on: what the holder of the machine reads the
+    /// session's actions through, the machine keeping the one handle a session holds.
+    #[inline]
+    pub fn actions_handle(&self) -> &R::ActionsHandle<T> {
+        &self.inner
+    }
+
     /// Carry out the link intents the machine's last step recorded on the bundle this binding
     /// acts on ([`SessionLinkActions::carry_link_intents`]).
     pub fn carry_link_intents(&self) {
