@@ -1161,11 +1161,11 @@ impl ExecutorPass {
     }
 }
 
-/// How a pump keeps its own transmit state: on the heap form in memory of the heap, where
-/// `GroupTransmit::new` puts its batch, so that a pump sending through its holder's stage
+/// How a pump keeps its own transmit state: on the heap form in a block of the heap's one body,
+/// where `GroupTransmit::new` puts its batch, so that a pump sending through its holder's stage
 /// instead (as every pump of the C ABI's group does) carries a pointer, not the whole state.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-type OwnTransmit<C> = alloc::boxed::Box<GroupTransmit<C>>;
+type OwnTransmit<C> = wz_runtime_coop::kept::Block<GroupTransmit<C>>;
 
 /// See the heap form: the fixed-memory profile has no heap and no shared stage, so the pump keeps
 /// its own state by value.
