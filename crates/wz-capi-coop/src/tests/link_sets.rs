@@ -714,7 +714,7 @@ fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() 
 /// CONTROL is the publish on every link, which reaches both after the two on a row's slot were
 /// sent, so either would have reached the other node first. Turned red by one slot for every
 /// dialled face, or a face named by the dial role over the row its link reached (`bring_up_with`).
-#[cfg(all(feature = "push", feature = "link-sets"))]
+#[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
 #[test]
 fn a_publish_on_one_connect_rows_slot_reaches_that_endpoint_alone() {
     use super::sim::STAND_IN_AT;

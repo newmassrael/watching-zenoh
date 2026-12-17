@@ -588,6 +588,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/heap-native.md](steps/heap-native.md) | Migration lane heap-native: the storage policy is the storage shape | - |
 | [steps/key-hold-one-life.md](steps/key-hold-one-life.md) | A declared key's life: one count, taken and given back at its row | - |
 | [steps/keyexpr-one-pass.md](steps/keyexpr-one-pass.md) | Key expressions: the canonical form in one pass, the three relations over one programme | - |
+| [steps/link-slots-area.md](steps/link-slots-area.md) | the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy | - |
 | [steps/mcu-heap-over-pico.md](steps/mcu-heap-over-pico.md) | MCU heap over zenoh-pico: what each arm holds, and the structure for each term | - |
 | [steps/one-session-config.md](steps/one-session-config.md) | cfg-L1: one session config the runtime holds, each link borrowing it | - |
 | [steps/panic-report-parts.md](steps/panic-report-parts.md) | a panic's report written as its parts, with no buffer and no formatting state | - |
