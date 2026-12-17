@@ -66,8 +66,12 @@ Every action below is `cache = true`, has no `deps` and no `needs` beyond `[plat
 | `wz-key-set-write` | `python3 -I scripts/lib/wz_key_set.py --write` | `wz-config-write`'s inputs and the fixture | `fixture.rs`, `corpus.rs` | none |
 | `message-catalog-write` | `python3 -I scripts/lib/message_catalog.py --write` | `wz-config-write`'s inputs, the catalog, the schema, the module | `synthetic_tables.rs` | none |
 | `sce-model-write` | `python3 -I scripts/lib/sce_feature_model.py --write` | measured under strace (bx.toml) | the model | none |
-| `session-slot-bytes-write` | `python3 -I scripts/lib/session_slot_bytes.py --write` | read off the images' manifests, to be measured | `deploy/session_slot_bytes.json` | pinned |
-| `zenoh-stats-golden-write` | `python3 -I scripts/lib/zenoh_stats_golden.py --write` | `oracles/**`, the toolchain pin, the module | the golden | pinned |
+| `session-slot-bytes-write` | `python3 -I scripts/lib/session_slot_bytes.py --write` | read off the images' manifests, to be measured | `deploy/session_slot_bytes.json` | to be measured |
+| `zenoh-stats-golden-write` | `python3 -I scripts/lib/zenoh_stats_golden.py --write` | `oracles/**`, the toolchain pin, the module | the golden | to be measured |
+
+An action that writes the tree states no `network` (bx RFC 0105, 4.2: `network` is said of an
+action that makes products), so how the two cargo actions reach their crates is for the measurement
+to say.
 
 The three new python actions take `wz-config-write`'s inputs because each reads the declaration
 through `wz_config.load_decl` and imports `wz_config`, whose module closure is the script list

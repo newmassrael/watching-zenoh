@@ -2235,6 +2235,140 @@ outputs = [
 ]
 cache = true
 
+# THE MEASURED SIZE OF ONE SESSION SLOT (scripts/lib/session_slot_bytes.py): deploy/session_slot_bytes.json
+# is what the compiler lays out for each probed image, read from the sizes of its probe symbols, so it
+# is a function of the sources the two images compile and of the toolchain pin: a derivation, not a
+# person's number. Declared, not derived yet: its inputs are the build graph of two cross images
+# (the path dependencies of deploy/mcu-admin-node and deploy/zephyr-admin-node/rust, read off their
+# manifests, with the crates the C ABI filing writes into left out, which neither image compiles),
+# and a cached action is traced and refused for a read outside them, so the list joins `[land]
+# derive` once `bx --action session-slot-bytes-write --learn` has measured it, with the tools the
+# cross builds name (docs/design/land-derive-generators.md).
+[actions.session-slot-bytes-write]
+run = "python3 -I scripts/lib/session_slot_bytes.py --write"
+inputs = [
+    ".cargo/**",
+    "rust-toolchain.toml",
+    "crates/freertos-sys/**",
+    "crates/lwip-sys/**",
+    "crates/wz/**",
+    "crates/wz-abi-stamp/**",
+    "crates/wz-access-control/**",
+    "crates/wz-admin/**",
+    "crates/wz-app-frame/**",
+    "crates/wz-app-schema/**",
+    "crates/wz-auth/**",
+    "crates/wz-capi-coop/**",
+    "crates/wz-capi-port/**",
+    "crates/wz-capture/**",
+    "crates/wz-cdylib-build/**",
+    "crates/wz-cdylib-runtime/**",
+    "crates/wz-codecs/**",
+    "crates/wz-codegen-build/**",
+    "crates/wz-command-seal/**",
+    "crates/wz-conformance-build/**",
+    "crates/wz-dgram-dest/**",
+    "crates/wz-driver-tokio/**",
+    "crates/wz-eth-lan865x/**",
+    "crates/wz-eth-mac-cyt4bf/**",
+    "crates/wz-eth-mac-lan9118/**",
+    "crates/wz-ext-pubsub/**",
+    "crates/wz-heap/**",
+    "crates/wz-host-file/**",
+    "crates/wz-host-net/**",
+    "crates/wz-host-sync/**",
+    "crates/wz-keyexpr-match/**",
+    "crates/wz-link-cause/**",
+    "crates/wz-link-lwip/**",
+    "crates/wz-link-quic/**",
+    "crates/wz-mcu-clock/**",
+    "crates/wz-msvc-runtime/**",
+    "crates/wz-node-time/**",
+    "crates/wz-oa-tc6/**",
+    "crates/wz-open-plan/**",
+    "crates/wz-package-face/**",
+    "crates/wz-package-slot/**",
+    "crates/wz-packet-socket/**",
+    "crates/wz-platform/**",
+    "crates/wz-plugin-abi/**",
+    "crates/wz-quic/**",
+    "crates/wz-rest/**",
+    "crates/wz-router-core/**",
+    "crates/wz-routing-graph/**",
+    "crates/wz-runtime-coop/**",
+    "crates/wz-runtime-core/**",
+    "crates/wz-runtime-freertos/**",
+    "crates/wz-runtime-posix/**",
+    "crates/wz-runtime-tokio/**",
+    "crates/wz-runtime-zephyr/**",
+    "crates/wz-session-control/**",
+    "crates/wz-session-core/**",
+    "crates/wz-session-lwip/**",
+    "crates/wz-session-mcu/**",
+    "crates/wz-shm-host/**",
+    "crates/wz-spi-scb/**",
+    "crates/wz-storage/**",
+    "crates/wz-storage-filesystem/**",
+    "crates/wz-storage-host/**",
+    "crates/wz-storage-volumes/**",
+    "crates/wz-switchboard-schema/**",
+    "crates/wz-tls-mbedtls/**",
+    "crates/wz-tls-pem/**",
+    "crates/wz-tls-rustls/**",
+    "crates/wz-volume-abi/**",
+    "crates/wz-workload/**",
+    "crates/wz-zenoh/**",
+    "crates/wz-zenoh-buffers/**",
+    "crates/wz-zenoh-codec/**",
+    "crates/wz-zenoh-collections/**",
+    "crates/wz-zenoh-config/**",
+    "crates/wz-zenoh-core/**",
+    "crates/wz-zenoh-ext/**",
+    "crates/wz-zenoh-keyexpr/**",
+    "crates/wz-zenoh-macros/**",
+    "crates/wz-zenoh-protocol/**",
+    "crates/wz-zenoh-result/**",
+    "crates/wz-zenoh-runtime/**",
+    "crates/wz-zenoh-shm/**",
+    "crates/wz-zenoh-sync/**",
+    "crates/wz-zenoh-task/**",
+    "crates/wz-zenoh-util/**",
+    "crates/zephyr-sys/**",
+    "deploy/mcu-admin-node/**",
+    "deploy/wz-config.toml",
+    "deploy/zephyr-admin-node/**",
+    "out/**",
+    "vendor/freertos-kernel/**",
+    "vendor/lwip/**",
+    "vendor/sce/backends/rust/**",
+    "scripts/lib/no_allocator_link_gate.py",
+    "scripts/lib/session_slot_bytes.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+]
+outputs = ["deploy/session_slot_bytes.json"]
+cache = true
+
+# THE STATS GOLDEN (scripts/lib/zenoh_stats_golden.py): the documents the pinned upstream registry
+# writes for fixed event sequences, made by the oracle workspace and normalised to one order of each
+# block's samples, so a function of the oracle workspace, its lock and the toolchain pin. Declared, not
+# derived yet, for the reason the slot's record is: a cargo build whose reads are measured before it
+# joins `[land] derive` (docs/design/land-derive-generators.md). Its crates are the lock's pins; an
+# action that writes the tree says no `network` (bx RFC 0105, 4.2), so how the run reaches them is
+# what the measurement says.
+[actions.zenoh-stats-golden-write]
+run = "python3 -I scripts/lib/zenoh_stats_golden.py --write"
+inputs = [
+    ".cargo/**",
+    "oracles/**",
+    "rust-toolchain.toml",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/zenoh_stats_golden.py",
+]
+outputs = ["crates/wz-session-core/src/stats_registry/zenoh_stats.golden"]
+cache = true
+
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
 # tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
 # filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
