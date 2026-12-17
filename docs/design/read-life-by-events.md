@@ -115,6 +115,7 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 | L4 | the session's own work split into marks and entries, in four parts: (a) a port's wait entry names its row and the pass asks the ports its waits found off those waits; (b) a dial's answer is its face row's own entry; (c) with nothing left to tell, the pass tells no wait; (d) the session's bookkeeping, seat calls, ticker, besides, gossip and router are reached by the `SessionDue` entry and the marks the carry sets, in one out-of-line body | (a) `LinkSupervisor::seen`, the port's ready mark and its walk of the ports; (b) `look_at_answered_dials` and its walk of the faces; (c) the per-pass `tell_found`; (d) `session_turn` and the double wiring `SessionServed` to `SeatCalls` | (a) a port the pass's wait found is asked off it, and a port not found is not; (d) a lost link's tokens retracted and its gets ended in the pass that carried the loss |
 | L5 | WW-R2's rest, folded into this replacement: the read waits for no send (section 4.1). A placing whose try finds the face's send place held is left to the place, one word the place's holder carries out as it lets go, waking the read through the reader the place keeps whether or not it holds parts; the look that wakening brings places the link | `Session::owe_placing` (62 B), the placing a look owed its next (`FaceRecord::handshake_owed`, the life's due armed again at once for it, and the look's wait for the place that followed) | a handshake begun while a send holds the place is placed by the look the place's holder wakes the read for, with no look waiting and no due armed for it; a holder of the empty place wakes the read too |
 | L6 | the link a port's take hands a face row placed by the same hand-off (section 4.1): the taken link waits in the face's record as a dial's made link does (`MadeLink`), and its one placing is the look's try | the take's wait for the face's send place, and before it for the session's send lock, ahead of the session's lock (`Session::take_link`'s `hold_for_placing`), and the test hook at that wait (`Takes::before_placing_wait`) | a link taken while a send holds its row's place is left to it, no face up while held, and placed by the look the holder wakes the read for; a taken link whose session is not made takes its face out |
+| L7a | a lost joined link's parts let go of by the same hand-off (section 4.2): the read tries the place of the face the link joined, and a held place keeps the parts owed in the link's row (`DirectFace::left`), the table marked owing (`FaceMarks::owes_parts`), a tell left to the place; the session's entry pays what is owed by a try again (`Session::pay_owed_parts`), and a placing into an owing row waits for that payment (`Session::begin_handshake`) | the read's wait for the face's place after the session's lock as a joined link is lost (`DirectFace::let_go`'s `hold_for_placing`), the flag that carried the loss past the lock (`DirectIo::lost_joined`), the let go after the lock in `Session::look` and `Session::close_row`, and the turn kept for it (`Session::let_go_turn`) | a joined link lost while a send holds its face's place: the read returns, the row owes the parts, a link taken into the row begins no handshake until the place is let go of, then is placed; a joined link lost with its face: the place's let go wakes the reader and the parts are paid |
 
 ### 4.1 The read waits for no send (L5)
 
@@ -132,7 +133,7 @@ is never left with neither to make it. This is delegation (helping) on a try loc
 link's close and its let go (`FaceSite::empty_or_next`), which the holder makes itself, and a tell
 (`FaceSite::tell_reader_or_next`), which wakes the read for what only the read can make: the answer to
 an Interest past a held place, and, from L5, the placing of the link a dial made, from L6 that of a
-link a port's take hands a face row (`Session::leave_placing`). The row is marked owed its placing (`DirectFace::places_first`), the life
+link a port's take hands a face row (`Session::leave_placing`). The row is marked owed its placing (`DirectFace::left`), the life
 is armed at no time for it, and the look the wakening brings tries the place again.
 
 The one to wake is the place's reader, not whatever the place holds now: a send that finds the place
@@ -163,6 +164,34 @@ Model checking: the runtime's search (`faces::tests::searches`, every schedule o
 a placing whose try finds the empty place held by a send against that send's let go, and finds no
 schedule in which the read sleeps for good. The own-kernel lane's loom tests are to take the same
 target, the let go of the place against the leave of a bit to it, with every bit of the word.
+
+### 4.2 A lost joined link's parts go by the same hand-off (L7a)
+
+A joined link's sends reach it under the send place of the face it joined, so its parts may go only
+once that place was free after the link left the face. Before L7a the read that counted the loss let
+the session's lock go and waited for that place: a wait of the read for a send, which section 4.1
+forbids. L7a tries the place instead (`Session::pay_joined`). Found free, the parts go under the
+session's lock. Found held, the row keeps them and is marked owing them, in the one state word a row
+already had for a placing left (`DirectFace::left`, its `Left::JoinedOwed`, held to the size of the
+flag it replaced at compile time), the table's first row is marked that some row owes
+(`FaceMarks::owes_parts`, one bit of the read's word), and a tell is left to the face's place.
+
+The tell is the one way back. The holder wakes the session's reader as it lets go; the pass's own
+entry sees the table's mark (`Session::session_came`) and walks the rows that owe once, trying each
+place again (`Session::pay_owed_parts`); the mark goes when nothing is owed. A row that owes its parts
+is not emptied by anything else: a link the port's take or the dial role's redial hands that row
+waits at its placing (`Session::begin_handshake`), which tries the payment first and, finding the
+place held again, answers `Tick` with no due armed. So the only thing that wakes such a row is the
+tell of the place it owes, made by the holder's let go; a row that waits on a place neither rests nor
+is armed meanwhile (`Session::waits_on_a_place`).
+
+Loom targets for the own-kernel lane, the same device as section 4.1: (1) the face's place held, the
+joined link lost, the place let go of, the parts paid, and no placing into the row before that
+payment; (2) the joined link lost in the same look the face ends, the parts never left owed for good;
+(3) a redial or a take into the owing row drops no part before the payment.
+
+A group's row keeps its own wait for its send half; part (c) of this step, the group's lane, takes
+it under the same rule.
 
 ## 5. The estimate
 

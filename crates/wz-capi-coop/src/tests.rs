@@ -8502,8 +8502,8 @@ mod link_policies;
 /// gives no face a send place of its own (`wz_face_places`), which is built exactly where
 /// `face-send-places` is named outside that form. A build whose faces join a second link to their
 /// peer (`transport-multilink` with `listen`) keeps the face's locks where its target gives them,
-/// its joined links let go of under their face's place (`wz_joins_apart`). Turned red by a script
-/// that gives the locks the environment withholds, keeps the one lock beside the face's locks,
+/// its joined links' parts let go of once their face's place was free (`wz_joins_apart`). Turned
+/// red by a script that gives the locks the environment withholds, keeps the one lock beside the face's locks,
 /// gives the one-lock form plans or face places, gives a face its own place without the switch,
 /// or has joins choose the one-lock form again.
 #[test]

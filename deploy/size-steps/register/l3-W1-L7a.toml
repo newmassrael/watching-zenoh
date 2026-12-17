@@ -1,0 +1,9 @@
+title = "L7a: a lost joined link's parts paid by a try of its face's place"
+design = "docs/design/read-life-by-events.md"
+section = "4.2"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+estimate = [0, 160]
+deletes = ["Session::let_go_turn", "DirectIo::lost_joined"]

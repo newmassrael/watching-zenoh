@@ -2463,7 +2463,8 @@ fn a_link_taken_while_the_first_free_row_holds_the_last_links_parts_takes_the_ne
 /// With randomness to draw a first client's link is taken at that row and its face comes up.
 ///
 /// Turned red by a refused taking that leaves its face in the table (the next client never comes
-/// up) or keeps its link (the refused connection is never closed). Run under each seed of
+/// up), keeps its link (the refused connection is never closed), or leaves its row held for the
+/// walk (`PumpRows::hold_face` not told the row went: the walk reaches past the dial role's row). Run under each seed of
 /// `SEEDS`, the listener read on the test's own thread.
 #[cfg(feature = "accept-cookie")]
 #[test]
@@ -2534,6 +2535,11 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
             || closed_by_peer(&refused),
         );
         assert_eq!(listener.faces_up(), 0, "no face came up of it");
+        assert_eq!(
+            listener.walked_rows(),
+            1,
+            "the row given the refused link is walked no more: the dial role's row alone"
+        );
 
         dry.store(false, Ordering::SeqCst);
         let next = sim.tcp_stand_in_dialling(host(5), at, 0xc2, WhatAmI::Client);
