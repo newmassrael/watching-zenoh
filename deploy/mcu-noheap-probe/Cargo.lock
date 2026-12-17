@@ -683,6 +683,17 @@ name = "wz-mcu-stack"
 version = "0.1.0"
 
 [[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
+]
+
+[[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
 
@@ -700,5 +711,7 @@ dependencies = [
  "wz-codecs",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-runtime-core",
 ]

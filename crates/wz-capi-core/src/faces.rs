@@ -11702,49 +11702,46 @@ mod admission_tests {
         )
     }
 
-    /// The zids are ordered by the `link-tie-order` the registry is handed: two zids the two
-    /// orders rank apart keep opposite links under each.
+    /// The zids are ranked by the number each is, not by its first byte: of two links that crossed,
+    /// the one the lower number dialled is kept.
     #[test]
-    fn the_link_kept_follows_the_tie_order_it_is_handed() {
+    fn the_link_kept_is_the_one_the_lower_number_dialled() {
         use wz_session_core::policy::LinkTieOrder;
         const A: [u8; 2] = [0x01, 0xff];
         const B: [u8; 2] = [0x02, 0x00];
-        let kept = |order: LinkTieOrder| {
+        // The link `local` dialled, as it comes up beside the one `node` dialled.
+        let own_dial = |local: &[u8], node: &[u8]| {
             admission_of(
-                order,
-                &A[..],
-                [(2u64, Some(&B[..]), false)].into_iter(),
+                LinkTieOrder::ZidNumber,
+                local,
+                [(2u64, Some(node), false)].into_iter(),
                 1,
-                Some(&B[..]),
+                Some(node),
                 true,
             )
         };
-        // As a number, least significant byte first, B is the lower zid: the held link, which B
-        // dialled, stays.
-        assert_eq!(kept(LinkTieOrder::ZidNumber), Admission::Refuse);
-        // As bytes from the first, A is the lower zid: the new link, which A dialled, replaces it.
-        assert_eq!(kept(LinkTieOrder::ZidBytes), Admission::Replace(2));
+        // The first byte is the least significant, so B is the lower.
+        assert_eq!(own_dial(&A, &B), Admission::Refuse);
+        assert_eq!(own_dial(&B, &A), Admission::Replace(2));
     }
 
-    /// A registry holds the snapshot it is made under, not the build's, and orders its zids by
-    /// that snapshot's `link-tie-order`.
+    /// A registry holds the snapshot it is made under, not the build's.
     #[test]
     fn a_registry_holds_the_snapshot_it_is_made_under() {
-        use wz_session_core::policy::LinkTieOrder;
-        let other = if SessionPolicy::defaults().link_tie_order() == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
-        };
+        use wz_session_core::policy::CrossingLinks;
         let mut handed = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
-        if handed.select_link_tie_order(other).is_err() {
-            // The build allows one order: there is no other snapshot to hand.
+        let other = match handed.crossing_links() {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
+        };
+        if handed.select_crossing_links(other).is_err() {
+            // The build allows one value: there is no other snapshot to hand.
             return;
         }
         let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), handed)
             .expect("test host entropy");
         assert_eq!(*shared.session_policy(), handed);
-        assert_eq!(shared.session_policy().link_tie_order(), other);
+        assert_eq!(shared.session_policy().crossing_links(), other);
     }
 
     #[test]
@@ -17570,7 +17567,6 @@ mod face_reception_tests {
         for (id, value) in [
             ("key-wire-form", "shared"),
             ("handshake-cookie", "fixed"),
-            ("link-tie-order", "zid-bytes"),
             ("declaration-sync-pacing", "on"),
             ("query-unanswerable-final", "empty-final"),
             ("zid-derivation", "address-ports"),

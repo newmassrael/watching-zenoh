@@ -2142,6 +2142,11 @@ wz-platform = { path = "../wz-platform", default-features = false, optional = tr
 # The model checker's atomics, threads and locks (`model`), for the tests alone.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The face a package implements and the place its crate takes in a build, which a policy's value
+# `package` is answered by (docs/design/package-extension-points.md). Both are no_std and depend on
+# nothing outside the two.
+wz-package-face = { path = "../wz-package-face" }
+wz-package-slot = { path = "../wz-package-slot" }
 # The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
 wz-heap = { path = "../wz-heap", optional = true }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
