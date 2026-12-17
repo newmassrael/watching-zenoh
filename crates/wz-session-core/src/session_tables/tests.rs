@@ -4596,14 +4596,14 @@ fn an_answer_is_awaited_from_the_faces_that_owe_a_standing_query_its_final() {
     let query = begun(GetKind::Query);
     #[cfg(feature = "liveliness-get")]
     let snapshot = begun(GetKind::Snapshot);
-    assert!(tables.awaits_answer(query.request, ASKED_AT), "CONTROL");
-    assert!(!tables.awaits_answer(query.request, ASKED_AT + 1));
+    assert!(tables.awaits_answer(query.request(), ASKED_AT), "CONTROL");
+    assert!(!tables.awaits_answer(query.request(), ASKED_AT + 1));
     #[cfg(feature = "liveliness-get")]
-    assert!(!tables.awaits_answer(snapshot.request, ASKED_AT));
-    assert!(!tables.awaits_answer(query.request ^ (1 << 16), ASKED_AT));
+    assert!(!tables.awaits_answer(snapshot.request(), ASKED_AT));
+    assert!(!tables.awaits_answer(query.request() ^ (1 << 16), ASKED_AT));
     assert!(!tables.awaits_answer(0, ASKED_AT));
     assert!(tables.answer_leg(query.handle, ASKED_AT).is_some());
-    assert!(!tables.awaits_answer(query.request, ASKED_AT));
+    assert!(!tables.awaits_answer(query.request(), ASKED_AT));
 }
 
 /// The one admission takes a reply only from a face that still owes the get its Final: a reply
