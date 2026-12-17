@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement query-area step 2 of 4 (Q5a rest): a dispatch hold is the row's hold count, and ending an arrival is the one release body.
+'''
+changes = '''
+- Stage::Arriving replaced by the row's holds count; OwnFinalHold, tokio stage_release and end_owing call release; LinkRows::owe_final and forget end in place, keeping the Final on the row.
+- Deleted old bodies: Stage::Arriving, FinalHolds::end_arrival, end_next_arrival, end_owed (take_owed remains for tests).
+'''
+verification = '''
+- session-core query tests 86/86, reply_budget_refusal 2/2; coop tests::queryable:: 46/46; mcu admin_reply_fits 2/2; check tokio rc0; clippy rc0; deterministic_test_layer and static gates rc0.
+- Kind: structural replacement query-area, step 2 of 4; measured nostd 0, pdef +7, api +44, ship -76, RAM 0.
+'''
+carry = '''
+- Q5b: the stage byte becomes the keep count and Owed moves to Marks, deleting Kept, KeptRow and the put_row/take_row pair.
+'''
