@@ -2159,10 +2159,12 @@ held-tick = ["alloc", "dep:wz-platform"]
 # every byte string in one slice, and its readers read one slice.
 advanced-cache = []
 
-# R311y22b — no [build-dependencies]: the statechart codegen moved to the
-# committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
-# build script (build.rs, which states the cfgs its features decide) generates
-# nothing and the crate pulls no sce-codegen toolchain.
+# The statechart codegen is the committed out/wz-session-core/*_sm.rs (the `xtask` codegen SSOT),
+# so the crate pulls no sce-codegen toolchain. The build script states the cfgs its features decide
+# and makes the declaration's Rust outputs into OUT_DIR through wz-decl-build, which reads
+# deploy/wz-config.toml (docs/design/generated-output-at-build.md, step 4).
+[build-dependencies]
+wz-decl-build = { path = "../wz-decl-build" }
 
 # What the serialization format costs per fixed-width number, written and read back, one value at
 # a time and as a run (benches/serde_numbers_cost.rs): the instrument the move of those bytes into

@@ -1438,11 +1438,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                     feature = "query",
                                     feature = "queryable"
                                 ))]
-                                if let Some((id, rest)) =
-                                    wz_session_core::declare_ext_keyexpr::keyexpr_ext_walked(
-                                        gone.extensions.as_option(),
-                                    )
-                                    .as_ref()
+                                // The key the undeclaration names is the entry its view kept.
+                                if let Some((id, rest)) = gone
+                                    .wire_expr
+                                    .as_option()
                                     .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
                                     .and_then(
                                         wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,

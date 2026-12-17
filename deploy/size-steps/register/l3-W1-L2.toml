@@ -1,0 +1,10 @@
+title = "L2: the life's due an entry of its row"
+design = "docs/design/read-life-by-events.md"
+section = "4"
+status = "branch"
+branch = "l3-w2r-1217"
+change = "Ic3f65b343cc93db77ef389e7f62bf332dedee55b"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+deletes = ["Session::row_turn_due_look"]

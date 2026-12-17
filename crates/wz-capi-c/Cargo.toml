@@ -130,6 +130,9 @@ default = [
     # answers and keeps them (`deploy/wz-config.toml`, `interest-answer`, `interest-future`).
     "interest-answer",
     "interest-future",
+    # A key expression told to a link this node stands north of only once its peer asked for it, as
+    # zenoh-c's session tells it (`deploy/wz-config.toml`, `keyexpr-declare-on-interest`).
+    "keyexpr-declare-on-interest",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, as zenoh-c's session does (`deploy/wz-config.toml`, `listen-in-background`,
     # `accept-pending-close`).
@@ -451,6 +454,14 @@ interest-future = [
     "peer",
     "wz-capi-coop?/interest-future",
     "wz-session-core/carries-interest-future",
+]
+# A key expression of the session told to a link to a node it stands north of only once that
+# node's peer asked for key expressions matching it, and the key sent whole on that link before,
+# as zenoh-c's session tells it: the session's `key-declaration-demand` policy turns it on, and
+# the zenoh-c original's own value is `south-on-interest` (`deploy/wz-config.toml`).
+keyexpr-declare-on-interest = [
+    "wz-capi-coop?/keyexpr-declare-on-interest",
+    "wz-session-core/carries-keyexpr-declare-on-interest",
 ]
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-coop?/query"]

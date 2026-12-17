@@ -28,7 +28,6 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
     --emit config-schema          print deploy/wz-config.schema.json, the JSON Schema of the
                                   run-time document: the policies and limits a stage after the
                                   build decides
-    --emit rust-feature-bits      print crates/wz-session-core/src/feature_bits_generated.rs
     --emit rust-conformance-items print crates/wz-conformance-build/src/items_generated.rs, the
                                   questions a build script answers for its conformance digest
     --emit statement-vectors      print the builds and the statement digest of each, which the
@@ -262,7 +261,7 @@ Usage:
     wz_config.py --check | --selftest | --write | --check-presets
     wz_config.py --emit kconfig-root | kconfig-capabilities | kconfig-limits | rust-limits
                          | rust-limit-bindings | kconfig-policies | rust-policies
-                         | config-schema | rust-feature-bits
+                         | config-schema
     wz_config.py --resolve-features pico|c|core PRESET...
     wz_config.py --resolve-env PRESET...
     wz_config.py --original-env zenoh-pico|zenoh-c|zenoh
@@ -368,7 +367,6 @@ POLICY_BINDING_RS = ROOT / "crates" / "wz-session-core" / "src" / "policy_bindin
 POLICY_RS = ROOT / "crates" / "wz-session-core" / "src" / "policy.rs"
 # The JSON Schema of the run-time document: what a stage after the build may decide.
 CONFIG_SCHEMA = ROOT / "deploy" / "wz-config.schema.json"
-RUST_FEATURE_BITS = ROOT / "crates" / "wz-session-core" / "src" / "feature_bits_generated.rs"
 # What a build script reads to state its build (decision C15): the questions of a conformance
 # statement and where each answer is found, for `wz-conformance-build`.
 RUST_CONFORMANCE_ITEMS = ROOT / "crates" / "wz-conformance-build" / "src" / "items_generated.rs"
@@ -7308,55 +7306,6 @@ def emit_statement_vectors(decl: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def emit_rust_feature_bits(decl: dict) -> str:
-    """The `features` word of a resource snapshot: one bit for each capability that declares an
-    `observation_bit`, in bit order. The names the code uses are bound to these in
-    `resource_snapshot::feature_bits`, beside the documentation of each."""
-    named = sorted(
-        ((cap["observation_bit"], cid) for cid, cap in decl["caps"].items() if "observation_bit" in cap)
-    )
-    out = generated_header("//", "rust-feature-bits") + [
-        "",
-        "//! The bit each capability has in the `features` word of a resource snapshot, as the",
-        "//! declaration assigns it (`observation_bit`). A bit is assigned once and never moved or reused.",
-        "",
-    ]
-    names = [(cid.upper().replace("-", "_"), cid, bit) for bit, cid in named]
-    for const, _cid, bit in names:
-        out.append(f"pub(super) const {const}: u64 = 1 << {bit};")
-    out += ["", f"pub(super) const NAMES: [(u64, &str); {len(names)}] = ["]
-    out += [f'    ({const}, "{cid}"),' for const, cid, _bit in names]
-    out.append("];")
-    # The word of the instruments a crate was built with, written once for every crate. A crate
-    # lists no feature by hand: `cfg!` needs a literal, so a list written in each crate drifts from
-    # the crate's `[features]` without anything failing, and the generated macro lists the declared
-    # capabilities, which a crate's features are named after. A crate with none of a capability's
-    # feature reads that bit as off, which is what it is.
-    out += [
-        "",
-        "/// The `features` word of the instruments the CALLING crate was built with: the bit of each",
-        "/// capability whose cargo feature is on in that crate (`cfg!` is read where the macro is",
-        "/// expanded). The list is the declaration's, so a crate states no list of its own.",
-        "#[macro_export]",
-        "macro_rules! built_feature_bits {",
-        "    () => {{",
-        "        // A crate that has no such feature reads it as off; the lint that asks for a feature",
-        "        // to be declared is for a typo, and each name here is the declaration's.",
-        "        let mut word = 0u64;",
-    ]
-    for const, cid, _bit in names:
-        var = cid.replace("-", "_")
-        out += [
-            "        #[allow(unexpected_cfgs)]",
-            f'        let {var} = cfg!(feature = "{cid}");',
-            f"        if {var} {{",
-            f"            word |= $crate::resource_snapshot::feature_bits::{const};",
-            "        }",
-        ]
-    out += ["        word", "    }};", "}"]
-    return "\n".join(out) + "\n"
-
-
 def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None = None,
                    brought: tuple[str, ...] = ()) -> list[str]:
     """One policy as Kconfig, followed by a blank line. A bool policy is a `bool` symbol and a
@@ -9124,7 +9073,6 @@ GENERATED = {
     "rust-limit-snapshots": (RUST_LIMIT_SNAPSHOTS, emit_rust_limit_snapshots),
     "rust-policies": (RUST_POLICIES, emit_rust_policies),
     "config-schema": (CONFIG_SCHEMA, emit_config_schema),
-    "rust-feature-bits": (RUST_FEATURE_BITS, emit_rust_feature_bits),
     "rust-conformance-items": (RUST_CONFORMANCE_ITEMS, emit_rust_conformance_items),
 }
 
@@ -14790,17 +14738,6 @@ Close early.
                              ["PROFILE_STANDARD", "PROFILE_FIXED_KEYS", "PROFILE_EXTENDED"])
            == ["pub const DECLARED_PROFILES: [Profile; 3] =",
                "    [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];"])
-    feature_bits = emit_rust_feature_bits(load_decl())
-    expect("the features word is the capabilities' observation_bits, in bit order",
-           "CLOCK_SOURCE: u64 = 1 << 0;" in feature_bits and "RESOURCE_SNAPSHOT: u64 = 1 << 3;" in feature_bits
-           and feature_bits.index("(CLOCK_SOURCE,") < feature_bits.index("(EVENT_RING,")
-           < feature_bits.index("(SUPERVISION,") < feature_bits.index("(RESOURCE_SNAPSHOT,"))
-    expect("a crate's features word is read from the declaration, one cfg! for each capability, and "
-           "the lint for an undeclared feature is allowed at each",
-           all(f'cfg!(feature = "{cid}")' in feature_bits for cid in
-               ("clock-source", "event-ring", "supervision", "resource-snapshot"))
-           and feature_bits.count("#[allow(unexpected_cfgs)]") == 4
-           and "macro_rules! built_feature_bits" in feature_bits)
     # The operating-system facilities and the platforms (docs/target-build-contract.md T3, T9).
     expect("a capability that was never assessed for facilities is refused",
            caps_refused('os_needs = ["sockets-udp"]\n', "", "has no os_needs"))

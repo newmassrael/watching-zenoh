@@ -336,6 +336,11 @@ pub(in crate::engine) enum Answer<'p> {
     /// of the session's own subscribers, answered as `StatementNotHonoured::NodesUnreached`.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
+    /// Made while the session held no transport (`Session::has_transport`), under
+    /// `send-without-link = refuse`: sent to no link and handed to none of the session's own
+    /// subscribers, as zenoh-pico delivers locally only a put its transport took, and answered
+    /// as the link lost (`FanoutError::LinkLost`).
+    Unlinked,
 }
 
 /// What a put's first leg that held the session answered (`Session::decide_put`): the key it
@@ -375,7 +380,7 @@ impl<'p> Asked<'p> {
         }
         matches!(
             answer,
-            Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped)
+            Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped | Answer::Unlinked)
         )
     }
 
@@ -611,7 +616,7 @@ impl LinkLeg<'_> {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
             Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
-            Some(Err(error)) => (leg_outcome(Err(error)), None),
+            Some(Err(error)) => (leg_outcome(Err(error), actions.fails_unsent()), None),
             None => self.offer_owned(actions, key, ask),
         }
     }
@@ -642,7 +647,7 @@ impl LinkLeg<'_> {
             Ok(()) => (Ok(0), Some(Offered::Took)),
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
-            Err(Unsent::Failed(error)) => (leg_outcome(Err(error)), None),
+            Err(Unsent::Failed(error)) => (leg_outcome(Err(error), actions.fails_unsent()), None),
         }
     }
 
@@ -761,7 +766,7 @@ impl LinkLeg<'_> {
             Ok(PushPromise::Refused) => Ok(LegRoom::Absent),
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and a Push no link could carry ends the publish.
-            Err(error) => leg_outcome(Err(error)).map(|_| LegRoom::Absent),
+            Err(error) => leg_outcome(Err(error), actions.fails_unsent()).map(|_| LegRoom::Absent),
         }
     }
 
@@ -796,7 +801,9 @@ impl LinkLeg<'_> {
             }
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and any other refusal ends the publish.
-            Err(error) => return leg_outcome(Err(error)).map(|_| LegRoom::Absent),
+            Err(error) => {
+                return leg_outcome(Err(error), actions.fails_unsent()).map(|_| LegRoom::Absent)
+            }
         };
         let promised = actions
             .wire_frames_of(&msg, reliable)
@@ -862,9 +869,8 @@ impl LinkLeg<'_> {
             None => LegSent::of(Err(FanoutError::ExceedsCapacity), LegFate::TookNothing),
             Some(Ok(Probed::NoRoom | Probed::Chain)) => LegSent::of(Ok(0), LegFate::NoRoom),
             Some(sent) => {
-                let sent = sent.map(|_| ());
-                let fate = LegFate::of(&sent);
-                LegSent::of(leg_outcome(sent), fate)
+                let (outcome, fate) = leg_sent(actions, sent.map(|_| ()));
+                LegSent::of(outcome, fate)
             }
         }
     }
@@ -1000,8 +1006,8 @@ impl LinkLeg<'_> {
         if sent.is_ok() {
             reservation.commit();
         }
-        let fate = LegFate::of(&sent);
-        Some(LegSent::of(leg_outcome(sent), fate))
+        let (outcome, fate) = leg_sent(actions, sent);
+        Some(LegSent::of(outcome, fate))
     }
 
     /// [`Self::offer_to`] of the put as the descriptor of `buffer` (`Self::shm_push`), offered
@@ -1037,7 +1043,9 @@ impl LinkLeg<'_> {
                 }
                 Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
                 Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
-                Err(Unsent::Failed(error)) => (leg_outcome(Err(error)), None),
+                Err(Unsent::Failed(error)) => {
+                    (leg_outcome(Err(error), actions.fails_unsent()), None)
+                }
             },
         )
     }
@@ -1099,11 +1107,7 @@ impl LinkLeg<'_> {
         };
         let (outcome, fate) = match actions.send_put(key, parts, send, push) {
             Some(Ok(Probed::NoRoom)) => (Ok(0), LegFate::NoRoom),
-            Some(sent) => {
-                let sent = sent.map(|_| ());
-                let fate = LegFate::of(&sent);
-                (leg_outcome(sent), fate)
-            }
+            Some(sent) => leg_sent(actions, sent.map(|_| ())),
             None => {
                 let wz_session_core::session_actions::SendAs {
                     reliable,
@@ -1119,8 +1123,7 @@ impl LinkLeg<'_> {
                             priority,
                             asked_by(how),
                         );
-                        let fate = LegFate::of(&sent);
-                        (leg_outcome(sent), fate)
+                        leg_sent(actions, sent)
                     }
                     Err(refused) => (Err(refused), LegFate::TookNothing),
                 }
@@ -1361,7 +1364,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 (None, Ok(0))
             };
-            (decided.unwrap_or_else(|| self.decide_alone(put)), sent)
+            (
+                decided.unwrap_or_else(|| self.decide_alone(put, remote)),
+                sent,
+            )
         };
         // Where the faces share the session's lock or the dial role's face is the only face, the
         // first leg that holds the session answers the put for the legs after it (`Asked`), and the
@@ -1387,7 +1393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`SendWait::answer`).
             #[cfg(not(wz_dial_alone))]
             let sent = wait.answer(sent);
-            (asked.answer_or(|| self.decide_alone(put)), sent)
+            (asked.answer_or(|| self.decide_alone(put, remote)), sent)
         };
         // Where one thread sends on the dial role's one face, one take decides every put, one that
         // reaches no peer too, and sends it there.
@@ -1403,6 +1409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
+            Answer::Unlinked => return self.unlinked(),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -1413,23 +1420,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
+            Answer::Unlinked => return self.unlinked(),
             Answer::Through(_) => {}
         }
-        // A put whose retry was spent with no link taking it goes on to the session's own
-        // subscribers, as one no link is up for does, and is told unsent where none of them took
-        // it either.
-        #[cfg(all(
-            feature = "admission-retry",
-            feature = "listen",
-            feature = "local-subscriber"
-        ))]
-        let spent = sent == Err(FanoutError::RetrySpent);
-        #[cfg(all(
-            feature = "admission-retry",
-            feature = "listen",
-            feature = "local-subscriber"
-        ))]
-        let sent = if spent { Ok(0) } else { sent };
+        // A put no link took that goes on to the session's own subscribers (`Self::hands_on`) is
+        // told unsent where none of them took it either.
+        #[cfg(feature = "local-subscriber")]
+        let (sent, unsent) = match sent {
+            Ok(sent) => (sent, None),
+            Err(error) if self.hands_on(error) => (0, Some(error)),
+            Err(error) => return FilteredPut::Sent(Err(error)),
+        };
+        #[cfg(not(feature = "local-subscriber"))]
         let sent = match sent {
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
@@ -1464,15 +1466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-shm")]
                 if let Some(owed) = put.own {
                     owed.set(true);
-                    #[cfg(all(
-                        feature = "admission-retry",
-                        feature = "listen",
-                        feature = "local-subscriber"
-                    ))]
-                    if spent {
-                        return FilteredPut::Sent(Err(FanoutError::RetrySpent));
-                    }
-                    return FilteredPut::Sent(Ok(sent));
+                    return FilteredPut::Sent(unsent.map_or(Ok(sent), Err));
                 }
                 match self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm) {
                     Ok(more) => sent.saturating_add(more),
@@ -1481,15 +1475,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             PutBy::Options(_) | PutBy::Plain { .. } => sent,
         };
-        #[cfg(all(
-            feature = "admission-retry",
-            feature = "listen",
-            feature = "local-subscriber"
-        ))]
-        if spent && sent == 0 {
-            return FilteredPut::Sent(Err(FanoutError::RetrySpent));
+        #[cfg(feature = "local-subscriber")]
+        if let Some(unsent) = unsent.filter(|_| sent == 0) {
+            return FilteredPut::Sent(Err(unsent));
         }
         FilteredPut::Sent(Ok(sent))
+    }
+
+    /// Whether a put no link took, `error` being what its links came to, goes on to the session's
+    /// own subscribers, as one no link is up for does: one whose retry was spent with no link
+    /// having room for it, and, under `send-without-link = accept`, one a link failed
+    /// (`of_a_link`), as zenoh's put hands its own subscribers what it wrote to no
+    /// link (`zenoh/src/api/session.rs` @ `let has_local_callbacks = !callbacks.is_empty();`).
+    /// Under `refuse` that one is told its failure and handed to none of them, as zenoh-pico's put
+    /// delivers locally only once its remote send succeeded
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    #[cfg(feature = "local-subscriber")]
+    fn hands_on(&self, error: FanoutError) -> bool {
+        #[cfg(all(feature = "admission-retry", feature = "listen"))]
+        if error == FanoutError::RetrySpent {
+            return true;
+        }
+        crate::engine::room_wait::of_a_link(&Err(error))
+            && !(wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+                && self
+                    .live()
+                    .is_none_or(|core| core.0.engine.policy.send_without_link().refuses_unlinked()))
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
@@ -1499,6 +1511,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         FilteredPut::Sent(Err(
             wz_capi_port::StatementNotHonoured::NodesUnreached.into()
         ))
+    }
+
+    /// The answer to a put refused for want of a transport (`Answer::Unlinked`): its link lost,
+    /// and counted where the program drives the session (`Self::take_writes_not_sent`).
+    fn unlinked(&self) -> FilteredPut {
+        self.count_unsent_write();
+        FilteredPut::Sent(Err(FanoutError::LinkLost))
+    }
+
+    /// Whether the session's own links carry its puts, so a session with none is asked for its
+    /// transport (`Self::decide_put`): not once a router speaks for it on its faces
+    /// (`Self::route_own_put`), which sends a put by its routes.
+    #[inline(always)]
+    fn own_links_carry(&self) -> bool {
+        #[cfg(feature = "router")]
+        {
+            self.router().is_none()
+        }
+        #[cfg(not(feature = "router"))]
+        {
+            true
+        }
     }
 
     /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`), its filter's word
@@ -1539,12 +1573,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The answer to `put` where no take that sends it decided it (no link took it, its
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
-    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. Where one thread
-    /// sends on the dial role's one face, the put's one leg decides every put (`Self::put_legs`).
+    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. One whose
+    /// destination is `remote` is refused there where the session holds no transport. Where one
+    /// thread sends on the dial role's one face, the put's one leg decides every put
+    /// (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
     #[cfg(not(wz_one_link))]
     #[inline(never)]
-    pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+    pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>, remote: bool) -> Answer<'p> {
+        let to_links = remote && self.own_links_carry();
         let given = match put.named {
             PutNamed::Given { keyexpr, .. } => Some(keyexpr),
             PutNamed::Row(_) => None,
@@ -1554,6 +1591,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let judged = matches!(put.by, PutBy::Options(opts) if opts.target_nodes().is_some());
         #[cfg(not(feature = "publish-targets"))]
         let judged = false;
+        // So is one its links are to carry, by the session's transport, in a build whose sessions
+        // may refuse a write for want of one.
+        let judged =
+            judged || (to_links && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED);
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
         if let (Some(keyexpr), PutBy::Options(_), false) = (given, put.by, judged) {
             return Answer::Through(keyexpr);
@@ -1566,6 +1607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                to_links,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -1700,6 +1742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Self::decide_put(
                     state,
                     put,
+                    remote && self.own_links_carry(),
                     #[cfg(feature = "publish-targets")]
                     self.own_node(),
                 )
@@ -1961,6 +2004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2431,6 +2475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2746,6 +2791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -3235,7 +3281,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return told.and(Ok(0));
             };
-            core.0.engine.transport.links.write_owed_now(&core.0.faces);
+            // A link whose stack failed the write writes nothing more, and the next pass's send on it
+            // answers the failure.
+            let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             drop(core);
             again = Some(no_room);
             ask.set(EgressAsk::Qos);
@@ -3300,7 +3348,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |delay_us| {
                 os::pause_us(delay_us);
                 if let Some(core) = self.live() {
-                    core.0.engine.transport.links.write_owed_now(&core.0.faces);
+                    // A link whose stack failed the write writes nothing more, and the next pass's send on it
+                    // answers the failure.
+                    let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
             },
         )?;
@@ -3689,7 +3739,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 drop(held.borrow_mut().take());
                 os::pause_us(delay_us);
                 if let Some(core) = self.live() {
-                    core.0.engine.transport.links.write_owed_now(&core.0.faces);
+                    // A link whose stack failed the write writes nothing more, and the next pass's send on it
+                    // answers the failure.
+                    let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
             },
         )?;
@@ -4037,6 +4089,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A pass after the first offers the put only to a link that admitted it and had no room.
         let mut again: Option<DroppedOn> = None;
         let mut ask = EgressAsk::Admission;
+        // Whether a link or a group took the put on any pass.
+        let mut took = false;
         // What the groups beside the links came to, which the first pass sends the put.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut groups: Result<usize, FanoutError> = Ok(0);
@@ -4125,6 +4179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 if sent.took {
                     passes.note(Offered::Took);
+                    took = true;
                 }
                 groups = sent.answer();
             }
@@ -4147,8 +4202,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg.settle_offer(at, offered, &sent);
                 if let Some(offered) = offered {
                     passes.note(offered);
-                    if offered == Offered::NoRoom {
-                        no_room.insert(at);
+                    match offered {
+                        Offered::NoRoom => no_room.insert(at),
+                        Offered::Took => took = true,
                     }
                 }
                 if sent.is_err() {
@@ -4166,7 +4222,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if listed && outcome.is_err() {
                 told = core::mem::replace(&mut outcome, Ok(0));
             }
-            let sent = outcome?;
+            // A link that failed ends the put, answered as sent where another link or a group took
+            // it, as `SendWait::answer` answers a link's failure.
+            let sent = match outcome {
+                Ok(sent) => sent,
+                Err(_) if took && crate::engine::room_wait::of_a_link(&outcome) => return Ok(0),
+                Err(error) => return Err(error),
+            };
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
                 AfterPass::Ended => return groups.and(told).and(Ok(sent)),
@@ -4180,7 +4242,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live_to_send() else {
                 return groups.and(told);
             };
-            core.0.engine.transport.links.write_owed_now(&core.0.faces);
+            // A link whose stack failed the write writes nothing more, and the next pass's send on it
+            // answers the failure.
+            let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             held = Some(core);
             again = Some(no_room);
             ask = EgressAsk::Qos;
@@ -5059,9 +5123,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owed.get() {
             let more = self.publish_handed_to_subscribers(keyexpr, payload, opts)?;
             return match sent {
-                // Taken by one of them, where no link took it on any pass of its retry.
-                #[cfg(all(feature = "admission-retry", feature = "listen"))]
-                Err(FanoutError::RetrySpent) if more > 0 => Ok(more),
+                // Taken by one of them, where no link took it: the leg is owed past no other
+                // failure (`Self::hands_on`).
+                Err(_) if more > 0 => Ok(more),
                 sent => sent.map(|sent| sent.saturating_add(more)),
             };
         }
@@ -5326,10 +5390,12 @@ fn spent_after(told: Result<usize, FanoutError>) -> FanoutError {
         .unwrap_or(FanoutError::RetrySpent)
 }
 
-/// What one send's failure means for a publish: a link that is down skips it, a link that is up
-/// but took nothing within the deadline fails it, and anything else is a message no link could
-/// have carried.
-fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> {
+/// What one send's failure means for a publish, `fails` being whether the session answers a write
+/// its link failed (`SessionLinkActions::fails_unsent`): a link that is not there, or whose writer
+/// went, fails it there (`FanoutError::LinkLost`) and is skipped elsewhere, a link that is up but
+/// took nothing within the deadline fails it, and anything else is a message no link could have
+/// carried.
+fn leg_outcome(result: Result<(), SendWireError>, fails: bool) -> Result<usize, FanoutError> {
     // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
     // down, as its publish error reads it, a blocking put would be answered as sent and never
     // reach the peer; it is a send that failed, as the refusal of a declaration is.
@@ -5337,6 +5403,20 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
     if let Err(SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::NoTxSlot)) = result
     {
         return Err(FanoutError::ExceedsCapacity);
+    }
+    // Read before the publish error, which folds a gate's refusal into the same unavailability.
+    #[cfg(feature = "tx-lend-only")]
+    if let Err(SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::WriterGone)) =
+        result
+    {
+        return if fails {
+            Err(FanoutError::LinkLost)
+        } else {
+            Ok(0)
+        };
+    }
+    if fails && result == Err(SendWireError::TransportUnavailable) {
+        return Err(FanoutError::LinkLost);
     }
     match result.map_err(PublishError::from) {
         Ok(()) => Ok(0),
@@ -5349,6 +5429,16 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
         Err(PublishError::Expired) => Err(FanoutError::Expired),
         Err(_) => Err(FanoutError::ExceedsCapacity),
     }
+}
+
+/// What a send of a put's leg that answered `sent` on the link of `actions` came to, and what it
+/// means for the publish ([`leg_outcome`]).
+fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    sent: Result<(), SendWireError>,
+) -> (Result<usize, FanoutError>, LegFate) {
+    let fate = LegFate::of(&sent);
+    (leg_outcome(sent, actions.fails_unsent()), fate)
 }
 
 /// The key a put names on the link of `actions`: as the link names any key (`key_on_link`), then
@@ -5550,7 +5640,11 @@ mod leg_outcome_tests {
     fn a_link_that_is_down_took_nothing_though_the_publish_skips_it() {
         let down = Err(SendWireError::TransportUnavailable);
         assert_eq!(LegFate::of(&down), LegFate::TookNothing);
-        assert_eq!(leg_outcome(down), Ok(0), "CONTROL: the publish skips it");
+        assert_eq!(
+            leg_outcome(down, false),
+            Ok(0),
+            "CONTROL: the publish of a session that does not answer it skips it"
+        );
         assert_eq!(LegFate::of(&Ok(())), LegFate::Took);
         assert_eq!(
             LegFate::of(&Err(SendWireError::Expired)),
@@ -5566,22 +5660,67 @@ mod leg_outcome_tests {
     fn a_frame_the_link_lent_no_slot_for_is_a_failed_send() {
         use wz_capi_port::FanoutError;
         use wz_session_core::link::LinkDropCause;
+        for fails in [false, true] {
+            assert_eq!(
+                leg_outcome(
+                    Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)),
+                    fails
+                ),
+                Err(FanoutError::ExceedsCapacity)
+            );
+        }
         assert_eq!(
-            leg_outcome(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))),
-            Err(FanoutError::ExceedsCapacity)
-        );
-        assert_eq!(
-            leg_outcome(Err(SendWireError::LinkRefused(LinkDropCause::WriterGone))),
+            leg_outcome(
+                Err(SendWireError::LinkRefused(LinkDropCause::WriterGone)),
+                false
+            ),
             Ok(0),
             "CONTROL: a link whose writer is gone is down, and skipped"
         );
+        assert_eq!(
+            leg_outcome(
+                Err(SendWireError::LinkRefused(LinkDropCause::WriterGone)),
+                true
+            ),
+            Err(FanoutError::LinkLost),
+            "a session that answers a failed write is told its writer went"
+        );
     }
 
-    /// A sent frame and a link that is not there are no failure of the publish.
+    /// A sent frame is no failure of the publish, and a link that is not there none of a session
+    /// that does not answer a failed write: a peer's, or one under `send-without-link = accept`.
     #[test]
     fn a_sent_frame_and_a_link_that_is_down_are_no_failure() {
-        assert_eq!(leg_outcome(Ok(())), Ok(0));
-        assert_eq!(leg_outcome(Err(SendWireError::TransportUnavailable)), Ok(0));
+        assert_eq!(leg_outcome(Ok(()), false), Ok(0));
+        assert_eq!(leg_outcome(Ok(()), true), Ok(0));
+        assert_eq!(
+            leg_outcome(Err(SendWireError::TransportUnavailable), false),
+            Ok(0)
+        );
+    }
+
+    /// A link that is not there, or whose writer went under the send, fails the publish of a
+    /// session that answers a failed write (a client's under `send-without-link = refuse`), as
+    /// the link it lost (`FanoutError::LinkLost`), where it skips the same link of one that does
+    /// not; a gate's refusal, which the publish error folds into the same unavailability, is no
+    /// lost link. Turned red by a `leg_outcome` that skips the link whatever the session answers.
+    #[test]
+    fn a_link_that_is_not_there_fails_the_publish_of_a_session_that_answers_it() {
+        use wz_capi_port::FanoutError;
+        assert_eq!(
+            leg_outcome(Err(SendWireError::TransportUnavailable), true),
+            Err(FanoutError::LinkLost)
+        );
+        assert_eq!(
+            leg_outcome(Err(SendWireError::UnsupportedVariant), true),
+            Ok(0),
+            "CONTROL: a send the link cannot carry as stated is skipped"
+        );
+        assert_ne!(
+            leg_outcome(Err(SendWireError::EgressRefused), true),
+            Err(FanoutError::LinkLost),
+            "CONTROL: a gate's refusal is no lost link"
+        );
     }
 
     /// A message its link took nothing of within the deadline, the session kept, fails the
@@ -5589,9 +5728,11 @@ mod leg_outcome_tests {
     /// error, which folds it into the transport not taking it and answers it as sent.
     #[test]
     fn a_message_expired_on_a_link_that_is_up_fails_the_publish() {
-        assert_eq!(
-            leg_outcome(Err(SendWireError::Expired)),
-            Err(wz_capi_port::FanoutError::Expired)
-        );
+        for fails in [false, true] {
+            assert_eq!(
+                leg_outcome(Err(SendWireError::Expired), fails),
+                Err(wz_capi_port::FanoutError::Expired)
+            );
+        }
     }
 }

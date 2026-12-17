@@ -95,6 +95,9 @@ default = [
     # `interest-answer`, `interest-future`), which the zenoh-c ABI has by default.
     "interest-answer",
     "interest-future",
+    # A key expression told to a southern link only once its peer asked for it
+    # (`keyexpr-declare-on-interest`), which the zenoh-c ABI has by default.
+    "keyexpr-declare-on-interest",
     # Reads of one session from several threads at once (`concurrent-reads`), which the zenoh-c
     # ABI has by default and this engine's runtime does whatever is named.
     "concurrent-reads",

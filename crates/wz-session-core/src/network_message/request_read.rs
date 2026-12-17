@@ -13,58 +13,20 @@
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::request::RequestView;
 
-use crate::ext_admit::ChainAdmission;
-#[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
-use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::{ChainAdmission, ExtCarrier, NetworkEnvelope};
 use crate::parse_error::InboundParseError;
 
-#[cfg(all(feature = "request-query", feature = "storage-profile"))]
-use super::RequestExts;
 use super::RequestRead;
 
-/// What the chain hook keeps of a Request's Query's chain for its dispatch, which the Query's view
-/// does not keep, its document stating no admission: of the entries it is shown, each the last of
-/// its identity, as a later entry of an identity replaces an earlier one
-/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Request ([`read_request_view`])
-/// where the session tier, the one reader of them, is compiled. The Request's own entries its
-/// view keeps.
-#[cfg(all(feature = "request-query", feature = "storage-profile"))]
-impl<'f> RequestExts<'f> {
-    /// The next entry of the Query's chain.
-    #[inline(always)]
-    pub(crate) fn keep_query_entry(
-        &mut self,
-        entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'f>,
-    ) {
-        use crate::ext_header::body_eid;
-        let eid = crate::ext_view::ExtEntryView::eid(entry);
-        #[cfg(feature = "query-attachment")]
-        if eid == body_eid::QUERY_ATTACHMENT {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
-        }
-        #[cfg(feature = "query-source-info")]
-        if eid == body_eid::SOURCE_INFO {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
-        }
-        if eid == body_eid::QUERY_VALUE {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.value);
-        }
-    }
-}
-
 /// The Request at the cursor, read into `out`, or its refusal: the codec's, or an entry a
-/// chain of it refuses, its own or its body's. The entries its dispatch reads are kept from the
-/// read's one decode of each: the Request's own by the view in `out`, the Query's in `out`'s
-/// record. The cursor is past the record on success; on an error
-/// `out` is not to be read.
+/// chain of it refuses, its own or its body's. The entries its dispatch reads, of its own chain and
+/// of its Query's, the view in `out` keeps from the read's one decode. The cursor is past the
+/// record on success; on an error `out` is not to be read.
 pub(super) fn read_request_view<'f>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut RequestRead<'f>,
 ) -> Result<(), InboundParseError> {
-    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
-    let mut hook = ChainAdmission::request(rules, &mut out.exts);
-    #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
     let read = RequestView::decode_with(cursor, &mut out.view, &mut hook);
     hook.admitted(read)
@@ -263,10 +225,9 @@ mod tests {
 
     /// Over every shape, the entries kept for the dispatch are those walks of the view's chains find
     /// after the reading, each the last of its identity, whichever order the chain holds them in:
-    /// the Request's own by its view, the Query's by the reader's record; a binding that held
-    /// another Request's entries keeps this one's alone. Turned red by an entry kept from another
-    /// chain (a Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`,
-    /// or a document's keep), or kept into a record not emptied first (`ChainAdmission::request`).
+    /// the Request's own and its Query's, each by its view; a binding that held another Request's
+    /// entries keeps this one's alone. Turned red by an entry kept from another chain (a Put's or a
+    /// Del's), kept first rather than last (a document's keep), or kept into a view not read anew.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find() {
@@ -283,7 +244,11 @@ mod tests {
                 continue;
             }
             #[cfg(feature = "request-query")]
-            assert_eq!(read.exts, RequestExts::walked(&read.view), "{shape:02x?}");
+            assert_eq!(
+                query_kept(&read.view),
+                query_walked(&read.view),
+                "{shape:02x?}"
+            );
             assert_eq!(own_kept(&read.view), own_walked(&read.view), "{shape:02x?}");
             for first in &all {
                 let mut held = RequestRead::default();
@@ -299,7 +264,11 @@ mod tests {
                 );
                 assert!(again.is_ok(), "{first:02x?} then {shape:02x?}");
                 #[cfg(feature = "request-query")]
-                assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
+                assert_eq!(
+                    query_kept(&held.view),
+                    query_kept(&read.view),
+                    "{first:02x?} then {shape:02x?}"
+                );
                 assert_eq!(
                     own_kept(&held.view),
                     own_kept(&read.view),
@@ -307,6 +276,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The source info, the value and the attachment entries of the Request's Query's chain, as
+    /// the Query's view kept them; none for any other body.
+    #[cfg(all(feature = "storage-profile", feature = "request-query"))]
+    fn query_kept<'f>(
+        view: &RequestView<'f>,
+    ) -> [Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>; 3] {
+        match &view.body {
+            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => [
+                query.source_info.as_option().cloned(),
+                query.value.as_option().cloned(),
+                query.attachment.as_option().cloned(),
+            ],
+            _ => [None, None, None],
+        }
+    }
+
+    /// The same entries as walks of the Query's chain find them, each the last of its identity.
+    #[cfg(all(feature = "storage-profile", feature = "request-query"))]
+    fn query_walked<'f>(
+        view: &RequestView<'f>,
+    ) -> [Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>; 3] {
+        use crate::ext_header::body_eid::{QUERY_ATTACHMENT, QUERY_VALUE, SOURCE_INFO};
+        use crate::ext_view::{last_by_eid_in, walked};
+        let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) = &view.body else {
+            return [None, None, None];
+        };
+        let chain = || walked(query.extensions.as_option().map(core::ops::Deref::deref));
+        [
+            last_by_eid_in(chain(), SOURCE_INFO),
+            last_by_eid_in(chain(), QUERY_VALUE),
+            last_by_eid_in(chain(), QUERY_ATTACHMENT),
+        ]
     }
 
     /// The target, the QoS and the timestamp stack's entries of the Request's own chain, as its

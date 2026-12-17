@@ -25,7 +25,6 @@ use wz_capi_pico::query::{
 };
 use wz_capi_pico::result::{
     ZEXT_ERR_BUSY, ZEXT_ERR_CLOSE_PENDING, ZEXT_ERR_SESSION_CLOSING, Z_ERR_SESSION_CLOSED,
-    Z_ERR_TRANSPORT_NOT_AVAILABLE,
 };
 use wz_capi_pico::{
     z_bytes_move, z_declare_publisher, z_owned_publisher_t, z_owned_session_t, z_put,
@@ -243,7 +242,7 @@ fn a_close_refused_from_a_callback_does_nothing_and_one_owed_leaves_the_session_
         );
         assert_eq!(
             put(&session, keyexpr),
-            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            Z_ERR_SESSION_CLOSED,
             "closing with the query kept"
         );
         assert!(!z_session_is_closed(z_session_loan(&*session)));
@@ -282,7 +281,7 @@ fn a_close_past_its_deadline_keeps_the_session_closing_until_a_later_one_ends_it
             close(&mut session, ZEXT_CLOSE_PENDING_END, 20),
             ZEXT_ERR_SESSION_CLOSING
         );
-        assert_eq!(put(&session, keyexpr), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(put(&session, keyexpr), Z_ERR_SESSION_CLOSED);
         let ke = key(keyexpr);
         let mut reply: z_owned_closure_reply_t = std::mem::zeroed();
         assert_eq!(
@@ -359,7 +358,7 @@ fn a_close_asked_again_while_one_waits_is_refused_at_once() {
             )
         });
         wait_until("the first close leaves the session closing", || {
-            put(&session, keyexpr) == Z_ERR_TRANSPORT_NOT_AVAILABLE
+            put(&session, keyexpr) == Z_ERR_SESSION_CLOSED
         });
         assert_eq!(close_at_once(&mut session), ZEXT_ERR_BUSY);
         call.waits.store(false, Ordering::SeqCst);

@@ -2823,18 +2823,21 @@ help = "The on-use value of the key-wire-form policy (wz-own): a key expression 
 [[capability]]
 id = "keyexpr-declare-on-interest"
 kconfig = "WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST"
-# Off in a build that names nothing and in the zenoh-pico preset: zenoh-pico declares a key
-# expression to every peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+# Off in a build of the pico ABI that names nothing and in the zenoh-pico preset: zenoh-pico
+# declares a key expression to every peer when the program declares it
+# (`vendor/zenoh-pico/src/net/primitives.c` @
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
 # zenoh tells a face its node stands north of a key expression only where that face asked for key
 # expressions matching it, and names the key whole to it otherwise
 # (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`),
 # and zenoh-c's session is zenoh's: the `south-on-interest` value of the key-declaration-demand
-# policy, which the session core and the cooperative engine carry.
-default = "off"
+# policy, which the session core and the cooperative engine carry. On in a build of the zenoh-c ABI
+# that names nothing, which opens its sessions at zenoh-c's value of the policy.
 os_needs = []
+upstream_on = ["zenoh-c", "zenoh"]
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = ["keyexpr-declare-on-use"]
 help = "The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it."
 
@@ -9442,6 +9445,42 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
+id = "send-without-link"
+kind = "choice"
+kconfig = "WZ_POLICY_SEND_WITHOUT_LINK"
+choices = ["refuse", "accept"]
+default = "refuse"
+upstream = "Answers a put or a get its transport did not send as sent: the session hands the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: what a write answers its program changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+What a client's write tells its program where its link failed it: a put, a
+delete, a publisher's put or a get whose link was gone or failed the write,
+and the flush or the stop of a batch window whose link failed what it held,
+where no other link or group took it. `refuse`, as zenoh-pico's client does,
+answers that the transport did not send it, and hands the session's own
+subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
+a get so answered reached nobody. A peer writes to each of its peers and
+answers by none of their writes under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a write its transport did not send with the failed send
+# (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), and that
+# send fails where its link's write fails
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The accept value is
+# zenoh's, whose put hands the push on and answers nothing of it
+# (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+zenoh-pico = "refuse"
+zenoh-c = "accept"
+zenoh = "accept"
+
+[[policy]]
 id = "declaration-sync-pacing"
 kind = "bool"
 kconfig = "WZ_POLICY_DECLARATION_SYNC_PACING"
@@ -10778,9 +10817,9 @@ without the keyexpr-declare-on-interest capability has only `every-link`.
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`);
 # zenoh gates a face it stands north of on that face's key Interests
 # (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`).
-# zenoh-c's session is zenoh's, but the capability does not reach the zenoh-c ABI, whose build runs
-# `every-link` alone.
+# zenoh-c's session is zenoh's.
 zenoh-pico = "every-link"
+zenoh-c = "south-on-interest"
 zenoh = "south-on-interest"
 
 [[policy]]
@@ -13008,6 +13047,7 @@ multicast-loopback = "os-default"
 tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
@@ -13129,6 +13169,7 @@ multicast-loopback = "os-default"
 tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"

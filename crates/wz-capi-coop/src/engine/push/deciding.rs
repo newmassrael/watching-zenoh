@@ -89,6 +89,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links and its destination admit (`wz_session_core::peer_target::Target::unreached`), `own`
     /// the session's own node: a set unreached is sent to none (`Answer::NodesUnreached`), so no
     /// face is sent it before every node is found.
+    ///
+    /// A put the session's own links carry (`to_links`) is refused here where the session holds
+    /// no transport and its policy refuses such a write (`Answer::Unlinked`), read under the take
+    /// every put's form makes, so the answer costs no take of its own.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
@@ -98,6 +102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn decide_put<'p>(
         fresh: FreshState<'_, L, C, Abi>,
         put: &PutOn<'p>,
+        to_links: bool,
         #[cfg(feature = "publish-targets")] own: OwnNode<'_>,
     ) -> PutGoes<'p> {
         let core = fresh.0;
@@ -194,6 +199,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (PutFacts::Plain(params), head, None, plans)
         };
+        if to_links && crate::engine::refuses_unlinked(core) {
+            return PutGoes::Unsent(Answer::Unlinked);
+        }
         PutGoes::Sent(put.decided(key, facts, head, planned, plans))
     }
 }

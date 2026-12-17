@@ -3210,7 +3210,7 @@ pub(super) mod test_faces {
             unsafe {
                 super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
                     core::ptr::NonNull::from(&mut *place).cast(),
-                    &SessionLimits::BUILD,
+                    &wz_session_core::limits::SessionLimits::BUILD,
                     wz_session_core::face_plane::SeatCells::none(),
                 )
             };

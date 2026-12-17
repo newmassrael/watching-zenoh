@@ -264,7 +264,7 @@ fn lend_where_read<'f, V>(
     rules: crate::ext_admit::ChainRules,
     envelope: crate::ext_admit::NetworkEnvelope,
     cursor: &mut SceCursor<'f>,
-    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'_, 'f>) -> V,
+    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'f>) -> V,
     hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};

@@ -3629,7 +3629,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
-                    self.flush_open_batch()
+                    let _ = self.flush_open_batch();
                 });
         }
     }
@@ -3769,7 +3769,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
-            self.flush_express(qos.priority());
+            let _ = self.flush_express(qos.priority());
         }
         // A refusal of the reply's own bytes is the reply's; any other is the link's, which drops
         // it as a dead link would.
@@ -5486,6 +5486,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
+                told: false,
                 body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
                     sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
                 }),
@@ -5617,6 +5618,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
+                told: false,
                 body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
                     sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
                 }),
@@ -11175,6 +11177,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             outbound,
             // What the counters take of the message once it is pushed.
             count: _count,
+            told,
             body: encode_body,
         } = *message;
         // R2923 — the message's congestion control is off its own ext_qos (`outbound.qos`):
@@ -11519,7 +11522,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // wait does not wait for it either: it goes ahead only when it can drain every
             // conduit now, and is told there is no room otherwise.
             #[cfg(feature = "alloc")]
-            if !self.route().drain_conduits(&|idx| idx != control, !probing) {
+            if !self
+                .route()
+                .drain_conduits(&|idx| idx != control, !probing)
+                .every
+            {
                 return Ok(Dispatched::NoRoom);
             }
             #[cfg(not(feature = "alloc"))]
@@ -11533,7 +11540,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             && crate::transport_tx::TxConduits::<R>::conduit_index(priority) != control
         {
             #[cfg(feature = "alloc")]
-            if !self.route().drain_conduits(&|idx| idx == control, !probing) {
+            if !self
+                .route()
+                .drain_conduits(&|idx| idx == control, !probing)
+                .every
+            {
                 return Ok(Dispatched::NoRoom);
             }
             #[cfg(not(feature = "alloc"))]
@@ -11696,7 +11707,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
-            // A typed refusal past the room check (the message's body) keeps the count it had before R2923: only a congestion drop leaves it.
+            // Counted as pushed, as the link's own counts take the loss: what is answered is the
+            // failure, to a sender that waits for the answer.
+            Pushed::Written(Ok(PushOutcome::Lost)) => {
+                count_pushed();
+                self.answer_loss(told)?;
+                Ok(Dispatched::Sent)
+            }
+            // A typed refusal past the room check (the message's body) keeps the count it had
+            // before R2923: only a congestion drop leaves it.
             Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
                 count_pushed();
                 Err(SendWireError::Codec(refused))
@@ -11728,13 +11747,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// faithfully and then ignored by the schedule. Every conduit's frames stay
     /// in their own SN order because a conduit is emitted whole, in one pass,
     /// under one lock hold.
+    ///
+    /// Whether the link failed a frame so drained, which loses what it held.
     #[cfg(feature = "transport-batching")]
-    fn flush_open_batch(&self) {
+    fn flush_open_batch(&self) -> bool {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
         // its frames keep their SN order, and the order across conduits is the
         // walk's.
-        self.route().drain_conduits(&|_| true, true);
+        self.route().drain_conduits(&|_| true, true).lost
     }
 
     /// The drain an express message asks for, once it is staged on `priority`'s conduit: that
@@ -11748,6 +11769,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// staged before it. `priority` is the one the message was dispatched on, mapped exactly as
     /// the dispatch maps it, so a session that negotiated no QoS drains its one conduit.
     ///
+    /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
+    /// the express message among it, whose send left it staged for this drain.
+    ///
     /// Gated on exactly the senders that carry an express bit, one arm per sender's own gate.
     #[cfg(all(
         feature = "transport-batching",
@@ -11758,10 +11782,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-request", feature = "storage-profile"),
         )
     ))]
-    fn flush_express(&self, priority: Priority) {
+    fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
         let band =
             crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
-        self.route().drain_conduits(&|idx| idx <= band, true);
+        let drained = self.route().drain_conduits(&|idx| idx <= band, true);
+        self.answer_loss(drained.lost)
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's
@@ -11785,7 +11810,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `DispatchStage::Probe`).
     #[cfg(feature = "transport-batching")]
     fn try_flush_open_batch(&self) -> bool {
-        self.route().drain_conduits(&|_| true, false)
+        self.route().drain_conduits(&|_| true, false).every
     }
 
     /// zenoh-pico `zp_batch_start` parity — open a batching window: every
@@ -11815,11 +11840,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// zenoh-pico `zp_batch_flush` parity — send the currently batched
     /// messages now, keeping the batching window active.
+    ///
+    /// A window whose link failed what it held is refused as the link that is not there
+    /// ([`SendWireError::TransportUnavailable`]) where the session answers a failed write
+    /// ([`Self::answer_loss`]), as zenoh-pico's flush answers its link's write; one that held
+    /// nothing writes nothing, and fails nothing, as pico's flush of an empty batch does.
     pub fn batch_flush(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            self.flush_open_batch();
-            Ok(())
+            self.answer_loss(self.flush_open_batch())
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
@@ -11842,9 +11871,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// as a thread hop in every round trip. The drain still runs: it waits for
     /// a conduit a sender holds, which the link's flush skips, so the window is
     /// empty when this returns.
+    ///
+    /// Refused as a flush is where the link failed what the window held.
     pub fn batch_stop(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
+            let mut lost = false;
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
@@ -11853,12 +11885,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                             link.tx_staged();
                         }
                     }
-                    self.flush_open_batch();
+                    lost = self.flush_open_batch();
                 });
-            Ok(())
+            self.answer_loss(lost)
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
+    }
+
+    /// What a send answers where its link failed what it wrote (`lost`): the link that is not
+    /// there ([`SendWireError::TransportUnavailable`]), in a session that answers a write its link
+    /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    fn answer_loss(&self, lost: bool) -> Result<(), SendWireError> {
+        #[cfg(wz_data_send)]
+        if lost && self.fails_unsent() {
+            return Err(SendWireError::TransportUnavailable);
+        }
+        #[cfg(not(wz_data_send))]
+        let _ = lost;
+        Ok(())
     }
 
     /// Hold the replies this face sends from now on in their conduits' open frames, until
@@ -11971,7 +12019,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn end_paced_window(&self) {
         if self.tx.conduits.paced() {
-            self.tx.conduits.end_pace(|| self.flush_open_batch());
+            self.tx.conduits.end_pace(|| {
+                let _ = self.flush_open_batch();
+            });
         }
     }
 
@@ -12139,8 +12189,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         }
         self.dispatch_push(priority, push, reliable)?;
-        self.flush_if_express(priority, express);
-        Ok(())
+        self.flush_if_express(priority, express)
     }
 
     /// [`Self::dispatch_push`] at a given stage, borrowing the message: a probe that finds no
@@ -12527,7 +12576,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Ok(Dispatched::Sent) => {
                     #[cfg(feature = "transport-batching")]
                     if express {
-                        self.flush_express(priority);
+                        self.flush_express(priority).map_err(Unsent::Failed)?;
                     }
                     #[cfg(not(feature = "transport-batching"))]
                     let _ = express;
@@ -12704,7 +12753,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ok(Dispatched::Sent) => {
                 #[cfg(feature = "transport-batching")]
                 if express {
-                    self.flush_express(priority);
+                    self.flush_express(priority).map_err(UnsentShared::Failed)?;
                 }
                 #[cfg(not(feature = "transport-batching"))]
                 let _ = express;
@@ -12867,9 +12916,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let transaction = self.open_shm_tx_push(push, reliable, priority);
         let sent = self.dispatch_push_at(stage, priority, push, reliable);
         #[cfg(feature = "transport-batching")]
-        if sent.is_ok() && express {
-            self.flush_express(priority);
-        }
+        let sent = match sent {
+            Ok(left) if express => self.flush_express(priority).map(|()| left),
+            sent => sent,
+        };
         #[cfg(not(feature = "transport-batching"))]
         let _ = express;
         #[cfg(feature = "session-extshm")]
@@ -13390,7 +13440,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.dispatch_push(priority, *push, reliable)?;
                 #[cfg(feature = "transport-batching")]
                 if express {
-                    self.flush_express(priority);
+                    self.flush_express(priority)?;
                 }
                 #[cfg(not(feature = "transport-batching"))]
                 let _ = express;
@@ -13739,7 +13789,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority());
+            self.flush_express(qos.priority())?;
         }
         Ok(ended)
     }
@@ -13791,7 +13841,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority());
+            let _ = self.flush_express(qos.priority());
         }
         Ok(ended)
     }
@@ -13891,6 +13941,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
+                crate::interest_build::asked_once(interest.header),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
                 &encode,
             ),
@@ -13907,13 +13958,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// flag of the QoS the Push left with. `priority` is the band the sender
     /// dispatched on; the drain is `Self::flush_express`'s.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    fn flush_if_express(&self, priority: Priority, express: bool) {
+    fn flush_if_express(&self, priority: Priority, express: bool) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
         if express {
-            self.flush_express(priority);
+            return self.flush_express(priority);
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = (priority, express);
+        Ok(())
     }
 
     /// R239 — outbound `Request.request_id` generator. Returns the
@@ -14530,8 +14582,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::declare_ext_qos::set_push_qos(&mut push, qos)
                             .map_err(SendWireError::Codec)?;
                         self.dispatch_push(qos.priority(), push, reliable)?;
-                        self.flush_if_express(qos.priority(), qos.is_express());
-                        return Ok(());
+                        return self.flush_if_express(qos.priority(), qos.is_express());
                     }
                 }
             }
@@ -16257,6 +16308,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         !self.congestion_close_ordered() && self.session_send_available()
     }
 
+    /// Whether a write this link failed is answered to its caller as the failed send it is, as the
+    /// session's role and its `send-without-link` policy say
+    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    #[cfg(wz_data_send)]
+    pub fn fails_unsent(&self) -> bool {
+        self.params
+            .policy
+            .send_without_link()
+            .fails_unsent(self.params.whatami)
+    }
+
     /// Whether this transport's handshake completed: from the machine's `Established` entry until
     /// a reopen starts the transport over, the session's closing included, read off the link's
     /// [`EstablishPhase`]. The question of an owner that brings a link up once its handshake is
@@ -17361,7 +17423,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority());
+            self.flush_express(qos.priority())?;
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = ended;
@@ -17609,7 +17671,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .map(|_| ());
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
-            self.flush_express(qos.priority());
+            let _ = self.flush_express(qos.priority());
         }
     }
 
@@ -19632,6 +19694,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
     pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
         self.inner.note_end(cause, peer_close);
+    }
+
+    /// Have the due of the link this binding drives read anew at its next step
+    /// (`LinkState::rearm`).
+    #[inline]
+    pub(crate) fn rearm_due(&self) {
+        self.link().rearm();
     }
 
     /// The four `set_close_reason_*` actions: stage the reason the link's

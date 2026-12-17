@@ -1540,8 +1540,8 @@ impl Getting<'_> {
         let asked_for = &source.asked_for;
         // A get of any kind on a prepared session has no one to ask, and would end at once as one
         // nobody answered: refused as a put on it is. One on a closed session, or one whose close
-        // has begun, is the engine's to refuse.
-        let refused = crate::pubsub::life_refusal(engine, Z_OK);
+        // has begun, is refused as every call on it is, its closure dropped as the call returns.
+        let refused = crate::pubsub::life_refusal(engine);
         if refused != Z_OK {
             return refused;
         }
@@ -1550,10 +1550,13 @@ impl Getting<'_> {
         // The set a snapshot is asked on: a query carries its own.
         let (kind, of, snapshot_links) = match source.asks {
             Asks::Query { shape, fallback } => {
-                // A get on a session the application drives while no link of it is up is refused and
-                // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
+                // A get on a session the application drives while no link of it is up asks nobody,
+                // and is counted (`wz_capi_coop::Session::write_unlinked`): answered `Z_OK` with its
+                // closure dropped as the call returns, as zenoh-pico's get with no peer to ask ends
+                // at once (`vendor/zenoh-pico/src/net/primitives.c` @
+                // `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`).
                 if engine.write_unlinked() {
-                    return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                    return Z_OK;
                 }
                 request = self.moved.ask(self.parameters, *shape, *fallback);
                 // Set where the query lies, as the target is below; an engine that cannot honour a

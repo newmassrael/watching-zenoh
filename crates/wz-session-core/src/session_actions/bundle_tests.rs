@@ -1042,6 +1042,83 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// What a client's bundle under `send-without-link = value`, or that of a session of role
+/// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
+/// stop of a window that holds one, an interest asked once and one that stands.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "declare-interest",
+    not(feature = "tx-lend-only")
+))]
+fn failed_writes(
+    whatami: WhatAmI,
+    value: crate::policy::SendWithoutLink,
+) -> [Result<(), crate::send_wire_error::SendWireError>; 5] {
+    let link = Arc::new(CountingLink::default());
+    let mut params = params();
+    params.whatami = whatami;
+    params
+        .policy
+        .select_send_without_link(value)
+        .expect("a test build's domain holds both values");
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    actions.open_without_handshake();
+    let windowed = |end: &dyn Fn() -> Result<(), crate::send_wire_error::SendWireError>| {
+        link.oversize.store(false, Ordering::SeqCst);
+        actions.batch_start().expect("a window opens");
+        actions
+            .send_push_literal("a/b", b"x", true)
+            .expect("it waits in the window");
+        link.oversize.store(true, Ordering::SeqCst);
+        end()
+    };
+    let flushed = windowed(&|| actions.batch_flush());
+    let stopped = windowed(&|| actions.batch_stop());
+    let asked = actions.send_interest_liveliness_get(1, 0, Some("a/b"));
+    let stood = actions.send_interest_liveliness_subscriber(2, false, 0, Some("a/b"));
+    let put = actions.send_push_literal("a/b", b"x", true);
+    [put, flushed, stopped, asked, stood]
+}
+
+/// A client under `refuse` answers each write its link failed whose caller waits for the answer,
+/// the link left open by the failure: a put, a flush, the end of a window and an interest asked
+/// once. An interest that stands is kept for the link that comes next, and answers as sent. The
+/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent.
+/// Turned red by a failure read off the link's gate, which stays open here, by one that is
+/// swallowed, or by one answered outside a client under `refuse`.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "declare-interest",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_client_answers_each_write_its_link_failed() {
+    use crate::policy::SendWithoutLink;
+    use crate::send_wire_error::SendWireError;
+    let failed = Err(SendWireError::TransportUnavailable);
+    assert_eq!(
+        failed_writes(WhatAmI::Client, SendWithoutLink::Refuse),
+        [failed, failed, failed, failed, Ok(())]
+    );
+    for (whatami, value) in [
+        (WhatAmI::Client, SendWithoutLink::Accept),
+        (WhatAmI::Peer, SendWithoutLink::Refuse),
+    ] {
+        assert_eq!(
+            failed_writes(whatami, value),
+            [Ok(()); 5],
+            "CONTROL: {whatami:?} under {value:?}"
+        );
+    }
+}
+
 /// A message the session answered as sent and its link did not carry is counted lost on the link
 /// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
 /// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
@@ -8460,6 +8537,54 @@ mod link_stamps {
         );
     }
 
+    /// A step that moves the session's machine to another state has the timers read the
+    /// deadlines anew: the handshake's deadline is the state's, and a step that leaves the Opening
+    /// for Closing (an InitAck refused) owes the Closing's hold, not the Opening's bound. An event
+    /// the state has no use for re-arms nothing. Turned red by a step that leaves the due held in
+    /// the state before (`crate::drive::step_session`).
+    #[test]
+    fn a_step_that_moves_the_machine_has_the_timers_read_again() {
+        use crate::drive::step_session;
+        use crate::session_fsm_unicast::{
+            SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+        };
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        step_session(&mut engine, E::OutboundStart);
+        step_session(&mut engine, E::LinkOpened);
+        assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let opening = timers.due_ms(&mut engine, &*actions, 0);
+        let held = actions.link.held_due_ms();
+        assert!(held.is_some(), "CONTROL: the Opening's bound is held");
+
+        step_session(&mut engine, E::OpenAckReceived);
+        assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
+        assert_eq!(
+            actions.link.held_due_ms(),
+            held,
+            "an event the state has no use for re-arms nothing"
+        );
+
+        step_session(&mut engine, E::FramingError);
+        assert_eq!(engine.get_current_state(), S::Closing, "CONTROL");
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "a step into another state re-arms the due"
+        );
+        let closing = timers.due_ms(&mut engine, &*actions, 0);
+        assert!(
+            closing
+                .zip(opening)
+                .is_some_and(|(closing, opening)| closing < opening),
+            "the Closing's hold ({closing:?}) comes before the Opening's bound ({opening:?})"
+        );
+    }
+
     /// A duty armed after the timers read the deadlines without it is read at the next step: its
     /// door re-arms the due. Turned red by an arming that leaves the held due.
     #[test]
@@ -15765,13 +15890,13 @@ mod sent_whole_lend {
 mod ring_lend {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::PlainRuntime;
     use crate::link::{
-        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent, TxSlot,
-        TxSlotGrant,
+        BoxedLinkDriver, LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent,
+        TxSlot, TxSlotGrant,
     };
     use crate::qos::Priority;
     use crate::reliability::Reliability;
@@ -15787,6 +15912,8 @@ mod ring_lend {
         memory: Mutex<Vec<u8>>,
         aborted: AtomicUsize,
         committed: Mutex<Vec<Vec<u8>>>,
+        /// Whether the link fails each record handed to it, writing nothing.
+        fails: AtomicBool,
     }
 
     impl Ring {
@@ -15796,6 +15923,7 @@ mod ring_lend {
                 memory: Mutex::new(alloc::vec![0; 32]),
                 aborted: AtomicUsize::new(0),
                 committed: Mutex::new(Vec::new()),
+                fails: AtomicBool::new(false),
             })
         }
 
@@ -15849,6 +15977,9 @@ mod ring_lend {
             _priority: Priority,
         ) -> LinkSendOutcome {
             assert_eq!(slot, TxSlot(3));
+            if self.fails.load(Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+            }
             let written = self.memory.lock().expect("the record")[start..start + len].to_vec();
             self.committed.lock().expect("the commits").push(written);
             LinkSendOutcome::Sent
