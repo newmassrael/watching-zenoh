@@ -3211,11 +3211,7 @@ pub(super) mod test_faces {
                     place,
                     id,
                     (TIMES, role, 0),
-                    if id == DIAL_FACE {
-                        super::super::link_sets::dialled()
-                    } else {
-                        wz_session_core::link_restriction::FaceLink::UNNAMED
-                    },
+                    wz_session_core::link_restriction::FaceLink::UNNAMED,
                     |row| sets.make_set(at, row),
                     |record| {
                         record.write(());

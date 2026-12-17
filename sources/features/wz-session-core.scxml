@@ -54,6 +54,7 @@
   <sce:feature name="carries-scout-rx-verdicts"/>
   <sce:feature name="carries-scout-wildcard-ask"/>
   <sce:feature name="carries-scouting-ext-read-past"/>
+  <sce:feature name="carries-switch-doors"/>
   <sce:feature name="carries-tls-empty-roots-refused"/>
   <sce:feature name="carries-tls-material-at-link"/>
   <sce:feature name="carries-tx-fragment-credit"/>
@@ -198,6 +199,7 @@
   <sce:feature name="retry-schedule" requires="session-unicast"/>
   <sce:feature name="room-promises" requires="transport-tx-lend"/>
   <sce:feature name="routing-namespace" requires="alloc keyexpr-prefix"/>
+  <sce:feature name="row-name-lists"/>
   <sce:feature name="row-said-at"/>
   <sce:feature name="rx-control"/>
   <sce:feature name="rx-in-place" requires="codec-frame"/>
