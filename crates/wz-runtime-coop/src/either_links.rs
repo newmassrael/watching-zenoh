@@ -1608,8 +1608,10 @@ mod tests {
             [left().links_take_cells(), right().links_take_cells()],
             [false, true]
         );
-        assert!(<EitherLinks<First, Second<true>> as SessionLinks>::LINKS_TAKE_CELLS);
-        assert!(<EitherLinks<Second<true>, First> as SessionLinks>::LINKS_TAKE_CELLS);
+        const {
+            assert!(<EitherLinks<First, Second<true>> as SessionLinks>::LINKS_TAKE_CELLS);
+            assert!(<EitherLinks<Second<true>, First> as SessionLinks>::LINKS_TAKE_CELLS);
+        }
     }
 
     /// The type's cells are the larger of its two stacks', so a cell laid out by the type alone

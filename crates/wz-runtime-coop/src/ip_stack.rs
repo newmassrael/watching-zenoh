@@ -4288,9 +4288,11 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_link_lies_in_its_holders_place_and_takes_no_cell() {
-        assert!(
-            !<IpLinks<Hosts, Connects> as crate::session_drive::SessionLinks>::LINKS_TAKE_CELLS
-        );
+        const {
+            assert!(
+                !<IpLinks<Hosts, Connects> as crate::session_drive::SessionLinks>::LINKS_TAKE_CELLS
+            );
+        }
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
