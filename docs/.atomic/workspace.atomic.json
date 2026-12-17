@@ -4890,6 +4890,21 @@
       "carry_forward_bullets": [
         "The paced udp link reads its head from seal and the ring becomes the queue in the rtc lane's next item, which deletes these two bodies again."
       ]
+    },
+    "Round 6017": {
+      "decision_summary": "A consumer that declares many keys of one .proto schema called the one-key door once a key: each call compiled the files again and each answer carried them whole, so 21 keys of a 3 MB schema made a text of 65 million characters. A door takes the files once and a list of (key pattern, root message) pairs, and answers one declaration text in which the files appear once and each pair adds its rule and field-name lines. The declaration dialect is not changed: it already installs a file line once however many keys name it, so the text goes to the existing install and diagnosis doors as it is. A pair that cannot be declared is a line of the answer's refused list, with the reason the one-key door gives it; the others are declared. A key named twice belongs to its first pair. A field's declared name is found by its key, and only wildcard patterns are matched one by one.",
+      "changes_bullets": [
+        "wz_dissect_declarations_from_proto_many and the struct wz_dissect_proto_binding (C ABI 73), answering the document declarations_from_proto_many revision 1: the files, each pair's lines, installed, and refused (pair index, file, line, column, reason). wz-capture: proto_schema::declarations_from_proto_many, proto_schema_json, SchemaSet::from_linked and FormatMap::adopt_schema_set, so the one-key door no longer reads its own text twice; payload_names indexes field names by key. The ABI pin, the analysis-surface parity rows, the C consumer and the fuzz target follow."
+      ],
+      "verification_bullets": [
+        "Synthetic schema of 1,343 messages, 3.06 MB, release build: 21 keys took 4.98 s and 65.5 million characters through the one-key door, 0.375 s and 3.13 million through the new one; 941 keys 0.287 s and 3.83 million, 22,586 lines installed in 0.21 s. With 941 keys installed with their name lines one frame took 1.88 ms before the name index. Tests by name: 700 of wz-capture (among them the pairs, files read once however many pairs, and a payload reading the same from one text as from each pair's own) and 56 of wz-capi-dissect (the field document from the new text equals the old one's but for rule numbers), all pass. Clippy of wz-capture, wz-capi-dissect and wz-app-frame clean; the static gates and capi_abi_pin selftest pass. The C consumer is checked by gcc -fsyntax-only only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Not measured: a frame's dissection after the name index; the C consumer built and run; wz-fuzz and wz-verify built; the protoc oracle tests; the size verdict of the e2e sender, which links FormatMap."
+      ]
     }
   },
   "inventory_entries": {
