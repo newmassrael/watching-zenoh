@@ -258,6 +258,34 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
     });
 }
 
+/// A client in Closing whose peer read its Close and let the link go loses the link at once: the
+/// end of its stream is the link's loss, which ends Closing beside its own wait, and the clock
+/// does not move for it. A framing error leaves the established session for Closing, its Close
+/// written. The CONTROL is that one Close. Turned red by a Closing that waits out its closing wait
+/// over a link whose peer is gone.
+#[test]
+fn a_closing_link_whose_peer_let_it_go_is_lost_with_the_clock_standing() {
+    each_seed(|seed| {
+        // Both ends held for the test: one dropped closes, and a closed client dials nothing.
+        let (sim, _listener, _client, at) = linked(seed);
+        let since = now_ms(&sim);
+        sim.write_into(at, &[1, 0, wz_codecs::wire_const::T_MID_FRAME]);
+        sim.turns_until("the client's link to be lost and dialled again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+        });
+        assert_eq!(
+            now_ms(&sim),
+            since,
+            "seed {seed:#x}: the closing link was lost with no wait"
+        );
+        assert_eq!(
+            closes_in(&sim.recorded_writes()[0]),
+            (1, true),
+            "CONTROL seed {seed:#x}: the link that read the bad batch wrote its Close"
+        );
+    });
+}
+
 /// A client whose link's writes fail while its reads go on loses the link without waiting for a
 /// lease to run out, and dials it again at once, as its reconnect says: the link ends once its
 /// receive finds nothing more queued, and its close, which can deliver nothing more, lingers for

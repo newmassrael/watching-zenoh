@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the decl-watch red: a session whose peer closed it ends as the peer's Close, not through Closing.
+'''
+changes = '''
+- The client writes its EXPIRED answer on this link at once (answer_peer_close) and hands the machine the peer.close event unchanged.
+- Deleted old body: decide_admitted's event swap to link.failing and its note_end; a regression test for a closing link lost with the clock standing.
+'''
+verification = '''
+- capi-coop decl_watch 11, snapshot 12, link_faults 6 passed; tokio peer-close contract test 1 passed; clippy session-core two forms and capi-coop rc0; static and deterministic gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- zephyr fixed_client IDLE_WAIT_MS clippy; tokio-names.
+'''
