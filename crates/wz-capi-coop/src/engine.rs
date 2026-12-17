@@ -20081,11 +20081,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::Retraction::Retracted
             }
             Some(None) => wz_capi_port::Retraction::Unknown,
-            // The close took the session's rows: this one is out of its table once the close's walk
-            // reached it, and let go of once its last call ended. Out of its table, the row is
-            // dropped by whoever took it, after the lock: settled, no drop is under way.
+            // The close took the session's rows of the one table of entities: this one is out of
+            // its table once the close's walk reached it, and let go of once its last call ended.
+            // Out of its table, the row is dropped by whoever took it, after the lock: settled, no
+            // drop is under way. A write filter's row is of no such table
+            // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
+            // table, where no call of it runs, so its going waits for nothing.
             None => {
-                if !DETACHED {
+                if !DETACHED && row.table.listener().is_some() {
                     self.join(&mut || {
                         let still_held = {
                             let guard = self.lock_called();
