@@ -407,8 +407,8 @@ fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> Option<Source<'a
 }
 
 /// The PEM bytes of `source`: the file its path names to the C library's `fopen`, which is how
-/// Mbed TLS opens it for zenoh-pico (`mbedtls_pk_load_file`, `mbedtls_x509_crt_parse_file`), or
-/// the value base64-decoded, both through `wz-tls-pem`. A value that is given but cannot be read or decoded is an error,
+/// Mbed TLS opens it for zenoh-pico (`mbedtls_pk_load_file`, `mbedtls_x509_crt_parse_file`),
+/// through `wz-tls-pem`, or the value base64-decoded ([`base64_pem`]). A value that is given but cannot be read or decoded is an error,
 /// never `None`: `None` means the config gave no such material, and a corrupt one taken for that
 /// would open a session with less protection than was asked for.
 #[cfg(any(
@@ -433,10 +433,27 @@ fn pem_of(source: Option<Source<'_>>) -> Result<Option<Vec<u8>>, crate::result::
                 .map(Some)
                 .map_err(|_| crate::result::Z_EINVAL)
         }
-        Some(Source::Base64(b64)) => wz_tls_pem::pem_of_base64(b64)
-            .map(Some)
-            .map_err(|_| crate::result::Z_EINVAL),
+        Some(Source::Base64(b64)) => base64_pem(b64).map(Some).ok_or(crate::result::Z_EINVAL),
     }
+}
+
+/// The PEM a base64 value wraps, decoded by the Mbed TLS the build's `tls/` link runs, as
+/// zenoh-pico's link decodes it (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `static z_result_t _z_tls_decode_base64(`), so the library carries that one decoder; `None`
+/// for a value that is not base64.
+#[cfg(feature = "tls-mbedtls")]
+fn base64_pem(b64: &str) -> Option<Vec<u8>> {
+    wz_capi_coop::tls::decode_base64(b64.as_bytes())
+}
+
+/// The PEM a base64 value wraps, where the channel is rustls, whose library decodes no base64:
+/// by `wz-tls-pem`, its surrounding whitespace trimmed.
+#[cfg(all(
+    any(feature = "transport-link-tls", feature = "transport-link-quic"),
+    not(feature = "tls-mbedtls")
+))]
+fn base64_pem(b64: &str) -> Option<Vec<u8>> {
+    wz_tls_pem::pem_of_base64(b64).ok()
 }
 
 /// The roots a link verifies its peer against: pico loads the file the path names and then the
@@ -849,6 +866,27 @@ mod tests {
             Some(Z_EINVAL),
             "a path alone is read, and one that names no file refuses"
         );
+    }
+
+    /// A base64 value is decoded as the build's channel decodes it: with Mbed TLS a line break
+    /// inside the value is passed over, as zenoh-pico's link passes it over, and with rustls it
+    /// refuses; a byte outside the alphabet refuses the open with either. Turned red by a
+    /// [`base64_pem`] of the Mbed TLS build that decodes by any other decoder than the library's.
+    #[test]
+    fn a_base64_value_is_read_as_the_channels_library_reads_it() {
+        let read = |value: &str| {
+            session_tls(&config(&[(
+                Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+                value,
+            )]))
+            .map(|tls| tls.session.listen_cert_pem)
+        };
+        assert_eq!(read(SESSION_B64), Ok(Some(b"SESSION".to_vec())), "CONTROL");
+        #[cfg(feature = "tls-mbedtls")]
+        assert_eq!(read("U0VT\nU0lP\nTg=="), Ok(Some(b"SESSION".to_vec())));
+        #[cfg(not(feature = "tls-mbedtls"))]
+        assert_eq!(read("U0VT\nU0lP\nTg==").err(), Some(Z_EINVAL));
+        assert_eq!(read("U0VT!0lPTg==").err(), Some(Z_EINVAL));
     }
 
     /// Roots given both ways are both trusted: the file's and then the base64 value's, in one

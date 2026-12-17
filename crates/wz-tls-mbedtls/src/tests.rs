@@ -33,6 +33,31 @@ pub(crate) fn library() -> MutexGuard<'static, ()> {
     guard
 }
 
+/// A base64 token decodes as zenoh-pico's link decodes a key's base64 value: line breaks inside
+/// it, and spaces before one, are passed over, a token of no bytes is no bytes, and a byte outside
+/// the alphabet or a quad left unfinished refuses. Turned red by a decoder that refuses a line
+/// break inside the token or takes a byte outside the alphabet.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_base64_token_decodes_as_picos_link_reads_it() {
+    use crate::channel::decode_base64;
+    assert_eq!(
+        decode_base64(b"U0VTU0lPTg==").as_deref(),
+        Some(b"SESSION".as_slice())
+    );
+    assert_eq!(
+        decode_base64(b"U0VT\r\nU0lP  \nTg==\n").as_deref(),
+        Some(b"SESSION".as_slice())
+    );
+    assert_eq!(decode_base64(b"").as_deref(), Some(b"".as_slice()));
+    assert_eq!(decode_base64(b"U0VT!0lPTg=="), None);
+    assert_eq!(
+        decode_base64(b"U0VTU0lPTg="),
+        None,
+        "a quad left unfinished"
+    );
+}
+
 /// One direction of the pipe, and the largest single write that crossed it: the session writes a
 /// record at a time, so that is the largest record.
 #[derive(Default)]
