@@ -18,7 +18,7 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::OneOf;
 use crate::ip_stack::{IpLinks, IpSockets};
 use crate::link_cells::OneTask;
-use crate::session_drive::{LinkListener, NoWaits, SessionDatagramLink};
+use crate::session_drive::{HeldDial, LinkListener, NoWaits, OpenedLink, SessionDatagramLink};
 use crate::stream_link::NoDial;
 use crate::udp_link::{DatagramLink, LinkSocket, NoDatagram, Received};
 
@@ -205,6 +205,22 @@ fn links(open: &TestOpen) -> DtlsLinks<Stack, TestOpen> {
 /// The links the stack hands its sessions, a DTLS link among them.
 type Pump = <Stack as SessionLinks>::Pump;
 
+/// A dial of the DTLS links, as a holder that keeps its link in a cell of its own holds it.
+type Held =
+    HeldDial<<DtlsLinks<Stack, TestOpen> as SessionLinks>::Dial, <Stack as SessionLinks>::Body>;
+
+/// The dial of `to` as an address of `peer`, held as a holder that keeps its link in a cell
+/// of its own holds it.
+fn held_for(
+    links: &DtlsLinks<Stack, TestOpen>,
+    to: Locator,
+    peer: DialPeer<'_>,
+) -> Result<Held, LinkOpenError> {
+    HeldDial::begin(&links.link_cells(), |place| {
+        links.begin_initiator_for(to, peer, place)
+    })
+}
+
 /// The text a link reports as the end it writes to.
 fn dst(link: &OpenedLink<Pump>) -> Option<String> {
     link.sink()
@@ -221,9 +237,12 @@ fn dst(link: &OpenedLink<Pump>) -> Option<String> {
 fn a_dial_makes_a_dtls_link_once_its_handshake_is_done() {
     let open = TestOpen::default();
     let links = links(&open);
-    let mut dial = links
-        .begin_initiator_for(Locator::dtls(AT), DialPeer::of("dtls/192.0.2.1:7447"))
-        .expect("a dial");
+    let mut dial = held_for(
+        &links,
+        Locator::dtls(AT),
+        DialPeer::of("dtls/192.0.2.1:7447"),
+    )
+    .expect("a dial");
     assert!(dial.poll().is_none(), "the handshake is under way");
     let dialled = match dial.poll() {
         Some(Ok(link)) => link,
@@ -264,9 +283,8 @@ fn a_dtls_dial_names_its_sockets_input_and_its_sessions_timer() {
     let open = TestOpen::default();
     let links = links(&open);
     let peer = || DialPeer::of("dtls/192.0.2.1:7447");
-    let quiet = links
-        .begin_initiator_for(Locator::dtls(AT), peer())
-        .expect("a dial");
+    let quiet = held_for(&links, Locator::dtls(AT), peer()).expect("a dial");
+    let quiet = quiet.pending().expect("a handshake under way");
     assert_eq!(
         quiet.input_wait(),
         None,
@@ -275,9 +293,8 @@ fn a_dtls_dial_names_its_sockets_input_and_its_sessions_timer() {
     assert_eq!(quiet.step_due_ms(), None);
     open.0.dial_wait.set(Some(WaitOn::Socket(5)));
     open.0.dial_due.set(Some(40));
-    let dial = links
-        .begin_initiator_for(Locator::dtls(AT), peer())
-        .expect("a dial");
+    let dial = held_for(&links, Locator::dtls(AT), peer()).expect("a dial");
+    let dial = dial.pending().expect("a handshake under way");
     assert_eq!(dial.input_wait(), Some(WaitOn::Socket(5)));
     assert_eq!(dial.step_due_ms(), Some(40));
     open.0.dial_due.set(Some(0));

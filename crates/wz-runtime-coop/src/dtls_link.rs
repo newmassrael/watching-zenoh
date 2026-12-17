@@ -27,7 +27,7 @@ use crate::ip_link::{ListensOver, PlacesStream, WrappedShape};
 use crate::ip_stack::HoldsDatagram;
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn,
+    BodyPlace, DialBegun, ListenerBeside, Locator, PendingDial, SessionLinks, WaitOn,
 };
 use crate::stream_link::{DialPeer, StreamFlow};
 use crate::udp_link::{DatagramSocket, UdpPort};
@@ -68,13 +68,13 @@ pub struct DtlsDial<O: DtlsOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: DtlsOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N> for DtlsDial<O, T, N>
+impl<O: DtlsOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Body, N> for DtlsDial<O, T, N>
 where
     <N as CountKind>::Flag: HoldsSocket<O::Session>,
 {
-    /// The link once the handshake is done; the refusal once it failed; `None` while it is under
-    /// way, and after it has answered.
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    /// The link once the handshake is done, written in `place`; the refusal once it failed;
+    /// `None` while it is under way, and after it has answered.
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match O::connected(self.session.as_ref()?) {
             Ok(false) => None,
             Err(refused) => {
@@ -83,9 +83,13 @@ where
             }
             Ok(true) => {
                 let session = self.session.take()?;
-                Some(self.shape.datagram_link::<_, T>(session, self.peer))
+                Some(self.shape.datagram_link::<_, T>(session, self.peer, place))
             }
         }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // The handshake reads the dial's own socket and keeps a timer for its lost flights, so the
@@ -111,18 +115,25 @@ pub enum DtlsLinksDial<D, O: DtlsOpen, T, N: CountKind = OneTask> {
     Dtls(DtlsDial<O, T, N>),
 }
 
-impl<D, O, T, N> PendingDial<T::Pump, N> for DtlsLinksDial<D, O, T, N>
+impl<D, O, T, N> PendingDial<T::Body, N> for DtlsLinksDial<D, O, T, N>
 where
-    D: PendingDial<T::Pump, N>,
+    D: PendingDial<T::Body, N>,
     O: DtlsOpen,
     <N as CountKind>::Flag: HoldsSocket<O::Session>,
     T: PlacesStream<N>,
     N: CountKind,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match self {
-            Self::Links(dial) => dial.poll(),
-            Self::Dtls(dial) => dial.poll(),
+            Self::Links(dial) => dial.poll_in(place),
+            Self::Dtls(dial) => dial.poll_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Links(dial) => dial.link_cells(),
+            Self::Dtls(dial) => dial.link_cells(),
         }
     }
 
@@ -156,19 +167,6 @@ where
 
     // A DTLS dial names the input and the timer of its handshake.
     const NAMES_ANSWER: bool = true;
-}
-
-/// A link made at once is the stack's: a DTLS link is made by its handshake.
-impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for DtlsLinksDial<D, O, T, N>
-where
-    D: From<OpenedLink<T::Pump, N>>,
-    O: DtlsOpen,
-    T: SessionLinks<N>,
-    N: CountKind,
-{
-    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
-        Self::Links(D::from(opened))
-    }
 }
 
 /// The links of the stack `S` and DTLS links beside them, over the sessions `O` makes: a
@@ -229,6 +227,8 @@ where
     <N as CountKind>::Flag: HoldsSocket<O::Session> + HoldsDatagram<O::Port, N>,
 {
     // A DTLS link is one of the wrapped stack's own datagram links, placed by it.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     type Dial = DtlsLinksDial<S::Dial, O, S, N>;
@@ -271,18 +271,26 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // A DTLS link is made by its handshake, which runs on the session's turns: only a dial begun
-    // and asked again there waits for it (`Self::begin_initiator`). An open that is not asked
+    // and asked again there waits for it (`Self::begin_initiator_in`). An open that is not asked
     // again would hold its caller's thread for the whole handshake, so it is refused, and no
     // session is begun for it.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_dtls() {
             Some(_) => Err(LinkOpenError::Unsupported),
-            None => self.links.open_initiator(to),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -304,6 +312,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // The table of queues, where the stack it wraps keeps one.
@@ -370,8 +382,12 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, place)
     }
 
     // A `dtls/` dial proves the keys of the endpoint it dials, found by `peer`.
@@ -379,18 +395,19 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_dtls() {
-            Some(at) => Ok(DtlsLinksDial::Dtls(DtlsDial {
+            Some(at) => Ok(DialBegun::Pending(DtlsLinksDial::Dtls(DtlsDial {
                 session: Some(self.opener.dial(at.at, peer)?),
                 peer: at.at,
                 shape: self.shape,
                 placing: PhantomData,
-            })),
+            }))),
             None => self
                 .links
-                .begin_initiator_for(to, peer)
-                .map(DtlsLinksDial::Links),
+                .begin_initiator_for(to, peer, place)
+                .map(|begun| begun.map(DtlsLinksDial::Links)),
         }
     }
 
@@ -439,20 +456,16 @@ where
     N: CountKind,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }
 

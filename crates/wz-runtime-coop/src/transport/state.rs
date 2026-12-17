@@ -43,7 +43,7 @@ use wz_session_core::transport_mode::SessionOffer;
 use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
-use crate::dial::Begun;
+use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
@@ -256,8 +256,8 @@ impl TransportRouter for () {
 #[cfg(feature = "group")]
 pub type GroupOf<T> = <T as TransportFaces>::Group;
 
-/// A dial under way over the network of `T`.
-type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+/// A dial begun over the network of `T`: its link made at once, or the dial under way.
+type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, CountOf<T>>;
 
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
@@ -663,7 +663,7 @@ impl<T: TransportFaces> TransportState<T> {
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<DialOf<T>>, Refusal> {
+    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<BegunOf<T>, Refusal> {
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]

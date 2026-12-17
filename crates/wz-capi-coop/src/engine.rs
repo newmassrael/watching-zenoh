@@ -8796,6 +8796,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         self.opened = Some((opened, named));
     }
 
+    fn holds_made(&self) -> bool {
+        self.opened.is_some()
+    }
+
     /// A departure is held only where the session's watchers of its faces are told them.
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self, told: &registry::Told) -> bool {

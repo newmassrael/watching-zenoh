@@ -428,7 +428,7 @@ mod tests {
     use wz_runtime_coop::link_cells::OneTask;
     use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey};
     use wz_runtime_coop::session_drive::{
-        Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
+        BodyPlace, Locator, OpenedBody, SessionDriveConfig, SessionLinks, SessionRole,
     };
     use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
     use wz_runtime_coop::sync::Shared;
@@ -773,18 +773,27 @@ mod tests {
     fn a_stack_with_no_link_left_makes_the_dial_exhausted_and_not_refused() {
         struct NoLinks;
         impl SessionLinks for NoLinks {
+            type Body = OpenedBody<Self::Pump>;
             type Pump = OwnedLink<MemoryEnd, OneTask>;
-            type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
+            type Dial = wz_runtime_coop::session_drive::Dialled<Self::Body>;
             type Group = wz_runtime_coop::group_transport::NoGroup;
-            type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
+            type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body>;
             type Waits = wz_runtime_coop::session_drive::NoWaits;
             fn waits(&self) -> Self::Waits {
                 wz_runtime_coop::session_drive::NoWaits
             }
-            fn open_acceptor(&self, _: u16) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
+            fn open_acceptor_in(
+                &self,
+                _: u16,
+                _: &mut dyn BodyPlace<Self::Body>,
+            ) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Exhausted)
             }
-            fn open_initiator(&self, _: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
+            fn open_initiator_in(
+                &self,
+                _: Locator,
+                _: &mut dyn BodyPlace<Self::Body>,
+            ) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Exhausted)
             }
         }

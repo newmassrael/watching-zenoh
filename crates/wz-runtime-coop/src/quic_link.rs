@@ -42,7 +42,7 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn,
+    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SessionLinks, WaitOn,
 };
 use crate::stream_link::{DialPeer, StreamFlow, StreamListen, StreamSocket};
 
@@ -122,9 +122,9 @@ where
     O::Connection: 'static,
     <N as CountKind>::Flag: HoldsSocket<O::Connection>,
 {
-    /// The link once the handshake is done; [`LinkOpenError::Refused`] once it failed; `None`
-    /// while it is under way, and after it has answered.
-    fn step(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    /// The link once the handshake is done, written in `place`; [`LinkOpenError::Refused`] once it
+    /// failed; `None` while it is under way, and after it has answered.
+    fn step(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match self.connection.as_mut()?.connected() {
             Ok(false) => None,
             Err(_) => {
@@ -133,19 +133,23 @@ where
             }
             Ok(true) => {
                 let connection = self.connection.take()?;
-                Some(self.shape.link::<_, T>(connection))
+                Some(self.shape.link::<_, T>(connection, place))
             }
         }
     }
 }
 
-impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N> for QuicDial<O, T, N>
+impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Body, N> for QuicDial<O, T, N>
 where
     O::Connection: 'static,
     <N as CountKind>::Flag: HoldsSocket<O::Connection>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
-        self.step()
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
+        self.step(place)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 }
 
@@ -158,7 +162,7 @@ pub struct QuicListener<O: QuicOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Pump, N>
+impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Body, N>
     for QuicListener<O, T, N>
 where
     O::Connection: 'static,
@@ -169,12 +173,16 @@ where
         Locator::quic_carrying(self.listener.local(), self.carriage)
     }
 
-    // A connection the session's tables have no buffers or cell left for is let go.
-    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+    // A connection the session's tables have no buffers or place left for is let go.
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
         match self.listener.accept()? {
-            Some(connection) => self.shape.link::<_, T>(connection).map(Some),
-            None => Ok(None),
+            Some(connection) => self.shape.link::<_, T>(connection, place).map(|()| true),
+            None => Ok(false),
         }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -212,19 +220,26 @@ pub enum QuicLinksDial<D, O: QuicOpen, T, N: CountKind = OneTask> {
     Quic(QuicDial<O, T, N>),
 }
 
-impl<D, O, T, N> PendingDial<T::Pump, N> for QuicLinksDial<D, O, T, N>
+impl<D, O, T, N> PendingDial<T::Body, N> for QuicLinksDial<D, O, T, N>
 where
-    D: PendingDial<T::Pump, N>,
+    D: PendingDial<T::Body, N>,
     O: QuicOpen,
     O::Connection: 'static,
     <N as CountKind>::Flag: HoldsSocket<O::Connection>,
     T: PlacesStream<N>,
     N: CountKind,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match self {
-            Self::Links(dial) => dial.poll(),
-            Self::Quic(dial) => dial.poll(),
+            Self::Links(dial) => dial.poll_in(place),
+            Self::Quic(dial) => dial.poll_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Links(dial) => dial.link_cells(),
+            Self::Quic(dial) => dial.link_cells(),
         }
     }
 
@@ -267,20 +282,7 @@ where
     }
 
     // The stack's own dials name none.
-    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
-}
-
-/// A link made at once is the stack's: a QUIC link is made by its handshake.
-impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for QuicLinksDial<D, O, T, N>
-where
-    D: From<OpenedLink<T::Pump, N>>,
-    O: QuicOpen,
-    T: SessionLinks<N>,
-    N: CountKind,
-{
-    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
-        Self::Links(D::from(opened))
-    }
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Body, N>>::NAMES_ANSWER;
 }
 
 /// The links of the stack `S` and QUIC links beside them, over the connections `O` makes: a
@@ -354,6 +356,8 @@ where
     <N as CountKind>::Flag: HoldsSocket<O::Connection>,
 {
     // A QUIC link is one of the wrapped stack's own stream links, placed by it.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     type Dial = QuicLinksDial<S::Dial, O, S, N>;
@@ -393,18 +397,26 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // A QUIC link is made by its handshake, which runs on the session's turns: only a dial begun
-    // and asked again there waits for it (`Self::begin_initiator`). An open that is not asked
+    // and asked again there waits for it (`Self::begin_initiator_in`). An open that is not asked
     // again would hold its caller's thread for the whole handshake, so it is refused, and no
     // connection is begun for it.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_quic() {
             Some(_) => Err(LinkOpenError::Unsupported),
-            None => self.links.open_initiator(to),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -424,6 +436,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // The table of queues, where the stack it wraps keeps one.
@@ -490,8 +506,12 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, place)
     }
 
     // A `quic/` dial checks the server by the host name its endpoint names, as a `tls/` one does.
@@ -499,13 +519,16 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_quic() {
-            Some(at) => self.dial::<S>(at, peer).map(QuicLinksDial::Quic),
+            Some(at) => self
+                .dial::<S>(at, peer)
+                .map(|dial| DialBegun::Pending(QuicLinksDial::Quic(dial))),
             None => self
                 .links
-                .begin_initiator_for(to, peer)
-                .map(QuicLinksDial::Links),
+                .begin_initiator_for(to, peer, place)
+                .map(|begun| begun.map(QuicLinksDial::Links)),
         }
     }
 
@@ -558,20 +581,16 @@ where
     N: CountKind,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }
 
