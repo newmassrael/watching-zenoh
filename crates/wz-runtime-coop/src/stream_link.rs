@@ -109,7 +109,16 @@ use wz_session_core::byte_cells::CountCell;
 use wz_session_core::runtime_cell::FlagCell;
 
 mod datagram;
+#[cfg(feature = "fragment-pacing")]
+mod paced;
 pub use datagram::DatagramPeer;
+#[cfg(all(
+    test,
+    feature = "alloc",
+    not(feature = "session-slot"),
+    feature = "fragment-pacing"
+))]
+pub(crate) use paced::PACED_FRAMES;
 
 /// The receive buffer of a link that takes the largest batch zenoh can negotiate: its length and
 /// the batch behind it.
@@ -4047,10 +4056,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        // A datagram socket takes a datagram whole and at once, so the link's ring holds only the
-        // frames the session holds lent, which its own sends settle: it always has room.
-        if self.datagram().is_some() {
-            return RoomAnswer::at_once(LinkRoom::Free);
+        if let Some(peer) = self.datagram() {
+            return self.datagram_room(peer, wait);
         }
         self.room_for(false, TxLane::of(priority), wait.wait_us()).0
     }
@@ -4064,8 +4071,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
-        if self.datagram().is_some() {
-            return self.datagram_room_lent(priority);
+        if let Some(peer) = self.datagram() {
+            return self.datagram_room_lent(peer, priority, wait);
         }
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
@@ -4680,6 +4687,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         if self.datagram().is_some() {
+            #[cfg(feature = "dtls")]
+            if self.datagram_kind() == wz_session_core::link::LinkKind::Dtls {
+                static DTLS: wz_session_core::link::LinkSubject =
+                    wz_session_core::link::LinkSubject {
+                        kind: Some(wz_session_core::link::LinkKind::Dtls),
+                        ..wz_session_core::link::LinkSubject::UNKNOWN
+                    };
+                return Some(&DTLS);
+            }
             return Some(LinkProto::Udp.subject());
         }
         self.stream()?.framing.subject(self.stream_socket().ends())
@@ -4693,7 +4709,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_kind(&self) -> Option<wz_session_core::link::LinkKind> {
         if self.datagram().is_some() {
-            return Some(LinkProto::Udp.kind());
+            return Some(self.datagram_kind());
         }
         self.stream()?.framing.kind(self.stream_socket().ends())
     }

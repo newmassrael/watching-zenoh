@@ -97,16 +97,11 @@ use crate::udp_link::{bind_refused, dial_bind};
 #[cfg(feature = "session-slot")]
 use crate::udp_link::{datagram_ends_fit, SERVICE_WAIT_MS};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-use crate::udp_link::{LinkSocket, PortPeer, UdpPort};
+use crate::udp_link::{LinkSocket, UdpPort};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::DEFAULT_LINK_MTU;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use wz_session_core::transport_refusal::LinkOpenError;
-
-/// The socket of the link a `udp/` port of links of the kind `N` took for one peer: a share of a
-/// port counted as what those links share, over the memory their kind's ports keep.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-type PortPeerOf<U, N> = PortPeer<U, <N as CountKind>::Shared, <N as CountKind>::Ports>;
 
 /// The flag of links of the kind `N` that can hold the socket a datagram link over the platform's
 /// socket `U` holds: `U` itself, or, in a build that listens on `udp/`, the link socket a port's
@@ -908,7 +903,7 @@ where
 
     // A stack that carries no datagram socket opens no datagram link to hold a sender on.
     #[cfg(feature = "fragment-pacing")]
-    const DATAGRAMS_HOLD: bool = !U::CARRIED || U::HOLDS;
+    const DATAGRAMS_HOLD: bool = !<U::Carried as crate::erased_socket::Carry>::IS || U::HOLDS;
 
     #[cfg(feature = "fragment-pacing")]
     const GROUPS_HOLD: bool = G::HOLDS;
@@ -1246,40 +1241,6 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         crate::ip_link::owned_opened(placed)
-    }
-}
-
-/// A stack places a wrapping stack's datagram link over a socket of its own (a `dtls/` link's)
-/// as its body's datagram variant, as it places a wrapping stack's stream link.
-#[cfg(all(
-    feature = "dtls",
-    feature = "udp-listen",
-    not(feature = "session-slot")
-))]
-impl<U, D, L, G, N: CountKind, X, P> crate::ip_link::PlacesDatagram<N>
-    for IpLinks<U, D, L, G, N, X, P>
-where
-    U: DatagramSocket + 'static,
-    D: StreamDial,
-    D::Stream: 'static,
-    D::Listener: 'static,
-    L: StreamDial,
-    L::Stream: 'static,
-    L::Listener: 'static,
-    <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<GroupLent<N>>,
-    X: HeldKind,
-    P: PlacedSockets,
-{
-    fn place_datagram(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(
-            &mut core::mem::MaybeUninit<DatagramFlow<P, N::Flag>>,
-        ) -> &mut DatagramFlow<P, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        heap_link::<IpLink<N, P, X>, N>(cells, fits)?
-            .made(|place| LinkBody::datagram_in(place, make))
     }
 }
 

@@ -23,8 +23,8 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::records::TxLane;
 use wz_session_core::link::{
-    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, TxLent, TxSlot,
-    DEFAULT_LINK_MTU, UDP_LINK_MTU,
+    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent, TxSlot,
+    DEFAULT_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 
@@ -52,6 +52,9 @@ pub struct DatagramPeer {
     idle_wait_ms: NonZeroU32,
     /// The receive timeout the socket is armed with now, in milliseconds.
     armed_wait_ms: Cell<c_int>,
+    /// The frames the link keeps for the pacing of its fragments (`fragment-pacing`).
+    #[cfg(feature = "fragment-pacing")]
+    pub(super) paced: super::paced::Paced,
 }
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait.
@@ -71,6 +74,8 @@ impl DatagramPeer {
             },
             idle_wait_ms: TICK_MS,
             armed_wait_ms: Cell::new(SERVICE_WAIT_MS),
+            #[cfg(feature = "fragment-pacing")]
+            paced: super::paced::Paced::new(),
         }
     }
 
@@ -87,8 +92,14 @@ impl DatagramPeer {
             Some(peer) => socket.local_toward(peer),
             None => socket.local(),
         };
+        // The socket names its kind where a build has more than `udp/` (`DatagramSocket::LINK`);
+        // a build without `dtls` has `udp/` alone.
+        #[cfg(feature = "dtls")]
+        let kind = socket.datagram_link().kind;
+        #[cfg(not(feature = "dtls"))]
+        let kind = LinkProto::Udp.kind();
         wz_session_core::link::LinkSubject::ip(
-            LinkProto::Udp.kind(),
+            kind,
             wz_session_core::link::InterfaceNames::collect(
                 wz_session_core::link::InterfaceBounds::BUILD,
                 |each| local.is_some_and(|local| socket.interfaces_of(local.ip(), each)),
@@ -559,7 +570,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The socket's send of `bytes` to the peer, as the outcome the session counts: a send with no
     /// peer yet, or one the stack refuses, is REPORTED (R2371's rule for the lwIP driver), not
     /// swallowed.
-    fn send_datagram(&self, peer: &DatagramPeer, bytes: &[u8]) -> LinkSendOutcome {
+    pub(super) fn send_datagram(&self, peer: &DatagramPeer, bytes: &[u8]) -> LinkSendOutcome {
         let Some(to) = peer.binding.peer() else {
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         };
@@ -598,6 +609,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         start: usize,
         len: usize,
     ) -> LinkSendOutcome {
+        #[cfg(feature = "fragment-pacing")]
+        if let Some(outcome) = self.keep_paced(peer, slot, start, len) {
+            return outcome;
+        }
         self.tx
             .hold()
             .region()
@@ -632,7 +647,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// none writes no locator's text.
     pub(super) fn datagram_ends(&self, peer: &DatagramPeer) -> Option<LinkEnds<'_>> {
         let to = peer.binding.peer()?;
-        Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local(), to))
+        Some(LinkEnds::ip(self.datagram_kind(), self.local(), to))
+    }
+
+    /// The kind of link a datagram link is: `udp/`, or the kind of the layer its socket's
+    /// datagrams cross (`DatagramSocket::LINK`).
+    pub(super) fn datagram_kind(&self) -> wz_session_core::link::LinkKind {
+        #[cfg(feature = "dtls")]
+        let kind = self.datagram_socket().datagram_link().kind;
+        #[cfg(not(feature = "dtls"))]
+        let kind = LinkProto::Udp.kind();
+        kind
     }
 
     /// The largest batch a datagram link sends. A link whose buffers are declared is bounded by
@@ -650,27 +675,61 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else {
             DEFAULT_LINK_MTU
         };
-        storage.min(UDP_LINK_MTU)
+        // A layer over the datagrams takes its own part of each (a `dtls/` record's header and
+        // tag), which the socket's type states.
+        #[cfg(feature = "dtls")]
+        let mtu = self.datagram_socket().datagram_link().mtu;
+        #[cfg(not(feature = "dtls"))]
+        let mtu = wz_session_core::link::UDP_LINK_MTU;
+        storage.min(mtu)
     }
 
-    // Its ring holds only the frames the session holds lent, which the session's own sends settle,
-    // the socket taking a datagram whole and at once: the room is the reservation itself where the
-    // ring has one now; where the session's own lends fill it, the room is still there, and the
-    // frame is lent once the session settles them. A link whose session accepts nothing shares no
-    // pool of slots another link could hold, and the session's lock of the conduit keeps its own
-    // from being taken in between: the room alone.
-    pub(super) fn datagram_room_lent(&self, priority: Priority) -> (RoomAnswer, Option<TxLent>) {
-        #[cfg(feature = "session-unicast-accept")]
-        let lent = self
-            .tx
-            .hold()
-            .region()
-            .lend_for(usize::MAX, 0, TxLane::of(priority));
-        #[cfg(not(feature = "session-unicast-accept"))]
+    /// Have `waker` woken as another reader of a socket the link shares with its port takes a
+    /// datagram for this link off it (`DatagramSocket::wake_on_input`); a stream's bytes are its
+    /// link's alone to read.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    pub(crate) fn wake_on_input(&self, waker: &core::task::Waker) {
+        if self.datagram().is_some() {
+            self.datagram_socket().wake_on_input(waker);
+        }
+    }
+
+    /// The room a datagram link has for a frame. The socket takes a datagram whole and at once, so
+    /// the link's ring holds only the frames the session holds lent, which the session's own sends
+    /// settle: it always has room, and never waits under the session's lock. A link that paces its
+    /// fragments keeps a fragment not due yet in the record it was lent: its sender waits only
+    /// while those fill the ring.
+    pub(super) fn datagram_room(&self, peer: &DatagramPeer, wait: RoomWait) -> RoomAnswer {
+        #[cfg(feature = "fragment-pacing")]
+        if let Some(answer) = self.wait_paced(peer, wait) {
+            return answer;
+        }
+        let _ = (peer, wait);
+        RoomAnswer::at_once(LinkRoom::Free)
+    }
+
+    // The room is the reservation itself where the ring has one now; where the session's own lends
+    // fill it, the room is still there, and the frame is lent once the session settles them. A link
+    // whose session accepts nothing and that paces nothing shares no pool of slots another link
+    // could hold, and the session's lock of the conduit keeps its own from being taken in between:
+    // the room alone.
+    pub(super) fn datagram_room_lent(
+        &self,
+        peer: &DatagramPeer,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxLent>) {
+        let answer = self.datagram_room(peer, wait);
+        if answer.room != LinkRoom::Free {
+            return (answer, None);
+        }
+        #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
+        let lent = self.lend_datagram(usize::MAX, priority);
+        #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
         let lent = {
             let _ = priority;
             None
         };
-        (RoomAnswer::at_once(LinkRoom::Free), lent)
+        (answer, lent)
     }
 }

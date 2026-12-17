@@ -663,15 +663,16 @@ fn a_stream_link_answers_the_tcp_connection_its_stream_read() {
 
 /// The room a link of the heap profile took on a 64-bit host while each body laid out both
 /// flows, whatever its place carried: `size_of` of the body over each place of the test below,
-/// read off the two-flow body.
-#[cfg(target_pointer_width = "64")]
+/// read off the two-flow body. A build that paces its fragments keeps their queue in the link as well
+/// (`fragment-pacing`), which the size was read without.
+#[cfg(all(target_pointer_width = "64", not(feature = "fragment-pacing")))]
 const TWO_FLOW_BODY: usize = 448;
 
 /// A link is no larger than the two-flow body was, over a place of datagram sockets alone, of
 /// streams alone and of both: the one flow lays out the state of the kinds its place carries and
 /// no more. Turned red by a flow that lays out a kind's state for a place that carries none of
 /// it, or one whose datagram link carries a stream's state beside its own.
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(feature = "fragment-pacing")))]
 #[test]
 fn a_link_is_no_larger_than_the_two_flow_body() {
     use crate::erased_socket::{OneDatagram, OneStream, StackSockets};

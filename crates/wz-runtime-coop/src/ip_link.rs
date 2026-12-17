@@ -41,7 +41,7 @@ use crate::stream_link::StreamFlow;
 ))]
 use crate::stream_link::{link_over_in, stream_ends_fit, StreamSocket, STREAM_RX_CAPACITY};
 #[cfg(all(feature = "dtls", feature = "udp-listen"))]
-use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket};
+use crate::udp_link::{datagram_ends_fit, DatagramSocket};
 #[cfg(any(
     feature = "unixpipe",
     feature = "unixsock-stream",
@@ -160,29 +160,12 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
 }
 
-/// A stack that places a datagram link a stack wrapping it makes over a socket of its own (a
-/// `dtls/` link over its sealed socket) as [`PlacesStream`] places a stream link: its body's
-/// datagram variant ([`LinkBody::Datagram`]), in a cell of the session's table, handed to the
-/// session as [`PlacesStream::opened`] hands it.
-#[cfg(all(feature = "dtls", feature = "udp-listen"))]
-pub trait PlacesDatagram<N: CountKind>: PlacesStream<N> {
-    /// The datagram link `make` writes in a cell of `cells`, refused as [`PlacesStream::place`]
-    /// refuses a stream link.
-    fn place_datagram(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(
-            &mut MaybeUninit<DatagramFlow<Self::Place, N::Flag>>,
-        ) -> &mut DatagramFlow<Self::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError>;
-}
-
 /// A stack that listens on a port over a datagram socket a stack wrapping it opens (a `dtls/`
 /// port's socket, which seals each peer's datagrams and hands them up opened, from the address
 /// each came from) as on a `udp/` port of its own: each peer it tells apart a link of its own,
-/// placed as [`PlacesDatagram`] places one.
+/// placed as [`PlacesStream`] places every link, a datagram link being a flow as a stream is.
 #[cfg(all(feature = "dtls", feature = "udp-listen"))]
-pub trait ListensOver<N: CountKind>: PlacesDatagram<N> {
+pub trait ListensOver<N: CountKind>: PlacesStream<N> {
     /// The port over a socket of `Q`.
     type PortOver<Q: DatagramSocket + 'static>: crate::session_drive::LinkListener<Self::Pump, N>
     where
@@ -345,14 +328,14 @@ impl<N: CountKind> WrappedShape<N> {
     where
         S: DatagramSocket + 'static,
         N::Flag: HoldsSocket<S>,
-        T: PlacesDatagram<N>,
+        T: PlacesStream<N>,
     {
         let (rx, tx) = self
             .lent
             .buffers(S::LINK.mtu, self.tx_slots, self.tx_capacity)?;
         let fits = datagram_ends_fit(&socket, Some(peer));
-        let placed = T::place_datagram(&self.cells, fits, |place| {
-            let link = DatagramFlow::with_peer_in(place, socket, Some(peer), rx, tx);
+        let placed = T::place(&self.cells, fits, |place| {
+            let link = StreamFlow::with_peer_in(place, socket, Some(peer), rx, tx);
             if self.owner_waits {
                 link.wait_by_owner();
             }

@@ -348,10 +348,33 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
         match self {
-            LinkBody::Flow(flow) if flow.is_datagram() => self.send_blocking(close, reliability),
+            LinkBody::Flow(flow) if flow.is_datagram() => {
+                // The frames kept for the pacing go before the Close, after which the link is
+                // told no time to write them at.
+                #[cfg(feature = "fragment-pacing")]
+                flow.write_kept_now();
+                self.send_blocking(close, reliability)
+            }
             LinkBody::Flow(flow) => flow.tx_last(close),
             LinkBody::Added(link) => link.tx_last(close, reliability, at_once),
         }
+    }
+
+    // A datagram link paces its fragments by the time its session tells it; a stream writes no
+    // datagram, and a link the set adds answers for itself.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_fragments(&self, pacer: wz_session_core::fragment_pacing::FragmentPacer) -> bool {
+        on_flow!(self, flow => flow.pace_fragments(pacer))
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_to(&self, now_us: u64) {
+        on_flow!(self, flow => flow.pace_to(now_us))
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        on_flow!(self, flow => flow.paced_due_us())
     }
 
     // A flow's ring never refuses a frame handed back, so no sender keeps one for it.
@@ -593,6 +616,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.lends_until_next_receive())
     }
 
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        on_flow!(self, flow => flow.wake_on_input(waker))
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn input_wait(&self) -> Option<WaitOn> {
         on_flow!(self, flow => flow.input_wait())
@@ -619,7 +647,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 // flows whatever its place carried: the sizes of that body, read in each form the two features
 // below make. Held over a place of datagram sockets alone, of streams alone and of both, wherever
 // the crate is built for such a core.
-#[cfg(all(target_arch = "arm", feature = "session-slot"))]
+// A build that paces its fragments keeps their queue in the link as well (`fragment-pacing`), which
+// the sizes were read without.
+#[cfg(all(
+    target_arch = "arm",
+    feature = "session-slot",
+    not(feature = "fragment-pacing")
+))]
 #[allow(dead_code)]
 mod layout_bound {
     use super::LinkBody;

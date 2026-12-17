@@ -428,6 +428,10 @@ pub struct SocketOps {
     /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     ipv6: bool,
+    /// What a link over the socket is (`DatagramSocket::LINK`): `udp/` for a stream's, which no
+    /// datagram link is made over.
+    #[cfg(feature = "dtls")]
+    link: crate::udp_link::DatagramLink,
     local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
     #[cfg(feature = "link-interfaces")]
     local_toward: unsafe fn(&SocketPlace, SocketAddr) -> Option<SocketAddr>,
@@ -607,6 +611,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             room_wait: stream_room_wait::<S>,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             ipv6: false,
+            #[cfg(feature = "dtls")]
+            link: crate::udp_link::DatagramLink::UDP,
             local: no_local,
             #[cfg(feature = "link-interfaces")]
             local_toward: no_local_toward,
@@ -709,6 +715,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             room_wait: no_wait,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             ipv6: S::IPV6,
+            #[cfg(feature = "dtls")]
+            link: S::LINK,
             local: datagram_local::<S>,
             #[cfg(feature = "link-interfaces")]
             local_toward: datagram_local_toward::<S>,
@@ -819,6 +827,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         room_wait: line_room_wait::<S>,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         ipv6: false,
+        #[cfg(feature = "dtls")]
+        link: crate::udp_link::DatagramLink::UDP,
         local: no_local,
         #[cfg(feature = "link-interfaces")]
         local_toward: no_local_toward,
@@ -1364,8 +1374,23 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// ([`Self::ends`]).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn datagram_ends_fit(&self, peer: Option<SocketAddr>) -> bool {
-        self.local()
-            .is_some_and(|local| datagram_fits(self.table().ipv6, local, peer))
+        self.local().is_some_and(|local| {
+            // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
+            #[cfg(feature = "dtls")]
+            if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
+                return peer.is_none_or(|peer| {
+                    crate::udp_link::kind_ends_fit(self.datagram_link().kind, local, peer)
+                });
+            }
+            datagram_fits(self.table().ipv6, local, peer)
+        })
+    }
+
+    /// What a link over the socket is (`DatagramSocket::LINK`): its kind and the longest frame
+    /// one of its datagrams carries.
+    #[cfg(feature = "dtls")]
+    pub(crate) fn datagram_link(&self) -> crate::udp_link::DatagramLink {
+        self.table().link
     }
 
     /// Send one datagram to `to` (`DatagramSocket::send_to`).
