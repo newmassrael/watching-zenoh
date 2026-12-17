@@ -224,6 +224,8 @@ pub use crate::runtime_impl::OsEntropy;
 /// The type of [`TxQueueConf::allocation`], so a caller that fills the queue's configuration
 /// names it where it names the configuration.
 pub use wz_session_core::link::QueueAllocation;
+/// The namespace a session is made in ([`new_session_actions_made_in`]).
+pub use wz_session_core::session_actions::MadeIn;
 /// The type of [`TxQueueConf::held_drop`], named where the configuration is.
 pub use wz_session_core::session_init_params::HeldDrop;
 /// The type of [`SessionInitParams::key_gate`], named where the bundle is.
@@ -447,13 +449,25 @@ pub fn new_session_actions<T: TimeSource>(
     params: SessionInitParams,
     clock: T,
 ) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
+    new_session_actions_made_in(driver, params, clock, MadeIn::default())
+}
+
+/// [`new_session_actions`] of a session made in `made_in`: the keys it originates are written
+/// under its namespace and what it receives is read out of it from its first byte, as upstream's
+/// session takes its namespace from its config at open. `MadeIn::default()` makes it in none.
+pub fn new_session_actions_made_in<T: TimeSource>(
+    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    params: SessionInitParams,
+    clock: T,
+    made_in: MadeIn,
+) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
     wz_session_core::fragment_pacing::admit(&params.policy, &params.limits)?;
     wz_session_core::link::LinkEndsText::ends_held_whole(&*driver)?;
-    // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic` now
-    // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),
-    // so neither the `Arc<dyn _>` driver arg nor the declared return type can
-    // back-infer `R` the way the former `Arc<Self>` return did.
-    let actions = SessionLinkActions::<TokioRuntime, T>::new_generic(driver, params, clock)?;
+    // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic_made_in` returns the
+    // non-injective `R::ActionsHandle<T>` (this profile's `Arc`), so neither the `Arc<dyn _>`
+    // driver arg nor the declared return type can back-infer `R`.
+    let actions =
+        SessionLinkActions::<TokioRuntime, T>::new_generic_made_in(driver, params, clock, made_in)?;
     // Declare this profile's reassembly budget to the TX side, so an
     // oversize send is refused where the caller can see it instead of being
     // fragmented into a chain this host's own dispatcher would drop

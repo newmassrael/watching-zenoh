@@ -238,12 +238,17 @@ impl<'a> KeyexprExt<'a> {
     pub fn parts_entry<'v>(
         value: &'v Bytes<'v, 4294967295>,
     ) -> wz_codecs::ext_entry::ExtEntryParts<'v> {
+        Self::run_entry(Bounded::lent(value))
+    }
+
+    /// The extension entry whose value is the run `value`, its pieces written one after the other.
+    fn run_entry(
+        value: Bounded<sce_forge_runtime::codec::FrameRun<'_>, 4294967295>,
+    ) -> wz_codecs::ext_entry::ExtEntryParts<'_> {
         wz_codecs::ext_entry::ExtEntryParts {
             header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
             body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZbuf(
-                wz_codecs::ext_zbuf::ExtZbufParts {
-                    value: Bounded::lent(value),
-                },
+                wz_codecs::ext_zbuf::ExtZbufParts { value },
             ),
         }
     }
@@ -297,20 +302,175 @@ fn envelope_header(form: DeclareQosExt, interest_id: Option<u64>) -> u8 {
 }
 
 /// The `Local`-arm wireexpr as the codec's parts: the key a declaration and an Interest laid out
-/// from their parts name (`LentDeclaration`, [`interest`]). `LengthOutOfRange` for a suffix past
-/// its `u16` length. The parts lend the suffix where the caller holds it, so they live no longer
-/// than it.
+/// from their parts name (`LentDeclaration`, [`interest`]). Its suffix is the run of `suffix`'s
+/// pieces under one length ([`KeyPieces`]); `LengthOutOfRange` where they hold more than its
+/// `u16` length. The parts lend the pieces where the caller holds them.
 fn local_parts<'a>(
     mapping_id: crate::wire_id::ExprId,
-    suffix: Option<&'a FrameText<'a>>,
+    suffix: Option<&'a [FrameText<'a>]>,
 ) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'a>, CodecError> {
     Ok(wz_codecs::wireexpr_local::WireexprLocalParts {
         id: mapping_id,
         suffix: suffix
-            .map(|text| Bounded::try_from(FrameTextRun::one(text)))
+            .map(|pieces| Bounded::try_from(FrameTextRun::new(pieces)))
             .transpose()?
             .into(),
     })
+}
+
+/// The namespace a declaration's literal key is written under ([`WrittenDeclaration::under_namespace`]):
+/// none where it is written as it is held.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+type KeyNamespace<'n> = Option<&'n str>;
+
+/// A build that writes no key under a namespace holds none.
+#[cfg(all(
+    not(feature = "routing-namespace"),
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+type KeyNamespace<'n> = core::marker::PhantomData<&'n str>;
+
+/// The pieces the suffix of a declaration's key is written from, held where its parts lend them:
+/// the declaration's suffix, or, for a literal key (id `0`) written under a namespace, the
+/// namespace, `/` and the suffix one after the other under one length, the key upstream's egress
+/// makes a text of its own (`zenoh/src/net/routing/namespace.rs` @
+/// `fn handle_namespace_egress(&self, key_expr: &mut WireExpr, new_keyexpr_declare: bool) {`).
+/// A key named by an alias passes as it is: its declaration carried the namespace.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+struct KeyPieces<'k> {
+    pieces: [FrameText<'k>; 3],
+    held: usize,
+}
+
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+impl<'k> KeyPieces<'k> {
+    fn of(
+        namespace: KeyNamespace<'k>,
+        mapping_id: crate::wire_id::ExprId,
+        suffix: Option<&'k str>,
+    ) -> Self {
+        const NONE: FrameText<'static> = FrameText::new("");
+        let rest = suffix.filter(|rest| !rest.is_empty());
+        match (namespace.filter(|_| mapping_id == 0), rest) {
+            (Some(namespace), Some(rest)) => Self {
+                pieces: [
+                    FrameText::new(namespace),
+                    FrameText::new("/"),
+                    FrameText::new(rest),
+                ],
+                held: 3,
+            },
+            // The namespace alone is the key where it prefixes an empty one.
+            (Some(namespace), None) => Self {
+                pieces: [FrameText::new(namespace), NONE, NONE],
+                held: 1,
+            },
+            (None, _) => Self {
+                pieces: [suffix.map_or(NONE, FrameText::new), NONE, NONE],
+                held: usize::from(suffix.is_some()),
+            },
+        }
+    }
+
+    /// The pieces the suffix is written from, `None` for a key with no suffix.
+    fn held(&self) -> Option<&[FrameText<'k>]> {
+        self.pieces.get(..self.held).filter(|held| !held.is_empty())
+    }
+}
+
+/// The suffix of a declaration's key, held where its parts lend it: a build that writes no key
+/// under a namespace writes the suffix alone.
+#[cfg(all(
+    not(feature = "routing-namespace"),
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+struct KeyPieces<'k> {
+    suffix: Option<FrameText<'k>>,
+}
+
+#[cfg(all(
+    not(feature = "routing-namespace"),
+    feature = "codec-declare",
+    any(
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        feature = "declare-relay"
+    )
+))]
+impl<'k> KeyPieces<'k> {
+    fn of(
+        namespace: KeyNamespace<'k>,
+        mapping_id: crate::wire_id::ExprId,
+        suffix: Option<&'k str>,
+    ) -> Self {
+        let _ = (namespace, mapping_id);
+        Self {
+            suffix: suffix.map(FrameText::new),
+        }
+    }
+
+    /// The suffix, `None` for a key with no suffix.
+    fn held(&self) -> Option<&[FrameText<'k>]> {
+        self.suffix.as_ref().map(core::slice::from_ref)
+    }
 }
 
 // ── Interest ─────────────────────────────────────────────────────────────────
@@ -338,7 +498,10 @@ fn local_wireexpr<'a>(
     suffix: Option<&'a FrameText<'a>>,
 ) -> Result<WireexprParts<'a>, CodecError> {
     Ok(WireexprParts {
-        body: WireexprPartsBody::WireexprLocal(local_parts(mapping_id, suffix)?),
+        body: WireexprPartsBody::WireexprLocal(local_parts(
+            mapping_id,
+            suffix.map(core::slice::from_ref),
+        )?),
     })
 }
 
@@ -789,14 +952,19 @@ impl LentDeclaration<'_> {
     /// runs, and no second measure of the kind is compiled.
     #[inline(never)]
     pub fn encoded_len(&self, form: DeclareQosExt) -> usize {
-        self.encoded_len_in(form, None)
+        self.encoded_len_in(form, None, KeyNamespace::default())
     }
 
     /// [`Self::encoded_len`] of the declaration written in the envelope of `interest`.
     #[inline(never)]
-    fn encoded_len_in(&self, form: DeclareQosExt, interest: Option<u64>) -> usize {
+    fn encoded_len_in(
+        &self,
+        form: DeclareQosExt,
+        interest: Option<u64>,
+        namespace: KeyNamespace<'_>,
+    ) -> usize {
         let mut out = Layout::count();
-        self.lay(form, interest, &mut out)
+        self.lay(form, interest, namespace, &mut out)
             .map_or(0, |()| out.counted())
     }
 
@@ -807,6 +975,7 @@ impl LentDeclaration<'_> {
         WrittenDeclaration {
             form,
             interest: None,
+            namespace: KeyNamespace::default(),
             declaration: self,
         }
     }
@@ -820,11 +989,13 @@ impl LentDeclaration<'_> {
     #[inline(never)]
     /// `interest` is the interest the envelope of a declaration that answers none of its own
     /// names (`Self::Subscriber`, `Self::Queryable`, `Self::Token`, `Self::Keyexpr`); an
-    /// answer's envelope names its own, and a retraction's none.
+    /// answer's envelope names its own, and a retraction's none. `namespace` is the one its
+    /// literal keys are written under ([`KeyPieces`]).
     fn lay(
         &self,
         form: DeclareQosExt,
         interest: Option<u64>,
+        namespace: KeyNamespace<'_>,
         out: &mut Layout<'_>,
     ) -> Result<(), CodecError> {
         use wz_codecs::declare::{DeclareEnvelopeParts, DeclareWire};
@@ -832,6 +1003,8 @@ impl LentDeclaration<'_> {
         let form = crate::declare_ext_qos::written_form(form);
         // A build of answers and retractions alone writes no envelope of its own interest.
         let _ = interest;
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = namespace;
         let envelope = |interest_id: Option<u64>| DeclareEnvelopeParts {
             header: envelope_header(form, interest_id),
             interest_id: interest_id.into(),
@@ -863,8 +1036,8 @@ impl LentDeclaration<'_> {
                 subscriber_id,
                 keyexpr,
             } => {
-                let suffix = FrameText::new(keyexpr);
-                let key = local_parts(0, Some(&suffix))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -902,8 +1075,8 @@ impl LentDeclaration<'_> {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
                     body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
-                let suffix = FrameText::new(keyexpr);
-                let key = local_parts(0, Some(&suffix))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -931,8 +1104,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 keyexpr,
             } => {
-                let suffix = FrameText::new(keyexpr);
-                let key = local_parts(0, Some(&suffix))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -960,8 +1133,8 @@ impl LentDeclaration<'_> {
                     interest_id: Some(interest_id).into(),
                     extensions: Maybe::none(),
                 };
-                let suffix = FrameText::new(keyexpr);
-                let key = local_parts(0, Some(&suffix))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -979,8 +1152,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 suffix,
             } => {
-                let suffix = suffix.map(FrameText::new);
-                let key = local_parts(mapping_id, suffix.as_ref())?;
+                let pieces = KeyPieces::of(namespace, mapping_id, suffix);
+                let key = local_parts(mapping_id, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1012,8 +1185,8 @@ impl LentDeclaration<'_> {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
                     body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
-                let suffix = suffix.map(FrameText::new);
-                let key = local_parts(mapping_id, suffix.as_ref())?;
+                let pieces = KeyPieces::of(namespace, mapping_id, suffix);
+                let key = local_parts(mapping_id, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1042,8 +1215,8 @@ impl LentDeclaration<'_> {
                 mapping_id,
                 suffix,
             } => {
-                let suffix = suffix.map(FrameText::new);
-                let key = local_parts(mapping_id, suffix.as_ref())?;
+                let pieces = KeyPieces::of(namespace, mapping_id, suffix);
+                let key = local_parts(mapping_id, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1062,8 +1235,8 @@ impl LentDeclaration<'_> {
                 all(feature = "session-multicast", feature = "alloc")
             ))]
             Self::Keyexpr { mapping_id, suffix } => {
-                let suffix = FrameText::new(suffix);
-                let key = local_parts(0, Some(&suffix))?;
+                let pieces = KeyPieces::of(namespace, 0, Some(suffix));
+                let key = local_parts(0, pieces.held())?;
                 let keyexpr = WireexprParts {
                     body: WireexprPartsBody::WireexprLocal(key),
                 };
@@ -1125,6 +1298,36 @@ impl LentDeclaration<'_> {
             ))]
             Self::UndeclareQueryable { id, key } => {
                 let value = key.map(KeyexprExt::value).transpose()?;
+                // Of the retractions, upstream prefixes only the literal key a queryable's names
+                // (`zenoh/src/net/routing/namespace.rs` @
+                // `DeclareBody::UndeclareQueryable(m) => {`): its inner header and id `0`, then
+                // the namespace, `/` and the key, one value.
+                #[cfg(feature = "routing-namespace")]
+                let pieces = key
+                    .map(|key| key.body)
+                    .filter(|body| {
+                        matches!(body, [head, 0, ..]
+                            if head & crate::declare_ext_keyexpr::INNER_HAS_SUFFIX != 0)
+                    })
+                    .zip(namespace)
+                    .map(|(body, namespace)| {
+                        use sce_forge_runtime::codec::FrameBytes;
+                        [
+                            FrameBytes::new(body.get(..2).unwrap_or_default()),
+                            FrameBytes::new(namespace.as_bytes()),
+                            FrameBytes::new(b"/"),
+                            FrameBytes::new(body.get(2..).unwrap_or_default()),
+                        ]
+                    });
+                #[cfg(feature = "routing-namespace")]
+                let named = match pieces.as_ref() {
+                    Some(pieces) => Some(KeyexprExt::run_entry(
+                        Bounded::new(sce_forge_runtime::codec::FrameRun::new(pieces))
+                            .ok_or(CodecError::LengthOutOfRange)?,
+                    )),
+                    None => value.as_ref().map(KeyexprExt::parts_entry),
+                };
+                #[cfg(not(feature = "routing-namespace"))]
                 let named = value.as_ref().map(KeyexprExt::parts_entry);
                 let body = wz_codecs::undecl_queryable::UndeclQueryableParts {
                     header: wire_const::D_MID_UNDECL_QUERYABLE,
@@ -1183,6 +1386,7 @@ impl LentDeclaration<'_> {
 pub struct WrittenDeclaration<'d, 'a> {
     form: DeclareQosExt,
     interest: Option<u64>,
+    namespace: KeyNamespace<'d>,
     declaration: &'d LentDeclaration<'a>,
 }
 
@@ -1198,7 +1402,16 @@ pub struct WrittenDeclaration<'d, 'a> {
         feature = "declare-relay"
     )
 ))]
-impl WrittenDeclaration<'_, '_> {
+impl<'d> WrittenDeclaration<'d, '_> {
+    /// The declaration with its literal keys written under `namespace`, as a session whose keys
+    /// carry one writes every declaration it makes: the namespace, `/` and the key are one key
+    /// ([`KeyPieces`]), and a queryable's retraction names it so. A key named by an alias, and
+    /// `None`, are written as they are held.
+    #[cfg(feature = "routing-namespace")]
+    pub fn under_namespace(self, namespace: Option<&'d str>) -> Self {
+        Self { namespace, ..self }
+    }
+
     /// The QoS the declaration is framed and sent at, as its owned `Declare` is read
     /// (`declare_ext_qos::read_declare_qos`): the declare QoS, which a `stamped` envelope
     /// carries and an `implied` one means. A token reply's envelope carries no `ext_qos` in
@@ -1214,7 +1427,8 @@ impl WrittenDeclaration<'_, '_> {
     /// The bytes the declaration encodes to in its form and envelope
     /// ([`LentDeclaration::encoded_len`]).
     pub fn encoded_len(&self) -> usize {
-        self.declaration.encoded_len_in(self.form, self.interest)
+        self.declaration
+            .encoded_len_in(self.form, self.interest, self.namespace)
     }
 
     /// The declaration written in the envelope of the interest `interest` names, as the
@@ -1230,7 +1444,8 @@ impl WrittenDeclaration<'_, '_> {
     pub fn write_into(&self, into: &mut [u8]) -> Result<usize, CodecError> {
         let len = self.encoded_len();
         let mut out = Layout::window(into.get_mut(..len).ok_or(CodecError::BufferOverflow)?);
-        self.declaration.lay(self.form, self.interest, &mut out)?;
+        self.declaration
+            .lay(self.form, self.interest, self.namespace, &mut out)?;
         match out.left() {
             Some(0) => Ok(len),
             _ => Err(CodecError::BufferOverflow),
@@ -1279,7 +1494,8 @@ impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
         // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
         // is written in turn.
         crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            self.declaration.lay(self.form, self.interest, out)
+            self.declaration
+                .lay(self.form, self.interest, self.namespace, out)
         })
     }
 }
@@ -3128,6 +3344,169 @@ mod tests {
         assert!(
             NamedKeyexpr::literal(&long, build_keys()).is_err(),
             "the long key is past every session's bound, so only the heap's body names it"
+        );
+    }
+
+    /// Every declaration written under a namespace is, byte for byte, the one written bare and
+    /// then decorated as upstream's egress decorates it (`crate::namespace::apply_egress_declare`):
+    /// a literal key under it, the namespace alone for an empty one, a keyexpr's definition
+    /// always, a queryable's retraction naming a literal key; an aliased key and the other
+    /// retractions as they are. Its count is its bytes, and the send's writer writes them. The
+    /// CONTROL is the bare writing, which differs exactly where a key is literal. Turned red by a
+    /// writer that prefixes an aliased key, drops the `/`, or leaves a queryable's retraction bare.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-frame",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn a_declaration_under_a_namespace_is_the_bare_one_the_namespace_decorates() {
+        use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+        use crate::policy_binding::PolicyValue;
+        use crate::queryable_info::QueryableInfo;
+
+        let namespace = OwnedNonWildKeyExpr::new("myns").expect("a namespace");
+        let literal = NamedKeyexpr::literal("a/b", build_keys()).expect("a key");
+        let aliased = NamedKeyexpr::new(5, "x/y", build_keys()).expect("a key");
+        let declared = core::num::NonZero::new(6).expect("a declared id");
+        let mut declarations = alloc::vec![
+            LentDeclaration::FinalReply { interest_id: 3 },
+            LentDeclaration::SubscriberReply {
+                interest_id: 3,
+                subscriber_id: 4,
+                keyexpr: "a/b",
+            },
+            LentDeclaration::QueryableReply {
+                interest_id: 3,
+                queryable_id: 4,
+                keyexpr: "a/b",
+                complete: true,
+            },
+            LentDeclaration::TokenReply {
+                token_id: 4,
+                keyexpr: "a/b",
+                interest_id: 3,
+            },
+            LentDeclaration::Keyexpr {
+                mapping_id: declared,
+                suffix: "a/b",
+            },
+            LentDeclaration::Keyexpr {
+                mapping_id: declared,
+                suffix: "",
+            },
+            LentDeclaration::UndeclareKeyexpr { mapping_id: 6 },
+        ];
+        for (mapping_id, suffix) in keys() {
+            declarations.push(LentDeclaration::Subscriber {
+                id: 1,
+                mapping_id,
+                suffix,
+            });
+            declarations.push(LentDeclaration::Queryable {
+                id: 2,
+                mapping_id,
+                suffix,
+                info: QueryableInfo::local(true),
+            });
+            declarations.push(LentDeclaration::Token {
+                id: 3,
+                mapping_id,
+                suffix,
+            });
+        }
+        for key in [None, Some(literal.ext()), Some(aliased.ext())] {
+            declarations.push(LentDeclaration::UndeclareSubscriber { id: 1, key });
+            declarations.push(LentDeclaration::UndeclareQueryable { id: 2, key });
+            declarations.push(LentDeclaration::UndeclareToken { id: 3, key });
+        }
+        let forms = [DeclareQosExt::Stamped, DeclareQosExt::Implied]
+            .into_iter()
+            .filter(|form| <DeclareQosExt as PolicyValue>::DOMAIN.contains(*form));
+        let (mut compared, mut prefixed, mut written_forms) = (0usize, 0usize, 0usize);
+        for form in forms {
+            written_forms += 1;
+            for (at, declaration) in declarations.iter().enumerate() {
+                let bare = declaration.written_as(form);
+                let mut decorated = bare.read_back().expect("the bare declaration reads back");
+                crate::namespace::apply_egress_declare(&namespace, &mut decorated)
+                    .expect("the namespace decorates it");
+                let under = bare.under_namespace(Some(namespace.as_str()));
+                let bytes = under.to_vec().expect("written under the namespace");
+                assert_eq!(
+                    bytes,
+                    owned_declare(&decorated),
+                    "{form:?} declaration {at}"
+                );
+                assert_eq!(written_by(&under).as_ref(), Ok(&bytes), "{form:?} {at}");
+                assert_eq!(under.encoded_len(), bytes.len(), "{form:?} {at}");
+                assert_eq!(
+                    bare.under_namespace(None).to_vec(),
+                    bare.to_vec(),
+                    "{form:?} {at}: no namespace writes it bare"
+                );
+                prefixed += usize::from(bytes != bare.to_vec().expect("written bare"));
+                compared += 1;
+            }
+        }
+        assert!(
+            written_forms > 0,
+            "CONTROL: the build's domain holds a form"
+        );
+        assert_eq!(compared, written_forms * declarations.len());
+        // Per form: the three answers that name a key, the two keyexpr definitions, the two
+        // literal keys of `keys()` for each of the three entity kinds, and the queryable's
+        // retraction naming a literal.
+        assert_eq!(prefixed, written_forms * (3 + 2 + 2 * 3 + 1));
+    }
+
+    /// A key that fits alone but not under the namespace is refused under it, as one past the
+    /// protocol's `u16` length is, and counts nothing; written bare it is the CONTROL. The same
+    /// key aliased is written as it is. Turned red by a writer that bounds the suffix alone, or
+    /// cuts the prefixed key short.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "declare-subscriber",
+        feature = "declare-keyexpr"
+    ))]
+    #[test]
+    fn a_key_that_fits_only_without_the_namespace_is_refused_under_it() {
+        let at_bound = "k".repeat(usize::from(u16::MAX));
+        let subscriber = LentDeclaration::Subscriber {
+            id: 1,
+            mapping_id: 0,
+            suffix: Some(&at_bound),
+        };
+        let keyexpr = LentDeclaration::Keyexpr {
+            mapping_id: core::num::NonZero::new(6).expect("a declared id"),
+            suffix: &at_bound,
+        };
+        for declaration in [subscriber, keyexpr] {
+            let bare = declaration.written_as(DeclareQosExt::Stamped);
+            assert!(
+                bare.to_vec().is_ok(),
+                "CONTROL: the key at the bound fits alone"
+            );
+            let under = bare.under_namespace(Some("ns"));
+            assert_eq!(under.to_vec().err(), Some(CodecError::LengthOutOfRange));
+            assert_eq!(written_by(&under).err(), Some(CodecError::LengthOutOfRange));
+            assert_eq!(under.encoded_len(), 0);
+        }
+        let aliased = LentDeclaration::Subscriber {
+            id: 1,
+            mapping_id: 5,
+            suffix: Some(&at_bound),
+        };
+        let aliased = aliased.written_as(DeclareQosExt::Stamped);
+        assert_eq!(
+            aliased.under_namespace(Some("ns")).to_vec(),
+            aliased.to_vec(),
+            "an aliased key is written as it is"
         );
     }
 }
