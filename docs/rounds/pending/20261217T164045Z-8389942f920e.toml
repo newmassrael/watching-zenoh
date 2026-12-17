@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the red arena preset test: a table's record row is compared with the record its own entries row names.
+'''
+changes = '''
+- tests::arena: the record grows a free-list link per entry, so a peer's transmit record is not a client's; the assertion names its row.
+'''
+verification = '''
+- the test by name red on main in the link-slots form, green after in that form and the listen form; static gates rc0.
+- Kind: defect fix (test only, image 0 B).
+'''
+carry = '''
+- none.
+'''
