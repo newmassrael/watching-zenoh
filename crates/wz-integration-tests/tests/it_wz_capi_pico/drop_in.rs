@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The pico C library as a C program links it: the shared object [`wz_capi_pico_cdylib`] finds,
-//! opened by name, its exports called through the C ABI.
+//! opened by name, its exports called through the C ABI. The same exports of another library of
+//! that ABI, the real zenoh-pico one, are reached the same way ([`PicoLib::open_at`]).
 //!
 //! The files here hold the library to what a C consumer sees, so they reach it through the same
 //! artifact rather than through the ABI crate's rlib: the rlib's exports would sit beside the real
@@ -11,6 +12,7 @@
 //! process's.
 
 use std::ffi::{c_char, c_void};
+use std::path::Path;
 
 use libloading::os::unix::{Library as UnixLibrary, RTLD_LOCAL, RTLD_NOW};
 use libloading::Library;
@@ -85,6 +87,28 @@ pub(crate) struct PicoLib {
         unsafe extern "C" fn(Handle, *mut MatchingStatus) -> i8,
     pub(crate) z_matching_listener_move: unsafe extern "C" fn(Handle) -> Handle,
     pub(crate) z_undeclare_matching_listener: unsafe extern "C" fn(Handle) -> i8,
+    pub(crate) z_keyexpr_from_str: unsafe extern "C" fn(Handle, *const c_char) -> i8,
+    pub(crate) z_keyexpr_loan: unsafe extern "C" fn(*const c_void) -> Handle,
+    pub(crate) z_keyexpr_move: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_keyexpr_drop: unsafe extern "C" fn(Handle),
+    pub(crate) z_declare_keyexpr: unsafe extern "C" fn(Handle, Handle, Handle) -> i8,
+    pub(crate) z_undeclare_keyexpr: unsafe extern "C" fn(Handle, Handle) -> i8,
+    pub(crate) z_closure_sample: unsafe extern "C" fn(
+        Handle,
+        Option<unsafe extern "C" fn(Handle, *mut c_void)>,
+        Option<unsafe extern "C" fn(*mut c_void)>,
+        *mut c_void,
+    ) -> i8,
+    pub(crate) z_closure_sample_move: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_declare_subscriber:
+        unsafe extern "C" fn(Handle, Handle, Handle, Handle, *const c_void) -> i8,
+    pub(crate) z_subscriber_move: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_undeclare_subscriber: unsafe extern "C" fn(Handle) -> i8,
+    pub(crate) z_sample_keyexpr: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_keyexpr_as_view_string: unsafe extern "C" fn(Handle, Handle) -> i8,
+    pub(crate) z_view_string_loan: unsafe extern "C" fn(*const c_void) -> Handle,
+    pub(crate) z_string_data: unsafe extern "C" fn(Handle) -> *const c_char,
+    pub(crate) z_string_len: unsafe extern "C" fn(Handle) -> usize,
 }
 
 /// The export `name` of `lib`, as the function type the caller states.
@@ -94,17 +118,21 @@ pub(crate) struct PicoLib {
 unsafe fn export<T: Copy>(lib: &Library, name: &str) -> T {
     let symbol = format!("{name}\0");
     *lib.get::<T>(symbol.as_bytes())
-        .unwrap_or_else(|e| panic!("the pico C library does not export {name}: {e}"))
+        .unwrap_or_else(|e| panic!("the library does not export {name}: {e}"))
 }
 
 impl PicoLib {
     /// The library [`wz_capi_pico_cdylib`] finds, opened and resolved.
     pub(crate) fn open() -> Self {
-        let path = wz_capi_pico_cdylib();
+        Self::open_at(&wz_capi_pico_cdylib())
+    }
+
+    /// The library of the pico C ABI at `path`, opened in a namespace of its own and resolved.
+    pub(crate) fn open_at(path: &Path) -> Self {
         // SAFETY: the library's initialisers are the C library's own, as a C program runs them;
         // each export is resolved as the C signature the pico headers give it.
         unsafe {
-            let lib: Library = UnixLibrary::open(Some(&path), RTLD_NOW | RTLD_LOCAL)
+            let lib: Library = UnixLibrary::open(Some(path), RTLD_NOW | RTLD_LOCAL)
                 .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()))
                 .into();
             Self {
@@ -134,6 +162,22 @@ impl PicoLib {
                 z_publisher_get_matching_status: export(&lib, "z_publisher_get_matching_status"),
                 z_matching_listener_move: export(&lib, "z_matching_listener_move"),
                 z_undeclare_matching_listener: export(&lib, "z_undeclare_matching_listener"),
+                z_keyexpr_from_str: export(&lib, "z_keyexpr_from_str"),
+                z_keyexpr_loan: export(&lib, "z_keyexpr_loan"),
+                z_keyexpr_move: export(&lib, "z_keyexpr_move"),
+                z_keyexpr_drop: export(&lib, "z_keyexpr_drop"),
+                z_declare_keyexpr: export(&lib, "z_declare_keyexpr"),
+                z_undeclare_keyexpr: export(&lib, "z_undeclare_keyexpr"),
+                z_closure_sample: export(&lib, "z_closure_sample"),
+                z_closure_sample_move: export(&lib, "z_closure_sample_move"),
+                z_declare_subscriber: export(&lib, "z_declare_subscriber"),
+                z_subscriber_move: export(&lib, "z_subscriber_move"),
+                z_undeclare_subscriber: export(&lib, "z_undeclare_subscriber"),
+                z_sample_keyexpr: export(&lib, "z_sample_keyexpr"),
+                z_keyexpr_as_view_string: export(&lib, "z_keyexpr_as_view_string"),
+                z_view_string_loan: export(&lib, "z_view_string_loan"),
+                z_string_data: export(&lib, "z_string_data"),
+                z_string_len: export(&lib, "z_string_len"),
                 _lib: lib,
             }
         }
