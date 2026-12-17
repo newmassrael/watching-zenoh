@@ -255,6 +255,16 @@ compile_error!(
     "wz-capi-pico: `transport-link-tls` (rustls) and `tls-mbedtls` (Mbed TLS) each provide the \
      tls/ link, and a library has one: name one of them"
 );
+// wz's `dtls/` link is Mbed TLS's DTLS sessions with cookies, which `wz-tls-mbedtls` builds on
+// Linux and QNX alone: a library for another target is refused here by name, in its own words.
+#[cfg(all(
+    feature = "link-dtls",
+    not(any(target_os = "linux", target_os = "nto"))
+))]
+compile_error!(
+    "wz-capi-pico: `link-dtls` runs over Mbed TLS's DTLS sessions, built on Linux and QNX \
+     alone: drop the feature from a library for this target"
+);
 // rustls holds a chain's dates to the host's wall clock (`wz-tls-rustls`'s `WALL_CLOCK`), which a
 // Zephyr image does not name: refused by name rather than by the missing clock. Mbed TLS is the
 // image's secure channel (`tls-mbedtls`).

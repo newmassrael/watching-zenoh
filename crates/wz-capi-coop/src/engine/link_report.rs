@@ -247,7 +247,9 @@ pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>
 /// no cause kept.
 pub(super) fn refused(why: Option<SendWireError>) -> LinkOutcome {
     match why {
-        Some(SendWireError::TransportUnavailable) => LinkOutcome::NoRoute,
+        Some(SendWireError::TransportUnavailable | SendWireError::NotCarried) => {
+            LinkOutcome::NoRoute
+        }
         Some(
             SendWireError::HeldConduit
             | SendWireError::NoRoom

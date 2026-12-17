@@ -5483,16 +5483,15 @@ mod tests {
     /// The parameters every role mints carry the snapshot its links were handed, not the build's.
     #[test]
     fn the_parameters_a_session_is_given_carry_the_snapshot_of_its_links() {
-        use wz_runtime_tokio::policy::LinkTieOrder;
+        use wz_runtime_tokio::policy::CrossingLinks;
         let build = SessionPolicy::defaults();
-        let other = if build.link_tie_order() == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
+        let other = match build.crossing_links() {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
         };
         let mut handed = SessionPolicy::defaults();
-        if handed.select_link_tie_order(other).is_err() {
-            // The build allows one order: there is no other snapshot to hand.
+        if handed.select_crossing_links(other).is_err() {
+            // The build allows one value: there is no other snapshot to hand.
             return;
         }
         let link_conf = LinkConf {
@@ -7018,15 +7017,14 @@ mod tests {
     #[cfg(feature = "peer")]
     #[test]
     fn the_registry_an_open_makes_holds_the_snapshot_of_its_stance() {
-        use wz_runtime_tokio::policy::LinkTieOrder;
-        let other = if peer_stance().session_policy.link_tie_order() == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
-        };
+        use wz_runtime_tokio::policy::CrossingLinks;
         let mut handed = peer_stance().session_policy;
-        if handed.select_link_tie_order(other).is_err() {
-            // The build allows one order: there is no other snapshot to hand.
+        let other = match handed.crossing_links() {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
+        };
+        if handed.select_crossing_links(other).is_err() {
+            // The build allows one value: there is no other snapshot to hand.
             return;
         }
         let state = open_blocking(
