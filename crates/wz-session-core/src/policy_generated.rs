@@ -17520,7 +17520,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 102] = [
+const OWN_ZENOH_PICO: [OwnValue; 104] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18149,7 +18149,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 102] = [
+const OWN_ZENOH_C: [OwnValue; 104] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18778,7 +18778,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 102] = [
+const OWN_ZENOH: [OwnValue; 104] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
