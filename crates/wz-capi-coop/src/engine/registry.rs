@@ -3127,13 +3127,20 @@ pub(super) mod test_faces {
                 super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
                     core::ptr::NonNull::from(&mut *place).cast(),
                     &SessionLimits::BUILD,
+                    wz_session_core::face_plane::SeatCells::none(),
                 )
             };
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))
                 .cast::<super::super::FacePlane<wz_capi_port::PortCallbacks>>();
             // SAFETY: `init_at` wrote a whole plane, in a box that is leaked, unmoved, and this
             // owner is its one owner.
-            unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
+            let plane = unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) };
+            // The queue of the changes of every cell of the session's faces, on the heap.
+            assert!(
+                plane.room_for(super::super::told::FACE_CELLS),
+                "the heap has room for the faces' cells"
+            );
+            plane
         };
         SessionState {
             engine: (),
@@ -4455,7 +4462,8 @@ mod tests {
                 faces, watchers, ..
             } = &mut held.state;
             let place = faces.get_mut(five.at()).expect("held");
-            watchers.went(&mut place.told.untold, row);
+            let seat = super::super::told::RowAt::Face(five.at()).seat();
+            watchers.went(&mut place.told.untold, row, seat);
             place.told.departed = true;
         }
         assert_eq!(told(&held), (true, true), "the departure is the place's");

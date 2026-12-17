@@ -569,6 +569,15 @@ use {
 type FacePlane<Abi> =
     wz_session_core::face_plane::FacePlane<CoopLocks, <Abi as EngineCallbacks>::FaceListeners>;
 
+/// The place of the session's [`FacePlane`] with the seats of its queue beside it, two for each
+/// cell of the faces the build fixes (`told::FACE_SEATS`).
+#[cfg(feature = "connectivity")]
+type SeatedFaces<Abi> = wz_session_core::face_plane::SeatedPlace<
+    CoopLocks,
+    <Abi as EngineCallbacks>::FaceListeners,
+    { told::FACE_SEATS },
+>;
+
 /// What an operation on a query's answer reads, under the session's lock, of the place it writes
 /// to (`Session::write_at_query_place`).
 #[cfg(feature = "queryable")]
@@ -12307,7 +12316,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         // Each member went with the group's session, as a member's that left alone does.
         #[cfg(feature = "connectivity")]
         if let Some(group) = group_at(&self.faces, &self.engine.groups, at) {
-            group.members_went(&self.watchers);
+            group.members_went(&self.watchers, at);
         }
         if outcome.warrants_rejoin() {
             return;
@@ -14171,7 +14180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             place.up.names = names;
             if watched {
-                watchers.came(&mut place.told.links);
+                watchers.came(&mut place.told.links, told::RowAt::Link(at).seat());
             }
         }
     }
@@ -14201,7 +14210,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`lose_face_link`).
         if !ends_face {
             if watched {
-                watchers.went(&mut place.told.links, (row, texts));
+                watchers.went(
+                    &mut place.told.links,
+                    (row, texts),
+                    told::RowAt::Link(at).seat(),
+                );
             }
             #[cfg(feature = "link-facts")]
             self.count_link_lost(face_at);
@@ -14247,7 +14260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The names are kept as the link goes: the face's place may name the link that joined
         // it by the time the departure is handed out, where that link goes with the face.
         let told = (row, place.up.names.clone());
-        watchers.went(&mut place.told.links, told);
+        watchers.went(&mut place.told.links, told, told::RowAt::Link(at).seat());
     }
 
     #[cfg(feature = "link-facts")]
@@ -14374,7 +14387,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 .wire()
                                 .is_some_and(|wire| wire.closed_whole());
                     }
-                    self.watchers.went(&mut place.told.untold, row);
+                    self.watchers
+                        .went(&mut place.told.untold, row, told::RowAt::Face(at).seat());
                 }
             }
             let face = place.face;
@@ -14443,7 +14457,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // row its facts keep once the session is let go of.
         #[cfg(feature = "connectivity")]
         if watched && facts.row.is_some() {
-            self.watchers.came(&mut place.told.untold);
+            self.watchers
+                .came(&mut place.told.untold, told::RowAt::Face(at).seat());
         }
         #[cfg(feature = "listen")]
         let role = place.row.life.role();

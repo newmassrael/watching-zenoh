@@ -2445,14 +2445,14 @@ impl<
         self.table()?.told_at(row)
     }
 
-    /// Every member of the group went with its session, which lets its rows go and reports no
-    /// departure of them: each departure is held untold, stamped by `reports`, its row kept until
-    /// it is told. A member that went before is not told again.
+    /// Every member of the group whose face is at place `at` went with its session, which lets its
+    /// rows go and reports no departure of them: each departure is held untold by `reports`, its
+    /// row kept until it is told. A member that went before is not told again.
     #[cfg(feature = "connectivity")]
-    pub(super) fn members_went(&self, reports: &impl FaceReports) {
+    pub(super) fn members_went(&self, reports: &impl FaceReports, at: usize) {
         for row in 0..self.member_rows() {
             if let Some(changes) = self.changes(row) {
-                changes.went(reports);
+                changes.went(reports, super::told::RowAt::Member(at, row).seat());
             }
         }
     }
@@ -3623,13 +3623,19 @@ impl<
     }
 
     /// Hold the change `event` makes of the group's members untold for the session's watchers of
-    /// its faces, stamped by `reports`, in the member's row of the group's member table: an
+    /// its faces, through `reports`, in the member's row of the member table of the group whose
+    /// face is at place `at`: an
     /// arrival in the row the member was admitted to, found by the address it sends from, and a
     /// departure in the row the table let go of and its told column keeps, named by the tag its
     /// records were handed under (`MulticastPeerLost::sender`, as the group keeps each member's
     /// apart). Under the session's lock.
     #[cfg(feature = "connectivity")]
-    pub(super) fn tell_member(&self, event: &IterationEvent<'_, '_>, reports: &impl FaceReports) {
+    pub(super) fn tell_member(
+        &self,
+        event: &IterationEvent<'_, '_>,
+        reports: &impl FaceReports,
+        at: usize,
+    ) {
         // SAFETY: under the session's lock, which the read that steps the group's session holds
         // whenever it changes the table's rows; the hand-out of an event holds the table shared,
         // and this writes nothing but the cells of its rows' told columns.
@@ -3648,19 +3654,19 @@ impl<
                     addr: arrived.locator,
                     whatami: arrived.whatami,
                 };
-                if let Some(changes) = table
+                if let Some((row, changes)) = table
                     .row_of(arrived.locator)
-                    .and_then(|row| table.told_at(row))
+                    .and_then(|row| Some((row, table.told_at(row)?)))
                 {
-                    changes.came(facts, reports);
+                    changes.came(facts, reports, super::told::RowAt::Member(at, row).seat());
                 }
             }
             IterationEvent::MulticastPeerLost(lost) => {
                 let row = usize::try_from(lost.sender)
                     .ok()
                     .and_then(|tag| tag.checked_sub(1));
-                if let Some(changes) = row.and_then(|row| table.told_at(row)) {
-                    changes.went(reports);
+                if let Some((row, changes)) = row.and_then(|row| Some((row, table.told_at(row)?))) {
+                    changes.went(reports, super::told::RowAt::Member(at, row).seat());
                 }
             }
             _ => {}
