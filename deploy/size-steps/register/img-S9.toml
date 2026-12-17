@@ -1,0 +1,8 @@
+title = "advanced on the L3 primitives"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["edge-AV2", "edge-AV3"]
+families = ["advanced"]
+cases = ["*"]
+owner = "size"

@@ -500,7 +500,7 @@ pub fn multicast_tx_reply_parts<R>(
 /// ([`crate::lent_request::RequestWriter`]), as a message lent for the call: framed as the owned
 /// `Request` is, on the band its own `ext_qos` (`qos`) names, reliable. `None` when its writer
 /// refuses it, with `f` not called.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-request"))]
+#[cfg(all(feature = "alloc", feature = "codec-push", feature = "request-query"))]
 pub fn multicast_tx_request<R>(
     writer: &crate::lent_request::RequestWriter<'_>,
     qos: crate::sample::QosLevel,
@@ -1049,7 +1049,10 @@ mod push_tests {
                 (framed.conduit, framed.qos),
                 (Conduit::new(Priority::DataHigh, true), qos)
             );
-            assert!(framed.droppable(), "dropped as its congestion control says");
+            assert!(
+                framed.droppable(&crate::session_init_params::TxQueueConf::upstream()),
+                "dropped as its congestion control says"
+            );
             assert!(framed.express(), "an express final leaves at once");
         }
         #[cfg(feature = "codec-declare")]
@@ -2059,7 +2062,7 @@ mod group_publications_written_from_parts {
     test,
     feature = "transport-stats",
     feature = "codec-push",
-    feature = "codec-request"
+    feature = "request-query"
 ))]
 mod lent_get_tallies {
     use super::*;

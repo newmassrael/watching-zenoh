@@ -31,6 +31,8 @@
 //! as carrying an unknown mandatory extension, where this codec reads the entry
 //! and the value.
 
+#![cfg(feature = "request-query")]
+
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::lent::{Query, QueryExtEntryVariant};
 use wz_codecs::query_value_zbuf::QueryValueZbufAfterShm;

@@ -1,0 +1,9 @@
+title = "a table of one face closes its link by the link's own end"
+design = "docs/size/steps/close-drain.md"
+section = "3"
+branch = "sessionsback-clean-1210"
+families = ["peers", "open-close"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [250, 450]
+measured = ["pico-client-coop-nostd=-909"]

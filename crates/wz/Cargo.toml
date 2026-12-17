@@ -794,9 +794,9 @@ runtime-no-std = []
 # engine-free (the last Lua-bound statechart), no wz statechart needs a
 # script engine, so the facade no longer forces a Lua VM into AP builds.
 #
-# The four behaviours zenoh runs in every build (a session's own put and get reaching its own
-# subscribers and queryables, and the answer to a peer's Interest and what it keeps) are the
-# exception: a session of this runtime stands in for zenoh's, so the facade puts `on` in the
+# The behaviours zenoh runs in every build (a session's own put and get reaching its own
+# subscribers and queryables, the answer to a peer's Interest and what it keeps, and the session
+# rules zenoh-pico's does not follow) are the exception: a session of this runtime stands in for zenoh's, so the facade puts `on` in the
 # domain of each one's policy. They compile no code; the session runs each where its policy is on.
 runtime-tokio = [
     "dep:wz-runtime-tokio",
@@ -807,6 +807,7 @@ runtime-tokio = [
     "wz-runtime-tokio/local-queryable",
     "wz-runtime-tokio/interest-future",
     "wz-runtime-tokio/interest-answer",
+    "wz-runtime-tokio/zenoh-session-rules",
 ]
 runtime-tokio-uring = ["runtime-tokio"]
 # R311y589 — no longer `[]`. Weak-forwards to the tokio host's pooled

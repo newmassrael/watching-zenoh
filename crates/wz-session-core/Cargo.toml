@@ -182,6 +182,7 @@ carries-advanced-time-grammar = []
 carries-scout-group-socket = []
 carries-scout-rx-verdicts = []
 carries-scout-wildcard-ask = []
+carries-zenoh-session-rules = []
 carries-scouting-ext-read-past = []
 carries-tx-fragment-credit = []
 carries-tx-held-wait = []
@@ -208,10 +209,12 @@ carries-link-takeover = []
 carries-handshake-regions = []
 carries-close-tells-peers = []
 carries-initial-final-every-peer-link = []
+carries-congestion-control-check = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
 carries-tls-empty-roots-refused = []
+carries-switch-doors = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -474,6 +477,12 @@ close-scope-link = ["codec-close"]
 # pico-compatible; an image of the zenoh preset leaves it off, and a Put or Del tag under a Request
 # is then refused by the decoder (SCE ADR 0072).
 request-put-del = ["wz-codecs/request-put-del", "rx-request"]
+# The Query body of a Request, read or written: the Query arm of `wz-codecs/request-query`, its
+# codecs, and the code that builds, reads and judges a Query. A node that neither answers nor asks
+# a query leaves it off; its Request decoder then crosses a Query body by its framing (SCE ADR 0072,
+# amendment of 2026-12-15), and the session passes a crossed body over as it passes over a Query
+# it has no queryable for, so the records after it in the frame are still read.
+request-query = ["codec-request", "wz-codecs/request-query"]
 # `alloc` brings `Box`/`Vec`/`String` into scope so the session machinery
 # (HashMap-backed mapping tables, Vec-backed ext chains, owned codec
 # byte buffers) can compose. R311di-2+ will gate the alloc-bound surface
@@ -585,6 +594,12 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # a mode it does not use. Additive (it adds modules and removes nothing), and it implies nothing: a
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
+
+# `row-name-lists`: a member of a row of a configuration document that holds a list of strings, each
+# once (`json5_rows::RowValue::Names`), as the pico ABI's `named-link-sets` reads the group rows a
+# set of links names by their ids. Without it a row's members hold a string, a whole number or a set
+# of numbers, and a document reader that names none of the lists pays no code for them.
+row-name-lists = []
 
 # `rx-key-plans` keeps a delivery plan in the row of each key a peer declared
 # (`session_tables::KeyPlan`): a message that names the key by its alias reaches the rows the plan
@@ -1243,13 +1258,13 @@ session-unicast-accept = ["rx-push", "rx-response", "rx-control"]
 # not have: it answers an InitSyn with an empty cookie
 # (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`) and keeps what it negotiated in the
-# handshake's own frame. Without this feature every accept is held as under
-# `handshake-cookie = fixed`, whatever the policy states: the InitAck carries the session's
-# configured cookie, nothing is drawn or minted for it, the negotiated state stays in the
-# accepting link's session until its OpenSyn, and the build links no cookie codec. It means
-# nothing without `session-unicast-accept` and does not bring it: on by default, and a crate that
-# takes this one without its defaults and accepts names it beside that role, as the pico ABI's
-# capability of the same name does, which the zenoh-pico preset leaves off.
+# handshake's own frame. Without this feature every accept is held, as under
+# `handshake-cookie = fixed` or `unchecked`, `stateless` being held as `fixed`: the InitAck
+# carries the session's configured cookie, nothing is drawn or minted for it, the negotiated state
+# stays in the accepting link's session until its OpenSyn, and the build links no cookie codec. It
+# means nothing without `session-unicast-accept` and does not bring it: on by default, and a crate
+# that takes this one without its defaults and accepts names it beside that role, as the pico
+# ABI's capability of the same name does, which the zenoh-pico preset leaves off.
 accept-cookie = []
 
 # clock-quality (the observation plane's clock with a quality) — the clock-quality statechart
@@ -1468,14 +1483,14 @@ multicast-ingress-gate = ["session-multicast", "alloc"]
 # (attachment ext extraction / selector-parameters projection / Err-form
 # reply emit); the wz-runtime-tokio side forwards its same-named features
 # here so the gated production arms compile consistently workspace-wide.
-query-queryable = ["codec-request", "codec-response", "rx-request"]
+query-queryable = ["request-query", "codec-response", "rx-request"]
 # The requesting end's own capabilities, which `query_options::QueryOptions` reads (moved down
 # from `wz-runtime-tokio`, whose same-named features forward here): `query-get` asks a query at
 # all; `query-target`, `query-timeout` and `query-consolidation` are the three request slots a
 # build may or may not honour. Gate-only: the type and its wire metadata are this crate's, and
 # the last hop that knows whether a slot is honoured is now the one that defines it. A node that
 # asks is answered: it receives the Responses and the ResponseFinal that end its query.
-query-get = ["rx-response"]
+query-get = ["rx-response", "request-query"]
 query-target = ["query-get"]
 query-timeout = ["query-get"]
 query-consolidation = ["query-get"]
@@ -1768,6 +1783,7 @@ dissect = [
     "codec-close",
     "codec-push",
     "codec-request",
+    "request-query",
     "codec-response",
     "codec-response-final",
     "codec-declare",
@@ -1907,7 +1923,7 @@ tx-held-wait = []
 # (`SessionLinkActions::set_chain_sender`) where a fragment past the first finds no room, and
 # goes on with it when that sender comes back with the same message, so a sender that may not wait
 # under the place sends a chain the link takes a fragment at a time. Where the one thread of the
-# session runs its one link, the link waits for its room in place and no sender comes back, so a
+# session runs its links, each link waits for its room in place and no sender comes back, so a
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]
@@ -1954,6 +1970,13 @@ tcp-mss-batch = []
 # that link. Without it the name is no link's, and a build that carries no QUIC holds no row for it.
 # Said to direct dependents as `DEP_WZ_SESSION_CORE_QUIC_DATAGRAM`, for their matches of the tag.
 link-quic-datagram = []
+
+# `link-dtls`: `dtls/`, a link of datagrams sealed by DTLS 1.2 (RFC 6347), wz's own beyond the
+# links upstream names, is a scheme of the endpoint grammar (`Scheme::Dtls`), a kind of link
+# (`LinkKind::Dtls`) and a protocol a rule names (`InterceptorLink::Dtls`), turned on by the
+# runtime that carries that link. Without it the name is no link's and the build holds no row for
+# it. Said to direct dependents as `DEP_WZ_SESSION_CORE_DTLS`, for their matches of the tag.
+link-dtls = []
 
 # `link-loss-count`: a count, on each link's transmit half, of the frames the session handed the
 # link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
@@ -2135,6 +2158,11 @@ wz-platform = { path = "../wz-platform", default-features = false, optional = tr
 # The model checker's atomics, threads and locks (`model`), for the tests alone.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The face a package implements and the place its crate takes in a build, which a policy's value
+# `package` is answered by (docs/design/package-extension-points.md). Both are no_std and depend on
+# nothing outside the two.
+wz-package-face = { path = "../wz-package-face" }
+wz-package-slot = { path = "../wz-package-slot" }
 # The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
 wz-heap = { path = "../wz-heap", optional = true }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
@@ -2210,13 +2238,12 @@ log = { version = "0.4", optional = true }
 # ES256 is a port each profile fills with the signature code it links, so no signature library
 # comes with it.
 wz-command-seal = { path = "../wz-command-seal", default-features = false, optional = true }
-# R311ei — HMAC-SHA256 anti-amplification cookie primitive (the
-# signing_key module). default-features = false keeps the RustCrypto
-# stack no_std so the Accepting-side cookie path cross-compiles to the
-# Layer G MCU targets (the OS-entropy constructor stays AP-only as a
-# free fn in wz-runtime-tokio; getrandom is NOT pulled here). zeroize's
-# `alloc` feature supplies the `Zeroizing<Vec<u8>>` key wrapper.
-hmac = { version = "0.12", default-features = false }
+# R311ei — the SHA-256 the anti-amplification cookie's HMAC (the signing_key
+# module, which spells RFC 2104 itself) is built on where the image's secure
+# channel brings none of its own (`signing_key::Sha256Two`).
+# default-features = false keeps it no_std so the Accepting-side cookie path
+# cross-compiles to the Layer G MCU targets (the OS-entropy constructor stays
+# AP-only as a free fn in wz-runtime-tokio; getrandom is NOT pulled here).
 sha2 = { version = "0.10", default-features = false }
 # `sha3` is not a runtime dependency of this crate: its one consumer, the usrpwd method's
 # HMAC-SHA3-256, is the `wz-auth` crate's. R2776 moved the SHAKE128 of an Open body's

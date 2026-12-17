@@ -307,6 +307,14 @@ impl<S: EncodingStorage> EncodingIn<S> {
         Self::read_inline(cursor)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `Encoding` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: EncodingFrom<'f> {
+        Self::read_into(cursor, _out);
+    }
+
     // RFC §synth-5-B flags primitive: per-bit-range accessors over
     // the carrier field. Single-bit (width=1) reads as bool; multi-bit
     // (width>=2) reads as the smallest unsigned integer that fits the
@@ -460,6 +468,21 @@ impl<'a> EncodingParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> EncodingParts<'a> {
+    /// The least value of `Encoding`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        packed_id: 0,
+        schema: ::sce_forge_runtime::codec::Maybe::none(),
+    };
+}
+
 impl<S: EncodingWrite> ::sce_forge_runtime::__private::Form for EncodingOwned<S> {}
 
 impl<S: EncodingWrite> EncodingForm for EncodingOwned<S> {
@@ -496,6 +519,7 @@ impl EncodingWire {
 
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn write_printed<S: EncodingForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _p_packed_id_has_schema_0: bool = src.schema().is_some();
         let _n_d_schema_len_0: usize = match src.schema() {

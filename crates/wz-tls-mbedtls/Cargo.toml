@@ -143,6 +143,24 @@ es256 = ["dep:wz-command-seal"]
 # the ECB mode header masks need (`WZ_TLS_QUIC`, `config/wz_tls_crypto_config.h`) are built only
 # for an image with a QUIC link. Needs `vendored` to build that configuration here.
 quic = ["dep:wz-quic"]
+# Sessions whose ends prove one pre-shared key (RFC 4279) in place of a certificate: TLS 1.2, its
+# PSK key exchange and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 5487), no peer
+# certificate read (`channel::Session::open_psk`, `stream::TlsDial::psk`). The certificate
+# sessions stay TLS 1.3 alone, each pinned to it. Off by default: the protocol version and its key
+# schedule (`WZ_TLS_PSK`, `config/`) are built only for an image whose links take such a key.
+# Needs `vendored` to build that configuration here.
+psk = []
+# Datagram sessions: DTLS 1.2 (RFC 6347) of a pre-shared key, with the cookie exchange a server holds
+# every client hello to and the window that discards a record received twice
+# (`channel::Session::dial_dtls_psk`, `channel::Session::accept_dtls_psk`, `channel::Cookies`).
+# Every datagram is at most `channel::DTLS_DATAGRAM_MAX` bytes. Off by default, and built for Linux
+# and QNX alone (refused by name elsewhere, src/lib.rs). Needs `vendored` to build that
+# configuration here. A link over such a socket is a `dtls/` link (`wz-runtime-coop`'s `dtls`). A
+# socket's datagram and a port's sessions are held on the heap (`alloc`), off the place a link is.
+dtls = ["psk", "alloc", "wz-runtime-coop/dtls"]
+# A datagram session's socket holds a sender that waits for its paced fragments as the socket below
+# does (`wz-runtime-coop`'s `fragment-pacing`), so a `dtls/` link paces as a `udp/` one.
+fragment-pacing = ["wz-runtime-coop/fragment-pacing"]
 
 [lints]
 workspace = true

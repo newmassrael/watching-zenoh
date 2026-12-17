@@ -1,0 +1,8 @@
+title = "the replay's declarations sent through the core's one send"
+design = "docs/size/steps/s2-one-declaration-writer.md"
+section = "8"
+status = "not-started"
+families = ["interest-replay"]
+cases = ["*"]
+owner = "size-request-sendchange-1215"
+estimate = [0, 450]

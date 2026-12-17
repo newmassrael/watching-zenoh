@@ -1046,15 +1046,6 @@ impl wz_capi_port::SessionApi for SharedSession {
         SharedSession::linkstate_regions(self)
     }
 
-    // The entry is the one the id its box keeps names.
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's.
-        unsafe { SharedSession::key_of_loan(self, words) }
-    }
-
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.session_limits().max_keyexpr_bytes()
     }

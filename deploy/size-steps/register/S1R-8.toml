@@ -1,0 +1,10 @@
+title = "the session's end is the life's Close to each face"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [400, 800]
+after = ["S1R-3"]
+deletes = ["end_faces", "keep_dial_only", "close_turn", "let_go_of_rows", "read_ends", "let_go_link"]

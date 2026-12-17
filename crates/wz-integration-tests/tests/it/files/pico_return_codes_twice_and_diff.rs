@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! §5.27 `api-compat-pico` — the codes zenoh-pico's doors answer where a session is closed, has
+//! no link, or holds nothing to read: one C driver, compiled against upstream's headers, linked to
+//! the real `libzenohpico.so` and to wz's build, and the two stdouts compared line for line.
+//!
+//! ## Why nothing here is written by hand
+//!
+//! Each code below was once a reading of upstream written into a comment and then into a test,
+//! and the reading was wrong: a closed session's put was said to find the transport cleared, a
+//! unicast `zp_send_join` to answer success, `zp_read` on a session with no peer to answer success.
+//! The test held wz to the comment. Here the reference library answers, in the same state, and
+//! wz is held to what it answered.
+//!
+//! ## The state a closed session is compared in
+//!
+//! zenoh-pico's `z_close` marks the session closed and keeps its transport
+//! (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
+//! while wz's close lets go of its links. The state zenoh-pico reaches with no link is the one its
+//! lease task leaves when a link is lost: the transport closed and cleared
+//! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`).
+//! The reference arm reaches that state after its close by the same two internal calls, which the
+//! library exports, so both arms' program-driven reads are asked about a closed session without a
+//! link. A closed session's own put and delete are not compared: zenoh-pico's take the link its
+//! close left up and answer success for a write the closed session lost, which wz refuses.
+//!
+//! ## The two drivers
+//!
+//! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete (with
+//! congestion controls the enum does not name too) and a publisher before the close, the declarations and the publisher's writes after it, and a close
+//! and the undeclaration of a plain key and of a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
+//! zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
+//! one: there the driver opens the session with no task and calls the library's own bodies of
+//! those three (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _zp_read(_z_session_t *zn, bool single_read) {`),
+//! which the public doors call and nothing else (`vendor/zenoh-pico/src/api/api.c` @
+//! `return _zp_read(_Z_RC_IN_VAL(zs), opt.single_read);`), against wz's single-threaded build.
+//!
+//! The reference arm's content is asserted before the equality: two drivers that failed alike
+//! print equal lines.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, compile_pico_program, graceful_terminate,
+    spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_pico_library_dir, PicoHeaderArm,
+};
+
+/// The multi-threaded driver. `argv[1]` is the demo's endpoint.
+const MT_DRIVER_SRC: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#include <zenoh-pico.h>
+
+static void row(const char *what, z_result_t rc) { printf("%s rc=%d\n", what, (int)rc); }
+
+static z_result_t put_on(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke) {
+    z_owned_bytes_t payload;
+    z_bytes_copy_from_str(&payload, "rc");
+    return z_put(s, ke, z_move(payload), NULL);
+}
+
+/* A put and a delete that state `congestion`, whatever the enum names. */
+static z_result_t put_stating(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke, int congestion) {
+    z_owned_bytes_t payload;
+    z_bytes_copy_from_str(&payload, "rc");
+    z_put_options_t options;
+    z_put_options_default(&options);
+    options.congestion_control = (z_congestion_control_t)congestion;
+    return z_put(s, ke, z_move(payload), &options);
+}
+
+static z_result_t delete_stating(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke, int congestion) {
+    z_delete_options_t options;
+    z_delete_options_default(&options);
+    options.congestion_control = (z_congestion_control_t)congestion;
+    return z_delete(s, ke, &options);
+}
+
+static z_result_t publisher_put(const z_owned_publisher_t *p) {
+    z_owned_bytes_t payload;
+    z_bytes_copy_from_str(&payload, "rc");
+    return z_publisher_put(z_loan(*p), z_move(payload), NULL);
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc < 2) {
+        printf("driver: usage: driver <endpoint>\n");
+        return 2;
+    }
+    z_owned_config_t cfg;
+    z_config_default(&cfg);
+    zp_config_insert(z_loan_mut(cfg), Z_CONFIG_MODE_KEY, "client");
+    zp_config_insert(z_loan_mut(cfg), Z_CONFIG_CONNECT_KEY, argv[1]);
+    z_owned_session_t s;
+    z_result_t rc = z_open(&s, z_move(cfg), NULL);
+    row("open", rc);
+    if (rc != Z_OK) {
+        return 1;
+    }
+
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str(&ke, "demo/rc/put");
+    z_owned_keyexpr_t declared;
+    row("declare-keyexpr", z_declare_keyexpr(z_loan(s), &declared, z_loan(ke)));
+    z_owned_keyexpr_t kept;
+    row("declare-kept", z_declare_keyexpr(z_loan(s), &kept, z_loan(ke)));
+    row("put-open", put_on(z_loan(s), z_loan(ke)));
+    row("delete-open", z_delete(z_loan(s), z_loan(ke), NULL));
+    const int unnamed[] = {2, 3, 7};
+    for (size_t i = 0; i < sizeof(unnamed) / sizeof(unnamed[0]); i++) {
+        row("put-unnamed-congestion", put_stating(z_loan(s), z_loan(ke), unnamed[i]));
+        row("delete-unnamed-congestion", delete_stating(z_loan(s), z_loan(ke), unnamed[i]));
+    }
+    z_owned_publisher_t publisher;
+    row("publisher-open", z_declare_publisher(z_loan(s), &publisher, z_loan(ke), NULL));
+
+    rc = z_close(z_loan_mut(s), NULL);
+    printf("close rc=%d closed=%d\n", (int)rc, (int)z_session_is_closed(z_loan(s)));
+
+    /* A view key declares its prefix first, a declared one only the publisher's filter. */
+    z_owned_publisher_t on_view;
+    row("publisher-closed-view", z_declare_publisher(z_loan(s), &on_view, z_loan(ke), NULL));
+    z_owned_publisher_t on_declared;
+    row("publisher-closed-declared",
+        z_declare_publisher(z_loan(s), &on_declared, z_loan(declared), NULL));
+    row("publisher-put-closed", publisher_put(&publisher));
+    row("publisher-delete-closed", z_publisher_delete(z_loan(publisher), NULL));
+
+    z_drop(z_move(publisher));
+    z_drop(z_move(declared));
+    z_drop(z_move(s));
+
+    /* Through the session the drop left: a loan of no session. */
+    row("close-dropped", z_close(z_loan_mut(s), NULL));
+    z_owned_keyexpr_t plain;
+    z_keyexpr_from_str(&plain, "demo/rc/plain");
+    row("undeclare-plain-on-dropped", z_undeclare_keyexpr(z_loan(s), z_move(plain)));
+    row("undeclare-declared-on-dropped", z_undeclare_keyexpr(z_loan(s), z_move(kept)));
+    printf("DONE\n");
+    return 0;
+}
+"#;
+
+/// The program-driven reads. `argv[1]` is an endpoint, `argv[2]` `listen` (the driver listens and
+/// nobody dials it) or `dial` (the driver is a client of a listening demo).
+///
+/// A listener nobody dialled is not read: zenoh-pico's unicast read takes the first peer of an
+/// empty list, whose value is not null but the list's null plus the node header
+/// (`vendor/zenoh-pico/src/collections/list.c` @
+/// `void *_z_slist_value(const _z_slist_t *node) { return _z_slist_node_value(node); }`), so its
+/// guard against no peer never holds and the read goes through that address
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `if (_z_unicast_client_read(ztu, curr_peer, &to_read)) {`). Upstream defines no answer there;
+/// the reference library dies of it.
+const ST_DRIVER_SRC: &str = r#"
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <zenoh-pico.h>
+#ifdef WZ_DRIVER_REFERENCE
+#include "zenoh-pico/protocol/definitions/transport.h"
+#include "zenoh-pico/transport/transport.h"
+#endif
+
+#if Z_FEATURE_MULTI_THREAD == 1
+/* The bodies the single-threaded doors call (the module doc). */
+static z_result_t drv_read(const z_loaned_session_t *s, bool single) {
+    return _zp_read(_Z_RC_IN_VAL(s), single);
+}
+static z_result_t drv_keep_alive(const z_loaned_session_t *s) {
+    return _zp_send_keep_alive(_Z_RC_IN_VAL(s));
+}
+static z_result_t drv_join(const z_loaned_session_t *s) { return _zp_send_join(_Z_RC_IN_VAL(s)); }
+#else
+static z_result_t drv_read(const z_loaned_session_t *s, bool single) {
+    zp_read_options_t options;
+    zp_read_options_default(&options);
+    options.single_read = single;
+    return zp_read(s, &options);
+}
+static z_result_t drv_keep_alive(const z_loaned_session_t *s) { return zp_send_keep_alive(s, NULL); }
+static z_result_t drv_join(const z_loaned_session_t *s) { return zp_send_join(s, NULL); }
+#endif
+
+static void release_link(z_owned_session_t *s) {
+#ifdef WZ_DRIVER_REFERENCE
+    _z_session_t *zn = _Z_RC_IN_VAL(z_loan(*s));
+    (void)_z_transport_close(&zn->_tp, _Z_CLOSE_GENERIC);
+    _z_transport_clear(&zn->_tp);
+#else
+    (void)s;
+#endif
+}
+
+static void row(const char *what, z_result_t rc) { printf("%s rc=%d\n", what, (int)rc); }
+
+/* The first answer of a run of reads that is not success: what a read answers once the link holds
+   nothing more, whatever the far end sent first. */
+static void first_not_ok(const char *what, const z_loaned_session_t *s, bool single) {
+    z_result_t rc = Z_OK;
+    for (int i = 0; i < 80 && rc == Z_OK; i++) {
+        rc = drv_read(s, single);
+    }
+    row(what, rc);
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc < 3) {
+        printf("driver: usage: driver <endpoint> <listen|dial>\n");
+        return 2;
+    }
+    bool dial = strcmp(argv[2], "dial") == 0;
+    z_owned_config_t cfg;
+    z_config_default(&cfg);
+    if (dial) {
+        zp_config_insert(z_loan_mut(cfg), Z_CONFIG_MODE_KEY, "client");
+        zp_config_insert(z_loan_mut(cfg), Z_CONFIG_CONNECT_KEY, argv[1]);
+    } else {
+        zp_config_insert(z_loan_mut(cfg), Z_CONFIG_MODE_KEY, "peer");
+        zp_config_insert(z_loan_mut(cfg), Z_CONFIG_LISTEN_KEY, argv[1]);
+    }
+    z_owned_session_t s;
+#if Z_FEATURE_MULTI_THREAD == 1
+    z_open_options_t open_options;
+    z_open_options_default(&open_options);
+    open_options.auto_start_read_task = false;
+    open_options.auto_start_lease_task = false;
+    z_result_t rc = z_open(&s, z_move(cfg), &open_options);
+#else
+    z_result_t rc = z_open(&s, z_move(cfg), NULL);
+#endif
+    row("open", rc);
+    if (rc != Z_OK) {
+        return 1;
+    }
+
+    if (dial) {
+        row("join", drv_join(z_loan(s)));
+        row("keep-alive", drv_keep_alive(z_loan(s)));
+        first_not_ok("read-drained", z_loan(s), false);
+        first_not_ok("read-single-drained", z_loan(s), true);
+    } else {
+        row("join", drv_join(z_loan(s)));
+        row("keep-alive-listener", drv_keep_alive(z_loan(s)));
+    }
+
+    rc = z_close(z_loan_mut(s), NULL);
+    printf("close rc=%d closed=%d\n", (int)rc, (int)z_session_is_closed(z_loan(s)));
+    release_link(&s);
+    row("read-closed", drv_read(z_loan(s), false));
+    row("read-single-closed", drv_read(z_loan(s), true));
+    row("keep-alive-closed", drv_keep_alive(z_loan(s)));
+    row("join-closed", drv_join(z_loan(s)));
+    z_drop(z_move(s));
+    printf("DONE\n");
+    return 0;
+}
+"#;
+
+/// Compile `source` in `dir` against `includes`, linked to `link` in `libdir`; the reference arm is
+/// compiled with `WZ_DRIVER_REFERENCE`, which reaches the library's internal transport calls.
+fn compile_arm(
+    dir: &Path,
+    source: &str,
+    includes: &[PathBuf],
+    libdir: &Path,
+    link: &str,
+    reference: bool,
+) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("the arm's build dir");
+    let src = dir.join("wz_pico_return_codes.c");
+    std::fs::write(&src, source).expect("write the driver source");
+    let defines: &[&str] = if reference {
+        &["WZ_DRIVER_REFERENCE"]
+    } else {
+        &[]
+    };
+    compile_pico_program(&src, &[], defines, dir, includes, libdir, link).unwrap_or_else(|diag| {
+        panic!(
+            "the return-code driver does not build against {link} in {}:\n{diag}",
+            libdir.display()
+        )
+    })
+}
+
+/// A demo listening over the link `scheme` names, its endpoint, and its guard; `label` names it
+/// in a failure.
+fn listening_demo(
+    label: &str,
+    scheme: &str,
+) -> (wz_integration_tests::common::ChildGuard, File, String) {
+    let demo = wz_ap_demo_binary();
+    assert_demo_binary_newer_than_sources(&demo);
+    let stderr = tempfile::tempfile().expect("the demo's stderr");
+    // A bare address is the demo's TCP listen, as every other leg of the demo states it.
+    let listen = if scheme == "tcp" {
+        "127.0.0.1:0".to_owned()
+    } else {
+        format!("{scheme}/127.0.0.1:0")
+    };
+    let (guard, log, port) = spawn_on_ephemeral_port(
+        &demo,
+        &["--listen", listen.as_str(), "--key", "demo/rc/**"],
+        "listening on 127.0.0.1:",
+        label,
+        stderr,
+    );
+    (guard, log, format!("{scheme}/127.0.0.1:{port}"))
+}
+
+/// Run `driver` with `args` and return what it printed; `arm` names it in a failure.
+fn run_driver(driver: &Path, args: &[&str], arm: &str) -> String {
+    let out = Command::new(driver)
+        .args(args)
+        .output_bounded()
+        .unwrap_or_else(|e| panic!("{arm}: run the driver: {e}"));
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{arm}: the driver exited {:?}\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
+
+/// The driver against a demo of its own listening over `scheme`, the demo stopped once the driver
+/// returned.
+fn run_against_demo(driver: &Path, mode: Option<&str>, scheme: &str, arm: &str) -> String {
+    let (mut demo, _log, endpoint) = listening_demo(&format!("{arm} demo"), scheme);
+    let mut args = vec![endpoint.as_str()];
+    args.extend(mode);
+    let stdout = run_driver(driver, &args, arm);
+    graceful_terminate(demo.child_mut(), Duration::from_secs(5));
+    stdout
+}
+
+/// Every line in `needles` is in the reference arm's output: the states the comparison is about
+/// were reached there, so an equality is not one between two drivers that stopped early.
+fn assert_reference_reached(reference: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(
+            reference.lines().any(|l| l == *needle),
+            "the REFERENCE arm has no `{needle}` line, so this leg would measure the harness \
+             rather than wz:\n{reference}"
+        );
+    }
+}
+
+fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
+    assert_eq!(
+        wz, reference,
+        "wz answers {what} otherwise than the real zenoh-pico.\n--- wz ---\n{wz}\n--- reference ---\n{reference}"
+    );
+}
+
+/// A put, a delete, a publisher's declaration and its writes, a close and an undeclaration answer
+/// what zenoh-pico answers for an open session, a closed one and a loan of no session.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \
+            listener; run by run-ci Layer E"]
+fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reference_lib = zenoh_pico_library_dir();
+    let includes = PicoHeaderArm::MultiThreaded.include_dirs();
+    let reference_driver = compile_arm(
+        &dir.path().join("reference"),
+        MT_DRIVER_SRC,
+        &includes,
+        &reference_lib,
+        "zenohpico",
+        true,
+    );
+    let cdylib = PicoHeaderArm::MultiThreaded.wz_cdylib();
+    let wz_driver = compile_arm(
+        &dir.path().join("wz"),
+        MT_DRIVER_SRC,
+        &includes,
+        cdylib.parent().expect("the cdylib has a parent"),
+        "wz_capi_pico",
+        false,
+    );
+    let reference = run_against_demo(&reference_driver, None, "tcp", "reference");
+    let wz = run_against_demo(&wz_driver, None, "tcp", "wz");
+
+    assert_reference_reached(
+        &reference,
+        &["open rc=0", "put-open rc=0", "close rc=0 closed=1", "DONE"],
+    );
+    assert_arms_agree(&wz, &reference, "a closed session's doors");
+}
+
+/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join and its
+/// KeepAlive, which it writes on its listening socket; not its read, which upstream does not
+/// define: [`ST_DRIVER_SRC`]), for a client whose link, a stream or one of datagrams, holds
+/// nothing more, and for a closed session without its link, what zenoh-pico answers.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "cc-compiles a driver against both libraries (wz's single-threaded build) and runs \
+            each as a listener and against a wz-ap-demo listener; run by run-ci Layer E"]
+fn the_program_driven_reads_answer_as_zenoh_pico_does() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reference_driver = compile_arm(
+        &dir.path().join("reference"),
+        ST_DRIVER_SRC,
+        &PicoHeaderArm::MultiThreaded.include_dirs(),
+        &zenoh_pico_library_dir(),
+        "zenohpico",
+        true,
+    );
+    let cdylib = PicoHeaderArm::SingleThreaded.wz_cdylib();
+    let wz_driver = compile_arm(
+        &dir.path().join("wz"),
+        ST_DRIVER_SRC,
+        &PicoHeaderArm::SingleThreaded.include_dirs(),
+        cdylib.parent().expect("the cdylib has a parent"),
+        "wz_capi_pico",
+        false,
+    );
+
+    // Nobody dials the listener: each arm on a port of its own.
+    let listen = |driver: &Path, arm: &str| {
+        let endpoint = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
+        run_driver(driver, &[endpoint.as_str(), "listen"], arm)
+    };
+    let reference = listen(&reference_driver, "reference");
+    let wz = listen(&wz_driver, "wz");
+    assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
+    assert_arms_agree(&wz, &reference, "a listener's program-driven reads");
+
+    let reference = run_against_demo(&reference_driver, Some("dial"), "tcp", "reference");
+    let wz = run_against_demo(&wz_driver, Some("dial"), "tcp", "wz");
+    assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
+    assert_arms_agree(&wz, &reference, "a client's program-driven reads");
+
+    // A link of datagrams: a single read whose receive found none.
+    let reference = run_against_demo(&reference_driver, Some("dial"), "udp", "reference");
+    let wz = run_against_demo(&wz_driver, Some("dial"), "udp", "wz");
+    assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
+    assert_arms_agree(&wz, &reference, "a datagram client's program-driven reads");
+}

@@ -114,3 +114,20 @@ not landed; its bodies are read by line and fixed.
 | L3-5 | F5 (api): the get one row with its legs in L3 | the engine's holders of a get | set after L3-4 |
 
 The figures of L3-2 onward are fixed again on the tip that L3-1 leaves, before their code.
+
+The lanes (coordinator, 2026-12-15): this lane carries L3-1 and L3-2; L3-3 goes with the put's
+structure (perf-tx-struct-1215), L3-4 with the receive's (perf-rx-struct-1215), and L3-5 with the
+get's (sz-get-1215). What L3-1 and L3-2 are judged by together is the area against zenoh-pico's
+family: F1 and F2 now 20,324 B on the client against zenoh-pico's 10,587 (declare 4,763,
+interest-replay 5,824), and 41,876 on the api against 13,636; the target is at or below
+zenoh-pico's, the structure's estimate about 9,000 on the client. L3-1 is built in this order,
+each step deleting an old path whole: (a) the undeclaration one body (`SessionTables::undeclare`
+with `settle`, the engine's `undo` and `tell_gone`), a key's hold given back and a filter's
+going by the same body; (b) the declaration one body, the order handed to the tables; (c) the key
+step and the admission each one body inside L3.
+
+Folded on 2026-12-16 (b), (c) and the refusal given back by key: built over (a), they grew every
+image. By symbol, on nostd, pdef, api and ship, the declaring bodies read +2,093, +2,825, +3,012 and
++4,289 and the give-back +338, +301, +336 and +801, because `declare_row` took the engine's
+branches in as one more body per order form and deleted none of the same size. Only (a) is kept, on
+its own branch. (b) is designed again from the relation of rows, with the order's forms gone first.

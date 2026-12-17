@@ -1,0 +1,10 @@
+title = "each step's sink handed the row the turn found, not finding it again by its place"
+design = "docs/size/steps/face-site-lends.md"
+section = "4"
+status = "branch"
+branch = "row-once-main-1216"
+change = "I79ff0f8eff71fbbb9c00f2071e02f04f94415bb6"
+families = ["read-turn", "inbound", "query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "cp-f2"
+measured = ["pico-api-coop-nostd=-1088", "pico-client-coop-nostd=+0"]

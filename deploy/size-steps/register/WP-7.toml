@@ -1,0 +1,10 @@
+title = "the standing wait set kept by the host's own readiness set where it has one"
+design = "docs/size/win-design/win-peer.md"
+section = "6"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-peer-coop"]
+owner = "pp-wait"
+estimate = [0, 500]
+after = ["WP-1"]
+deletes = ["net::poll_on"]

@@ -1,0 +1,9 @@
+title = "a socket's failure read into the link's fault by one body"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e6-1211"
+families = ["links"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [150, 250]

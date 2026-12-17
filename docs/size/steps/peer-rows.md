@@ -1362,6 +1362,57 @@ ledger's to say: the symbol tables main sent cut each name before its method, so
 growth (`engine::replay`, `engine::deliveries`) is not attributed here. Receive Ir: none; a
 Push's walk reads the one face as it did.
 
+### 7.17 R3b's first step: the session's one room, and no span of a face's own
+
+A face's peer composed the key of an alias over a base in a room of its own: a row lent from the
+span of its place where faces come and go (`ComposeRow`), a row inline in its tables in a region
+or on use (`ComposeInline`), the room a trait of the policy (`Storage::Compose`). That row was
+the whole of what a place's span held, so a session paid a row and a span's walk for each place.
+
+- **The room is the session's.** Where the session keeps its peers' rows in its pools, one row
+  kept with the pools' directory (`SessionRoom` in `PeerSpaces`), taken by one hold at a time
+  (`ComposeHold`, `KeySpace::compose_room`), every take under the session's hold, which
+  `KeyStore::assert_owner_lock` states; a session that lent no pools has no room and refuses
+  every key it would compose, as it refuses every row it would keep. No lock was the
+  face's: every compose ran under the session's hold through `&mut` of the face's side, and
+  the one path that hands a key out with the session let go of (`lend_in_place_apart`)
+  composes into its caller's row, never into the room. A second take while a hold is out is a
+  debug assertion and, in a release build, a refusal (`CapacityFull`), never a second writer.
+  Heap and Static compose into a buffer of their own as before. A region, which holds one face,
+  and OnUse, whose tables keep what the peer writes inline, keep the row inline in the face's
+  tables (`ComposeInline`): the region's one face's row is its session's one, and the first tip
+  that moved both into the session's room grew the client's image by 408 B and pdef's by 32 B
+  (the hold's take, release and `KeyexprOut` arms where an inline row costs none), so that form
+  is refused for the cases of one face.
+- **A face's place stands alone.** With no row to lend, the span went: the plan's row of a
+  face's peer tables (`ArenaPart::PeerTables`), the set's description (`set_peer_bytes`,
+  `FaceRow::places`, `FaceRow::lend_set_at`, `FACE_ROW_LINES`) and the place's span in
+  `SetSource` are gone; a set of a session whose faces come and go is written over its row's
+  zero bytes and handed the session's key arena as a region's is, its peer's rows in the
+  session's pools.
+- **Held by:** `peer_tables::lent_tests`'
+  `two_faces_compose_the_keys_they_alias_in_turn_each_its_own` (written first, on the room of
+  each face: red if one face's compose reads the other's base or alias);
+  `pubsub::in_place`'s `two_sides_of_a_session_compose_in_its_one_room_in_turn`;
+  `key_arena`'s `a_sessions_room_is_taken_by_one_hold_after_another`,
+  `a_second_hold_of_a_sessions_room_is_stopped` (red if a second hold is let take the room)
+  and `a_session_that_lent_no_pools_has_no_room`; `bounded`'s
+  `an_inline_room_composes_in_its_own_row`;
+  `registry::tests`' `the_sets_part_holds_a_place_for_each_set_the_plan_counts` (red if a
+  place lies apart from the run, one place's bytes apart) and
+  `faces_that_come_take_nothing_more_of_the_arena` (red if a face that comes is lent from the
+  arena).
+
+**Expected.** Each place a key row's bytes smaller where faces come and go, and the span's walk, the description and the plan's row out of
+the text of every laid-out build. The four images are the coordinator's `size-verdict` to read;
+nothing is claimed here before it.
+
+**Left.** One form of the peer's side for one face and many is not reached by this step: the
+client keeps its tables as one face's, the peer its pools and the lent ids that name a row in
+them. Whether a client held as a pool of one face folds the lent ids away (a generic capacity of
+one, the id a constant) is measured on this step's tip before it is designed; a room or a table
+of each face's, which grows the RAM by faces times faces, is refused.
+
 ## 8. Where the cases end
 
 ### 8.1 The step, read two ways (diagnosis)

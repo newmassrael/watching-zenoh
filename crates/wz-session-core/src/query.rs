@@ -157,7 +157,7 @@ use sce_forge_runtime::codec::CodecError;
 // `dispatch_borrowed`) carries none of these — the same wire-data-helper
 // split as `SubscriberRegistry::dispatch_push` (R311g1 signature
 // stability), now also alloc-aware.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 use crate::wire::parts::QueryOwned;
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
 use crate::wire::{RequestOwned, RequestOwnedVariant};
@@ -170,7 +170,11 @@ use crate::wire::{RequestOwned, RequestOwnedVariant};
 use crate::wire::ResponseOwned;
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::wireexpr_resolve::MappingSpaces;
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-request",
+    any(feature = "request-query", feature = "request-put-del")
+))]
 use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
 };
@@ -228,7 +232,7 @@ use crate::sample::{EncodingHint, TimestampHint};
 // extraction. cfg-off: callback always observes attachment=None.
 // Signature stable (returns Option), behavior change is the early
 // short-circuit at the function entry.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn extract_query_attachment(query: &QueryOwned) -> Option<&[u8]> {
     #[cfg(not(feature = "query-attachment"))]
     {
@@ -252,7 +256,7 @@ fn extract_query_attachment(query: &QueryOwned) -> Option<&[u8]> {
 /// `descriptors` or the four stats partitions answered every GET as if none
 /// had been given. Upstream's admin handler reads `query.parameters()` on the
 /// query it was routed (`zenoh/src/net/runtime/adminspace.rs` @ `query.parameters().get("per_transport") != Some("false"),`).
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 pub fn query_parameters(query: &QueryOwned) -> Option<&[u8]> {
     #[cfg(feature = "query-selector-parameters")]
     {
@@ -270,7 +274,7 @@ pub fn query_parameters(query: &QueryOwned) -> Option<&[u8]> {
 
 /// [`query_parameters`] of a routed Request: `None` for a body that is not a
 /// Query (a Put or a Del carries no selector).
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 pub fn request_query_parameters(request: &RequestOwned) -> Option<&[u8]> {
     match &request.body {
         RequestOwnedVariant::CodecZenohQuery(query) => query_parameters(query),
@@ -283,7 +287,7 @@ pub fn request_query_parameters(request: &RequestOwned) -> Option<&[u8]> {
 /// Request carries, under the feature gate that decides whether a queryable may see it, so that
 /// the view is the one the table of queryables hands its own, for a reader that routes by itself.
 #[cfg(all(
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     feature = "alloc"
 ))]
@@ -305,7 +309,7 @@ pub struct RequestQueryView {
 }
 
 #[cfg(all(
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     feature = "alloc"
 ))]
@@ -391,7 +395,7 @@ impl RequestQueryView {
 // Signature stable (returns Option); `query-source-info` off
 // short-circuits to None so a `codec-request` subset that does not
 // compose querier provenance carries no source-info decode path.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::SourceInfo> {
     #[cfg(not(feature = "query-source-info"))]
     {
@@ -412,7 +416,7 @@ fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::Source
 // stamping uses). Signature stable (returns Option); `query-value` off
 // short-circuits to None so a `codec-request` subset that does not compose
 // querier values carries no value decode path.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn extract_query_value_parts(query: &QueryOwned) -> Option<crate::encoding::ValueParts<'_>> {
     #[cfg(not(feature = "query-value"))]
     {
@@ -427,7 +431,7 @@ fn extract_query_value_parts(query: &QueryOwned) -> Option<crate::encoding::Valu
 }
 
 /// [`extract_query_value_parts`] with the encoding as an owned hint.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn extract_query_value(query: &QueryOwned) -> Option<(crate::sample::EncodingHint, &[u8])> {
     #[cfg(not(feature = "query-value"))]
     {
@@ -448,7 +452,7 @@ fn extract_query_value(query: &QueryOwned) -> Option<(crate::sample::EncodingHin
 /// lent storage (a query built in this process, or decoded with no frame to share),
 /// because there is then nothing to share and the borrowed form reads the same bytes.
 /// Without `rx-shared-bytes` there is no storage to share, and this is always `None`.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn extract_query_attachment_shared(query: &QueryOwned) -> Option<crate::link::RxBytes> {
     #[cfg(all(feature = "query-attachment", feature = "rx-shared-bytes"))]
     {
@@ -482,7 +486,7 @@ fn extract_query_attachment_shared(query: &QueryOwned) -> Option<crate::link::Rx
 /// `None` in the cases [`extract_query_attachment_shared`] is, and also when the
 /// value is not the plain shape (a list of slices after a shared-memory marker is
 /// read through the resolver by the dispatcher, not here).
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn extract_query_value_shared(
     query: &QueryOwned,
 ) -> Option<(crate::sample::EncodingHint, crate::link::RxBytes)> {
@@ -1453,7 +1457,7 @@ impl QueryReply {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack,
             } => {
-                // An empty text is an Err that names no key (`ReplyParts::with_err_key`).
+                // An empty text is an Err that names no key (`ReplyParts::with_err_form`).
                 let mut builder = if keyexpr_literal.is_empty() {
                     crate::response_build::ResponseErrBuilder::keyless(rid, &payload)
                 } else {
@@ -2596,7 +2600,7 @@ mod in_place;
 pub use in_place::request_final;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 pub mod pinned;
 
 impl<C> QueryableRegistry<C, Profile> {
@@ -2961,7 +2965,7 @@ pub struct QueryEnvelope {
 /// (`fire_query`) or from a Request read where
 /// its frame lies (`dispatch_request_in_place`), and fired by one body
 /// (`QueryPeer::fire_projection`).
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 struct QueryProjection<'q> {
     /// The selector parameters.
     parameters: Option<&'q [u8]>,
@@ -2989,7 +2993,7 @@ struct QueryProjection<'q> {
 /// Whether a query's parameters or its attachment are longer than the bound for each admits.
 /// Taking the bounds as arguments keeps the rule testable at every value, where a build or a
 /// snapshot fixes only one.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 const fn request_past_bounds(
     parameters: Option<&[u8]>,
     attachment: Option<&[u8]>,
@@ -3092,7 +3096,37 @@ fn arrives_owing(body: &RequestOwnedVariant) -> bool {
     ) {
         return true;
     }
-    matches!(body, RequestOwnedVariant::CodecZenohQuery(_))
+    // A body read past by its framing owes nothing, as a Query no queryable of this build
+    // answers owes nothing.
+    #[cfg(feature = "request-query")]
+    if matches!(body, RequestOwnedVariant::CodecZenohQuery(_)) {
+        return true;
+    }
+    let _ = body;
+    false
+}
+
+/// A Request whose body a build without `request-query` reads past owes no Final as it arrives,
+/// held owned as where it lies.
+#[cfg(all(
+    test,
+    feature = "codec-request",
+    feature = "storage-profile",
+    feature = "alloc",
+    not(feature = "request-query")
+))]
+mod crossed_body {
+    use super::{arrives_owing, RequestOwned, RequestOwnedVariant};
+    use sce_forge_runtime::codec::SceCursor;
+
+    /// Turned red by a crossed body counted among the Requests that owe a Final.
+    #[test]
+    fn a_crossed_body_owes_no_final_held_owned() {
+        let bytes = [0x5C, 0x07, 0x05, 0x03];
+        let request = RequestOwned::decode(&mut SceCursor::new(&bytes)).expect("the Request reads");
+        assert!(matches!(request.body, RequestOwnedVariant::Crossed(_)));
+        assert!(!arrives_owing(&request.body));
+    }
 }
 
 /// What a publication's Request, a Put or a Del, is owed once its key is read: where the key
@@ -3184,7 +3218,7 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
     ///
     /// R311dx — gate carried by the enclosing
     /// `#[cfg(all(codec-request, alloc))] impl` (the `&QueryOwned` param).
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "request-query"))]
     pub fn local_query(
         &mut self,
         rid: crate::wire_id::RequestId,
@@ -3220,7 +3254,7 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// why the value rides beside it and not in it. `value.0` is the encoding the body's
     /// own value ext would have carried, and `value.1` is the same bytes the body carries
     /// for a build that reads only the plain shape, so the two readings agree.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "request-query"))]
     pub fn local_query_with_value(
         &mut self,
         envelope: QueryEnvelope,
@@ -3236,7 +3270,11 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// is shown `ts_stack` as the timestamp stack of the query, which for a query of the
     /// session's own is the one of its loopback leg (the interceptions of the node that asked,
     /// and the one of the node that answers).
-    #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "request-query",
+        feature = "pubsub-ts-stack"
+    ))]
     pub fn local_query_with_stack(
         &mut self,
         envelope: QueryEnvelope,
@@ -3267,7 +3305,7 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
 /// a context of the caller's, so a table whose rows are asked by a context of their own answers
 /// the session's own gets by the rule its peers' queries are answered by. How many rows were asked.
 #[cfg(all(
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     feature = "alloc"
 ))]
@@ -3414,16 +3452,45 @@ impl QueryPeer {
     {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         // A Query reaches the queryables; a publication reaches none and is owed its Final
-        // as its key reads (`owned_publication_outcome`); any other body owes nothing.
-        let query = match &request.body {
-            RequestOwnedVariant::CodecZenohQuery(q) => q,
+        // as its key reads (`owned_publication_outcome`); any other body, one read past by its
+        // framing included, owes nothing.
+        match &request.body {
+            #[cfg(feature = "request-query")]
+            RequestOwnedVariant::CodecZenohQuery(query) => self.dispatch_query_with(
+                queryables,
+                cx,
+                request,
+                query,
+                peer_keyexpr_table,
+                replies,
+            ),
             #[cfg(feature = "request-put-del")]
             RequestOwnedVariant::CodecZenohMsgPut(_) | RequestOwnedVariant::CodecZenohMsgDel(_) => {
-                return owned_publication_outcome(request, peer_keyexpr_table);
+                owned_publication_outcome(request, peer_keyexpr_table)
             }
-            _ => return DispatchOutcome::NOT_DISPATCHED,
-        };
+            _ => {
+                #[cfg(not(feature = "request-query"))]
+                let _ = (queryables, cx, replies, peer_keyexpr_table);
+                DispatchOutcome::NOT_DISPATCHED
+            }
+        }
+    }
 
+    /// The Query `query` that `request` carries, routed to the queryables that match its key:
+    /// the rest of [`Self::dispatch_request_with`] for that body.
+    #[cfg(all(feature = "alloc", feature = "request-query"))]
+    fn dispatch_query_with<'a, L: LocalQueryables, X, PS: Storage, OS: Storage>(
+        &mut self,
+        queryables: &mut L,
+        cx: &mut X,
+        request: &RequestOwned,
+        query: &QueryOwned,
+        peer_keyexpr_table: MappingSpaces<'a, PS, OS>,
+        replies: &mut dyn StagesReplies,
+    ) -> DispatchOutcome
+    where
+        L::Sink: QueryDelivered<X, L::RowId>,
+    {
         // R3044 -- the value of a query that arrived as a list of slices after a
         // shared-memory marker is read and acknowledged FIRST, before the query is
         // routed, as upstream's transport does for every message that carries a
@@ -3530,7 +3597,7 @@ impl QueryPeer {
     /// value that could not be read, counted by the receive state, and the caller
     /// drops the whole query.
     #[cfg(feature = "transport-shm")]
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "request-query"))]
     fn unswap_query_value(
         &mut self,
         query: &QueryOwned,
@@ -3571,6 +3638,7 @@ impl QueryPeer {
     /// routed (the caller owes its final, as for one that matched nobody), so the asker's query
     /// ends with no reply and does not wait out its timeout. The one body both receive paths fire
     /// through is the one place the bound is read.
+    #[cfg(feature = "request-query")]
     fn fire_projection<L: LocalQueryables, X>(
         &mut self,
         queryables: &mut L,
@@ -3796,7 +3864,7 @@ impl QueryPeer {
 
 /// What a queryable is shown of the owned query `query`, read off it ONCE for every queryable it
 /// is matched against; the fan-out is [`fire_query`].
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 fn project_owned_query<'q>(
     query: &'q QueryOwned,
     unswapped_value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
@@ -3864,7 +3932,7 @@ fn project_owned_query<'q>(
 }
 
 /// Who asks a query a fan-out delivers ([`fire_query`]).
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 #[derive(Clone, Copy)]
 struct Asker {
     /// This face's peer through its link, or the session itself: a queryable that answers only
@@ -3880,7 +3948,7 @@ struct Asker {
 /// lies makes are fired through this one body, over the queryables of either table, so the match,
 /// the responder and the view a handler gets cannot differ between them. `cx` is what each
 /// matched row is asked through ([`QueryDelivered`]).
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 fn fire_query<L: LocalQueryables, X>(
     queryables: &mut L,
     cx: &mut X,

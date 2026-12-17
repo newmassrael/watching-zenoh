@@ -474,7 +474,7 @@ impl TcpLinkMtu {
 pub const KEEP_ALIVE_PER_LEASE: u32 = 4;
 
 /// zenoh-pico's default `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`
-/// (`vendor/zenoh-pico/CMakeLists.txt` @
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 /// `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3 CACHE STRING "Default session lease expire factor.")`).
 pub const PICO_LEASE_EXPIRE_FACTOR: u32 = 3;
 
@@ -671,6 +671,13 @@ pub struct TxQueueConf {
     /// of a zenoh configuration: the queue of a session that speaks a dialect is built in it
     /// ([`Self::spoken_in`]).
     pub tells_its_end: bool,
+    /// The `droppable` policy: which messages the queue may drop when their link has no room
+    /// within their wait ([`Self::drops`]). Held in no byte where the build's domain is one
+    /// value.
+    pub droppable: crate::policy_binding::Bound<
+        crate::policy::Droppable,
+        { <crate::policy::Droppable as crate::policy_binding::PolicyValue>::HELD },
+    >,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -759,6 +766,7 @@ impl TxQueueConf {
         Self {
             no_progress_us: no_progress_us(policy, limits),
             expiry_keeps_session: policy.tx_expiry_keeps_session(),
+            droppable: crate::policy_binding::Bound::inside(policy.droppable()),
             ..Self::upstream()
         }
     }
@@ -786,6 +794,9 @@ impl TxQueueConf {
             replies_with_final: true,
             finals_block: false,
             tells_its_end: true,
+            droppable: crate::policy_binding::Bound::inside(
+                crate::policy::Droppable::BestEffortOrDrop,
+            ),
         }
     }
 
@@ -850,6 +861,7 @@ impl TxQueueConf {
             replies_with_final: policy.query_replies_with_final(),
             finals_block: true,
             tells_its_end: dialect.tells_peers_of_a_close(),
+            droppable: crate::policy_binding::Bound::inside(policy.droppable()),
         }
     }
 
@@ -863,6 +875,12 @@ impl TxQueueConf {
             tells_its_end: dialect.tells_peers_of_a_close(),
             ..self
         }
+    }
+
+    /// Whether a message sent `reliable` under `congestion` may be dropped when its link has no
+    /// room within its wait, by the queue's `droppable` policy (`Droppable::drops`).
+    pub const fn drops(&self, reliable: bool, congestion: crate::qos::CongestionControl) -> bool {
+        self.droppable.get().drops(reliable, congestion)
     }
 
     /// Refuse a size outside `1..=16`, as upstream's config does, and a no-progress window
@@ -954,6 +972,30 @@ impl CookieKey {
         #[cfg(not(all(feature = "session-unicast-accept", feature = "accept-cookie")))]
         {
             let _ = source;
+            Ok(Self {})
+        }
+    }
+
+    /// A key drawn as [`Self::draw`] draws one, whose MACs are built on `hash`
+    /// ([`SigningKey::from_entropy_hashed_by`]): the SHA-256 of the image's secure channel where
+    /// it has one, so the image links one compression. A build that mints no cookie draws nothing
+    /// and hashes nothing.
+    // Always inlined: in a build that mints no cookie, `hash` is then named by no code, so the
+    // function it names is not linked for it.
+    #[inline(always)]
+    pub fn draw_hashed_by<E: crate::entropy::EntropySource + ?Sized>(
+        source: &mut E,
+        hash: crate::signing_key::Sha256Two,
+    ) -> Result<Self, crate::entropy::EntropyUnavailable> {
+        #[cfg(all(feature = "session-unicast-accept", feature = "accept-cookie"))]
+        {
+            Ok(Self {
+                key: SigningKey::from_entropy_hashed_by(source, hash)?,
+            })
+        }
+        #[cfg(not(all(feature = "session-unicast-accept", feature = "accept-cookie")))]
+        {
+            let _ = (source, hash);
             Ok(Self {})
         }
     }
@@ -1437,6 +1479,46 @@ mod no_progress_tests {
         assert!(pico_queue().finals_block);
     }
 
+    /// Each queue drops what its session's `droppable` policy says: a best-effort message that
+    /// blocks is dropped under `best-effort-or-drop` and waits under `congestion-control`, in the
+    /// zenoh queue and the pico one alike, and the queue no session holds drops it as zenoh does.
+    /// Turned red by a queue that drops otherwise than its policy (`TxQueueConf::drops`), or a
+    /// constructor that does not read the policy.
+    #[test]
+    fn each_queue_drops_what_its_sessions_droppable_policy_says() {
+        use crate::policy::Droppable;
+        use crate::qos::CongestionControl;
+        let limits = crate::limits::SessionLimits::BUILD;
+        let mut seen = 0;
+        for value in [Droppable::CongestionControl, Droppable::BestEffortOrDrop] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_droppable(value).is_err() {
+                continue;
+            }
+            seen += 1;
+            let drops = value == Droppable::BestEffortOrDrop;
+            for queue in [
+                TxQueueConf::of_snapshot(&policy, &limits),
+                TxQueueConf::pico_of_snapshot(&policy, &limits),
+            ] {
+                assert_eq!(
+                    queue.drops(false, CongestionControl::Block),
+                    drops,
+                    "a best-effort blocking message under {value:?}"
+                );
+                assert!(queue.drops(true, CongestionControl::Drop), "{value:?}");
+                assert!(!queue.drops(true, CongestionControl::Block), "{value:?}");
+            }
+        }
+        assert!(seen > 0, "the build's domain holds a value of droppable");
+        if <Droppable as crate::policy_binding::PolicyValue>::DOMAIN
+            .contains(Droppable::BestEffortOrDrop)
+        {
+            assert!(TxQueueConf::upstream().drops(false, CongestionControl::Block));
+        }
+    }
+
     /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and
     /// drops at once with it off, as zenoh-pico's try-lock does; zenoh's queue waits whatever the
     /// snapshot says. Turned red by `pico_of_snapshot` reading anything but the policy, or
@@ -1852,6 +1934,61 @@ mod cookie_key_tests {
         }
         #[cfg(not(feature = "accept-cookie"))]
         let _ = (key, handed);
+    }
+
+    /// The SHA-256 a drawn key's MACs are built on, counted: `sha2`'s, each call added up.
+    static HASHED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    fn counted_sha256_two(head: &[u8], tail: &[u8]) -> [u8; 32] {
+        HASHED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        crate::signing_key::sha256_two(head, tail)
+    }
+
+    /// A source that fills every byte with one value.
+    struct Ones;
+
+    impl EntropySource for Ones {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            buf.fill(1);
+            Ok(())
+        }
+    }
+
+    /// An acceptor's key drawn with a hash of the image's MACs by that one, and a dry source
+    /// still refuses the draw. Turned red by a draw that keys its MACs with any other hash.
+    #[cfg(all(feature = "session-unicast-accept", feature = "accept-cookie"))]
+    #[test]
+    fn an_accepting_build_macs_by_the_hash_its_key_is_drawn_with() {
+        use crate::signing_key::cookie_payload_tag;
+
+        let mut dry = Dry(0);
+        assert_eq!(
+            CookieKey::draw_hashed_by(&mut dry, counted_sha256_two).err(),
+            Some(EntropyUnavailable)
+        );
+        let key = CookieKey::draw_hashed_by(&mut Ones, counted_sha256_two).expect("a filled draw");
+        let soft = CookieKey::draw(&mut Ones).expect("a filled draw");
+        let before = HASHED.load(core::sync::atomic::Ordering::SeqCst);
+        let tag = cookie_payload_tag(key.signing_key(), b"probe");
+        assert_eq!(
+            HASHED.load(core::sync::atomic::Ordering::SeqCst) - before,
+            2
+        );
+        assert_eq!(tag, cookie_payload_tag(soft.signing_key(), b"probe"));
+    }
+
+    /// A build that mints no cookie draws nothing and hashes nothing, whatever hash it is handed.
+    /// Turned red by a draw that asks the source, or hashes, where nothing signs.
+    #[cfg(not(all(feature = "session-unicast-accept", feature = "accept-cookie")))]
+    #[test]
+    fn a_build_that_mints_no_cookie_draws_nothing_for_a_hash() {
+        let mut dry = Dry(0);
+        let before = HASHED.load(core::sync::atomic::Ordering::SeqCst);
+        let _key = CookieKey::draw_hashed_by(&mut dry, counted_sha256_two)
+            .expect("nothing is drawn, so nothing refuses");
+        assert_eq!(dry.0, 0, "the source was not asked");
+        assert_eq!(HASHED.load(core::sync::atomic::Ordering::SeqCst), before);
+        let _ = Ones;
     }
 
     /// An acceptor without its stateless form (`accept-cookie`, off in the zenoh-pico preset)

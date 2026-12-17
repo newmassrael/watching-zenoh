@@ -1,0 +1,9 @@
+title = "the one end walk: expiry, hand-out and retirement"
+design = "docs/size/steps/get-one-life.md"
+section = "8"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [200, 600]
+measured = ["pico-api-coop-nostd=-1180"]
+after = ["get-G2"]

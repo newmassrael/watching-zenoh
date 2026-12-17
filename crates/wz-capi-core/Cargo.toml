@@ -85,6 +85,8 @@ default = [
     # A scouting window's wildcard ask socket on a host that lists no interface
     # (`scout-wildcard-ask`).
     "scout-wildcard-ask",
+    # The rules zenoh's session follows and zenoh-pico's does not (`zenoh-session-rules`).
+    "zenoh-session-rules",
     # A session's own put and get delivered to its own subscribers and queryables
     # (`local-subscriber`, `local-queryable`).
     "local-subscriber",
@@ -115,6 +117,9 @@ default = [
     # connect schedule (deploy/wz-config.toml, `reconnect-pace`, `peer-close-final`).
     "reconnect-pace",
     "peer-close-final",
+    # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
+    # face owed (deploy/wz-config.toml, `get-legs-by-face`).
+    "get-legs-by-face",
     # Each link's auth identifier and priorities, as zenoh's link reports them
     # (deploy/wz-config.toml, `link-accessors`).
     "link-accessors",
@@ -390,6 +395,10 @@ keyexpr-on-links = []
 matching-links = []
 link-set-reads = []
 entity-link-table = []
+# A set of a config document that names group rows by their ids (`wz-capi-pico/named-link-sets`),
+# which the pico ABI turns into slots at the open; the model has no document of sets, so the
+# feature only carries the capability's name.
+named-link-sets = []
 # How an entity's set is read (`ZEXT_LINK_RULE_*`, the pico ABI's `link_rule`), which the pico
 # ABI's cooperative engine carries out; the model reads no rule, so the feature only carries the
 # capability's name.
@@ -508,6 +517,10 @@ multicast-send-hold = []
 # capability's name.
 close-tells-peers = []
 initial-final-every-peer-link = []
+# The congestion control a door's options state judged by the session
+# (`wz-capi-pico/congestion-control-check`): a check of the pico ABI's own doors, so the feature
+# only carries the capability's name.
+congestion-control-check = []
 # A group's messages that leave their frame open for the messages after them
 # (`wz-capi-pico/group-tx-coalesce`): this engine's group writes from a task of its own whatever
 # is named, as zenoh's transmit task does, so the feature carries the capability's name and the
@@ -570,6 +583,10 @@ scout-rx-verdicts = []
 # interface (`wz-capi-c/scout-wildcard-ask`, deploy/wz-config.toml): this engine's window binds it
 # under the session's policy of that name (`scouting`), which the carrier lets a session turn on.
 scout-wildcard-ask = ["wz-session-core/carries-scout-wildcard-ask"]
+# The rules of a session that zenoh's follows and zenoh-pico's does not
+# (`wz-capi-c/zenoh-session-rules`, deploy/wz-config.toml): this engine's sessions run each under
+# its policy, and the carrier puts zenoh's value in that policy's domain.
+zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # A unicast `udp/` endpoint a peer listens on (`wz-capi-pico/udp-listen`): this engine's runtime
 # listens on `udp/` whatever is named, so the feature only carries the capability's name.
 udp-listen = []
@@ -600,6 +617,9 @@ handshake-sieve = ["wz-session-core/carries-handshake-sieve"]
 # run; the carriers put the policies' other values in the domain its plan reads.
 reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
 peer-close-final = ["wz-session-core/carries-peer-close-final"]
+# A get's legs named by the faces that owe them (`get-legs-by-face`): this engine's gets keep their
+# own column, so the feature only carries the capability's name.
+get-legs-by-face = ["query"]
 # The host's interface list read without the heap (`wz-capi-pico/interface-list-no-heap`): the
 # host runtime's walk, which this engine's runtime does not link, so the feature only carries the
 # capability's name.
@@ -880,6 +900,14 @@ publisher-metadata = ["publisher-settings"]
 # (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
 # forwards it weakly and this feature turns nothing on but the link it provides.
 tls-mbedtls = ["link-tls"]
+# A tls/ link made of a pre-shared key in place of certificates (`deploy/wz-config.toml`, off by
+# default), over the cooperative engine's Mbed TLS channel alone: it turns nothing on here but
+# that channel.
+link-tls-psk = ["tls-mbedtls"]
+# The dtls/ link, DTLS sessions of a pre-shared key over UDP (`deploy/wz-config.toml`, off by
+# default), over the cooperative engine's Mbed TLS alone: it turns nothing on here but that key and
+# the udp listener whose port a listen of it is.
+link-dtls = ["link-tls-psk", "udp-listen"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
 link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]

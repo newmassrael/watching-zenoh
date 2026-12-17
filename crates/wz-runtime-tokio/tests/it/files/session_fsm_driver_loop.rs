@@ -33,7 +33,7 @@ use wz_runtime_tokio::session_glue::{
 };
 use wz_runtime_tokio::{LinkEvent, LostCause, RxFrame};
 use wz_runtime_tokio_test_support::{
-    close_the_peer_reads, fixture_params_of_each_establishment_failure,
+    close_the_peer_reads, drive_to_established, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
 };
 // R311it — craft_initack_wire + the transport constants come from the
@@ -95,7 +95,7 @@ async fn r76_rx_init_ack_advances_to_got_init_ack() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r76_rx_keepalive_side_effect_only_populates_lease_slot() {
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
     let pre_state = engine.get_current_state();
     assert!(
         actions.link.fact_last_inbound_at(|slot| *slot).is_none(),
@@ -170,14 +170,6 @@ async fn r76_link_lost_peer_closed_drives_toward_terminal() {
         matches!(st, S::Closing | S::Closed),
         "link.lost must drive toward terminal; got {st:?}"
     );
-}
-
-/// Walk a fresh session to Established.
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    drive_to_sent_init_syn(engine);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 // ── R2927: a Frame at a non-DEFAULT priority over a session that negotiated
@@ -704,7 +696,7 @@ async fn r2927_a_qos_session_admits_the_prioritized_frame() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
     let pre_state = engine.get_current_state();
 
     // T_MID_FRAME (0x05) without R flag, sn=0 VLE single byte, empty
@@ -747,7 +739,7 @@ async fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     // T_MID_FRAME | R flag = 0x25, sn=1 VLE (0x01), tail payload
     // = [0x18, 0xAA, 0xBB] — 0x18 is a synthetic MID outside the
@@ -783,7 +775,7 @@ async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
     use wz_runtime_tokio::session_glue::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     // Build a round-trip-safe Push (header = N_MID_PUSH = 0x1D,
     // other fields default). After R88 variant-default-uniformity:
@@ -837,13 +829,13 @@ async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r74_rx_frame_malformed_request_payload_surfaces_parse_error() {
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     // Frame envelope OK (header + sn=0), but payload = [0x1C] alone
     // — Request::decode consumes the header then needs rid VLE bytes
     // that don't exist. parse_frame_payload returns CodecError;
     // poll_and_dispatch_one must surface ParseError AND fire
-    // FramingError into the FSM (SentInitSyn -> Closing edge).
+    // FramingError into the FSM (Established -> Closing edge).
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x05, 0x00, 0x1C]))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
@@ -856,7 +848,7 @@ async fn r74_rx_frame_malformed_request_payload_surfaces_parse_error() {
         engine.get_current_state(),
         S::Closing,
         "framing.error event from R74 path must transition \
-         SentInitSyn -> Closing (consistent with R76 transport-layer \
+         Established -> Closing (consistent with R76 transport-layer \
          malformed-wire policy)"
     );
 }
@@ -1006,7 +998,7 @@ async fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
     use wz_session_wire_fixtures::craft_frame_wire;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let mut driver = QueueDriver::with(vec![
         LinkEvent::Rx(RxFrame::new(craft_frame_wire(2, true))),
@@ -1352,7 +1344,7 @@ async fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batched_unit_delivers_every_message_it_carried() {
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     // [KeepAlive][Frame(best-effort, sn=0, empty payload)] — the smallest batch
     // that can exist. A Frame consumes the remainder of its unit by
@@ -1420,7 +1412,7 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
     use wz_runtime_tokio::session_glue::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let push = || {
         let push = Push {
@@ -1485,7 +1477,7 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let push = || {
         let push = Push {
@@ -1563,7 +1555,7 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     }
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let push = || {
         let push = Push {
@@ -1615,7 +1607,7 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     use wz_runtime_tokio::session_glue::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let push = || {
         let push = Push {
@@ -1704,7 +1696,7 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let push = || {
         let push = Push {
@@ -1753,7 +1745,7 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     let push = {
         let push = Push {
@@ -1786,11 +1778,11 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
     );
 }
 
-/// An empty datagram a link lends is read once, as a unit that is no Frame, by the path that
-/// reads such a unit, which reports what it read; one the link keeps has nothing to read, so
-/// nothing is dispatched or reported and no step is noted to go on from.
+/// An empty datagram holds no message, so whether its link lends it or keeps it nothing is
+/// dispatched or reported, the session is left as it was and no step is noted to go on from.
+/// Turned red by a walk that reads a first message whatever the datagram holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
+async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -1820,10 +1812,10 @@ async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
     let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut lends);
     assert_eq!(
         path,
-        DatagramPath::Control,
-        "a lent datagram is read from its first unit, an empty one too"
+        DatagramPath::InPlace,
+        "a lent empty datagram has no unit"
     );
-    assert_eq!(reported, 1, "what the empty unit read as is reported once");
+    assert_eq!(reported, 0, "nothing is dispatched");
 
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
@@ -1855,7 +1847,7 @@ async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_
         (vec![0xA5, 0x01, 0x1F], Refused::FrameExt, false),
     ] {
         let (actions, mut engine) = fresh_setup();
-        drive_to_sent_init_syn(&mut engine);
+        drive_to_established(&mut engine);
         let mut reader = DatagramReader::new();
         let mut parse_errors = Vec::new();
         let mut sink = |event: IterationEvent<'_, '_>| {
@@ -1879,7 +1871,7 @@ async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
 
     // [Frame(reliable, sn 1), no record][KeepAlive]
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x25, 0x01, 0x04]))]);
@@ -1981,6 +1973,69 @@ fn close_reason_byte(recorder: &LifecycleRecordingDriver) -> Option<u8> {
     let bytes = &closes.first()?.0;
     assert_eq!(bytes.len(), 2, "Close is a header plus one reason byte");
     Some(bytes[1])
+}
+
+/// What a session of `params`, established, puts on the wire once it reads its peer's Close: the
+/// reason byte of the Close it answers with, `None` for none. Its end is the peer's Close
+/// whatever it answers.
+async fn answer_to_a_peers_close(params: SessionInitParams) -> Option<u8> {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    let (recorder, actions, mut engine) = recording_setup_of(params);
+    drive_to_established(&mut engine);
+    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![T_MID_CLOSE, 0x00]))]);
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    assert_eq!(
+        actions.end_cause(),
+        LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+        "the session ends as its peer's Close"
+    );
+    close_reason_byte(&recorder)
+}
+
+/// A client's session that reads its peer's Close answers it with a Close carrying EXPIRED where
+/// the build writes that Close and its `loss-close` policy is `client-sessions`, as zenoh-pico's
+/// client reads the Close as a failed read and closes its transport with EXPIRED; a peer's
+/// session, and a client's under `never`, write nothing, as zenoh's. Turned red by a peer's Close
+/// left out of the ends `loss-close` answers (`drive::decide_admitted`), or answered whatever
+/// the mode or the policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
+    use wz_runtime_tokio::session_glue::CloseReason;
+    use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
+    use wz_session_core::policy::LossClose;
+    let mut client = SessionInitParams {
+        whatami: wz_session_core::WhatAmI::Client,
+        ..fixture_session_init_params()
+    };
+    client
+        .policy
+        .select_loss_close(LossClose::ClientSessions)
+        .expect("a test build's domain holds client-sessions");
+    assert!(
+        client.loss_tells_peer(),
+        "CONTROL: a client's session under client-sessions owes the Close"
+    );
+    let owed = LEASE_EXPIRY_CLOSES.then_some(CloseReason::Expired as u8);
+    assert_eq!(
+        answer_to_a_peers_close(client.clone()).await,
+        owed,
+        "a client's session"
+    );
+    assert_eq!(
+        answer_to_a_peers_close(fixture_session_init_params()).await,
+        None,
+        "a peer's session writes nothing"
+    );
+    let mut never = client;
+    never
+        .policy
+        .select_loss_close(LossClose::Never)
+        .expect("a test build's domain holds never");
+    assert_eq!(
+        answer_to_a_peers_close(never).await,
+        None,
+        "a client's under never writes nothing"
+    );
 }
 
 // ── R311y823 A: an InitAck announcing a PATCH level above ours closes

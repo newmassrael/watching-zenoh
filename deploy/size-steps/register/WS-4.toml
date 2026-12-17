@@ -1,0 +1,9 @@
+title = "the advanced subscriber and publisher rows of the session's tables"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.4"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-adv-1216"
+estimate = [1000, 2100]
+deletes = ["declare_subscriber_state", "AdvSubState::keyexpr", "detect_publishers_on", "Rows::retract"]

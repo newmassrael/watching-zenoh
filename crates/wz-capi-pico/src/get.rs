@@ -65,7 +65,7 @@
 //!   at `query.c:179` (`if (_consolidation != Z_CONSOLIDATION_MODE_LATEST)
 //!   callback(...)`), which makes pico's MONOTONIC observably identical to NONE
 //!   and its cache dead weight. wz follows ZENOH here
-//!   (`zenoh-1.5.0/src/api/session.rs`, the `ConsolidationMode::Monotonic` arm
+//!   (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`: the arm
 //!   returns no callback for a stale reply).
 //!
 //!   The pre-y321 text asserted "`MONOTONIC` is NOT part of this gap ... wz
@@ -116,7 +116,8 @@
 //!
 //! `z_reply_replier_id` looks like a third but is not: it is
 //! `#ifdef Z_FEATURE_UNSTABLE_API` (`primitives.h:2720-2731`) and that flag
-//! defaults to 0 (`~/zenoh-pico/CMakeLists.txt:316`), so a default build has no
+//! defaults to 0 (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+//! `set(Z_FEATURE_UNSTABLE_API 0`), so a default build has no
 //! such symbol to match — the same reason `z_queryable_id` was not a gap in R3a.
 //!
 //! The **querier family** (`z_declare_querier` / `z_querier_get`) is withheld
@@ -721,7 +722,7 @@ fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
 ///
 /// R311y562 FIXED A LIVE ABI DEFECT HERE, and it was not a missing feature —
 /// it was a WRONG OFFSET. The struct previously omitted the unstable pair on the
-/// reasoning that the flag "defaults **0**, `CMakeLists.txt:316`", which is the
+/// reasoning that the flag "defaults **0**" in pico's CMake configuration, which is the
 /// R311y466 trap this crate's own put-options doc warns about:
 /// `scripts/build-zenoh-pico-cli.sh:454,512` configures the reference pico with
 /// `-DZ_FEATURE_UNSTABLE_API=ON`, and
@@ -1180,7 +1181,8 @@ impl GetMoved {
                     _ => None,
                 },
                 timeout_ms: get_timeout_ms(timeout_ms),
-                // They map onto pico's `_z_n_qos_t` on the Request (`api.c:1773`).
+                // They map onto pico's `_z_n_qos_t` on the Request (`vendor/zenoh-pico/src/api/api.c` @
+                // `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
                 qos: QosLevel::from_parts(
                     crate::qos::priority_from_pico(qos.priority),
                     crate::qos::congestion_from_pico(qos.congestion_control),
@@ -1655,6 +1657,14 @@ pub(crate) unsafe fn session_get(
     let target_peer = on.addressed?;
     let links = on.links.admitted_links()?;
     let handle = crate::session::open_session_handle(on.zs)?;
+    #[cfg(feature = "congestion-control-check")]
+    match asks {
+        Asks::Query { shape, .. } => {
+            crate::qos::congestion_admitted(Some(shape.qos.congestion_control), &handle.ext.policy)?
+        }
+        #[cfg(feature = "liveliness-get")]
+        Asks::Tokens { .. } => {}
+    }
     let ke = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
     // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
     // SAFETY: the caller's: `zs` was read open just above, and its handle is not let go of

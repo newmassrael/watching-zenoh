@@ -108,7 +108,7 @@ mod keepalive_emitter {
     use super::*;
     use wz_runtime_core::TimeSource;
     use wz_runtime_tokio::session_glue::{check_keepalive_deadline, KeepAliveCheckOutcome};
-    use wz_runtime_tokio_test_support::LifecycleRecordingDriver;
+    use wz_runtime_tokio_test_support::{drive_to_established, LifecycleRecordingDriver};
 
     /// Recording variant of `fresh_setup`: the driver snapshot exposes
     /// every emitted wire frame so the tests can assert the bare MID
@@ -126,17 +126,6 @@ mod keepalive_emitter {
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         (recorder, actions, engine)
-    }
-
-    /// Drive the engine into Established through the initiator event
-    /// chain (the lease-deadline test convention); `record_established_at`
-    /// fires on entry, stamping the baseline + opening the send gate.
-    fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-        engine.process_event(E::OutboundStart);
-        engine.process_event(E::LinkOpened);
-        engine.process_event(E::InitAckReceived);
-        engine.process_event(E::OpenAckReceived);
-        assert_eq!(engine.get_current_state(), S::Established);
     }
 
     /// Pre-Established the emitter is dormant — pico spawns the
