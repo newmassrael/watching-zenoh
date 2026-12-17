@@ -5645,6 +5645,42 @@
       "carry_forward_bullets": [
         "walk red in the listen form: cause not yet found (dial life after an InitAck refusal)."
       ]
+    },
+    "Round 6067": {
+      "decision_summary": "Replacement WW-L is finished: a link is one StreamFlow that carries the datagram framing as data, opened by one LinkPlace::link.",
+      "changes_bullets": [
+        "Deleted old bodies: DatagramFlow, LinkBody::Datagram, LinkPlace::stream, LinkPlace::datagram, LinkPlace::udp, LinkPlace::peer.",
+        "Main's datagram work is carried onto the one flow."
+      ],
+      "verification_bullets": [
+        "clippy wz-runtime-coop (default, alloc link-interfaces dtls, alloc fragment-pacing), wz-session-core, wz-capi-coop rc0.",
+        "wz-runtime-coop sealing-socket, datagram-sort and dtls_link tests ran=5 passed; capi-coop fragment_pacing:: ran=4 passed.",
+        "Kind: replacement WW-L (finished)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The register row WW-L records its measured bytes and landed status in the next item; WW-U and WW-ROW follow on the link-slots lane."
+      ]
+    },
+    "Round 6068": {
+      "decision_summary": "Session open builds in one body: the region and on-use lend bodies fold into the assembly they alone call.",
+      "changes_bullets": [
+        "region::lend_session and on_use::lend_session are inlined into their one caller; state_parts folds into assemble.",
+        "Deleted old bodies: region::lend_session, on_use::lend_session, the separate state_parts symbol."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop -D warnings rc0; check wz-capi-pico and wz-capi-pico-lib (api features) rc0.",
+        "test wz-capi-coop open: 58+1 passed; static gates rc0.",
+        "Kind: replacement WW-H step (session store one body)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next steps: link width as an associated type, link_cells head into the store, StaticBlocks deleted."
+      ]
     }
   },
   "inventory_entries": {

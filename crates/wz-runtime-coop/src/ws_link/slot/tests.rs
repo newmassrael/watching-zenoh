@@ -60,6 +60,7 @@ struct Conn(Rc<Net>, SocketAddr);
 
 impl StreamSocket for Conn {
     type Error = ();
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
@@ -214,7 +215,8 @@ fn a_ws_dial_returns_at_once_and_its_link_reads_the_upgrade_on_its_turns() {
         .expect("the connection was taken");
     assert_eq!(clock.get(), 0, "the dial waited for nothing");
     assert!(
-        matches!(link, LinkBody::Stream(_)) && !link.batch_length_prefixed(),
+        matches!(&link, LinkBody::Flow(flow) if !flow.is_datagram())
+            && !link.batch_length_prefixed(),
         "a stream link under a WebSocket's framing"
     );
     let request = request_len(&net.written());
@@ -394,7 +396,7 @@ fn a_ws_end_the_stack_cannot_reach_is_refused_and_keeps_nothing() {
     let mut no_stream =
         IpStack::<NoDatagram, NoDial>::new(NODE, &UNREACHED_RX, &UNREACHED_TX, NoDial)
             .with_ws(Source(Rc::clone(&clock)));
-    let none: Result<LinkBody<_, _, _, _>, _> = no_stream.bind(Locator::ws(ROUTER));
+    let none: Result<LinkBody<_, _, _>, _> = no_stream.bind(Locator::ws(ROUTER));
     assert!(matches!(none, Err(LinkOpenError::Unsupported)));
 
     let net = Net::new(&clock);
@@ -430,7 +432,7 @@ fn a_tcp_dial_of_a_ws_stack_is_the_stacks_own() {
     let mut stack = IpStack::<NoDatagram, Dial>::new(NODE, &TCP_RX, &TCP_TX, Dial(Rc::clone(&net)))
         .with_ws(Source(Rc::clone(&clock)));
     let link: Link = stack.bind(Locator::tcp(ROUTER)).expect("a free table");
-    assert!(matches!(link, LinkBody::Stream(_)));
+    assert!(matches!(&link, LinkBody::Flow(flow) if !flow.is_datagram()));
     assert!(
         link.batch_length_prefixed(),
         "zenoh's length, not a WebSocket's frame"
@@ -479,7 +481,8 @@ fn a_full_handshake_table_leaves_the_next_connection_queued_on_the_port() {
         .expect("the port is sound")
         .expect("the request was answered");
     assert!(
-        matches!(link, LinkBody::Stream(_)) && !link.batch_length_prefixed(),
+        matches!(&link, LinkBody::Flow(flow) if !flow.is_datagram())
+            && !link.batch_length_prefixed(),
         "a stream link under a WebSocket's framing"
     );
     assert!(
