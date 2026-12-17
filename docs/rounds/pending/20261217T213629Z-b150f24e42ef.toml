@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the room_ask, congestion, InitSyn width and KeepAlive clock reds: each test names the expiry policy and the open step it reads.
+'''
+changes = '''
+- room_ask tests run under Closing and Kept; tokio congestion tests build a closing session; InitSyn omits S only at the default width as both upstreams do; KeepAlive read after establishment.
+'''
+verification = '''
+- session-core 3, tokio 5 and transport-qos 5 passed; clippy rc0 in four forms; static gates rc0.
+- Kind: defect fix (tests; attributed to 117cb9bf94, fc75191651, 1aac4eb70a).
+'''
+carry = '''
+- none.
+'''
