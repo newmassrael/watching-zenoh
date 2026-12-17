@@ -385,7 +385,9 @@ construction: the reference holds every place through one allocator of four func
 is that allocator's shape with no free list search. Per message: none on the data path (a place is taken at a
 declaration or a link's open). Estimate -2,500 to -3,800 B api in the heap and -300 to -500 B in the region
 job, client -1,000 to -1,400, **R**. The register's
-`left-heap` (unowned) and `D5-left`'s heap half (owner no longer live) fold into it.
+`left-heap` (unowned) and `D5-left`'s heap half (owner no longer live) fold into it. The step's design is
+`docs/size/steps/one-store-of-chunks.md`: read in the code, `object_slot::Lender` and
+`process_pool::Reserved` hold no store of their own and stay (its section 1).
 
 ## 8. The coverage sums
 
