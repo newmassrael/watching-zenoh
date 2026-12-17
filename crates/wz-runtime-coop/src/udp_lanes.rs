@@ -392,6 +392,16 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
+    // A lane's datagram stays on the socket until the lane takes it, so its reader is woken by its
+    // wait on the socket alone.
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        match self {
+            Self::Own(socket) => socket.wake_on_input(waker),
+            Self::Lane { .. } => {}
+        }
+    }
+
     // A lane takes no source: the port it shares answers for its own.
     #[cfg(feature = "udp-listen")]
     fn holds_port_source(&self) -> bool {

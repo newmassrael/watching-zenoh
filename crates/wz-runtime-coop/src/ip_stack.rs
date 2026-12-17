@@ -3321,11 +3321,11 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn heap_links_lent_group_buffers_hand_one_to_each_group() {
+        use crate::atomic::AtomicBool;
         use crate::group_transport::RxBytes;
         use crate::link_cells::Atomic;
         use alloc::vec::Vec;
         use core::cell::RefCell;
-        use core::sync::atomic::AtomicBool;
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
         const GROUP: &str = "udp/239.1.2.3:7447#iface=lo";

@@ -507,20 +507,6 @@ impl<F: CellFlag> TxLanes<F> {
         }
     }
 
-    /// Whether the record lent as `slot` leads: nothing lent or published before it waits to be
-    /// written, in any lane.
-    pub(super) fn leads(&self, slot: TxSlot) -> bool {
-        usize::try_from(slot.0).is_ok_and(|at| self.with_book(|book| book.leads(at)))
-    }
-
-    /// The byte at `at` of the record lent as `slot`.
-    pub(super) fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
-        let (_, base, room) = self.lent(slot)?;
-        // SAFETY: the record is the writer's, lent `room` bytes from `base`, which stay where they
-        // are while it holds it; `at` is inside them.
-        (at < room).then(|| unsafe { base.add(at).read() })
-    }
-
     /// [`TxRegion::publish`](super::records::TxRegion::publish) of a record of the lanes: the
     /// record handed to `write` at once where it is the one the reader would take next, a record of
     /// a higher lane or one taken in part leaving before it.
@@ -530,7 +516,7 @@ impl<F: CellFlag> TxLanes<F> {
         start: usize,
         len: usize,
         mark: u8,
-        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
+        seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
         let (at, base, room) = self.lent(slot)?;
@@ -540,7 +526,7 @@ impl<F: CellFlag> TxLanes<F> {
         let sealed = start
             .checked_add(len)
             .filter(|&end| end <= room)
-            .and_then(|end| seal(bytes, start, end))
+            .and_then(|end| seal(bytes, start, end, self.with_book(|book| book.leads(at))))
             .filter(|&(from, to)| from < to && to <= room);
         let Some((from, end)) = sealed else {
             drop(self.with_book(|book| book.forget(at)));
@@ -736,7 +722,7 @@ mod tests {
                 0,
                 1,
                 0,
-                |_, from, end| Some((from, end)),
+                |_, from, end, _| Some((from, end)),
                 |_| 0,
             )
             .expect("published");
@@ -835,7 +821,7 @@ mod tests {
                 0,
                 1,
                 0,
-                |_, from, end| Some((from, end)),
+                |_, from, end, _| Some((from, end)),
                 |_| 0,
             )
             .expect("published");
@@ -859,7 +845,7 @@ mod tests {
                 0,
                 3,
                 0,
-                |_, from, end| Some((from, end)),
+                |_, from, end, _| Some((from, end)),
                 |_| 0,
             )
             .expect("published");
@@ -887,7 +873,7 @@ mod tests {
                     0,
                     3,
                     0,
-                    |_, from, end| Some((from, end)),
+                    |_, from, end, _| Some((from, end)),
                     |_| 0,
                 )
                 .expect("published");
@@ -942,7 +928,7 @@ mod tests {
                 0,
                 1,
                 0,
-                |_, from, end| Some((from, end)),
+                |_, from, end, _| Some((from, end)),
                 |_| 0,
             )
             .expect("published");
@@ -1000,7 +986,7 @@ mod tests {
             0,
             3,
             0,
-            |_, from, end| Some((from, end)),
+            |_, from, end, _| Some((from, end)),
             |rest| {
                 handed.extend_from_slice(rest);
                 2
@@ -1024,7 +1010,7 @@ mod tests {
             0,
             1,
             0,
-            |_, from, end| Some((from, end)),
+            |_, from, end, _| Some((from, end)),
             <[u8]>::len,
         );
         assert_eq!(
@@ -1056,7 +1042,7 @@ mod tests {
             0,
             1,
             0,
-            |_, from, end| Some((from, end)),
+            |_, from, end, _| Some((from, end)),
             |_| {
                 handed = true;
                 1
@@ -1099,9 +1085,29 @@ mod tests {
         let control = lanes
             .lend(1, 0, TxLane::of(Priority::Control))
             .expect("a control record");
-        assert!(!lanes.leads(control.grant.slot));
+        // What the seal of a record handed back is told, which it then refuses.
+        let led = |slot| {
+            let mut led = None;
+            let refused = lanes.publish(
+                slot,
+                0,
+                1,
+                0,
+                |_, _, _, leads| {
+                    led = Some(leads);
+                    None
+                },
+                |_| 0,
+            );
+            assert_eq!(refused, None);
+            led
+        };
+        assert_eq!(led(control.grant.slot), Some(false));
+        let control = lanes
+            .lend(1, 0, TxLane::of(Priority::Control))
+            .expect("a control record");
         lanes.abort(data.grant.slot);
-        assert!(lanes.leads(control.grant.slot));
+        assert_eq!(led(control.grant.slot), Some(true));
     }
 
     /// The shape keeps a loose record lent before it, which leaves first. Turned red by a shape
@@ -1123,7 +1129,7 @@ mod tests {
                 0,
                 1,
                 0,
-                |_, from, end| Some((from, end)),
+                |_, from, end, _| Some((from, end)),
                 |_| 0,
             )
             .expect("published");
