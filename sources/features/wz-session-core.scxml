@@ -49,6 +49,7 @@
   <sce:feature name="carries-local-queryable"/>
   <sce:feature name="carries-local-subscriber"/>
   <sce:feature name="carries-multicast-declarations"/>
+  <sce:feature name="carries-multicast-loopback"/>
   <sce:feature name="carries-multicast-send-hold"/>
   <sce:feature name="carries-outbound-key-canon"/>
   <sce:feature name="carries-peer-close-final"/>
