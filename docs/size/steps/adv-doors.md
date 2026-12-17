@@ -267,59 +267,100 @@ Every body of 40 B or more the explain report links in the cell.
 
 ## 4. The structure, in steps
 
-Each step lands as it is ready, its measured deltas recorded in its register row; the
-replacement is judged when it is finished (section 5). The order is the one the steps' bodies
-allow: `WS-4` waits on L3-1's owner rows, the others do not.
+The target is closed by structure, not by estimate: after the steps, **each job of section 2 is
+at most zenoh-pico's bytes for that job**, so the cell is at most zenoh-pico's by construction.
+Each step owns the jobs it rewrites and lands as it is ready, its measured deltas in its register
+row; the replacement is judged when all have landed (section 5).
 
-### Step 1 (`ADV-1`): one kept sample, one writer, one reader
+| job | zenoh-pico | wz today | owner step | target |
+|---|---:|---:|---|---:|
+| MACHINE | 0 | 6,636 | ADV-2 | 0 |
+| SAMPLE | 3,337 | 3,971 | ADV-2 | 3,337 |
+| MISS | 887 | 1,497 | ADV-2 | 887 |
+| CACHE and STORE | 2,500 | 8,694 | ADV-1 | 2,500, or with the pairs of 4.5 |
+| PUB | 5,048 | 7,064 | ADV-3 | 5,048 |
+| DECLARE | 4,539 | 4,888 | WS-4 | 4,539 |
+| UNDECLARE | 1,171 | 1,569 | WS-4 | 1,171 |
+| DETECT | 2,084 | 2,355 | WS-4 | 2,084 |
+| RECOVERY and HEARTBEAT | 4,861 | 2,526 | none | 2,526 |
 
-**Deletes.** The subscriber's own record of a held-back sample and its readers
-(`Held::place`, `Held::runs`, `HeldRuns::sample`, `Held::key_at`), the walked forms of a sample
-(`WalkedSample::of`, `of_reply`, `view_over`, `copy_whole`, `flat`, `keyexpr_in`,
-`timestamp_hint`), the cache's second reader (`QueuedSamples::for_each_held`,
-`answer_cache_with`'s closure, `held_matches`) and `answer_from_ring`'s per-reader forms.
+The order is ADV-2, ADV-1, WS-4 (after L3-1's owner rows), ADV-3: the copies of a sample that
+ADV-1 would have merged are mostly the ones ADV-2 deletes with the machine.
 
-**Replaces with.** A kept sample is one record wherever it is kept: the cache's chain
-(`advanced_cache::chunks`, written by `write_record`, its head by `sample_head`), the same record
-for a sample the subscriber holds back, a reply it recovers and a sample its cache answers with.
-One reader hands a record as a `SampleRef` over its chain's chunks, laid whole in one block of
-the payload pools only where a C callback needs one slice a part, as `hand_adv_sample` does
-today; the cache's answer and the subscriber's hand-over are that reader's two callers.
+### 4.1 Step ADV-2: no machine; the state is let go at every call out
 
-**Why at most zenoh-pico's.** zenoh-pico keeps both as `_z_sample_t` (its ring and its sorted
-map); wz keeps both as one chain record in the session's chunks, so what is left is the record's
-writer and reader once (about 1,500 B) beside the cache's queue, against today's 8,694 of
-CACHE and STORE. The held record already writes through the cache's chain bodies
-(`advanced_subscriber::held`), so the step is the second head form, the second reader and the
-walked copies, not the chain. Estimate 2,500 to 4,500, read on those bodies before the code.
+zenoh-pico has no machine. Each of its six registered callbacks takes the state's mutex
+(`_ze_advanced_subscriber_state_lock_mutex_if_not_cancelled`, L38-49), works on the state, and
+calls out from there: the program's callback (`callback(sample, ctx)` in
+`__unsafe_ze_advanced_subscriber_deliver_and_flush`, L424-444) and the miss listeners
+(`__unsafe_ze_advanced_subscriber_trigger_miss_handler_callbacks`, L409-421) under the mutex, a
+query with the mutex let go (L1182-1203). In the single-thread build the image measures, the
+mutex is no lock (L38-55): a call the program makes from inside its callback walks the same
+state at once, nested.
 
-### Step 2 (`ADV-2`): the subscriber's events handled where they are delivered
+wz's machine exists to keep such a nested call off a state a walk holds: it copies the nested
+entry into a record (`keep_reentered`, `keep_lent`, `keep_for_turn`), queues it with the
+walk's gets (`Afters`) and walks it after (`walk_reentered`, `walk_kept`, `step`). ADV-2
+removes the reason: no reference to the state lives across a call out. A handler borrows the
+state, decides one thing, lets it go, calls out, and borrows it again, finding its source again
+by its key. A nested call then walks the state at once, as zenoh-pico's does, and nothing is
+kept for later. The order of one source's samples holds: the state counts a sample delivered
+before the call that hands it out, so a nested sample of the same source after it is handed in
+order and one before it is a duplicate.
 
-**Deletes.** The host's machine over its column: `host::step`, `walk_machine`, `walk_entry`,
-`walk_kept`, `walk_reentered`, `keep_reentered`, `keep_lent`, `keep_for_turn`, `Afters` and
-its `push` and `pop`, `out_job`, `out_sample`, `host_out` and the `OwnerTurn` closures of
-`in_turn`.
+**Deletes.** `step`, the reentry half of `walk_machine`, `Walk`, `After`, `Reentered`,
+`KeptAs`, `Afters` (`push`, `pop`), `keep_reentered`, `keep_lent`, `keep_for_turn`,
+`walk_reentered`, `walk_kept` and its `KEPT_VIEW_BYTES` frame, `ask_kept`'s kept key
+(`AskOn::Key`, `Kept::of_word`, `State::keep_key`), `out_ask`, `State::walk` and its
+`walking` flag, `Held::keep`, `WalkedSample::copy_whole` and `WalkedSample::keyexpr_in`.
 
-**Replaces with.** zenoh-pico's shape: each part row's delivery calls the job's one handler, in
-the column's turn the engine already gives one thread at a time (`subscriber_callback` ->
-`State::admit`, a reply -> `handle_recovered_reply`, a get's end -> `Finish::run`, a late
-publisher -> `meet`, a heartbeat -> its query, a job's tick -> its source). A call made from
-inside one of the program's callbacks is the engine's reentry of the column (`Entry::Turn`), not
-a queue of the host's.
+**What stays, and its zenoh-pico lines.**
 
-**Held by.** The reentry tests of `advanced_subscriber::host` and `miss_listeners` (a listener
-retracted inside its own call, a subscriber dropped inside its callback) as they stand.
-Estimate 3,500 to 5,500, read again on the column's reentry before its code: the bound is the
-dispatcher's 6,636 less the handlers' calls that stay.
+| wz body after ADV-2 | zenoh-pico | lines |
+|---|---|---|
+| the column's walk, an entry to its handler (`walk_machine`, its match alone) | the six callbacks' heads, `lock_mutex_if_not_cancelled` | 38-49 |
+| `State::admit` on a live sample, an ask after it | `_ze_advanced_subscriber_subscriber_callback` | 1134-1205 |
+| `handle_recovered_reply` | `_ze_advanced_subscriber_query_reply_handler` | 749-788 |
+| `Finish::run` (a get's end) | `_ze_advanced_subscriber_query_drop_handler` and the three drop handlers | 796-883 |
+| `walk_heartbeat` | `_ze_advanced_subscriber_heartbeat_callback` | 1509-1641 |
+| `walk_late_publisher` | `_ze_advanced_subscriber_liveliness_callback` | 1333-1499 |
+| `ask_periodic`, `source_job` | `_ze_advanced_subscriber_periodic_query_handler` | 1000-1068 |
+| `Outlet::drain`, `pass`, `drain_contiguous`, each record handed with the state let go | `deliver_and_flush`, `flush_sequenced_source`, `flush_timestamped_source` | 424-505 |
+| `out_sample` | `callback(sample, ctx)` | 428, 437 |
+| `out_miss` | `trigger_miss_handler_callbacks` | 409-421 |
+| `out_job` | `__unsafe_ze_advanced_subscriber_spawn_periodic_query` | 1076-1132 |
+| an ask with the state let go (`ask`, `issue_get`) | unlock, query, lock again on a failure | 1182-1203 |
+| the owner's turn on the listeners (`OwnerTurn` closures) | the mutex around the listeners' map | 62-84, 1864-1898 |
+| `count_losses` | none: `zext_advanced_subscriber_get_losses` is a wz door zenoh-pico lacks | |
 
-### Step 3 (`WS-4`): the advanced subscriber a row, its parts rows it owns
+Each of these is counted in its zenoh-pico job (SAMPLE, RECOVERY, HEARTBEAT, DETECT, MISS), so
+no body of the MACHINE job is left.
+
+**Behaviour.** An entry walked from inside one of the program's callbacks is handled at once,
+nested, where before it was handled after the callback returned. The tests of
+`advanced_subscriber::host` that assert the later turn are rewritten to assert the nested one and
+the order of each source's samples; a nested drop of the subscriber stays the engine's (the
+column is gone, the walk under way ends at its next borrow).
+
+### 4.2 Step ADV-1: one kept sample, one reader
+
+**Deletes.** The record's second forms: `HeldRuns::sample` and `Held::runs` (a record read as a
+walked sample), the cache's `Held` and `HeldSamples::for_each_held` (the same record read as an
+answer's sample), `held_matches` beside the answer's one filter, and the walked forms that stay
+after ADV-2 (`WalkedSample::view_over`, `flat`).
+
+**Replaces with.** A kept record is read by one reader, `read_record`, whose `RecordRuns` the
+hand-over to the program and the cache's answer both take as it is. zenoh-pico keeps one form,
+`_z_sample_t`, in its ring and in its sorted map, and reads both with the same accessors.
+
+### 4.3 Step WS-4: the advanced subscriber a row, its parts rows it owns
 
 As `docs/size/win-design/win-sessions.md` 4.4 (branch `ws-adv-decl`, on L3-1's `l3-decl-a`;
 it lands after L3-1, coordinator 2026-12-17): `declare_subscriber_state`'s place half,
 `AdvSubState::keyexpr`, `Rows::retract`, `let_go_part`'s walk and `detect_publishers_on`'s own
-entry go. Estimate 1,000 to 2,100.
+entry go. It owns DECLARE, UNDECLARE and DETECT.
 
-### Step 4 (`ADV-3`): the advanced put is the plain put with its cache handed in
+### 4.4 Step ADV-3: the advanced put is the plain put with its cache handed in
 
 **Deletes.** `Block::publish` and its closures, `ze_advanced_publisher_put`'s own body,
 `time_head`; with `OL-8h` (`stamp_and_send`, owner `preset-api-b`), which this step meets
@@ -327,21 +368,24 @@ and does not take.
 
 **Replaces with.** zenoh-pico's: `ze_advanced_publisher_put` is `_z_publisher_put_impl(...,
 pub->_cache)` (`src/api/advanced_publisher.c` @ `ze_advanced_publisher_put`). The plain put's
-one body takes the block's cache and sequence as an argument and writes the record (step 1's
-writer) in the put's body. Estimate 1,200 to 1,800.
+one body takes the block's cache and sequence as an argument and writes the record in the put's
+body.
 
-## 5. What the steps cover
+### 4.5 What the pairing leaves out
 
-| step | estimate |
-|---|---|
-| ADV-1 one kept sample | 2,500 to 4,500 |
-| ADV-2 events where delivered | 3,500 to 5,500 |
-| WS-4 rows it owns | 1,000 to 2,100 |
-| ADV-3 the plain put | 1,200 to 1,800 |
-| total | 8,200 to 13,900 |
+zenoh-pico reaches these bodies only from its advanced entities and counts them outside the
+doors cell (explain report of 2026-12-17, `grep` of their callers at the pin):
+`src/utils/time_range.c` 1,988 (language), `src/collections/sortedmap.c` 948 and its sample
+maps' element frees 190, `_z_query_params_next` 186, `_z_splitstr_nextback`,
+`_z_splitstr_next`, `_z_splitstr_split_once` and `_z_str_se_atoui` 348, and the inlined share
+of `_ze_advanced_subscriber_populate_query_params` counted in the language area 621: 4,281 B.
+They are the counterparts of wz's `pico_time_range`, its hold-back's chains and its selector
+reading, which wz counts in the cell. Pairing them makes the pair 28,491 and the CACHE and STORE
+target 6,781; leaving them out keeps 24,210 and 2,500. The coordinator decides the pairing; the
+steps do not wait on it.
 
-The target needs 12,211; the high end reaches it, the low end leaves 4,011. What is left over
-zenoh-pico's after the four steps lies in DECLARE (+349), MISS (+610), UNDECLARE (+398) and
-DETECT (+271), each read again on the finished steps' code. The replacement is judged when all
-four have landed: the cell at most 24,210 in pico-api-coop-nostd, no old body beside its new one,
-the client and peer images at 0, and no RAM added.
+## 5. When the replacement is judged
+
+When ADV-2, ADV-1, WS-4 and ADV-3 have landed: every job at most its target of section 4, so the
+cell at most 24,210 B in pico-api-coop-nostd (or 28,491 with the pairs of 4.5); no old body
+beside its new one; the client and peer images at 0; no RAM added.

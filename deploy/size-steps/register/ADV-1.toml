@@ -1,9 +1,10 @@
-title = "the advanced entities keep a sample as one record, written once and read by one reader"
+title = "the advanced entities read a kept sample by one reader"
 design = "docs/size/steps/adv-doors.md"
-section = "4"
+section = "4.2"
 status = "not-started"
 families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
 owner = "ws-adv-1216"
-estimate = [2500, 4500]
-deletes = ["Held::place", "HeldRuns::sample", "Held::runs", "WalkedSample::copy_whole", "WalkedSample::view_over", "WalkedSample::of_reply", "QueuedSamples::for_each_held", "answer_cache_with", "held_matches"]
+estimate = [2000, 6194]
+deletes = ["HeldRuns::sample", "Held::runs", "QueuedSamples::for_each_held", "held_matches", "WalkedSample::view_over", "WalkedSample::flat"]
+after = ["ADV-2"]
