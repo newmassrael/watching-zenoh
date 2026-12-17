@@ -49,7 +49,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use sce_forge_runtime::codec::{Bounded, SceCursor, SliceSink};
+use sce_forge_runtime::codec::{Bounded, SceCursor};
 use wz_codecs::scout::{Scout, ScoutParts};
 use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
@@ -57,6 +57,7 @@ use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
 
 use crate::ext_admit::{ChainAdmission, ExtCarrier, ScoutingExtRule};
+use crate::lent_layout::Layout;
 use crate::link::LostCause;
 pub use crate::scout_initiator::hello_advances_window;
 #[cfg(feature = "scout-rx-verdicts")]
@@ -149,11 +150,12 @@ fn scout_frame(params: &ScoutParams) -> Option<ScoutFrame> {
         bytes: [0; SCOUT_DATAGRAM_BYTES],
         len: 0,
     };
-    let mut sink = SliceSink::new(&mut frame.bytes);
-    let len = ScoutingScoutWire::encode_form(&message, &mut sink)
-        .map(|()| sink.position())
-        .ok()?;
-    frame.len = len;
+    // Laid out over the session's one sink, so the codec's writer is the layout's instance and no
+    // second sink of the codec is made a trait object for the Scout alone.
+    let mut out = Layout::window(&mut frame.bytes);
+    let Ok(()) = ScoutingScoutWire::encode_form(&message, &mut out);
+    let left = out.left()?;
+    frame.len = SCOUT_DATAGRAM_BYTES.checked_sub(left)?;
     Some(frame)
 }
 

@@ -145,6 +145,68 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
     });
 }
 
+/// The pattern `$*` in a filter's key, which lies within one chunk of it, and a key it takes in.
+const WITHIN_A_CHUNK: &str = "demo/scope/$*b";
+const TAKEN_IN: &str = "demo/scope/xb";
+
+/// Under `link` a put through a filter whose key holds a `$*` is sent to the one of two faces
+/// whose peer subscribed to a key that pattern takes in; under `session`, the CONTROL, to both.
+/// Turned red by a match of a face that compares the keys' texts, or takes `$*` for a chunk's
+/// own text (`FilterMatch::under`).
+#[test]
+fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
+    each_seed(|seed| {
+        for (scope, expected) in [
+            (WriteFilterScope::Link, (1, 0)),
+            (WriteFilterScope::Session, (1, 1)),
+        ] {
+            let sim = Sim::new(seed);
+            let (first, second, engine) = on_two_faces(&sim, under(scope));
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    WITHIN_A_CHUNK,
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(WITHIN_A_CHUNK),
+                        aggregate: false,
+                    }),
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            first.send(Command::DeclareSubscriber(1, TAKEN_IN));
+            sim.reads_until(
+                &engine,
+                "the first router's subscriber to open the filter",
+                || !engine.write_filter_active(filter),
+            );
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: {put:?}"
+            );
+            barrier(&engine);
+            sim.reads_until(&engine, "both routers to receive the barrier", || {
+                first.seen(|s| s.pushes) > expected.0 && second.seen(|s| s.pushes) > expected.1
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                (first.seen(|s| s.pushes) - 1, second.seen(|s| s.pushes) - 1),
+                expected,
+                "{scope:?}: (first, second) puts"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// The plain lane of a write through its filter leaves out the same face under `link` as the
 /// general publish does, and under `session`, the CONTROL, sends to both. Turned red by a plain
 /// put sent from a plan, which reaches every face (`Session::decide_put` planning under
@@ -290,17 +352,17 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     });
 }
 
-/// Under the `fixed-keys` profile, whose deployments declare nothing, a write filter asks its
-/// face's peer no Interest and a peer that declares nothing is sent the put. The session holds the
-/// dictionary the profile's `shared` key wire needs; the filter's key is not in it, so the put
-/// goes by its whole key. The CONTROL is the same profile with `write-filter-scope` stated back to
-/// `session`, which asks the Interest and holds the put back. Turned red by a profile whose
-/// `write-filter-scope` is not `off` (`deploy/wz-config.toml`, profile `fixed-keys`).
+/// Under `write-filter-scope = off`, with the values of a deployment whose other nodes declare
+/// nothing (`super::shared_dictionary_policy`), a write filter asks its face's peer no Interest
+/// and a peer that declares nothing is sent the put. The session holds the dictionary the
+/// `shared` key wire needs; the filter's key is not in it, so the put goes by its whole key. The
+/// CONTROL is the same values with `write-filter-scope` stated back to `session`, which asks the
+/// Interest and holds the put back. Turned red by a write filter that asks under `off`.
 #[cfg(feature = "shared-key-ids")]
 #[test]
-fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
+fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     use wz_session_core::shared_key_ids::KeyIds;
-    let fixed = super::fixed_keys_policy();
+    let fixed = super::shared_dictionary_policy();
     assert_eq!(fixed.write_filter_scope(), WriteFilterScope::Off);
     let mut control = fixed;
     control
@@ -352,17 +414,22 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
 }
 
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
-/// on its key; under `session`, the CONTROL, of both. Turned red by a walk of the get's faces that
-/// reads no filter (`Session::get_through_filter`, `FaceWires::up_wires_on`). The stand-in declares
-/// a queryable in the builds whose tests match a peer's queryables (`key-matching-listener`).
+/// on its key, or on one the `$*` of its key takes in; under `session`, the CONTROL, of both.
+/// Turned red by a walk of the get's faces that reads no filter (`Session::get_through_filter`,
+/// `FaceWires::up_wires_on`). The stand-in declares a queryable in the builds whose tests match a
+/// peer's queryables (`key-matching-listener`).
 #[cfg(all(feature = "query", feature = "key-matching-listener"))]
 #[test]
 fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
     use wz_capi_port::ReplyCallback;
     use wz_session_core::reply_sink::ReplyRef;
 
+    let cases = [(KEY, KEY), (WITHIN_A_CHUNK, TAKEN_IN)].map(|keys| {
+        [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)]
+            .map(|(scope, legs)| (keys, scope, legs))
+    });
     each_seed(|seed| {
-        for (scope, legs) in [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)] {
+        for ((key, declared), scope, legs) in cases.into_iter().flatten() {
             let sim = Sim::new(seed);
             let policy = under(scope);
             let (first, _second, engine) = on_two_faces(&sim, policy);
@@ -371,7 +438,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                     FilterPlane::Queryables {
                         complete_required: false,
                     },
-                    KEY,
+                    key,
                     &WireKey::literal(),
                     None,
                     Locality::Remote,
@@ -379,7 +446,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 )
                 .expect("a session with ids left declares")
                 .id;
-            first.send(Command::DeclareQueryable(2, KEY, false));
+            first.send(Command::DeclareQueryable(2, declared, false));
             sim.reads_until(
                 &engine,
                 "the first router's queryable to open the filter",
@@ -388,14 +455,14 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
             let issued = engine.get_through_filter(
                 filter,
                 wz_capi_port::GetAsk {
-                    keyexpr: KEY,
+                    keyexpr: key,
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
                 },
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
             );
-            assert_eq!(issued, Ok(legs), "{scope:?}: the get's legs");
+            assert_eq!(issued, Ok(legs), "{scope:?}: the legs of a get on {key}");
             sim.reads_until(&engine, "the first router to be asked", || {
                 first.seen(|s| s.queries) == 1
             });

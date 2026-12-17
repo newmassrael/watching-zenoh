@@ -41,6 +41,7 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
@@ -228,16 +229,19 @@ unsafe fn subscriber_allowed_origin(
 /// `this_` must be null or a valid, writable options struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_options_default(this_: *mut z_subscriber_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_subscriber_options_t {
-            allowed_origin: crate::publisher::ZC_LOCALITY_ANY,
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &SUBSCRIBER_DEFAULTS) };
 }
+
+/// The defaults [`z_subscriber_options_default`] writes: any origin.
+pub(crate) const SUBSCRIBER_SET: &[Preset] = &[preset!(
+    z_subscriber_options_t,
+    allowed_origin: crate::publisher::zc_locality_t = crate::publisher::ZC_LOCALITY_ANY
+)];
+
+/// The defaults [`z_subscriber_options_default`] writes ([`SUBSCRIBER_SET`]).
+static SUBSCRIBER_DEFAULTS: Defaults =
+    Defaults::of::<z_subscriber_options_t>(image!(SUBSCRIBER_SET));
 
 /// Construct a sample closure from its parts (zenoh-c `z_closure_sample`).
 ///
@@ -282,6 +286,7 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure_: *mut z_moved_closure_sa
         drop z_owned_closure_sample_t,
         z_moved_closure_sample_t,
         crate::handlers::z_internal_closure_sample_null,
+        crate::handlers::z_internal_closure_sample_check,
         z_closure_sample_drop,
     );
     let _ = guarded(|| {
@@ -599,6 +604,7 @@ pub unsafe extern "C" fn z_subscriber_drop(this_: *mut z_moved_subscriber_t) {
         drop z_owned_subscriber_t,
         z_moved_subscriber_t,
         z_internal_subscriber_null,
+        z_internal_subscriber_check,
         z_subscriber_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a

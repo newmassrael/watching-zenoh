@@ -35,6 +35,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/size_register_gate.py --file-landed
       the rows of the size steps that landed (size_register_gate.LANDED), whole, and the pending
       records it files and deletes (size_register_gate.PENDING, `*.toml`).
+  python3 -I scripts/lib/opcount_lowered.py --file-pending
+      the instruction counts a lane read below their rows (opcount_ratchet.LOWERED), whole, and the
+      pending receipts it files and deletes (opcount_lowered.PENDING, `*.json`).
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
@@ -92,6 +95,7 @@ import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
 import crossimpl_links  # noqa: E402
 import gate_provenance_lint  # noqa: E402
+import opcount_lowered  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -109,6 +113,7 @@ TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
+OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 
 Read = Callable[[Path], str]
@@ -278,6 +283,8 @@ def writes_of(run: str, read: Read) -> Writes:
                        (f"{size_register_gate.PENDING.as_posix()}/*.toml", CONSUMED)])
     if run.strip() == CROSSIMPL_RUN:
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
+    if run.strip() == OPCOUNT_FILE_RUN:
+        return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
@@ -545,6 +552,12 @@ def selftest() -> int:
     # settled with main's side would put the row back.
     expect("the foreign witnesses' filing writes its record in place",
            links == {"docs/crossimpl/links.toml": IN_PLACE}, links)
+    lowering = writes_of(OPCOUNT_FILE_RUN, read)
+    # Red if the table a person raises a row in is read as the filing's: a conflict there would be
+    # settled with main's side and the raise put aside.
+    expect("the instruction counts' filing writes the lowered rows whole, not the table, and consumes the receipts",
+           lowering == {"deploy/opcount-ratchet/lowered.json": WHOLE, "deploy/opcount-ratchet/pending/*.json": CONSUMED},
+           lowering)
     regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},

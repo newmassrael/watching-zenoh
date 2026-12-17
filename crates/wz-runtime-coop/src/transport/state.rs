@@ -1382,18 +1382,6 @@ impl<T: TransportFaces> TransportState<T> {
         groups.into_iter().any(GroupRecord::holds_input)
     }
 
-    /// When a group's session is next due with nothing arriving, in whole milliseconds of the
-    /// session's clock rounded up (`group`): its beacon, its sweep, what the session pushed onto
-    /// it, its join again.
-    #[cfg(feature = "group")]
-    pub fn groups_due_ms<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> Option<u64> {
-        groups
-            .into_iter()
-            .filter_map(GroupRecord::due_us)
-            .min()
-            .map(|due_us| due_us.div_ceil(1_000))
-    }
-
     /// Whether a group's stack gives no wait for its input, so the group is looked at on its tick
     /// (`group`).
     #[cfg(feature = "group")]

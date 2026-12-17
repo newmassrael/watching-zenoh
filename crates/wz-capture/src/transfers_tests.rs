@@ -675,7 +675,10 @@ impl Reader {
     fn read(&mut self, play: &Play, text: &str, after_seq: u64) -> String {
         let map = map_of(text);
         let d = &play.wire.d;
-        let _ = self.judge.advance(d, &map, text, None).expect("judged");
+        let _ = self
+            .judge
+            .advance(d, &map, text, &Numbers, None)
+            .expect("judged");
         transfers_since_json(d, &Numbers, &self.judge, text, after_seq, &mut self.memory)
     }
 }

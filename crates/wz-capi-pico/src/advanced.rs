@@ -77,7 +77,7 @@ use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
+use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
@@ -357,7 +357,10 @@ pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
     }
 }
 
-/// The block one C `ze_advanced_publisher_options_t` asks for.
+/// The block one C `ze_advanced_publisher_options_t` asks for, or the code of options that ask
+/// what no publisher is declared with: a heartbeat of no period, which would beacon in a tight
+/// loop, refused as zenoh-pico validates its options before it declares anything
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `// Validate options early`).
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: pico adds sequence numbers only when miss
@@ -366,7 +369,7 @@ pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
 /// publisher whose subscribers can never miss anything.
 unsafe fn advanced_publisher_options<'a>(
     options: *const ze_advanced_publisher_options_t,
-) -> BlockOptions<'a> {
+) -> Result<BlockOptions<'a>, ZResult> {
     // pico's own default has cache + miss detection + detection all OFF.
     let mut out = BlockOptions {
         sequencing: Sequencing::None,
@@ -392,7 +395,7 @@ unsafe fn advanced_publisher_options<'a>(
     // precondition -- both values render the `uhlc` discriminator and mint no
     // seqnum, so the divergence was real and inert at the same time.
     if options.is_null() {
-        return out;
+        return Ok(out);
     }
     if (*options).cache.is_enabled {
         // R2596 — the three reply-QoS fields are READ now, through PICO's own
@@ -414,9 +417,13 @@ unsafe fn advanced_publisher_options<'a>(
     }
     if (*options).sample_miss_detection.is_enabled {
         out.sequencing = Sequencing::SequenceNumber;
-        let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
-        if period_ms > 0 {
-            out.heartbeat = match (*options).sample_miss_detection.heartbeat_mode {
+        let mode = (*options).sample_miss_detection.heartbeat_mode;
+        if mode != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE {
+            let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
+            if period_ms == 0 {
+                return Err(Z_EINVAL);
+            }
+            out.heartbeat = match mode {
                 ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC => Some((period_ms, false)),
                 ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC => Some((period_ms, true)),
                 _ => None,
@@ -434,11 +441,11 @@ unsafe fn advanced_publisher_options<'a>(
     // `// suffix = KE_ADV_PREFIX / KE_PUB / ZID / [ EID | KE_UHLC ] / [ meta | KE_EMPTY]`).
     // A NULL key is none, which `keyexpr_str` reports as `None`.
     out.metadata = keyexpr_str((*options).publisher_detection_metadata);
-    out
+    Ok(out)
 }
 
-/// Declare an advanced publisher of `options` on `keyexpr` in the place `slot` holds, as zenoh-pico
-/// declares one: what can be refused without a declaration first; then the publisher, declared
+/// Declare an advanced publisher of `options` on `keyexpr` of the session `handle`, whose clocks its
+/// block stamps from, in the place `slot` holds, as zenoh-pico declares one: what can be refused without a declaration first; then the publisher, declared
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
 /// `Z_EINVAL` where the session's outbound key gate judges keys; a session's cache memory with no
@@ -448,20 +455,20 @@ unsafe fn advanced_publisher_options<'a>(
 /// lies.
 ///
 /// # Safety
-/// `slot` is a place of `session`'s, which the caller holds for the call.
+/// `slot` is a place of `handle`'s session, which the caller holds for the call.
 // Out of line: one sequence over the options, apart from the door's checks of its arguments.
 #[inline(never)]
 pub(crate) unsafe fn declare_advanced_in(
     slot: crate::object_slot::Slot<AdvPubPlace>,
-    session: PicoSession<'_>,
+    handle: &PicoSessionHandle,
     keyexpr: &str,
     declared: crate::pubsub::PublisherQos,
     options: &BlockOptions<'_>,
-    clocks: crate::advanced_block::SessionClocks,
     #[cfg(feature = "advanced-lent-storage")] storage: Option<
         crate::history_storage::HistoryStorage,
     >,
 ) -> Result<*mut AdvPubState, ZResult> {
+    let session = PicoSession::of(handle);
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
     let mut cache = crate::advanced_block::PendingCache::of(
         #[cfg(feature = "advanced-lent-storage")]
@@ -498,7 +505,7 @@ pub(crate) unsafe fn declare_advanced_in(
                 |at| {
                     at.as_ptr().write(AdvPubState {
                         publisher,
-                        block: Block::of(clocks),
+                        block: Block::of(&handle.ext),
                     });
                 },
                 |_| {},
@@ -572,75 +579,80 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
+        // The options read and judged whole before the session and the key, as
+        // zenoh-pico judges them before it declares the publisher inside.
+        let mut block_options = match advanced_publisher_options(options) {
+            Ok(asked) => asked,
+            Err(code) => return code,
         };
-        let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_EINVAL;
+        // The session and the key read as every declaration reads them, the key
+        // judged by the same outbound gate, so a key no peer could take is
+        // refused with the code a plain publisher gives it before anything is
+        // declared; and the set the publisher's own row of the closed key set
+        // names, which every part of it takes.
+        #[cfg(feature = "entity-link-table")]
+        let mut links = wz_session_core::link_restriction::LinkRestriction::Any;
+        let (handle, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+            #[cfg(feature = "entity-link-table")]
+            (
+                Some(wz_session_core::key_gate::EntityKind::Publisher),
+                &mut links,
+            ),
+        ) {
+            Ok(read) => read,
+            Err(code) => return code,
         };
-        // pico validates this before declaring anything, and so must wz: a
-        // heartbeat mode with a zero period is a publisher that would beacon in
-        // a tight loop (`advanced_publisher.c:234-238`).
-        if !options.is_null()
-            && (*options).sample_miss_detection.is_enabled
-            && (*options).sample_miss_detection.heartbeat_mode
-                != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
-            && (*options).sample_miss_detection.heartbeat_period_ms == 0
-        {
-            return Z_EINVAL;
-        }
         // What the publisher inside is declared with: the embedded plain
         // options, read by the one function that reads them for a plain
         // publisher, and consumed at the point pico's `z_declare_publisher`
-        // consumes them (after the validation above, before anything can fail).
+        // consumes them.
         let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
             core::ptr::null()
         } else {
             &(*options).publisher_options
         });
-        // The same outbound gate every declare in this crate hoists, so a key
-        // no peer could take is refused with the code a plain publisher gives
-        // it before anything is declared.
-        if let Err(code) = crate::keyexpr::outbound_key(ke, handle.ext.key_gate()) {
-            return code;
+        // The publisher's own and, where it keeps one, its cache's.
+        #[cfg(feature = "congestion-control-check")]
+        if !options.is_null() {
+            let cache = &(*options).cache;
+            for stated in [
+                Some((*options).publisher_options.congestion_control),
+                cache.is_enabled.then_some(cache.congestion_control),
+            ] {
+                if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
+                    return code;
+                }
+            }
         }
-        let session = PicoSession::of(handle);
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
         // publisher its heap cannot hold.
         let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
-            session.engine,
+            engine_held(handle),
             crate::object_slot::Kind::AdvancedPublisher,
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
         // The cache reads a query's `_time` as its session's policy says.
-        let block_options = BlockOptions {
-            time_grammar: handle.ext.time_grammar,
-            key_gate: handle.ext.key_gate(),
-            #[cfg(feature = "link-history-gate")]
-            link_history,
-            ..advanced_publisher_options(options)
-        };
-        // The set its session's config gives the publisher's key, which every part of it takes.
+        block_options.time_grammar = handle.ext.time_grammar;
+        block_options.key_gate = handle.ext.key_gate();
+        #[cfg(feature = "link-history-gate")]
+        {
+            block_options.link_history = link_history;
+        }
         #[cfg(feature = "entity-link-table")]
-        let block_options = BlockOptions {
-            links: handle
-                .ext
-                .entity_links
-                .entity_set(ke, wz_session_core::link_restriction::LinkRestriction::Any),
-            ..block_options
-        };
+        {
+            block_options.links = links;
+        }
         match declare_advanced_in(
             slot,
-            session,
+            handle,
             ke,
             declared,
             &block_options,
-            crate::advanced_block::SessionClocks {
-                clock: handle.ext.clock.clone(),
-                time: handle.ext.time.clone(),
-            },
             #[cfg(feature = "advanced-lent-storage")]
             storage,
         ) {
@@ -1590,9 +1602,23 @@ unsafe fn declare_subscriber_state(
         None => None,
     };
 
-    // A closed session takes no declaration; the closure consumed above runs its drop.
-    let (handle, ke) =
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+    // A closed session takes no declaration; the closure consumed above runs its drop. The set
+    // the subscriber's own row of the closed key set names is read with its key, and every entity
+    // of it takes it.
+    #[cfg(feature = "entity-link-table")]
+    let mut links = LinkRestriction::Any;
+    #[cfg(not(feature = "entity-link-table"))]
+    let links = LinkRestriction::Any;
+    let (handle, ke) = crate::session::declaration_prologue(
+        zs,
+        keyexpr,
+        crate::session::OnClosed::Refuse,
+        #[cfg(feature = "entity-link-table")]
+        (
+            Some(wz_session_core::key_gate::EntityKind::Subscriber),
+            &mut links,
+        ),
+    )?;
     let engine = engine_held(handle);
     // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
     #[cfg(feature = "advanced-lent-storage")]
@@ -1671,11 +1697,6 @@ unsafe fn declare_subscriber_state(
             (*kept).losses
         )))
     };
-    // The set its session's config gives the subscriber's key, which every entity of it takes.
-    #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(ke, LinkRestriction::Any);
-    #[cfg(not(feature = "entity-link-table"))]
-    let links = LinkRestriction::Any;
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.
@@ -2000,6 +2021,10 @@ unsafe fn declare_miss_row(
 pub unsafe extern "C" fn ze_internal_sample_miss_listener_null(
     listener: *mut ze_owned_sample_miss_listener_t,
 ) {
+    crate::abi::owned_row!(
+        null ze_owned_sample_miss_listener_t,
+        ze_internal_sample_miss_listener_null,
+    );
     if !listener.is_null() {
         *listener = ze_owned_sample_miss_listener_t::null_value();
     }
@@ -2010,6 +2035,10 @@ pub unsafe extern "C" fn ze_internal_sample_miss_listener_null(
 pub unsafe extern "C" fn ze_internal_sample_miss_listener_check(
     listener: *const ze_owned_sample_miss_listener_t,
 ) -> bool {
+    crate::abi::owned_row!(
+        check ze_owned_sample_miss_listener_t,
+        ze_internal_sample_miss_listener_check,
+    );
     guard_val(|| !listener.is_null() && !(*listener).handle.is_null())
 }
 
@@ -2628,6 +2657,81 @@ mod tests {
         );
     }
 
+    /// A heartbeat of no period is refused where miss detection asks one of either mode, and is
+    /// nothing where no heartbeat is asked, where detection is off, and for NULL options; with a
+    /// period each mode is read as its own. The door refuses it before it reads its session, as
+    /// zenoh-pico validates its options first. Turned red by an `advanced_publisher_options` that
+    /// reads a zero period as no heartbeat, or a door that reads the session before its options.
+    #[test]
+    fn a_heartbeat_of_no_period_is_refused_before_the_session_is_read() {
+        // SAFETY: a zeroed options struct is a valid writable target for the
+        // default fill, which overwrites every field before any read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        // SAFETY: the options are live and initialised on this frame, or null.
+        let heartbeat = |options: *const ze_advanced_publisher_options_t| unsafe {
+            advanced_publisher_options(options).map(|asked| asked.heartbeat)
+        };
+        assert_eq!(heartbeat(core::ptr::null()), Ok(None));
+        for (mode, enabled, period_ms, expected) in [
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+                true,
+                0,
+                Err(Z_EINVAL),
+            ),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC,
+                true,
+                0,
+                Err(Z_EINVAL),
+            ),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+                false,
+                0,
+                Ok(None),
+            ),
+            (ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE, true, 0, Ok(None)),
+            (ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE, true, 7, Ok(None)),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+                true,
+                7,
+                Ok(Some((7, false))),
+            ),
+            (
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC,
+                true,
+                7,
+                Ok(Some((7, true))),
+            ),
+        ] {
+            options.sample_miss_detection.is_enabled = enabled;
+            options.sample_miss_detection.heartbeat_mode = mode;
+            options.sample_miss_detection.heartbeat_period_ms = period_ms;
+            assert_eq!(
+                heartbeat(&options),
+                expected,
+                "{mode} {enabled} {period_ms}"
+            );
+        }
+        options.sample_miss_detection.heartbeat_period_ms = 0;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: the publisher's block and the options are live, and no session or key is.
+        let mut declared = |options: *const ze_advanced_publisher_options_t| unsafe {
+            ze_declare_advanced_publisher(
+                core::ptr::null(),
+                &mut publisher,
+                core::ptr::null(),
+                options,
+            )
+        };
+        assert_eq!(declared(&options), Z_EINVAL);
+        assert_eq!(declared(core::ptr::null()), Z_ERR_NULL);
+    }
+
     /// R2596 — the cache's three reply-QoS fields REACH the config, through
     /// PICO's converters.
     ///
@@ -2650,7 +2754,8 @@ mod tests {
         options.cache.is_express = true;
 
         // SAFETY: `options` is live and fully initialised on this frame.
-        let mapped = unsafe { advanced_publisher_options(&options) };
+        let mapped =
+            unsafe { advanced_publisher_options(&options) }.expect("no heartbeat is asked");
         let cache = mapped.cache.expect("an enabled cache maps to a config");
         assert_eq!(cache.max_samples, 4);
         assert_eq!(
@@ -2872,14 +2977,17 @@ mod tests {
         assert!(!cache.is_express);
     }
 
-    /// An advanced publisher declared on a key a row of its session's table includes takes the
-    /// row's set, and so does every part of it, whose `@adv` keys no row includes: its token, its
-    /// cache's queryable and its heartbeat's publisher. A publisher on a key no row includes, and
-    /// each part of it, keeps none (the CONTROL). Turned red by a door that reads no table
-    /// (`ze_declare_advanced_publisher`) or a part declared on every link (`Block::begin`,
-    /// `Block::declare_rest`).
+    /// An advanced publisher whose own row of the closed key set names a set takes it, and so
+    /// does every part of it on its `@adv` key: its token, its cache's queryable and its
+    /// heartbeat's publisher, whatever their own rows name. A publisher whose row names none keeps
+    /// none, and so does each part of it, though their rows name a set (the CONTROL). The `@adv`
+    /// keys hold the session's zid and each publisher's id, so a first session of the same zid
+    /// declares the same publishers in the same order to learn them, for the second's key set.
+    /// Turned red by a door that reads no row (`ze_declare_advanced_publisher`), a part declared
+    /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
         feature = "entity-link-table",
+        feature = "key-set-closed",
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",
@@ -2891,38 +2999,37 @@ mod tests {
         feature = "time-base"
     ))]
     #[test]
-    fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key() {
+    fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row() {
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::ffi::CStr;
+
+        use crate::config::Z_CONFIG_SESSION_ZID_KEY;
+        use crate::entity_kind::{
+            ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_PUBLISHER, ZEXT_ENTITY_QUERYABLE,
+        };
         use crate::link_sets::tests::sessions::{key, state, World};
         use crate::link_sets::zext_link_set_t;
-        use crate::link_table::{zext_config_set_entity_links, zext_entity_links_row_t};
-        use crate::session::{engine_held, session_handle};
-        use crate::z_session_loan;
+        use crate::link_table::tests::sessions::configure_with;
+        use crate::session::{engine_held, session_handle, EngineHold};
+        use crate::{z_session_loan, zp_config_insert};
         use wz_session_core::link_restriction::LinkRestriction;
 
-        let rows = [zext_entity_links_row_t {
-            keyexpr: c"demo/adv/table/**".as_ptr(),
-            reserved_keyexpr: Default::default(),
-            links: zext_link_set_t { slots: 1 << 1 },
-        }];
+        static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 << 1 }];
+        const ZID: &CStr = c"2d000000-0000-0000-0000-000000000000";
+        const ON_A_SET: &str = "demo/adv/table/p";
+        const ON_NONE: &str = "demo/adv/other";
         let one = LinkRestriction::only([1]).expect("one slot");
-        // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
+        // SAFETY: the config of a world's next open, loaned mutably.
+        let with_zid = |config: *mut crate::z_loaned_config_t| unsafe {
+            assert_eq!(
+                zp_config_insert(config, Z_CONFIG_SESSION_ZID_KEY, ZID.as_ptr()),
+                Z_OK
+            );
+        };
+        // SAFETY: every pointer is to a live value of this frame, the sets outliving the sessions;
         // each owned block starts null and is let go of once below.
         unsafe {
-            let world = World::new();
-            let (at, len) = (rows.as_ptr() as usize, rows.len());
-            // The statement runs within this block: the config of the world's next open, loaned
-            // mutably, and the rows of this frame, which outlive the session.
-            world.configure_next_open(move |config| {
-                state(config, c"on");
-                assert_eq!(
-                    zext_config_set_entity_links(config, at as *const zext_entity_links_row_t, len),
-                    Z_OK
-                );
-            });
-            let session = world.listening();
-            let zs = z_session_loan(&*session);
-            let engine =
-                engine_held(session_handle(zs).expect("an open session has its handle")).clone();
             let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
             ze_advanced_publisher_options_default(&mut options);
             options.cache.is_enabled = true;
@@ -2932,33 +3039,79 @@ mod tests {
             options.sample_miss_detection.heartbeat_mode =
                 ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
             options.sample_miss_detection.heartbeat_period_ms = 60_000;
-            for (text, expected) in [
-                ("demo/adv/table/p", one),
-                ("demo/adv/other", LinkRestriction::Any),
-            ] {
-                let on = key(text);
-                let mut publisher = ze_owned_advanced_publisher_t::null_value();
+            // Declare each publisher and let it go, in turn, answering what `each` reads of it.
+            let declare_each =
+                |session: &crate::z_owned_session_t,
+                 each: &mut dyn FnMut(&str, *mut AdvPubState, &EngineHold)| {
+                    let zs = z_session_loan(session);
+                    let engine =
+                        engine_held(session_handle(zs).expect("an open session has its handle"))
+                            .clone();
+                    for text in [ON_A_SET, ON_NONE] {
+                        let on = key(text);
+                        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+                        assert_eq!(
+                            ze_declare_advanced_publisher(zs, &mut publisher, &on, &options),
+                            Z_OK,
+                            "the publisher on {text}"
+                        );
+                        each(text, publisher.handle.cast::<AdvPubState>(), &engine);
+                        assert_eq!(
+                            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(
+                                &mut publisher
+                            )),
+                            Z_OK
+                        );
+                    }
+                    drop(engine);
+                };
+
+            let world = World::new();
+            world.configure_next_open(move |config| {
+                state(config, c"on");
+                with_zid(config);
+            });
+            let session = world.listening();
+            let mut adv_keys: Vec<String> = Vec::new();
+            declare_each(&session, &mut |text, state, engine| {
+                let eid = (*state).publisher.entity_id(engine);
+                adv_keys.push(crate::advanced_block::sequenced_adv_key(engine, text, eid));
+            });
+            world.end([session]);
+
+            let mut entities = Vec::from([
+                (ZEXT_ENTITY_PUBLISHER, 1, ON_A_SET),
+                (ZEXT_ENTITY_PUBLISHER, 0, ON_NONE),
+            ]);
+            for (adv_key, named) in adv_keys.iter().zip([0, 1]) {
+                for kind in [
+                    ZEXT_ENTITY_PUBLISHER,
+                    ZEXT_ENTITY_QUERYABLE,
+                    ZEXT_ENTITY_LIVELINESS_TOKEN,
+                ] {
+                    entities.push((kind, named, adv_key.as_str()));
+                }
+            }
+            let world = World::new();
+            configure_with(&world, c"on", &entities, &SETS, with_zid);
+            let session = world.listening();
+            declare_each(&session, &mut |text, state, engine| {
+                let expected = if text == ON_A_SET {
+                    one
+                } else {
+                    LinkRestriction::Any
+                };
                 assert_eq!(
-                    ze_declare_advanced_publisher(zs, &mut publisher, &on, &options),
-                    Z_OK
-                );
-                let state = publisher.handle.cast::<AdvPubState>();
-                assert_eq!(
-                    (*state).publisher.filter_on(&engine).link_set(),
+                    (*state).publisher.filter_on(engine).link_set(),
                     Some(expected),
                     "the publisher on {text}"
                 );
                 assert_eq!(
-                    crate::advanced_block::part_sets(&(*state).block, state, &engine),
+                    crate::advanced_block::part_sets(&(*state).block, state, engine),
                     [Some(expected); 3],
                     "every part of the publisher on {text}"
                 );
-                assert_eq!(
-                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
-                    Z_OK
-                );
-            }
-            drop(engine);
+            });
             world.end([session]);
         }
     }

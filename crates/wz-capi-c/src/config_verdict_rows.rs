@@ -595,6 +595,7 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_drop(
         drop wz_capi_c_owned_config_verdict_t,
         wz_capi_c_moved_config_verdict_t,
         wz_capi_c_internal_config_verdict_null,
+        wz_capi_c_internal_config_verdict_check,
         wz_capi_c_config_verdict_drop,
     );
     let _ = guarded(|| {

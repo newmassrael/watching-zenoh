@@ -94,15 +94,16 @@ waits for nothing, and the next submission finds it.
 The steps left on the submit side are python tools of scripts/lib and git. Each takes a row of
 the budget table of the tool-memory lane (`scripts/lib/tool_budgets.toml`,
 docs/design/tool-memory-budgets.md) when that table lands: `land_preflight.py --check`,
-`round_descriptor.py write`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
+`round_descriptor.py write`, `opcount_lowered.py --pend`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
 selftest. This design adds no row before the table exists.
 
 ## 6. Measured before and after
 
 `land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
 to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
-`fetch`, `preflight`, `descriptor`, `descriptor-commit` (its hooks), `submit` (the handover), `wait` (the
-queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
+`fetch`, `preflight`, `descriptor`, `readings` (what main's lanes read of the instructions per operation below
+their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.3), `descriptor-commit` (its
+hooks), `submit` (the handover), `wait` (the queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
 preflight the seconds of each of its parts. `land_flow_stats.py submit` prints each step's count, p50,
 p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The
 recording lands before the change of step 4, so the windows on either side of that landing are

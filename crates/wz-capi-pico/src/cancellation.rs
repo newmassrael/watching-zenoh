@@ -371,6 +371,7 @@ pub unsafe extern "C" fn z_cancellation_token_take(
 pub unsafe extern "C" fn z_internal_cancellation_token_null(
     token: *mut z_owned_cancellation_token_t,
 ) {
+    crate::abi::owned_row!(null z_owned_cancellation_token_t, z_internal_cancellation_token_null);
     crate::abi::obj_null(token.cast(), <z_owned_cancellation_token_t>::facts());
 }
 
@@ -383,6 +384,7 @@ pub unsafe extern "C" fn z_internal_cancellation_token_null(
 pub unsafe extern "C" fn z_internal_cancellation_token_check(
     token: *const z_owned_cancellation_token_t,
 ) -> bool {
+    crate::abi::owned_row!(check z_owned_cancellation_token_t, z_internal_cancellation_token_check);
     crate::abi::obj_check(token.cast())
 }
 

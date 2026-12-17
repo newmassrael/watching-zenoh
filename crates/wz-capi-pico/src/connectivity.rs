@@ -2312,12 +2312,14 @@ macro_rules! value_family {
         /// Null an owned value.
         #[no_mangle]
         pub unsafe extern "C" fn $null(obj: *mut $owned) {
+            $crate::abi::owned_row!(null $owned, $null, facts || $facts.owned());
             value_null(obj.cast(), &$facts);
         }
 
         /// Whether an owned value holds a peer.
         #[no_mangle]
         pub unsafe extern "C" fn $check(obj: *const $owned) -> bool {
+            $crate::abi::owned_row!(check $owned, $check, facts || $facts.owned());
             value_check(obj.cast(), &$facts)
         }
 
@@ -2977,12 +2979,14 @@ macro_rules! listener_family {
         /// Null an owned listener.
         #[no_mangle]
         pub unsafe extern "C" fn $null(listener: *mut $owned) {
+            $crate::abi::owned_row!(null $owned, $null);
             crate::abi::obj_null(listener.cast(), <$owned>::facts());
         }
 
         /// Whether an owned listener is declared.
         #[no_mangle]
         pub unsafe extern "C" fn $check(listener: *const $owned) -> bool {
+            $crate::abi::owned_row!(check $owned, $check);
             crate::abi::obj_check(listener.cast())
         }
 

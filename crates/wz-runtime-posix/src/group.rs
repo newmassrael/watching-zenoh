@@ -568,6 +568,12 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         self.failure.is_none()
     }
 
+    // A sleep of the host, which a paced group's sender waits out its gap with.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
+    }
+
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as the trait says: multicast UDP has no acknowledgement and the next
         // cadence retries. A refusal that loses the datagram alone is that; any other is a socket

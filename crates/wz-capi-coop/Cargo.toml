@@ -228,7 +228,8 @@ std = [
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
 # so it names itself and has a chain its link found no room for kept for it
-# (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
+# (`wz-session-core/tx-kept-chain`). A session whose one thread runs its links, as many as it
+# has, sends in place and leaves it out, unless `reader-never-waits` names it.
 threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
@@ -477,12 +478,9 @@ key-matching-listener = ["wz-session-core/key-matching-listener"]
 # below, and without it the links refuse one as a scheme they do not carry. A peer's Interest on a
 # unicast face is answered only with `interest-answer` beside it; the replay a new face is told ends
 # with the `DeclareFinal` of the initial interest either way, as zenoh-pico's push to a new peer
-# does.
-listen = [
-    "wz-runtime-coop/listen",
-    "wz-session-core/peer-row-pools",
-    "wz-session-core/tx-kept-chain",
-]
+# does. On one thread its sends are made in place, each face's as the dial role's is, and keep no
+# chain (`threads` and `reader-never-waits` name `wz-session-core/tx-kept-chain`).
+listen = ["wz-runtime-coop/listen", "wz-session-core/peer-row-pools"]
 # `udp-listen`: the listening role on `udp/` too, the runtime's `udp-listen`, which gives the
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
 # datagram came from, each a face of its own. The open gives the ports of a session that listens
@@ -588,8 +586,14 @@ link-admission = [
 # (`wz-session-core`'s `publish-statements`). A session whose policy is off refuses a set by
 # name. Without it the engine
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
-# builds it.
-link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# builds it. The engine that honours a set carries the policy (`carries-switch-doors`, the
+# capability whose doors state one): a build without it allows the policy off alone, so no snapshot
+# turns on what no row of it can keep.
+link-sets = [
+    "wz-session-core/link-sets",
+    "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
+]
 # `entity-link-rules`: an entity's set read by a rule it states (`wz-session-core`'s
 # `entity-link-rules`): the links the session numbers and the peers its table names as two
 # conditions that must both hold, a peer no table names admitted on the set's links unless the rule
@@ -871,6 +875,24 @@ handshake-regions = [
 # lets the link go, the session core's feature of the same name, as zenoh-pico's lease task does.
 # Without it the expiry ends the link with nothing on the wire, as zenoh's receive task does.
 lease-expiry-close = ["wz-session-core/lease-expiry-close"]
+# `fragment-pacing`: the fragments of a datagram link paced as the `datagram-fragment-pacing`
+# policy says (`DATAGRAM_FRAGMENT_BURST` back to back, then `DATAGRAM_FRAGMENT_GAP_US` before the
+# next), as the tokio engine's writers pace them: the link keeps a fragment not due yet in its ring
+# and writes it at its due, which the session's timers hold with the lease's, and a sender waits
+# only while that ring is full, in place by the host socket's measured hold where sends wait in
+# place. A group's fragments are paced by its driver (`wz-session-mcu`'s), a fragment not due
+# refused as a full socket refuses it, kept by the send place or waited out in the transport's
+# hold. Without it a session under the policy is refused by its name; off by default, as
+# zenoh-pico paces nothing. A build that sends only from lent slots, one whose senders wait in
+# place over a datagram socket that cannot hold, and a stack whose groups cannot hold a sender,
+# refuse the policy at the open.
+fragment-pacing = [
+    "wz-session-core/fragment-pacing",
+    "wz-runtime-coop/fragment-pacing",
+    "wz-session-mcu/fragment-pacing",
+    "wz-runtime-posix?/fragment-pacing",
+    "wz-tls-mbedtls?/fragment-pacing",
+]
 # `close-tells-peers`: sessions that tell each link's peer their end
 # (`TxQueueConf::tells_its_end`, as zenoh's dialect does) in a build whose links hold one record
 # (`tx-lend-only` with one conduit): a Close sent while the stream holds part of a frame is written
@@ -1029,8 +1051,10 @@ face-send-places = ["reader-never-waits"]
 # `wz_links_wait`). On in this crate's own build and named by the pico ABI's capability of the same
 # name, which the zenoh-pico preset leaves off. A program's own transport (`app-transport`), whose
 # room the program's steps make, each face's own send place (`face-send-places`), and a publish to
-# several faces or to none (`atomic-tx`, `publish-targets`) name it.
-reader-never-waits = []
+# several faces or to none (`atomic-tx`, `publish-targets`) name it. A send that waits for no room
+# in its call comes back for a chain its link found no room for, so the chain is kept for it
+# (`wz-session-core/tx-kept-chain`).
+reader-never-waits = ["wz-session-core/tx-kept-chain"]
 # `window-joins`: a put sent after its take while the program's batch window is open appended to
 # the frame its face's link holds open, with nothing asked of the link (`build.rs`,
 # `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
@@ -1072,13 +1096,12 @@ push-runs = ["threads"]
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
 # transport object, which every C ABI over this engine shares.
-# The program's sends come back for the chains their link had no room for
-# (`wz-session-core/tx-kept-chain`), as no send of such a session waits.
+# The program's sends come back for the chains their link had no room for, as no send of such a
+# session waits (`reader-never-waits`, which keeps those chains).
 app-transport = [
     "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
-    "wz-session-core/tx-kept-chain",
 ]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
@@ -1096,7 +1119,6 @@ group = [
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
-    "wz-session-core/tx-kept-chain",
     "wz-session-core/group-role",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
@@ -1172,6 +1194,18 @@ tls-mbedtls = [
     "wz-tls-mbedtls/rsa",
     "wz-open-plan?/transport-link-tls",
 ]
+# A `tls/` link whose two ends prove one pre-shared key in place of certificates (RFC 4279): the
+# material's `psk` (`wz-platform`'s `tls-psk`) made into Mbed TLS's session of such a key
+# (`wz-tls-mbedtls`'s `psk`: TLS 1.2, the one suite TLS_PSK_WITH_AES_128_GCM_SHA256), for the dial
+# and the listen (`tls::HostChannel::psk`). Over Mbed TLS alone, as rustls has no such key
+# exchange. Off, material that names such a key is no material of this crate's.
+link-tls-psk = ["tls-mbedtls", "wz-tls-mbedtls/psk", "wz-platform/tls-psk"]
+# A `dtls/` link: datagrams sealed by DTLS 1.2 (RFC 6347) with the pre-shared key its endpoint
+# states (`tls::dtls::HostDtls`), dialled and listened on beside the host's links
+# (`wz-runtime-coop`'s `dtls`): Mbed TLS's datagram sessions of such a key (`wz-tls-mbedtls`'s
+# `dtls`) over the host's UDP sockets, a port's peers each sealed by a session of its own. Off, a
+# `dtls/` endpoint is a scheme no link of the build opens.
+link-dtls = ["link-tls-psk", "udp-listen", "wz-tls-mbedtls/dtls", "wz-runtime-coop/dtls"]
 # The `tls/` link on a host (`tls::HostTls`) sealed by rustls (`wz-tls-rustls`): zenoh's own TLS
 # library and provider, verifying as zenoh's TLS link does, its dial trusting the public
 # authorities beside the roots a config names. A host's link like `tls-mbedtls`, it links no

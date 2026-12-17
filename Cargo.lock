@@ -4105,6 +4105,8 @@ dependencies = [
  "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-posix",
@@ -4606,6 +4608,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
+]
+
+[[package]]
 name = "wz-packet-fixtures"
 version = "0.1.0"
 
@@ -4871,7 +4884,6 @@ dependencies = [
  "foldhash 0.1.5",
  "hashbrown 0.15.5",
  "heapless",
- "hmac",
  "json5",
  "keccak",
  "libc",
@@ -4893,6 +4905,8 @@ dependencies = [
  "wz-host-sync",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-core",
  "wz-session-core",

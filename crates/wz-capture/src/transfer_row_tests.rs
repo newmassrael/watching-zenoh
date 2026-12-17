@@ -20,7 +20,7 @@ use wz_session_core::json5::{self, Json5Value};
 use crate::e2e_row_tests::{frame, profile_text, Link, Wire, LINKS};
 use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::Numbered;
-use crate::fields_json::{fields_json, fields_json_where};
+use crate::fields_json::{fields_json, fields_json_where, fields_json_where_coordinated};
 use crate::filter::Filter;
 use crate::payload::formats::FormatMap;
 use crate::payload_decode::Declarations;
@@ -249,16 +249,23 @@ fn a_judge_kept_between_calls_joins_across_them() {
         let mut memory = crate::E2eMemory::new();
         wire.put(true, None, "demo/ctl/open", &offer(7, 257, 11));
         wire.put(true, None, "demo/ctl/part", &piece(7, 0, false, b"{\"te"));
-        let early = memory.advance(&wire.d, &map, &text, None).expect("judged");
+        let early = memory
+            .advance(&wire.d, &map, &text, &Numbered, None)
+            .expect("judged");
         assert!(early.len() < 3 && memory.memory() > 0, "{link:?}");
         wire.put(true, None, "demo/ctl/part", &piece(7, 1, false, b"mp\":"));
         wire.put(true, None, "demo/ctl/part", &piece(7, 2, true, b"21}"));
         wire.d.finish();
-        let table = memory.advance(&wire.d, &map, &text, None).expect("judged");
-        let run = Declarations::new(&map).reading(table);
-        let kept = fields_json(&wire.d, &wire.file(), None, Some(&run));
+        let table = memory
+            .advance(&wire.d, &map, &text, &Numbered, None)
+            .expect("judged");
+        let whole = |run: Declarations<'_>| {
+            let (file, any) = (wire.file(), Filter::any());
+            fields_json_where_coordinated(&wire.d, &file, None, Some(&run), &any, &Numbered)
+        };
+        let kept = whole(Declarations::new(&map).reading(table));
         assert!(kept.contains("\"target_keyexpr\":\"demo/pose\""), "{kept}");
-        assert_eq!(kept, document(&mut wire, &text), "{link:?}");
+        assert_eq!(kept, whole(Declarations::new(&map)), "{link:?}");
     }
 }
 

@@ -64,7 +64,8 @@ The population is the thing that was missing, so the population is derived.
   2. WZ, from the cfg on the surface's `pub mod` in wz-runtime-tokio's
      `lib.rs`, with every feature on (the question is the HOST, not the
      feature). The link population is `pub enum LinkKind`, read by
-     `upstream_link_axis_gate`, and `RUNTIME_LINKS` must cover it exactly. The
+     `upstream_link_axis_gate`, and `RUNTIME_LINKS` must cover it exactly but
+     for a kind of wz's own, which no upstream link stands for. The
      two matrices must agree host by host, except where `SERVE_GAPS` names the
      debt -- and a gap row whose two sides have come to agree is a finding too,
      so a closed gap cannot linger as a stated one.
@@ -177,6 +178,15 @@ RUNTIME_LINKS: dict[str, tuple[str, str]] = {
     "Vsock": ("transport-link-vsock", "vsock_pipeline"),
     "Ws": ("transport-link-ws", "ws_pipeline"),
 }
+
+def own_kinds() -> frozenset[str]:
+    """The kinds of wz's own: those `axis.KINDS` maps to no upstream crate.
+
+    No pin serves them on any host, so this matrix, which grades wz's hosts against
+    the pin's, holds no row of them and RUNTIME_LINKS maps none.
+    """
+    return frozenset(k for k, (_, crate, _) in axis.KINDS.items() if crate is None)
+
 
 #: Host-restricted wz-runtime-tokio features that are not links -> (feature, its
 #: `pub mod`, the upstream crate it mirrors). A DECLARED list, because "this wz
@@ -1323,7 +1333,7 @@ def router_default_kinds(root: pathlib.Path) -> frozenset[str] | None:
     return frozenset(
         kind
         for kind, row in axis.KINDS.items()
-        if "transport_" + row[1].replace("-", "_") in served
+        if row[1] is not None and "transport_" + row[1].replace("-", "_") in served
     )
 
 
@@ -1858,12 +1868,20 @@ def read_tree() -> Tree:
     link_text = (ROOT / axis.WZ_LINK).read_text(encoding="utf-8")
     kinds = axis.wz_kinds(link_text)
     findings += axis.population_findings(kinds, axis.KINDS)
-    unmapped = [k for k in kinds if k not in RUNTIME_LINKS]
+    own = own_kinds()
+    unmapped = [k for k in kinds if k not in RUNTIME_LINKS and k not in own]
     if unmapped:
         findings.append(f"`LinkKind` has {unmapped}, which RUNTIME_LINKS does not map")
     stale = [k for k in RUNTIME_LINKS if k not in kinds]
     if stale:
         findings.append(f"RUNTIME_LINKS maps {stale}, which `LinkKind` does not have")
+    graded = [k for k in RUNTIME_LINKS if k in own]
+    if graded:
+        findings.append(
+            f"RUNTIME_LINKS maps {graded}, which no upstream link stands for, so no "
+            f"pin's hosts grade it"
+        )
+    kinds = [k for k in kinds if k not in own]
     pkgs = workspace_packages(ROOT / "crates")
     if RUNTIME not in pkgs:
         raise RuntimeError(f"`{RUNTIME}` is not a workspace member")
@@ -2536,8 +2554,10 @@ def selftest() -> int:
         manifest.mkdir()
         (manifest / "Cargo.toml").write_text(
             '[features]\nauth = []\ndefault = [\n  "transport_tcp",\n  "transport_quic_datagram",\n'
-            '  "transport_unixsock-stream",\n  "transport_udp",\n]\nunstable = []\n[dependencies]\n'
+            '  "transport_unixsock-stream",\n  "transport_udp",\n  "transport_dtls",\n]\n'
+            'unstable = []\n[dependencies]\n'
         )
+        # `transport_dtls` is no upstream feature; a kind of wz's own is never read as served.
         expect(
             "the router's default links are read from the pin, hyphen or underscore",
             router_default_kinds(pathlib.Path(td)),

@@ -74,12 +74,14 @@ pub(crate) struct PicoSessionExt {
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
     /// The policies the session runs under, as its open resolved them: what a door that takes a
     /// statement a policy governs admits it by (a get's destination, a write's or a publisher's
-    /// stated destination, a set of links, a retry), and what the door that reports the session's
-    /// facts states of them. Kept in the builds whose doors read it, and no other.
+    /// stated destination, a set of links, a retry, a congestion control), and what the door that
+    /// reports the session's facts states of them. Kept in the builds whose doors read it, and no
+    /// other.
     #[cfg(any(
         feature = "get-to-peer",
         feature = "publish-retry",
         feature = "publication-options",
+        feature = "congestion-control-check",
         all(
             feature = "query",
             any(
@@ -111,10 +113,10 @@ pub(crate) struct PicoSessionExt {
         )
     ))]
     pub(crate) limits: SessionLimits,
-    /// The rows of the config the session was opened from that give an entity declared with no
-    /// set of links its set (`crate::link_table`).
+    /// The sets of links of the config the session was opened from and the entities of its
+    /// closed key set that name them (`crate::link_table`).
     #[cfg(feature = "entity-link-table")]
-    pub(crate) entity_links: crate::link_table::LinkTable,
+    pub(crate) entity_sets: crate::link_table::EntitySets,
     /// What the session runs of its config's `zext/e2e`, whose supervisor
     /// `zext_session_get_stream_supervisor` hands out; the engine holds it too, as its judge.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
@@ -199,9 +201,9 @@ pub(crate) struct ExtParts<'a> {
     /// The session limits the session runs under, copied into the state only where a door reads
     /// them.
     pub(crate) limits: &'a SessionLimits,
-    /// The rows that give an entity declared with no set of links its set.
+    /// The sets of links the entities of the closed key set name.
     #[cfg(feature = "entity-link-table")]
-    pub(crate) entity_links: crate::link_table::LinkTable,
+    pub(crate) entity_sets: crate::link_table::EntitySets,
     /// What the session runs of its config's `zext/e2e`.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
     pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
@@ -249,7 +251,7 @@ impl PicoSessionExt {
             policy,
             limits,
             #[cfg(feature = "entity-link-table")]
-            entity_links,
+            entity_sets,
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
             e2e,
             #[cfg(feature = "admin-space")]
@@ -320,6 +322,7 @@ impl PicoSessionExt {
                     feature = "get-to-peer",
                     feature = "publish-retry",
                     feature = "publication-options",
+                    feature = "congestion-control-check",
                     all(
                         feature = "query",
                         any(
@@ -349,7 +352,7 @@ impl PicoSessionExt {
                 ))]
                     limits: _,
                 #[cfg(feature = "entity-link-table")]
-                    entity_links: _,
+                    entity_sets: _,
                 #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                     e2e: _,
                 #[cfg(feature = "advanced")]
@@ -378,6 +381,7 @@ impl PicoSessionExt {
                 feature = "get-to-peer",
                 feature = "publish-retry",
                 feature = "publication-options",
+                feature = "congestion-control-check",
                 all(
                     feature = "query",
                     any(
@@ -407,7 +411,7 @@ impl PicoSessionExt {
             ))]
             addr_of_mut!((*at).limits).write(*limits);
             #[cfg(feature = "entity-link-table")]
-            addr_of_mut!((*at).entity_links).write(entity_links);
+            addr_of_mut!((*at).entity_sets).write(entity_sets);
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
             addr_of_mut!((*at).e2e).write(e2e);
             #[cfg(feature = "advanced")]
@@ -594,7 +598,7 @@ mod heapless_tests {
                         policy: SessionPolicy::defaults(),
                         limits: &limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_links: crate::link_table::LinkTable::EMPTY,
+                        entity_sets: crate::link_table::EntitySets::EMPTY,
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
                     },
@@ -642,7 +646,7 @@ mod refused_tests {
                         policy: SessionPolicy::defaults(),
                         limits: &limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_links: crate::link_table::LinkTable::EMPTY,
+                        entity_sets: crate::link_table::EntitySets::EMPTY,
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
                         #[cfg(feature = "admin-space")]
