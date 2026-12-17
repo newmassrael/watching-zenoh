@@ -11887,17 +11887,23 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Read the endpoint of the config's group `at` into the plan each of its joins is opened from,
     /// kept in the group's row of the table of groups (`TransportState::plan_group`), where the
     /// open admits the group: the plan holds the endpoint as written, so the config's copy of the
-    /// text is let go of and the row's is the session's one. [`OpenError::Group`] naming the row
-    /// for an endpoint that names no group this build joins, the config's text left as it was.
+    /// text is let go of and the row's is the session's one; and the parameters each of its joins
+    /// runs on read with it, once (`group::GroupFaces::group_params`), which the open's join is
+    /// given. [`OpenError::Group`] naming the row for an endpoint that names no group this build
+    /// joins, the config's text left as it was, and for a member cap the member table cannot hold.
     #[cfg(feature = "group")]
-    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
+    fn plan_group(
+        &mut self,
+        at: usize,
+    ) -> Result<wz_session_core::multicast_params::MulticastParams, OpenError>
     where
         C: Clone;
 
     /// Join the group of the config's row `at` as the face at place `at_place`, in two phases, as
     /// a prepare comes before its commit: first what can refuse the join, the stack's join of the
     /// group, its driver held and its state made in the group's row of the table of groups, and its
-    /// session and send part given the row's pump `column`; then the face, its set made where it
+    /// session and send part given the row's pump `column`, run on the `params` the open read with
+    /// the group's plan (`Self::plan_group`); then the face, its set made where it
     /// lies in the face table and its record, all of which the open's plan sized, the face's row
     /// of the reads made by the caller before. A join refused before its face is made leaves the
     /// face table as it was. The join is held in the group's row by the first phase; a face
@@ -11908,6 +11914,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         at: usize,
         at_place: usize,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
+        params: &wz_session_core::multicast_params::MulticastParams,
     ) -> Result<(), OpenError>
     where
         C: Clone;
@@ -12139,7 +12146,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
+    fn plan_group(
+        &mut self,
+        at: usize,
+    ) -> Result<wz_session_core::multicast_params::MulticastParams, OpenError>
     where
         C: Clone,
     {
@@ -12160,7 +12170,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
         groups.set_plan(at, plan);
-        Ok(())
+        let plan = self
+            .engine
+            .groups
+            .plan(at)
+            .ok_or(OpenError::NoTask(SpawnRefusal::NoTaskCell))?;
+        self.group_params(at, plan)
     }
 
     #[cfg(feature = "group")]
@@ -12169,6 +12184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         at_place: usize,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
+        params: &wz_session_core::multicast_params::MulticastParams,
     ) -> Result<(), OpenError>
     where
         C: Clone,
@@ -12192,7 +12208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     if matches!(why.why, Refusal::Link(link)
                         if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared))
             },
-            |core| core.join_group(held, at, &mut *column, None),
+            |core| core.join_group(held, at, &mut *column, group::JoinOf::Open(params)),
         )?;
         self.make_group_face(at, held)?;
         self.engine.transport.links.advance_face_id();
@@ -12378,7 +12394,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         };
         let face = HeldFace::new(group.at(), group.id());
         let (row, joined) = (group.row(), group.was_joined());
-        self.join_group(face, row, column, Some(joined)).is_ok()
+        self.join_group(face, row, column, group::JoinOf::Again(joined))
+            .is_ok()
     }
 
     #[cfg(feature = "group")]

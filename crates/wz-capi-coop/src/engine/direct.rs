@@ -11561,8 +11561,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut held = face.hold_slot();
             let mut core = self.lock_called();
             let core = &mut core.0;
-            let joined = core.plan_group(at).and_then(|()| {
-                core.join_group_face(at, at_place, &mut held.0.rx_mut().group_column(face))
+            let joined = core.plan_group(at).and_then(|params| {
+                core.join_group_face(
+                    at,
+                    at_place,
+                    &mut held.0.rx_mut().group_column(face),
+                    &params,
+                )
             });
             core.group_judged(at, joined)?;
             // A group passed over holds no join.

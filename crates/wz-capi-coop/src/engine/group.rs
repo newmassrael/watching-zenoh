@@ -1103,6 +1103,12 @@ where
         // before every reader of it (`Self::core`), and lies in the row, which does not move.
         unsafe { GroupLink::at(core::ptr::NonNull::new_unchecked(self.link.get().cast())) }
     }
+
+    /// The parameters the row's current join runs on, which a join again runs on too; `None`
+    /// before the group's first join placed its transmit state, which holds them.
+    fn params(&self) -> Option<&MulticastParams> {
+        self.joined.get().then(|| self.core().params())
+    }
 }
 
 // Under bounds a holder of the row's handle reads it by in its drop: the cells name no transport.
@@ -1414,6 +1420,17 @@ pub(super) struct GroupFace<
     liveliness_ask_owed: Cell<bool>,
 }
 
+/// What a join of a group runs on, as its caller has it (`GroupFaces::join_group`): the open's join
+/// the parameters the open read beside the group's plan (`GroupFaces::group_params`), and a join
+/// again whether a join of the group was joined before it, the parameters it runs on being that
+/// join's, which the group's row keeps.
+pub(super) enum JoinOf<'p> {
+    /// The open's join, on the parameters it read.
+    Open(&'p MulticastParams),
+    /// A join again, whether one before it was joined.
+    Again(bool),
+}
+
 /// A group's face: made over the column of its join, and each of its members' rows.
 pub(super) trait GroupFaces<
     L: super::CoopLinks + 'static,
@@ -1439,9 +1456,9 @@ pub(super) trait GroupFaces<
     /// session's place there, unopened, which the row's read slot opens where it lies once the stack
     /// said whether it joined (`GroupPump::seat`), the slot given the row's pump `column` at the
     /// group's first join by the holder of the row's read slot; and the join is held in the group's
-    /// row, in the place of the join before it, its socket's wait for room held at its place. `again` is `None` for the open's
-    /// join, else whether a join of the group was joined before this one, which the join carries; a
-    /// join again owes the group the asks of the session's liveliness subscribers, as a new link is
+    /// row, in the place of the join before it, its socket's wait for room held at its place. `of` names the
+    /// open's join with the parameters it read, or a join again with whether one before it was
+    /// joined, which the join carries, run on that join's parameters; a join again owes the group the asks of the session's liveliness subscribers, as a new link is
     /// asked. Its first step is the read's, whose look tells the row's life a link that did not
     /// open (`Session::look`).
     ///
@@ -1455,10 +1472,23 @@ pub(super) trait GroupFaces<
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-        again: Option<bool>,
+        of: JoinOf<'_>,
     ) -> Result<(), super::OpenError>
     where
         C: Clone;
+
+    /// The parameters every join of the config's group `row` runs on, read once at the session's
+    /// open beside the group's `plan` (`Groups::plan_group`): the group's profile over the
+    /// session's, and what its endpoint states apart from them (`link-settings`), as
+    /// zenoh-pico's `_z_multicast_transport_create` reads its config once. A join again takes them
+    /// from the join before it (`JoinOf::Again`). [`OpenError::Group`](super::OpenError::Group)
+    /// naming the row for a member cap the member table cannot hold, before the stack is asked to
+    /// join; `OpenError::NoTask` past the config's groups.
+    fn group_params(
+        &self,
+        row: usize,
+        plan: &GroupPlan,
+    ) -> Result<MulticastParams, super::OpenError>;
 }
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
@@ -1488,7 +1518,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-        again: Option<bool>,
+        of: JoinOf<'_>,
     ) -> Result<(), super::OpenError>
     where
         C: Clone,
@@ -1516,52 +1546,21 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             ));
         }
         let limits = *super::resolve_limits(&self.engine.config);
-        let params = group.profile.params(
-            self.engine.config.whatami,
-            self.engine.transport.wire_zid,
-            self.engine.config.tx_queue,
-            self.engine.config.link_rx,
-            self.engine.policy,
-            limits,
-        );
-        // The width, batch, lease and beacon interval the group's Join states, the members the
-        // session holds on it and the origin its conduits start at, where its endpoint states them
-        // apart from the group's profile (`link-settings`). The open judged the batch and the
-        // member cap at most the profile's.
-        #[cfg(feature = "link-settings")]
-        let stated = plan.stated();
-        #[cfg(feature = "link-settings")]
-        let params = MulticastParams {
-            seq_num_res: stated
-                .sn_resolution()
-                .map_or(params.seq_num_res, |width| width as u8),
-            batch_size: stated.batch(params.batch_size),
-            lease_ms: stated.lease(params.lease_ms),
-            join_interval_ms: stated.join_interval_ms().unwrap_or(params.join_interval_ms),
-            max_sessions: stated.max_members().or(params.max_sessions),
-            #[cfg(feature = "link-times")]
-            tx_queue: wz_session_core::session_init_params::TxQueueConf {
-                // A group's link is ended by no lease of its own, which bounds no wait.
-                wait_before_close_us: stated
-                    .send_wait_us(u64::MAX)
-                    .unwrap_or(params.tx_queue.wait_before_close_us),
-                ..params.tx_queue
-            },
-            ..params
+        // A join again is run on the parameters the join before it ran on, which its row keeps:
+        // they are read once, at the open, as the group's plan is.
+        let kept;
+        let (params, again) = match of {
+            JoinOf::Open(params) => (params, None),
+            JoinOf::Again(joined) => {
+                kept = slot.row().params().cloned().ok_or(OpenError::NoTask(
+                    wz_runtime_core::error::SpawnRefusal::NoTaskCell,
+                ))?;
+                (&kept, Some(joined))
+            }
         };
+        // The origin the group's conduits start at, where its endpoint states it (`link-settings`).
         #[cfg(feature = "link-settings")]
-        let initial_sn = stated.initial_sn();
-        // A cap the member table cannot hold is refused by its name before the stack is asked to
-        // join, as the table built from the same config would refuse to bring the group up.
-        let members_config = MulticastConfig::of_group(&params, true);
-        members_config
-            .cap_fits::<crate::PeerGrowth>(GROUP_MEMBERS)
-            .map_err(|_| {
-                OpenError::Group(EndpointRefusal::new(
-                    EndpointAt::Group(row),
-                    Refusal::GroupCapBeyondTable,
-                ))
-            })?;
+        let initial_sn = plan.stated().initial_sn();
         let halves = self.engine.transport.open_group(plan).map_err(|why| {
             OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
@@ -1612,7 +1611,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             ))]
             listed_at,
             #[cfg(feature = "link-times")]
-            keep_alives: stated.group_keep_alive(),
+            keep_alives: plan.stated().group_keep_alive(),
             #[cfg(feature = "transport-shm")]
             shm: self.engine.group_shm(row).is_some(),
         };
@@ -1752,6 +1751,64 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             },
         );
         Ok(())
+    }
+
+    fn group_params(
+        &self,
+        row: usize,
+        plan: &GroupPlan,
+    ) -> Result<MulticastParams, super::OpenError> {
+        use super::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+        let Some(group) = self.engine.config.groups.get(row) else {
+            return Err(OpenError::NoTask(
+                wz_runtime_core::error::SpawnRefusal::NoTaskCell,
+            ));
+        };
+        let params = group.profile.params(
+            self.engine.config.whatami,
+            self.engine.transport.wire_zid,
+            self.engine.config.tx_queue,
+            self.engine.config.link_rx,
+            self.engine.policy,
+            *super::resolve_limits(&self.engine.config),
+        );
+        // The width, batch, lease and beacon interval the group's Join states and the members the
+        // session holds on it, where its endpoint states them apart from the group's profile
+        // (`link-settings`). The open judged the batch and the member cap at most the profile's.
+        #[cfg(feature = "link-settings")]
+        let stated = plan.stated();
+        #[cfg(not(feature = "link-settings"))]
+        let _ = plan;
+        #[cfg(feature = "link-settings")]
+        let params = MulticastParams {
+            seq_num_res: stated
+                .sn_resolution()
+                .map_or(params.seq_num_res, |width| width as u8),
+            batch_size: stated.batch(params.batch_size),
+            lease_ms: stated.lease(params.lease_ms),
+            join_interval_ms: stated.join_interval_ms().unwrap_or(params.join_interval_ms),
+            max_sessions: stated.max_members().or(params.max_sessions),
+            #[cfg(feature = "link-times")]
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                // A group's link is ended by no lease of its own, which bounds no wait.
+                wait_before_close_us: stated
+                    .send_wait_us(u64::MAX)
+                    .unwrap_or(params.tx_queue.wait_before_close_us),
+                ..params.tx_queue
+            },
+            ..params
+        };
+        // A cap the member table cannot hold is refused by its name before the stack is asked to
+        // join, as the table built from the same config would refuse to bring the group up.
+        MulticastConfig::of_group(&params, true)
+            .cap_fits::<crate::PeerGrowth>(GROUP_MEMBERS)
+            .map_err(|_| {
+                OpenError::Group(EndpointRefusal::new(
+                    EndpointAt::Group(row),
+                    Refusal::GroupCapBeyondTable,
+                ))
+            })?;
+        Ok(params)
     }
 }
 
@@ -6906,6 +6963,58 @@ mod place_tests {
             *log.borrow(),
             ["first transport", "second closed"],
             "only the transport went: the refused join's own closed"
+        );
+    }
+
+    /// A join again runs on the parameters the join before it ran on, which the row keeps with
+    /// that join's transmit state (`JoinOf::Again`): none before the group's first join, the
+    /// made join's after it, and still those after a join refused at its hold. The CONTROL is the
+    /// first join's state, read where it lies. Turned red by a row that answers parameters before
+    /// its first join, or loses them with a refused join (`GroupRow::params`).
+    #[test]
+    fn a_join_again_reads_the_parameters_the_join_before_ran_on() {
+        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
+        let noted = |gone, closed| Noted {
+            log: Rc::clone(&log),
+            gone,
+            closed,
+        };
+        let row = GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>::vacant();
+        assert!(
+            row.params().is_none(),
+            "no join placed: nothing to run again on"
+        );
+        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
+        // reference made through one is live across a placement.
+        unsafe {
+            row.place(
+                noted("first transport", ""),
+                test_facts(),
+                joined_over(noted("first pace", "")),
+                made,
+            )
+        }
+        .expect("the heap takes the driver");
+        assert_eq!(
+            row.core().params(),
+            &params(),
+            "CONTROL: the first join's state"
+        );
+        assert_eq!(row.params(), Some(&params()), "the first join's");
+        // SAFETY: as above.
+        let refused = unsafe {
+            row.place(
+                noted("second transport", "second closed"),
+                test_facts(),
+                |_link| None,
+                made,
+            )
+        };
+        assert!(refused.is_none(), "the hold refused the join");
+        assert_eq!(
+            row.params(),
+            Some(&params()),
+            "a refused join leaves the parameters of the join before"
         );
     }
 
