@@ -226,7 +226,7 @@ section 9.1 gives each reason).
 
 A new profile `extended` states every policy of section 3 on and every other policy as
 `standard` does, so a document turns on wz's behaviours with one line (`zext/profile`). The
-`standard` and `fixed-keys` profiles state each new policy `off`.
+`standard` profile states each new policy `off`.
 
 `scripts/lib/pico_windows_package.py` holds each behaviour the release library carries apart over
 its twin by a ratchet row of each width (`RELEASE_BEHAVIOURS`, `deploy/pico_host_ceiling.json`),

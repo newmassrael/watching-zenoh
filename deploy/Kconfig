@@ -17,5 +17,7 @@ config WZ_SESSION_PROFILES_FILE
 	help
 	  The [[profile]] rows a session opened under one of their names takes its policies and
 	  limits from (zext_config_set_profile, a document's zext/profile): a path from the
-	  repository's root, or an absolute one. Empty, the build declares none. A row that states
-	  a value the build's domain leaves out fails the build by name.
+	  repository's root, or an absolute one, of a file or of a directory whose files of
+	  profiles, each whose name ends in .toml, are read in the byte order of their names.
+	  Empty, the build declares none. A row that states a value the build's domain leaves
+	  out, and a profile two files declare, fail the build by name.

@@ -478,7 +478,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "TX_NO_PROGRESS_WINDOW_US",
         "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US",
-        1000000,
+        5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
     (

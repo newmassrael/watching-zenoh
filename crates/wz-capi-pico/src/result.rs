@@ -279,9 +279,8 @@ pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -20;
 pub const ZEXT_ERR_STEP_REENTERED: ZResult = -21;
 
 /// `z_open` was to derive the session's zid from the node's own address (`zid-derivation` =
-/// `address-ports`, as the `fixed-keys` profile states it) and the config gives it none: no
-/// `zext/owned-address`, no listener that binds an address of the node's and no stated zid.
-/// Nothing was dialled or bound.
+/// `address-ports`) and the config gives it none: no `zext/owned-address`, no listener that binds
+/// an address of the node's and no stated zid. Nothing was dialled or bound.
 pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -22;
 
 /// `zext_close` under `ZEXT_CLOSE_PENDING_REFUSE` found the session still owing its program a

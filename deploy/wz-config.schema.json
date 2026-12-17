@@ -16,7 +16,6 @@
           "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override. The profile of an original, named by its id, opens a session that behaves as that original where the build holds it.",
           "enum": [
             "standard",
-            "fixed-keys",
             "extended",
             "zenoh-pico",
             "zenoh-c",
@@ -2200,7 +2199,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 5000000,
-              "default": 1000000,
+              "default": 5000000,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",

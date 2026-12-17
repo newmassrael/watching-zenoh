@@ -223,7 +223,7 @@ pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
 pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);
 pub(super) const TX_NO_PROGRESS_WINDOW_US: usize =
-    limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 1000000);
+    limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 5000000);
 pub(super) const TX_EXPIRY_CLOSE_AFTER: usize =
     limit(option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER"), 0);
 // Read by tx-expiry-run alone: a build without it states no value but the default.

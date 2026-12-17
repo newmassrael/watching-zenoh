@@ -8307,8 +8307,10 @@ def emit_kconfig_root(decl: dict) -> str:
         "\thelp",
         "\t  The [[profile]] rows a session opened under one of their names takes its policies and",
         "\t  limits from (zext_config_set_profile, a document's zext/profile): a path from the",
-        "\t  repository's root, or an absolute one. Empty, the build declares none. A row that states",
-        "\t  a value the build's domain leaves out fails the build by name.",
+        "\t  repository's root, or an absolute one, of a file or of a directory whose files of",
+        "\t  profiles, each whose name ends in .toml, are read in the byte order of their names.",
+        "\t  Empty, the build declares none. A row that states a value the build's domain leaves",
+        "\t  out, and a profile two files declare, fail the build by name.",
     ]
     return "\n".join(out) + "\n"
 
@@ -9769,12 +9771,14 @@ def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None)
 
 
 def session_profiles_env(value: str) -> list[str]:
-    """The environment that hands the session core's build the file of session profiles a
-    configuration names (`SESSION_PROFILES_SYMBOL`, `value`): none where it names none, an absolute
-    path as it is, and a path from the repository's root as one from the crate's own directory,
-    which is how its build script reads it, on whichever machine the tree is built. A relative path
-    that leaves the repository, or one that is no file, is refused, so a build never declares
-    profiles from a file other than the one its configuration names."""
+    """The environment that hands the session core's build the session profiles a configuration
+    names (`SESSION_PROFILES_SYMBOL`, `value`): a file of them, or a directory whose files of them
+    are each file in it whose name ends in `.toml`, which the build reads in the byte order of the
+    names. None where it names none, an absolute path as it is, and a path from the repository's
+    root as one from the crate's own directory, which is how its build script reads it, on
+    whichever machine the tree is built. A relative path that leaves the repository, one that is
+    no file or directory, and a directory that holds no file of profiles are refused, so a build
+    never declares profiles from anything other than what its configuration names."""
     if not value:
         return []
     if pathlib.PurePosixPath(value).is_absolute() or pathlib.PureWindowsPath(value).is_absolute():
@@ -9785,8 +9789,12 @@ def session_profiles_env(value: str) -> list[str]:
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
         named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
         found = ROOT / relative
-    if not found.is_file():
-        raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file")
+    if found.is_dir():
+        if not any(entry.is_file() and entry.name.endswith(".toml") for entry in found.iterdir()):
+            raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, a directory that holds no "
+                              "`.toml` file of profiles")
+    elif not found.is_file():
+        raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file or directory")
     return [f"{SESSION_PROFILES_SYMBOL}={named}"]
 
 
@@ -15461,6 +15469,13 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "refused by name",
                    profiles_refused("configs/session-profiles/no-such.toml")
                    and profiles_refused("../session-profiles.toml"))
+            profiles_dir = str(pathlib.PurePosixPath(profiles_rel).parent)
+            expect("a directory of files of session profiles is handed to the build as a file is, and "
+                   "one that holds no such file is refused by name",
+                   session_profiles_env(profiles_dir)
+                   == [f"{SESSION_PROFILES_SYMBOL}=../../{profiles_dir}"]
+                   and not any(pathlib.Path(d).glob("*.toml"))
+                   and profiles_refused(str(d)))
             expect("the release library names the session profiles of zenoh-pico's make build, and "
                    "its like-for-like twin, built at the numbers its sessions open at, names none",
                    resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin.conf"])) == profiles_rel

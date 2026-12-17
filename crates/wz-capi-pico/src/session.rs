@@ -505,7 +505,6 @@ const _: () = assert!(
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
 /// doors' check and the open share; on a refusal what was written is no resolution.
-#[inline]
 fn compose_snapshots(
     policies: &PolicyStatements,
     limits: &mut SessionLimits,
