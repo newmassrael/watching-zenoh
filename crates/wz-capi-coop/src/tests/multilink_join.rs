@@ -1170,7 +1170,7 @@ fn hold_until_told<'s>(
 /// not a free place while it owes them (`Session::room_takes_link`): the next link taken is
 /// passed over that row and, the listener holding two faces at most, refused, its handshake never
 /// begun. Once the place is let go of, the parts are paid, the table's mark goes, and the next
-/// dial of that link is given the row and joins the face.
+/// link dialled is given the row and joins the face.
 ///
 /// # Control
 ///
@@ -1260,9 +1260,11 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
         sim.turns_until("the parts to be paid and the mark let go of", || {
             listener.rows_owing_joined_parts() == (0, false)
         });
-        sim.turns_with_time(
-            100,
-            "the third link dialled again to be given the row and join at both ends",
+        client
+            .attach_face(&endpoint)
+            .expect("the fourth dial reaches the port");
+        sim.turns_until(
+            "the fourth link to be given the row and join at both ends",
             || client.joined_links() == 1 && listener.joined_links() == 1,
         );
     });
