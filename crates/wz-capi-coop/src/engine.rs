@@ -220,7 +220,7 @@ use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
 pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
-use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
+use crate::open_source::{Counted, EndpointList, OpenEndpoints, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
@@ -2907,20 +2907,21 @@ impl OpenKeyIds {
 
 /// The zid the session opened with `config` announces: the configured one, or one drawn from
 /// `entropy`, or one derived from the node's own address the config states, the endpoints it
-/// listens on (`endpoints`) and `entropy`, as `policy` says. Out of line and generic over
-/// nothing, as [`lend_session`] is.
+/// listens on and `entropy`, as `policy` says. The texts to listen on are the input's
+/// (`endpoints`), each read as the open writes it into its row, so the zid is decided before the
+/// session's image is taken. Out of line and generic over nothing, as [`lend_session`] is.
 #[inline(never)]
 fn session_zid(
     config: &CoopConfig<Counted>,
     policy: &SessionPolicy,
-    endpoints: &EndpointTexts<crate::StatePolicy>,
+    endpoints: &OpenEndpoints<'_>,
     entropy: &mut SessionEntropy<SharedCount>,
 ) -> Result<SessionZid, OpenError> {
     match (&config.zid, policy.zid_derivation()) {
         (Some(zid), _) => Ok(wire_form(*zid)),
         (None, wz_session_core::policy::ZidDerivation::Random) => fresh_zid(entropy),
         (None, wz_session_core::policy::ZidDerivation::AddressPorts) => derived_zid(
-            (0..endpoints.listens()).map(|at| endpoints.listen_text(at)),
+            |each| endpoints.read_listens(each),
             config.owned_address,
             entropy,
         ),
@@ -2993,11 +2994,12 @@ pub(crate) fn fresh_zid(entropy: &mut dyn EntropySource) -> Result<SessionZid, O
 }
 
 /// The zid `zid-derivation = address-ports` derives from `owned`, the node's own address the
-/// config states, the `listen` endpoints and eight bytes of `entropy` (see
+/// config states, the endpoints to listen on `listens` hands its walk one by one, and eight bytes
+/// of `entropy` (see
 /// `wz_session_core::zid_derivation`), in its wire form: the stated address heads it, else the
 /// first listener that binds an address of the node's.
-pub(crate) fn derived_zid<T: AsRef<str>>(
-    listen: impl IntoIterator<Item = T>,
+pub(crate) fn derived_zid(
+    listens: impl FnOnce(&mut dyn FnMut(&str)),
     owned: Option<[u8; 4]>,
     entropy: &mut dyn EntropySource,
 ) -> Result<SessionZid, OpenError> {
@@ -3012,24 +3014,21 @@ pub(crate) fn derived_zid<T: AsRef<str>>(
     // carry (TLS material, socket options, numbers in floating point), none of which names an
     // address or a port, and linking it put some thirty kilobytes into every cooperative build.
     let mut facts = ListenerFacts::new();
-    for endpoint in listen {
-        let Some(at) = parse_listen_locator(endpoint.as_ref())
-            .ok()
-            .and_then(Locator::as_ip)
-        else {
-            continue;
+    listens(&mut |endpoint| {
+        let Some(at) = parse_listen_locator(endpoint).ok().and_then(Locator::as_ip) else {
+            return;
         };
         let transport = match at.proto {
             LinkProto::Tcp => ListenerTransport::Tcp,
             LinkProto::Udp => ListenerTransport::Udp,
-            LinkProto::Tls => continue,
+            LinkProto::Tls => return,
         };
         if let core::net::SocketAddr::V4(address) = at.at {
             if !address.ip().is_multicast() {
                 facts.listener(transport, address.ip().octets(), address.port());
             }
         }
-    }
+    });
     let zid = facts
         .derive(owned, random)
         .map_err(OpenError::ZidDerivation)?;
@@ -15267,6 +15266,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 planned.shape,
             )?,
         };
+        // What the open asks of its config and of the heap that reads nothing of its image, asked
+        // before the image is taken: a refusal here has taken nothing to let go of.
+        // A heap with no room for the source's cell is memory the open cannot be given.
+        // Where reads lead and follow each other, faces are stepped side by side and each link
+        // draws as its handshake asks, under its own read slot: the source keeps a lock of its
+        // own. Elsewhere one reader draws, under the session's lock or in the seat, and the
+        // source is held as the session's lock kind holds its values.
+        #[cfg(not(wz_leaders))]
+        let mut entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
+            .map_err(heap_refused)?;
+        #[cfg(wz_leaders)]
+        let mut entropy =
+            SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
+        // The zid reads the texts to listen on as the open writes them into their rows below.
+        let wire = session_zid(&config, &policy, &endpoints, &mut entropy)?;
+        // The keys every group's index of its members hashes under, drawn once of the session's
+        // one source, after its zid, where the groups' tables keep an index; a build whose tables
+        // keep none draws nothing for them and opens as it did before they had keys.
+        #[cfg(all(feature = "group", feature = "grow-with-peers"))]
+        let (member_keys, entropy) = {
+            let mut entropy = entropy;
+            let keys =
+                <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                    &mut entropy,
+                )
+                .map_err(|_| OpenError::EntropyUnavailable)?;
+            (keys, entropy)
+        };
+        #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
+        let member_keys = wz_session_core::table_growth::NoKeys;
+        // The namespace's keys, drawn once of the session's one source where the config states a
+        // namespace: a session that states none draws nothing for it.
+        #[cfg(feature = "routing-namespace")]
+        let (namespace, entropy) = {
+            let mut entropy = entropy;
+            let namespace = match config.namespace.clone() {
+                Some(prefix) => Some(
+                    wz_session_core::namespace::Namespace::draw(prefix, &mut entropy)
+                        .map_err(|_| OpenError::EntropyUnavailable)?,
+                ),
+                None => None,
+            };
+            (namespace, entropy)
+        };
+        // The router's keys, drawn once of the session's one source: the router is made at the
+        // first routing turn, which has no refusal to give, so a source that gives none refuses the
+        // open here.
+        #[cfg(feature = "router")]
+        let (router_keys, entropy) = {
+            let mut entropy = entropy;
+            let keys = wz_router_core::hash::RemoteKeyHasher::draw(&mut entropy)
+                .map_err(|_| OpenError::EntropyUnavailable)?;
+            (keys, entropy)
+        };
+        #[cfg(feature = "node-clock")]
+        let node_clock = node_clock_of(&config, &wire, &policy)?;
+        let wait_room = planned.wait_room;
+        // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
+        // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
+        // (a port of the session's own) wakes the waits the reader waits on.
+        let waits = links.waits();
+        // What the stack's waits keep for each handle the session's links may hold at once, kept
+        // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
+        // wait.
+        waits
+            .hold_links(planned.handles)
+            .map_err(|refused| match refused {
+                wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+                    OpenError::from(ArenaRefused::NoMemory { bytes })
+                }
+                #[cfg(windows)]
+                wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
+                    OpenError::NoWait { code }
+                }
+            })?;
+        // The waits a read makes at once, reserved here: none grows after.
+        let room =
+            WaitRoom::reserved(wait_room).ok_or_else(|| {
+                lend_exhausted(wait_room.saturating_mul(core::mem::size_of::<
+                    wz_runtime_coop::session_drive::LinkWait,
+                >()))
+            })?;
         #[cfg(feature = "udp-listen")]
         let mut ports_at = core::mem::MaybeUninit::<PortsLent>::uninit();
         // What the arena lent, written where the engine keeps it, held there from here and let go
@@ -15310,71 +15391,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
         // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
         // after what the open made beside it since, and of the ports where the build has them,
-        // which the hold holds none of. One refusal for the three
-        // below; the rooms lie in the row the plan laid out for them, or in an allocation of
-        // their own where the tables take their memory on use, reserved here and written once
-        // nothing after them refuses, a handle at each place a face may hold, the dial role's and
-        // each group's among them.
-        let (wire, entropy, rooms_at) = written.and_then(|()| {
-            // A heap with no room for the source's cell is memory the open cannot be given.
-            // Where reads lead and follow each other, faces are stepped side by side and each link
-            // draws as its handshake asks, under its own read slot: the source keeps a lock of its
-            // own. Elsewhere one reader draws, under the session's lock or in the seat, and the
-            // source is held as the session's lock kind holds its values.
-            #[cfg(not(wz_leaders))]
-            let mut entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
-                .map_err(heap_refused)?;
-            #[cfg(wz_leaders)]
-            let mut entropy =
-                SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
-            let wire = session_zid(&config, &policy, held.endpoints(), &mut entropy)?;
+        // which the hold holds none of. One refusal for the texts and the rooms: the rooms lie in
+        // the row the plan laid out for them, or in an allocation of their own where the tables
+        // take their memory on use, reserved here and written once nothing after them refuses, a
+        // handle at each place a face may hold, the dial role's and each group's among them.
+        let rooms_at = written.and_then(|()| {
             // Reserved here and filled once nothing after it refuses: a refusal before the fill
             // gives the place back unwritten, and once filled their owner (`EngineHalf::rooms`) lets go
             // of it after it drops them.
-            let rooms_at = held.vacant::<LinkRooms<L::Waits>>()?;
-            Ok((wire, entropy, rooms_at))
+            held.vacant::<LinkRooms<L::Waits>>()
+                .map_err(OpenError::from)
         })?;
-        // The keys every group's index of its members hashes under, drawn once of the session's
-        // one source, after its zid, where the groups' tables keep an index; a build whose tables
-        // keep none draws nothing for them and opens as it did before they had keys.
-        #[cfg(all(feature = "group", feature = "grow-with-peers"))]
-        let (member_keys, entropy) = {
-            let mut entropy = entropy;
-            let keys =
-                <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
-                    &mut entropy,
-                )
-                .map_err(|_| OpenError::EntropyUnavailable)?;
-            (keys, entropy)
-        };
-        #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
-        let member_keys = wz_session_core::table_growth::NoKeys;
-        // The namespace's keys, drawn once of the session's one source where the config states a
-        // namespace: a session that states none draws nothing for it.
-        #[cfg(feature = "routing-namespace")]
-        let (namespace, entropy) = {
-            let mut entropy = entropy;
-            let namespace = match config.namespace.clone() {
-                Some(prefix) => Some(
-                    wz_session_core::namespace::Namespace::draw(prefix, &mut entropy)
-                        .map_err(|_| OpenError::EntropyUnavailable)?,
-                ),
-                None => None,
-            };
-            (namespace, entropy)
-        };
-        // The router's keys, drawn once of the session's one source: the router is made at the
-        // first routing turn, which has no refusal to give, so a source that gives none refuses the
-        // open here.
-        #[cfg(feature = "router")]
-        let (router_keys, entropy) = {
-            let mut entropy = entropy;
-            let keys = wz_router_core::hash::RemoteKeyHasher::draw(&mut entropy)
-                .map_err(|_| OpenError::EntropyUnavailable)?;
-            (keys, entropy)
-        };
-        #[cfg(feature = "node-clock")]
-        let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The gossip over the rows the plan lent it, each row filled before the table is made over
         // it: where the rows are taken on use, a fill the allocator refuses is memory the open
         // could not be given.
@@ -15414,25 +15441,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
         let port_rows = held.listen_rows()?;
-        let wait_room = planned.wait_room;
-        // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
-        // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
-        // (a port of the session's own) wakes the waits the reader waits on.
-        let waits = links.waits();
-        // What the stack's waits keep for each handle the session's links may hold at once, kept
-        // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
-        // wait.
-        waits
-            .hold_links(planned.handles)
-            .map_err(|refused| match refused {
-                wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
-                    OpenError::from(ArenaRefused::NoMemory { bytes })
-                }
-                #[cfg(windows)]
-                wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
-                    OpenError::NoWait { code }
-                }
-            })?;
         // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves
@@ -15496,13 +15504,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // admission through its owner.
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
-        // The waits a read makes at once, reserved here: none grows after.
-        let room =
-            WaitRoom::reserved(wait_room).ok_or_else(|| {
-                lend_exhausted(wait_room.saturating_mul(core::mem::size_of::<
-                    wz_runtime_coop::session_drive::LinkWait,
-                >()))
-            })?;
         // The place of each face's claim, reserved as the room of the waits is: a read that leads
         // a pass holds what it claims there, and nothing of it in its frame.
         #[cfg(wz_leaders)]

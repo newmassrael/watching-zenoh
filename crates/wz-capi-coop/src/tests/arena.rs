@@ -3244,6 +3244,16 @@ impl Recorded {
         assert!(reserved > 0, "the arena was reserved before the refusal");
         assert_eq!(self.released.load(Ordering::SeqCst), reserved);
     }
+
+    /// Nothing reserved, so nothing to give back.
+    fn never_taken(&self) {
+        assert_eq!(self.reserves.load(Ordering::SeqCst), 0, "no block reserved");
+        assert_eq!(
+            self.releases.load(Ordering::SeqCst),
+            0,
+            "nothing given back"
+        );
+    }
 }
 
 impl ArenaMemory for Recorded {
@@ -3334,13 +3344,11 @@ fn a_session_let_go_of_whole_gives_its_arena_back_once() {
     });
 }
 
-/// An open refused at its drawn zid (a source that gives nothing, for a config that states no zid),
-/// once its arena lent every table, its texts were written and its entropy's cell was taken, lets
-/// go of what it was lent whole: the cell, the tables, then the arena, given back once and every
-/// byte of it. Turned red by a refusal after the lend that keeps the arena past it, or gives it
-/// back twice.
+/// An open refused at its drawn zid (a source that gives nothing, for a config that states no zid)
+/// is refused before its image is taken: the zid reads nothing of the image, so no block is
+/// reserved and none given back. Turned red by a zid drawn after the image is taken.
 #[test]
-fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
+fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
     use crate::arena::{OpenStorage, PlanFrom};
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::policy::ZidDerivation;
@@ -3374,7 +3382,7 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
             )
             .err();
         assert_eq!(refused, Some(OpenError::EntropyUnavailable));
-        recorded.given_back_once();
+        recorded.never_taken();
     });
 }
 
