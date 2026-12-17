@@ -1,7 +1,6 @@
 title = "one owner of a port's life, the supervisor"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.12"
-status = "branch"
 branch = "s1port-1212"
 families = ["peers"]
 cases = ["*"]

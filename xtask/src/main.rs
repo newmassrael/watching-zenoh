@@ -99,6 +99,14 @@ const CODECS: &[&str] = &[
     "undecl_queryable",
     "undecl_token",
     // Composing codecs.
+    // The bodies a chain that states its admission reads its known entries by.
+    "timestamp_ext",
+    "entity_global_id",
+    "source_info",
+    "source_info_ext",
+    "responder_ext",
+    "wire_expr_ext_body",
+    "wire_expr_ext",
     "hello",
     "ext_entry",
     "ext_envelope",
@@ -144,6 +152,8 @@ const CODECS: &[&str] = &[
     "declare",
     "linkstate",
     "linkstate_list",
+    // The message of one of seven kinds, after the seven documents it imports.
+    "network_message",
 ];
 
 /// A part of the regeneration, run on the repository root; `regen` runs each and says how long it
@@ -235,9 +245,12 @@ const CODEC_GATES: &[(&str, &str)] = &[
     ("query_ext_entry", "request-query"),
     ("query", "request-query"),
     ("request", "codec-request"),
+    ("responder_ext", "codec-response"),
     ("reply", "codec-response"),
     ("err", "codec-response"),
     ("response", "codec-response"),
+    ("wire_expr_ext_body", "codec-declare"),
+    ("wire_expr_ext", "codec-declare"),
     ("decl_final", "codec-declare"),
     ("decl_kexpr", "codec-declare"),
     ("undecl_kexpr", "codec-declare"),

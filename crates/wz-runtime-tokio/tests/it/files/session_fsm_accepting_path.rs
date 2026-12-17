@@ -312,7 +312,7 @@ impl BoxedLinkDriver for RecordingOutboundDriver {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// The cookie the acceptor ACTUALLY minted, read off the InitAck it sent.

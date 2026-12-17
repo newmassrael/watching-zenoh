@@ -638,6 +638,11 @@ unsafe impl<T, const N: usize> ZeroEmpty for heapless::Vec<T, N> {}
 // SAFETY: heapless 0.8's `String` is a `Vec<u8, N>` of its bytes; of none, the empty text.
 unsafe impl<const N: usize> ZeroEmpty for heapless::String<N> {}
 
+// SAFETY: `wz_heap`'s `LateRows` is an `Option` of a `NonNull`, whose none is null, and two
+// `u32`s; all zero is `LateRows::WHOLE`, a column committed whole, which holds nothing to drop.
+#[cfg(feature = "commit-rows")]
+unsafe impl ZeroEmpty for wz_heap::late_commit::LateRows {}
+
 /// The counter of a table's changes; see [`Storage::Epoch`].
 pub trait EpochCounter: Default {
     /// A change to the table has been made: move the counter after it.
@@ -3285,7 +3290,7 @@ pub unsafe fn commit_laid_out(
     laid: &[LaidLine],
     rows_at: usize,
     kept: usize,
-    walk: &mut crate::late_commit::OpenCommit,
+    walk: &mut wz_heap::late_commit::OpenCommit,
 ) -> bool {
     for line in laid {
         if line.late_stride == 0 {
@@ -3304,7 +3309,7 @@ pub unsafe fn commit_laid_out(
             .wrapping_add(crate::slot_map::LATE_AFTER_ROWS);
         // SAFETY: the caller's contract: `seq` is the rows' span of a slot map's columns, which keep
         // what is written here beside it ([`SeqPlace::late`]), through the raw pointer.
-        unsafe { place.cast::<crate::late_commit::LateRows>().write(late) };
+        unsafe { place.cast::<wz_heap::late_commit::LateRows>().write(late) };
     }
     true
 }
@@ -4670,13 +4675,10 @@ impl<'a> TableLender<'a> {
     #[inline(never)]
     fn cells_record(&mut self, size: usize, count: usize) -> NonNull<u8> {
         match self.zeroed_span(Arena::byte_cells_bytes(size, count)) {
-            Some(at) if count != 0 => {
-                // SAFETY: the span was lent here to this table alone, aligned to `ARENA_ALIGN` and
-                // zero, of a record, `count` flags and `count` cells of `size` bytes
-                // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
-                unsafe { byte_cells::lay_record(at, size, count) };
-                at
-            }
+            // SAFETY: the span was lent here to this table alone, aligned to `ARENA_ALIGN` and
+            // zero, of a record, `count` links and `count` cells of `size` bytes
+            // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
+            Some(at) if count != 0 && unsafe { byte_cells::lay_record(at, size, count) } => at,
             _ => byte_cells::no_cells(),
         }
     }
@@ -4846,14 +4848,11 @@ impl<'a> Placer<'a> {
             return byte_cells::no_cells();
         }
         match self.place(Arena::byte_cells_bytes(size, count), true) {
-            Some(at) => {
-                // SAFETY: the span was placed here to this table alone, aligned to `ARENA_ALIGN`
-                // and zero, of a record, `count` flags and `count` cells of `size` bytes
-                // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
-                unsafe { byte_cells::lay_record(at, size, count) };
-                at
-            }
-            None => byte_cells::no_cells(),
+            // SAFETY: the span was placed here to this table alone, aligned to `ARENA_ALIGN` and
+            // zero, of a record, `count` links and `count` cells of `size` bytes
+            // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
+            Some(at) if unsafe { byte_cells::lay_record(at, size, count) } => at,
+            _ => byte_cells::no_cells(),
         }
     }
 
@@ -5165,14 +5164,14 @@ impl Arena {
     }
 
     /// The bytes a table of `count` buffers of `size` bytes takes in an arena
-    /// ([`Self::lend_byte_cells`]): one span of its record, its cells' flags and its cells
+    /// ([`Self::lend_byte_cells`]): one span of its record, its cells' links and its cells
     /// ([`LentByteCells::head_bytes`]), and none for a table of no cell. `None` past the address
     /// space, or for a size or a count a record does not hold.
     pub const fn byte_cells_bytes(size: usize, count: usize) -> Option<usize> {
         if count == 0 {
             return Some(0);
         }
-        if size > u32::MAX as usize || count >= u32::MAX as usize {
+        if size > u32::MAX as usize || count > byte_cells::MOST_CELLS {
             return None;
         }
         match size.checked_mul(count) {
@@ -5228,8 +5227,8 @@ impl Arena {
     }
 
     /// [`Self::lend_byte_cells`] with the hold of the form `F` ([`CellFlag`]): an atomic one for
-    /// a table whose buffers are given back on any thread. Every form's hold is one byte of the
-    /// same record, so the table takes the same span.
+    /// a table whose buffers are given back on any thread. Every form's record and links are the
+    /// same bytes, so the table takes the same span.
     pub fn lend_byte_cells_of<F: CellFlag>(
         &mut self,
         size: usize,

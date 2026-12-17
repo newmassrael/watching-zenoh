@@ -185,7 +185,7 @@ pub fn zenohd_interop_session_init_params() -> SessionInitParams {
 // safe across the cycle), `LifecycleRecordingDriver`,
 // `install_session_actions_for_test` and `dispatch_script`.
 
-/// Test [`BoxedLinkDriver`] that counts `open_blocking` / `close_blocking`
+/// Test [`BoxedLinkDriver`] that counts `open_blocking` / `close`
 /// calls *in addition to* recording every outbound frame. This is the
 /// second driver shape the runtime tests need — handshake / lifecycle
 /// tests assert the FSM drove the link through open → sends → close in
@@ -218,7 +218,7 @@ struct LifecycleState {
 pub struct LifecycleSnapshot {
     /// `open_blocking` call count.
     pub opens: u32,
-    /// `close_blocking` call count.
+    /// `close` call count.
     pub closes: u32,
     /// Every `send_blocking` frame in emission order: (bytes, reliability).
     pub sends: Vec<(Vec<u8>, Reliability)>,
@@ -248,7 +248,7 @@ impl BoxedLinkDriver for LifecycleRecordingDriver {
     fn open_blocking(&self) {
         self.inner.lock().expect("lifecycle driver poisoned").opens += 1;
     }
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_runtime_tokio::session_glue::CloseWait) {
         self.inner.lock().expect("lifecycle driver poisoned").closes += 1;
     }
 }
@@ -272,7 +272,7 @@ impl BoxedLinkDriver for NoopOutboundDriver {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_runtime_tokio::session_glue::CloseWait) {}
 }
 
 /// Scripted async [`LinkDriver`] that replays a fixed `LinkEvent` queue

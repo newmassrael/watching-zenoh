@@ -784,7 +784,7 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
         if require_complete {
             #[cfg(feature = "keyexpr-includes")]
             {
-                crate::keyexpr_match::keyexpr_includes(queryable.pattern, query_keyexpr)
+                crate::keyexpr_canon::keyexpr_includes_as_canon(queryable.pattern, query_keyexpr)
             }
             // Unreachable in any build that can ask: `session-matching`
             // forwards `keyexpr-includes`, and only a matching poll
@@ -814,7 +814,10 @@ pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
             #[cfg(feature = "keyexpr-includes")]
             {
                 queryable.complete
-                    && crate::keyexpr_match::keyexpr_includes(queryable.pattern, query_keyexpr)
+                    && crate::keyexpr_canon::keyexpr_includes_as_canon(
+                        queryable.pattern,
+                        query_keyexpr,
+                    )
             }
             #[cfg(not(feature = "keyexpr-includes"))]
             {
@@ -4212,7 +4215,7 @@ mod tests {
         rows: &mut crate::query_rows::FinalHolds<P>,
     ) -> Vec<(crate::wire_id::RequestId, QosLevel)> {
         let mut owed = Vec::new();
-        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        rows.take_owed(1, |rid, qos| owed.push((rid, qos)));
         owed
     }
 
@@ -8957,6 +8960,33 @@ mod local_matching_tests {
             "`home/**` includes `home/kitchen/temp`, so the complete arm \
              is not simply refusing everything",
         );
+    }
+
+    /// A complete queryable declared on a key not in canon form, as a session holds the text its
+    /// program gave, covers a querier's key as its canon form does: the three keys whose inclusion
+    /// the matcher reads apart from their form's. Turned red by `any_local_queryable` reading
+    /// inclusion on the text as held.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double",
+        feature = "keyexpr-dollar-star",
+        feature = "keyexpr-includes"
+    ))]
+    #[test]
+    fn a_complete_queryable_held_as_given_covers_what_its_canon_form_covers() {
+        for (held, asked) in [("**/*", "a/**"), ("a/$*", "a/*"), ("a/$*/b", "a/*/b")] {
+            let mut reg = QueryableRegistry::new();
+            reg.register_sink(
+                held,
+                Locality::Any,
+                /*complete=*/ true,
+                crate::query_sink::BoxedQuerySink::new(
+                    |_q: &QueryRef<'_>, _r: &mut dyn ReplyOut| {},
+                ),
+            )
+            .expect("register on the alloc backing never exceeds capacity");
+            assert!(reg.has_local_matching(asked, true), "{held} covers {asked}");
+        }
     }
 }
 

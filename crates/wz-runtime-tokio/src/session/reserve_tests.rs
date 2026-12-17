@@ -103,7 +103,7 @@ impl crate::session_glue::BoxedLinkDriver for ReservingDriver {
         crate::session_glue::LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
     fn wait_for_room(
         &self,
         _priority: wz_session_core::qos::Priority,

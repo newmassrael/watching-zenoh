@@ -269,14 +269,14 @@ fn lend_where_read<'f, V>(
     cursor
         .read_frame(|reader| {
             let mut view = read(reader, &mut hook);
-            // The frame's own refusal is the answer, which the cursor gives.
+            // The frame's own refusal is the answer, which the cursor gives, the entry a chain
+            // refused named by the hook.
             if !reader.clean() {
                 return Ok(());
             }
-            admit_lent(hook.verdict())?;
             hand(&mut view)
         })
-        .map_err(crate::parse_error::InboundParseError::Codec)?
+        .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
 }
 
 #[cfg(all(feature = "codec-push", feature = "rx-push"))]

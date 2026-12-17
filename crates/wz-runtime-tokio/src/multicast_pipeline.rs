@@ -1010,7 +1010,7 @@ impl wz_session_core::link::BoxedLinkDriver for GroupWriteDriver {
     // sender of its lanes lets go.
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// R2929 / R2937 — the drive loop's side of one link's pipeline: the lanes' transmit task and the
