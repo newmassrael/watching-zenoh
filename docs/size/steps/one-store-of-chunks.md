@@ -14,11 +14,12 @@ Read at `7ae8f21e7a` in `pico-api-coop-nostd`, by the ledger's owner rule of the
 
 | body | bytes | fate |
 |---|---:|---|
-| `CountedByteCells::in_use` | 153 | goes: the pool keeps a held count |
+| `CountedByteCells::in_use` | 153 | stays: a step of its own (section 5) |
 | `LentByteCells::claim` (the flag walk `claim_cell` and its hint inlined) | 148 | goes: a pool's take |
-| `CountedByteCells::claim` | 78 | goes: a pool's take |
+| `CountedByteCells::claim` | 78 | stays: a step of its own (section 5) |
 | `LentByteCells::release_at`, `ByteBuf`'s drop of a flag | - | goes: a pool's give |
-| `HeapByteCells`, `HeapCells` | - | goes: a pool over one heap block |
+| `LentByteCells::in_use` (the walk of the flags), `CellRecord`, `shape_of` | - | goes: the pool's held count and record |
+| `HeapByteCells`, `HeapCells` | - | stays: one task's cells on the heap, no free list |
 | `process_pool::Pools` | - | stays: it is a `ChunkTable` already |
 | `object_slot::Lender` | 409 | stays: the session a place goes back to, not a store |
 | `process_pool::Reserved::region` | 357 | stays: the reservation of the region, not a store |
@@ -30,27 +31,30 @@ this step, and `Lender` keeps the session it hands a place back to.
 
 ## 2. The structure
 
-A `ChunkPool` keeps its free list as it does today: the head names the first free chunk, and
-each free chunk's link names the next as the distance past the chunk after it, so a span of zeros
-is every chunk free in order. Two things change.
+A class of the shared store (`wz_heap::chunks::SharedChunks`) keeps its free list as `ChunkPool`
+does: the head names the first free chunk, and each free chunk's link names the next as the
+distance past the chunk after it, so a span of zeros is every chunk free in order. The span is
+one layout in every form: a 16-byte record (the head, the held count, the chunk size, the count),
+the links, and the chunks from the next multiple of sixteen. Sixteen is the arena's alignment and
+a cell's, so a lent table's cells start where they started behind the flags.
 
-- **The head.** It becomes one 64-bit word: the first free chunk in the low half and a tag in the
-  high half, which every change of the head adds one to. A pool reached by one holder at a time
-  (`&mut`, or behind its owner's lock) keeps the word in a `Cell`. A pool whose chunks are taken
-  and given by several threads at once keeps it in an `AtomicU64`. The take and the give are
-  one body over the two forms, as `byte_cells::CellFlag` is today for the flags.
-- **Where a link lies.** In the `Cell` form, in the chunk's first bytes, as today: no holder of a
-  free chunk exists. In the atomic form, in an array of `AtomicU32` beside the chunks, laid at
-  the head of the span. A take that read the head may read the link of a chunk another thread
-  has just taken and is writing. In the chunk that read races the holder's plain writes, which the
-  memory model makes undefined however the compare-and-swap ends. Beside the chunks, it is
-  an atomic read of a word no holder writes.
+- **The head.** One word, the first free chunk and a tag that every change of the head adds one
+  to. A class reached by one task (a build with no threads) keeps it in a `Cell<u32>`. A class
+  whose chunks are given back on any thread keeps it in the target's widest atomic word
+  (`NativeHead`): an `AtomicU64` of the chunk in 20 bits, the held count in 20 and the tag in 24,
+  or an `AtomicU32` of the chunk in 16 and the tag in 16 with the held count beside it. The take
+  and the give are one body over the forms (`HeadWord`), which `byte_cells::CellFlag::Head` names.
+- **Where a link lies.** Beside the chunks, in every form: a take that read the head may read the
+  link of a chunk another thread has just taken and is writing, and in the chunk that read races
+  the holder's plain writes. A link is as wide as the count needs (`link_bytes`): a byte up to 255
+  chunks, two up to 65,535, four above. The link of a held chunk is all ones, so a give of a chunk
+  not held changes nothing, and a table of up to 255 cells keeps a byte a cell, as the flag was.
 
 The take reads the head, reads the link of the chunk it names, and swaps the head to the next
 chunk with its tag moved on. A failed swap reads again. The give writes the head it read into the
 link of the chunk it gives, and swaps the head to that chunk with its tag moved on. The held count
-is a word beside the head, added to by a take and taken from by a give. It is read for the reports
-only, so the flag walk that counted the cells is gone.
+is in the head's word or beside it, added to by a take and taken from by a give. It is read for the
+reports only, so the flag walk that counted the cells is gone.
 
 What only a holder alone takes stays a `&mut` method of the pool: a chain (`take_chain`,
 `give_chain`), a share (`reserve`, `release`) and the commit of pages a take reaches
@@ -76,8 +80,9 @@ What only a holder alone takes stays a `&mut` method of the pool: a chain (`take
 The tag is what makes a stale link harmless. A take reads the head `(k, t)` and the link of
 `k`. If other threads then take `k`, take its next, and give `k` back, the head is `k` again
 with a link that is no longer the one read. The head's tag has moved past `t`, so the swap fails
-and the take reads again. The tag is 32 bits: a swap succeeds on a stale read only if the head
-changed a multiple of 2^32 times between the take's read and its swap.
+and the take reads again. The tag of the 64-bit head is 24 bits: a swap succeeds on a stale read only if
+the head changed a multiple of 2^24 times between the take's read and its swap, and a class of
+that head has at most 2^20 - 1 chunks.
 
 A target with no 64-bit atomic (a Cortex-M core) still has threads, an RTOS's, so it takes the
 atomic form too, in an `AtomicU32`: the first free chunk in the low 16 bits and the tag in the high
@@ -90,12 +95,12 @@ word.
 
 ## 5. What each holder becomes
 
-- **The byte cells** (`byte_cells`). `ByteCells`, `LentByteCells` and `CountedByteCells` become
-  a `ChunkPool` over the span they lie in. A cell is a chunk. `ByteBuf` holds the pool and the
-  chunk rather than a flag, and its drop gives the chunk back. The counted cells keep their
-  `CellHead` at the start of the chunk, which is the holder's while the chunk is held, and the last
-  holder of the count gives the chunk back. `CellFlag` names the head's form, `Cell` or atomic, where it now
-  names the flag's. `HeapByteCells` is a pool over one block of the heap.
+- **The byte cells** (`byte_cells`). `ByteCells` and `LentByteCells` are a class of the shared
+  store over the span they lie in, a `static` one too. A cell is a chunk. `ByteBuf` holds the
+  class and the chunk rather than a flag, and its drop gives the chunk back. `CellFlag` names the
+  head's form. `CountedByteCells` keeps its counts as it is (owner ruling, 2026-12-17): a cell's
+  distance kept in its `CellHead` is measured as a step of its own after this one.
+  `HeapByteCells` is one task's cells on the heap and keeps no free list.
 - **The session's places** (`PicoPlaces`). A table of a row is a pool in the `Cell` form: the
   places are claimed and given back under the session's lock (`Session::with_places`).
 - **The process pools, the advanced caches.** Unchanged in what they call. Their pools take the
@@ -107,9 +112,10 @@ word.
   takes the cell given back last. Nothing read the order: the hint's own comment says it decides
   nothing. The test that held it, `a_claim_goes_round_to_a_free_cell_before_the_last_one_taken`,
   becomes one of the free list's order.
-- **RAM.** A cell of the atomic form keeps a 4-byte link beside it where it kept a 1-byte flag, 3
-  bytes more a cell, in the host libraries of several threads. A cell of the `Cell` form keeps
-  its link in itself and no flag, 1 byte less a cell. The MCU images are of that form.
+- **RAM.** A table keeps a link a cell where it kept a flag a cell, a byte up to 255 cells, and
+  its record stays 16 bytes, so its span is the bytes it was in every form. Past 255 cells a link
+  is two bytes. A `static` table writes its shape at its first claim, so its bytes stay zero and
+  it stays in `.bss`.
 - **Code.** The take and the give are a loop of a load, a read and a swap. The flag walk, the hint
   and the count's walk go (section 1).
 
