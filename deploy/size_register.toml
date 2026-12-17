@@ -435,8 +435,9 @@ families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [100, 250]
-# Read with F5-6a: both change run_peer_queryable, where F5-3's look was inlined, so one
-# reading of their bodies is F5-6a's measured.
+# The same body as F5-6a: F5-3's look was inlined into run_peer_queryable, which F5-6a also
+# changes, so the two have one reading, carried by both rows and counted once.
+measured = ["pico-api-coop-nostd=-1215"]
 after = ["F5-2"]
 
 [[step]]
