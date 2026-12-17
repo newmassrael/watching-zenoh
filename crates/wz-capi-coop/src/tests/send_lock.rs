@@ -199,7 +199,7 @@ mod listener {
     /// (`take_link`), its look at the face and the replay that look carries out each take the
     /// send lock, beside the program's sends that take it before the session's lock. The CONTROL
     /// is each side hearing the other. Turned red, by name within the stall, by a path that takes
-    /// the send lock again on the thread that holds it (`look` keeping it across `carry_look`),
+    /// the send lock again on the thread that holds it (`look` keeping it across the replay's turn it carries out),
     /// or by a hold of it never let go.
     #[test]
     fn a_listener_takes_and_answers_a_peer_while_its_program_puts() {
