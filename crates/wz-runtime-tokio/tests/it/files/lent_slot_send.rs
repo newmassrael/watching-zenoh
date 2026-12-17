@@ -1151,11 +1151,19 @@ fn a_dry_pool_stages_the_window_on_the_heap_and_counts_it() {
 fn two_conduits_alternating_over_one_slot_lose_no_message() {
     let link = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
     link.copies.store(true, Ordering::SeqCst);
-    let actions = batching_session(link.clone());
+    // The offer is settled before establishment, as a handshake settles it, so the session
+    // carries a conduit for each priority.
+    let actions = new_session_actions(
+        link.clone(),
+        params_with_sn_7(Some(BUDGET)),
+        TokioTime::new(),
+    )
+    .expect("the heap has room");
     assert!(
         actions.set_qos_offer(true),
         "the session carries a conduit for each priority"
     );
+    actions.enter_established();
     let payloads: Vec<Vec<u8>> = (0..6u8).map(|n| vec![0xE0 | n; 4]).collect();
     actions.batch_start().expect("batch_start");
     for (n, payload) in payloads.iter().enumerate() {

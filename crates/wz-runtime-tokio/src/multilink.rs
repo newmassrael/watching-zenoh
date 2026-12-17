@@ -474,15 +474,16 @@ mod tests {
             "the 2nd link joins the shared core"
         );
 
-        primary.enter_established();
-        secondary.enter_established();
-
+        // QoS is settled before the sessions are established, as a handshake settles it, so
+        // the shared core has a conduit for each priority.
         assert!(
             primary.set_qos_offer(true),
             "qos offer applies (no lowlatency)"
         );
         primary.negotiate_qos_against_peer(true);
         assert!(primary.is_qos(), "qos negotiated on");
+        primary.enter_established();
+        secondary.enter_established();
 
         (primary, secondary, primary_driver, secondary_driver)
     }
@@ -815,10 +816,11 @@ mod tests {
             join_link(&primary, &secondary, 2),
             JoinOutcome::Joined(_)
         ));
-        primary.enter_established();
-        secondary.enter_established();
+        // QoS is settled before establishment, as in `joined_qos_pair_over`.
         assert!(primary.set_qos_offer(true));
         primary.negotiate_qos_against_peer(true);
+        primary.enter_established();
+        secondary.enter_established();
         primary.set_link_priority_range(Some(LinkPriorityRange::new(
             Priority::Control,
             Priority::InteractiveLow,

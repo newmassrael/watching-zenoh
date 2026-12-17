@@ -18752,6 +18752,31 @@ mod tests {
     /// face received.
     fn face(peer: Zid, wire_whatami: u8) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
         let (actions, sink) = recording_actions();
+        (named_face(actions, peer, wire_whatami), sink)
+    }
+
+    /// [`face`] of a session that negotiated QoS, settled before it is established as its
+    /// handshake settles it, so the face has a conduit for each priority.
+    #[cfg(feature = "transport-qos")]
+    fn qos_face(
+        peer: Zid,
+        wire_whatami: u8,
+    ) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
+        let sink = Arc::new(RecordingLinkDriver::default());
+        let actions = super::test_session::negotiated_actions(
+            sink.clone(),
+            super::test_session::fixture_session_init_params(),
+            true,
+        );
+        (named_face(actions, peer, wire_whatami), sink)
+    }
+
+    /// `actions` as the face of the remote `peer`, whose handshake whatami is `wire_whatami`.
+    fn named_face(
+        actions: Arc<SessionLinkActions>,
+        peer: Zid,
+        wire_whatami: u8,
+    ) -> Arc<SessionLinkActions> {
         actions.fact_remote_peer_zid(|s| {
             *s = Some(
                 wz_session_core::session_zid::SessionZid::new(peer.as_slice())
@@ -18759,7 +18784,7 @@ mod tests {
             )
         });
         actions.fact_peer_whatami(|s| *s = Some(wire_whatami));
-        (actions, sink)
+        actions
     }
 
     /// `face` for a face that holds no peer zid, so `peer_zid_routing` answers `None`: the one
@@ -21291,10 +21316,8 @@ mod tests {
         // is the other leg, unchanged in kind.
         let fwd = RouterForwarder::new(zid(0x01));
         let (a, _sink_a) = face(zid(0xAA), WIRE_ROUTER); // router source
-        let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // router subscriber (within-tier child)
-        let (r, sink_r) = face(zid(0xDD), WIRE_PEER); // peer subscriber (cross-mesh bridge)
-        c.set_qos_offer(true);
-        r.set_qos_offer(true);
+        let (c, sink_c) = qos_face(zid(0xCC), WIRE_ROUTER); // router subscriber (within-tier child)
+        let (r, sink_r) = qos_face(zid(0xDD), WIRE_PEER); // peer subscriber (cross-mesh bridge)
         fwd.register(FaceId(0), &a);
         fwd.register(FaceId(1), &c);
         fwd.register(FaceId(2), &r);
@@ -23147,8 +23170,7 @@ mod tests {
 
         let fwd = RouterForwarder::new(zid(0x01));
         let (a, _sa) = face(zid(0xAA), WIRE_PEER); // the mesh Push source
-        let (cb, sink_cb) = face(zid(0xCC), WIRE_CLIENT); // the client subscriber
-        cb.set_qos_offer(true);
+        let (cb, sink_cb) = qos_face(zid(0xCC), WIRE_CLIENT); // the client subscriber
         fwd.register(FaceId(0), &a);
         fwd.register(FaceId(1), &cb);
         advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
