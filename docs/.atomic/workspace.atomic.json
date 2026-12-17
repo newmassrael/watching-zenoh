@@ -7172,6 +7172,123 @@
       "carry_forward_bullets": [
         "WW-H3 after bx 626 gives the explain report."
       ]
+    },
+    "Round 6154": {
+      "decision_summary": "Replacement adv-doors step 2 of 4 (ADV-1): a kept record lays as the one walked sample that the hold-back drain, the chain walk and the cache's answer all read.",
+      "changes_bullets": [
+        "RecordRuns::sample makes a WalkedSample from read_record; the cache answer takes Answered{keyexpr, sample, shared}; walked.rs moves to the crate root with its old path re-exported.",
+        "Deleted old bodies: advanced_cache::Held, HeldRuns and HeldRuns::sample, Held::runs; register row ADV-B (C sample bytes as fragments) not-started after ADV-3."
+      ],
+      "verification_bullets": [
+        "ext-pubsub engine-host named tests 21 and retention 1 passed, new test passed; clippy ext-pubsub five forms rc0; check ext-pubsub two forms and capi-pico advanced rc0; static gates rc0.",
+        "Kind: structural replacement adv-doors, step ADV-1."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ADV-3; late records for ADV-2 and ADV-1 after bx 626."
+      ]
+    },
+    "Round 6155": {
+      "decision_summary": "Replacement DTLS one engine step 5b: a Zephyr image dials DTLS with one pre-shared key through the one engine, under CONFIG_WZ_DTLS.",
+      "changes_bullets": [
+        "PskDial dials one key with no port (NoDtlsPort); Psk::new and Psk::stated are const; DtlsStack is Copy.",
+        "Zephyr: CONFIG_WZ_DTLS with key and identity, fixed_dtls.rs, channel_arena.rs moved from fixed_tls, a qemu client overlay and a no-allocator gate row."
+      ],
+      "verification_bullets": [
+        "tls-mbedtls dtls datagram 18 and psk and one-key dial 3 passed; clippy tls-mbedtls, runtime-coop and zephyr node four forms rc0; static gates rc0.",
+        "Kind: structural replacement DTLS one engine, step 5b; images without dtls keep the same undefined symbols."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "west build and qemu dial of the DTLS client; leave the certificate half of wz_tls.c out of a PSK-only build."
+      ]
+    },
+    "Round 6156": {
+      "decision_summary": "Repay the root of the build reds that escaped landing: each shipped library is clippied alone, as its linker builds it, before landing.",
+      "changes_bullets": [
+        "C1bf plans a library configuration (-p X --lib, default features, no dev-dependencies) for every member whose crate-type is cdylib or staticlib; form_coverage_gate fails ALONE for a shipped library no presubmit lane builds alone.",
+        "The Close's sink ends with its block, not a drop, so the heap build passes clippy."
+      ],
+      "verification_bullets": [
+        "clippy --lib of the seven shipped libraries rc0 (four failed before); session-core two forms and wz-verify rc0; allfeat_clippy_plan 5 passed; form_coverage and preflight_shapes selftests ok; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "form_coverage IMAGE finding for size-verdict.sh's ACTION table."
+      ]
+    },
+    "Round 6157": {
+      "decision_summary": "Repay the decl-watch red: a session whose peer closed it ends as the peer's Close, not through Closing.",
+      "changes_bullets": [
+        "The client writes its EXPIRED answer on this link at once (answer_peer_close) and hands the machine the peer.close event unchanged.",
+        "Deleted old body: decide_admitted's event swap to link.failing and its note_end; a regression test for a closing link lost with the clock standing."
+      ],
+      "verification_bullets": [
+        "capi-coop decl_watch 11, snapshot 12, link_faults 6 passed; tokio peer-close contract test 1 passed; clippy session-core two forms and capi-coop rc0; static and deterministic gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zephyr fixed_client IDLE_WAIT_MS clippy; tokio-names."
+      ]
+    },
+    "Round 6158": {
+      "decision_summary": "Repay the session-core test build red: a begun get's request id is read through its method.",
+      "changes_bullets": [
+        "session_tables/tests.rs: five query.request and snapshot.request reads become .request(), the method 3f44c85a3b put in place of the field."
+      ],
+      "verification_bullets": [
+        "the test passed in the default and liveliness-get forms; clippy session-core all targets rc0; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6159": {
+      "decision_summary": "Repay two refcount defects: a refused reach made a holder whose drop wound the count from 0 to MAX, and a refused claim freed a group send place it did not hold.",
+      "changes_bullets": [
+        "kept.rs retain_live makes a holder only when the count was taken; Kept::release never goes below zero and test builds stop there.",
+        "lent_tx.rs TransmitPlace::claim makes a PlacedBatch only when the place was free."
+      ],
+      "verification_bullets": [
+        "model test over 64 seeds of 256 random steps checks the count against a model each step; kept 14, reach and entity tables 47, place 1 passed; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "holders only from a proof token (own-kernel); net.rs eventfd close fix from the E3 branch."
+      ]
+    },
+    "Round 6160": {
+      "decision_summary": "Repay the red queryable key test: it reads slot 2 of a queryable's lent key as the declaration count's address, as its subscriber twin already does.",
+      "changes_bullets": [
+        "query.rs:2970 asserts (*lent)._handle == own.row_address(); 024c3ef4db moved slot 2 to that address and fixed only the subscriber twin."
+      ],
+      "verification_bullets": [
+        "the test by name with peer,link-tcp: red on abd85582c6 (ran=1), green on the tip (ran=1); static gates rc0.",
+        "Kind: defect fix (test only, image 0 B)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy of wz-capi-pico after item 2616."
+      ]
     }
   },
   "inventory_entries": {

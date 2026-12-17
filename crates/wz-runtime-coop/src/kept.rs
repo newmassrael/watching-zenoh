@@ -80,11 +80,22 @@ impl Kept {
     pub unsafe fn release(this: NonNull<Self>) {
         // SAFETY: the caller holds a count, so the place is live.
         let kept = unsafe { this.as_ref() };
-        // Acquire on the last release orders every holder's use before what `last` drops.
-        if kept.count.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let last = kept.last;
-            // SAFETY: no holder is left, so `last` is the one user of the place.
-            unsafe { last(this) }
+        // Acquire on the last release orders every holder's use before what `last` drops. A count
+        // at no holder is left there and not wrapped to the ceiling, where every reach would take
+        // a holder of what its last holder let go of: such a release gives back a count no one
+        // took, which a test build stops at and a release build, total, does nothing for.
+        match kept
+            .count
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |held| {
+                held.checked_sub(1)
+            }) {
+            Ok(1) => {
+                let last = kept.last;
+                // SAFETY: no holder is left, so `last` is the one user of the place.
+                unsafe { last(this) }
+            }
+            Ok(_) => {}
+            Err(held) => debug_assert_ne!(held, 0, "a count given back where no holder was left"),
         }
     }
 }
@@ -370,11 +381,14 @@ impl<T> Shared<T> {
         // SAFETY: the caller's.
         let at = unsafe { Self::held_of(value) };
         // SAFETY: the caller's: the count's place stands, whatever it counts.
-        unsafe { at.as_ref() }
-            .head
-            .kept
-            .retain_live()
-            .then_some(Self { value })
+        let taken = unsafe { at.as_ref() }.head.kept.retain_live();
+        // A holder is made only of a count taken: one made and let go of where none was would
+        // give back a count no one took.
+        if taken {
+            Some(Self { value })
+        } else {
+            None
+        }
     }
 
     /// A holder of the value at `value` that takes over a count already taken of it (by
@@ -962,4 +976,133 @@ mod tests {
 
     /// What the memory's last count does where another test reads `GIVEN_BACK`: nothing.
     unsafe fn given_back_unseen(_kept: NonNull<Kept>) {}
+
+    /// A reach by the value's place refused once no holder is left leaves the count at no holder:
+    /// each refusal gives back nothing, so a later reach is refused too and nothing is dropped or
+    /// given back twice. Turned red by a refused reach that makes a holder and lets go of it (the
+    /// count wraps to its ceiling, and the next reach takes a holder of a dropped value).
+    #[test]
+    fn a_refused_reach_leaves_the_count_at_no_holder() {
+        let drops = Cell::new(0);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let value =
+            unsafe { Shared::placed(NonNull::from(&mut room).cast(), Counted(&drops), memory) };
+        let at = Shared::as_ptr(&value);
+        // SAFETY: the room stands for the whole test, and the value's head lies in it.
+        let count = || {
+            unsafe { Shared::<Counted<'_>>::held_of(at).as_ref() }
+                .head
+                .kept
+                .count
+                .load(Ordering::Relaxed)
+        };
+        drop(value);
+        assert_eq!(drops.get(), 1, "CONTROL: the last holder dropped it");
+        for _ in 0..2 {
+            // SAFETY: the room still stands, though no holder is left.
+            assert!(unsafe { Shared::<Counted<'_>>::retain_live(at) }.is_none());
+            assert_eq!(count(), 0, "the refusal gave nothing back");
+        }
+        assert_eq!(drops.get(), 1, "dropped once");
+        // SAFETY: the memory's own holder lets go, its last.
+        unsafe { Kept::release(memory) };
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// The count of a placed value, read where its head lies.
+    ///
+    /// # Safety
+    /// `at` is the place of a held value whose memory stands.
+    unsafe fn count_at(at: NonNull<Counted<'_>>) -> usize {
+        // SAFETY: the caller's.
+        unsafe { Shared::<Counted<'_>>::held_of(at).as_ref() }
+            .head
+            .kept
+            .count
+            .load(Ordering::Relaxed)
+    }
+
+    /// Every way a holder is taken and let go of, in orders drawn from fixed seeds, against a model
+    /// of one integer: after each step the count is the model's, the value is dropped once and only
+    /// when the model reaches no holder, the memory's count is let go of then and not before, and a
+    /// reach by the place is refused exactly when the model has no holder, taking nothing. Turned
+    /// red by any take or release that moves the count apart from the holders made and let go of
+    /// (a refused reach that builds a holder and drops it, a clone that takes none), or a value
+    /// dropped or memory given back at another step than the model's.
+    #[test]
+    fn the_count_follows_the_holders_in_every_order_of_takes_and_releases() {
+        /// The next draw of a xorshift generator: the orders are the same on every run.
+        fn next(state: &mut u64) -> u64 {
+            *state ^= *state << 13;
+            *state ^= *state >> 7;
+            *state ^= *state << 17;
+            *state
+        }
+        for seed in 1..=64u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let drops = Cell::new(0);
+            let mut room = MaybeUninit::<[u64; 16]>::uninit();
+            let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+            // SAFETY: the memory's count is leaked, so its place stands for the whole run.
+            let memory_count = || unsafe { memory.as_ref() }.count.load(Ordering::Relaxed);
+            // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+            let first =
+                unsafe { Shared::placed(NonNull::from(&mut room).cast(), Counted(&drops), memory) };
+            // SAFETY: the memory's own holder lets go; the value holds a count of it.
+            unsafe { Kept::release(memory) };
+            let at = Shared::as_ptr(&first);
+            let mut holders = alloc::vec![first];
+            for step in 0..256 {
+                let model = holders.len();
+                match next(&mut state) % 4 {
+                    // A clone of a holder left.
+                    0 if model > 0 => {
+                        let pick = (next(&mut state) as usize) % model;
+                        holders.push(holders[pick].clone());
+                    }
+                    // A reach by the place alone, refused once no holder is left.
+                    1 => {
+                        // SAFETY: the room stands for the whole run.
+                        let reached = unsafe { Shared::<Counted<'_>>::retain_live(at) };
+                        assert_eq!(reached.is_some(), model > 0, "seed {seed} step {step}");
+                        holders.extend(reached);
+                    }
+                    // A count taken of a holder's count and handed over.
+                    2 if model > 0 => {
+                        // SAFETY: a holder is left, so the count's place is live.
+                        assert!(unsafe { Shared::kept(&holders[0]).as_ref() }.retain_live());
+                        // SAFETY: the count taken just above is handed over, once.
+                        holders.push(unsafe { Shared::<Counted<'_>>::from_counted(at) });
+                    }
+                    // A holder let go of.
+                    _ if model > 0 => {
+                        let pick = (next(&mut state) as usize) % model;
+                        drop(holders.swap_remove(pick));
+                    }
+                    _ => {}
+                }
+                let model = holders.len();
+                // SAFETY: the room stands for the whole run.
+                assert_eq!(unsafe { count_at(at) }, model, "seed {seed} step {step}");
+                assert_eq!(
+                    drops.get(),
+                    usize::from(model == 0),
+                    "seed {seed} step {step}"
+                );
+                assert_eq!(
+                    memory_count(),
+                    usize::from(model > 0),
+                    "seed {seed} step {step}"
+                );
+            }
+            drop(holders);
+            assert_eq!(drops.get(), 1, "seed {seed}: dropped once");
+            assert_eq!(memory_count(), 0, "seed {seed}: the memory let go of");
+            // SAFETY: the count gave its place up; the box is taken back once, here.
+            drop(unsafe { Box::from_raw(memory.as_ptr()) });
+        }
+    }
 }

@@ -47,10 +47,19 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
   covers on arms only.
 * **The images**: each image `scripts/size-verdict.sh` judges a landing by (`IMAGE`) is a case of
   that gate, so it is built in exactly its form by the lane that runs it.
+* **The shipped libraries** (`alone_findings`): each member of the tree's workspace whose library is
+  a `cdylib` or a `staticlib` (its manifest's `crate-type`) is built by the program that links it
+  with `-p <member>` alone: its library target, its default features, no dev-dependency. A test
+  build compiles the member's dev-dependencies, and cargo unifies what they ask of a dependency into
+  the library, so a member every lane tests can still ship a library no lane compiled
+  (2026-12-17: the dissection library, twice). A form of a presubmit lane (`lanes.toml`'s `tier`)
+  must resolve every package that build compiles with that build's features; Layer C1bf's
+  `library` configuration is one. A workspace of its own is built alone by whoever builds it.
 
 ## The verdict
 
-A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
+A shipped library no presubmit form builds alone (`ALONE <dir>`) fails, and no list holds it: a
+landing it lets through ships a library no one compiled. A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
 (`<dir> <feature> on|off`), a program that spawns cargo from an argv list no reader names
 (`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way or `FORMLESS_SPAWNERS` says
 why no lane builds one of its), or a lane's or a hosted job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
@@ -106,6 +115,14 @@ FORMLESS_SPAWNERS = {
 #: The lane whose cargo calls are the sets the manifests declare (`plan_forms`), and the workspace
 #: whose members it clippies, which is the tree's own.
 PLAN_LANE, PLAN_ROOT = "C1bf", ""
+#: The crate types of a library a program outside the workspace links, and the label of the
+#: configuration Layer C1bf builds it in as that program does (`SHIPPED_CRATE_TYPES` and
+#: `LIBRARY_LABEL` of tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs).
+SHIPPED_CRATE_TYPES = frozenset({"cdylib", "staticlib"})
+LIBRARY_LABEL = "library"
+#: What the program that links a shipped library asks of its package: the library target, the
+#: default features, no dev-dependency.
+CONSUMER_ASK = lane_graph.Ask(frozenset(), True, frozenset({"lib"}), False)
 
 
 def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
@@ -408,7 +425,8 @@ def declared_package(name: str, manifest: dict) -> dict:
 def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
     """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies, as its
     planner deals them (`allfeat_clippy_plan`): each declared set of each member, and the member as
-    it builds alone where it declares a feature. A manifest whose sets do not read is unread."""
+    it builds alone where it declares a feature, and its library alone where it ships one
+    (`ships_a_library`). A manifest whose sets do not read is unread."""
     import doc_feature_sets as sets
 
     out: list[tuple[str, str]] = []
@@ -416,16 +434,54 @@ def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], l
     for key in ws.members:
         p = ws.packages[key]
         try:
-            package = declared_package(p.name, lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or ""))
+            manifest = lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")
+            package = declared_package(p.name, manifest)
             asked = sets.clippy_arguments(package)
         except (sets.ManifestError, lane_graph.TomlError) as err:
             unread.append(f"UNREAD lane {PLAN_LANE}: the feature sets of {p.name}: {err}")
             continue
         if package["features"]:
             asked = [*asked, ("default", [sets.ALL_TARGETS])]
+        if ships_a_library(manifest):
+            asked = [*asked, (LIBRARY_LABEL, ["--lib"])]
         out += [(f"{p.name} {label}", f"cd {ws.root or '.'}\ncargo clippy -p {p.name} {' '.join(args)} -- -D warnings\n")
                 for label, args in asked]
     return out, unread
+
+
+def ships_a_library(manifest: dict) -> bool:
+    """Whether a package's manifest makes its library a `SHIPPED_CRATE_TYPES` type."""
+    lib = manifest.get("lib") or {}
+    return bool(SHIPPED_CRATE_TYPES & set(lib.get("crate-type") or []))
+
+
+def _resolves_as(tree, ws: lane_graph.Workspace, form: Form, want: dict) -> bool:
+    """Whether `form` compiles each package of `want` with the features `want` gives it."""
+    got = lane_graph.feature_sets(tree, ws, {k: form.ask for k in form.keys})
+    return all(got.get(k) == on for k, on in want.items())
+
+
+def alone_findings(tree, ws: lane_graph.Workspace, forms: Iterable[Form], tiers: dict[str, str]) -> list[str]:
+    """`ALONE <dir>` for each member of `ws` that ships a library (`ships_a_library`) and no form
+    of a presubmit lane builds as the program that links it does: one that resolves each package
+    `CONSUMER_ASK` of the member compiles with the features that build gives it. A form is a
+    lane's where its source is `lane <id> ...`; `tiers` is each lane's tier."""
+    def presubmit(source: str) -> bool:
+        words = source.split()
+        return len(words) > 1 and words[0] == "lane" and tiers.get(words[1]) == "presubmit"
+
+    gating = [f for f in forms if f.root == ws.root and presubmit(f.source)]
+    out: list[str] = []
+    for key in ws.members:
+        p = ws.packages[key]
+        if not ships_a_library(lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")):
+            continue
+        alone = lane_graph.feature_sets(tree, ws, {key: CONSUMER_ASK})
+        if any(_resolves_as(tree, ws, f, alone) for f in gating if key in f.keys):
+            continue
+        out.append(f"ALONE {p.dirs[0]}: no presubmit lane builds {p.name}'s library as the program that "
+                   f"links it does (`-p {p.name} --lib`, its default features, no dev-dependency)")
+    return out
 
 
 def plan_forms(ctx) -> tuple[list[Form], list[str]]:
@@ -515,6 +571,8 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     forms += more
     unread += why
     unread += image_findings(images(tree.text(SIZE_VERDICT)), cases)
+    if PLAN_ROOT in spaces:
+        unread += alone_findings(tree, spaces[PLAN_ROOT], forms, {i: d.tier for i, d in ctx.decls.items()})
     unread += formless_findings(UNNAMED)
     arms = population(tree, spaces)
     built = compiled(tree, spaces, forms)
@@ -651,7 +709,8 @@ def selftest() -> int:
     planned = MemoryTree({
         "w/Cargo.toml": '[workspace]\nmembers = ["bare", "both", "pick"]\n',
         "w/bare/Cargo.toml": '[package]\nname = "bare"\nversion = "0.1.0"\n',
-        "w/both/Cargo.toml": '[package]\nname = "both"\nversion = "0.1.0"\n\n[features]\na = []\n',
+        "w/both/Cargo.toml": '[package]\nname = "both"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib", "rlib"]\n\n'
+                             '[features]\na = []\n',
         "w/pick/Cargo.toml": '[package]\nname = "pick"\nversion = "0.1.0"\n\n[package.metadata.wz-docs]\n'
                              'feature-sets = [\n    { name = "heap", except = ["slot"] },\n'
                              '    { name = "slot", except = ["heap"], clippy-targets = ["--lib"] },\n]\n\n'
@@ -668,15 +727,45 @@ def selftest() -> int:
         return " ".join(doc_feature_sets.features_argument(members))
 
     # Red if a member that declares sets is taken for one every feature holds in, if an optional
-    # dependency's own feature is in no set, or if a member with no feature is planned twice.
+    # dependency's own feature is in no set, if a member with no feature is planned twice, or if a
+    # shipped library is not planned alone, or an rlib is.
     check("the plan's calls are each member's declared sets and the member alone",
           not unread and calls == {
               "bare all": "cargo clippy -p bare --all-targets --all-features -- -D warnings",
               "both all": "cargo clippy -p both --all-targets --all-features -- -D warnings",
               "both default": "cargo clippy -p both --all-targets -- -D warnings",
+              "both library": "cargo clippy -p both --lib -- -D warnings",
               "pick heap": f"cargo clippy -p pick --all-targets {held(['default', 'heap', 'bare'])} -- -D warnings",
               "pick slot": f"cargo clippy -p pick --lib {held(['slot', 'bare'])} -- -D warnings",
               "pick default": "cargo clippy -p pick --all-targets -- -D warnings"}, (calls, unread))
+    shipping = MemoryTree({
+        "w/Cargo.toml": '[workspace]\nmembers = ["lib", "dep", "plain"]\n',
+        "w/lib/Cargo.toml": '[package]\nname = "lib"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib"]\n\n'
+                            '[dependencies]\ndep = { path = "../dep" }\n\n'
+                            '[dev-dependencies]\ndep = { path = "../dep", features = ["extra"] }\n',
+        "w/plain/Cargo.toml": '[package]\nname = "plain"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+        "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\n\n[features]\nextra = []\n',
+        "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "lib"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n\n'
+                         '[[package]]\nname = "plain"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
+    })
+    sws = lane_graph.workspaces(shipping)["w"]
+    lib = sws.find("lib")[0]
+    tested = Form("lane T", "w", (lib,), lane_graph.Ask(frozenset(), True))
+    linked = Form("lane T library", "w", (lib,), CONSUMER_ASK)
+    late = Form("lane P", "w", (lib,), CONSUMER_ASK)
+    tiers = {"T": "presubmit", "P": "postsubmit"}
+    alone = alone_findings(shipping, sws, [tested], tiers)
+    # Red if a test build, whose dev-dependency turns `extra` on, is taken for the library's own
+    # build, or if a member that ships no library is held to one.
+    check("a shipped library that only its tests build is a finding, and an rlib is none",
+          len(alone) == 1 and alone[0].startswith("ALONE w/lib: no presubmit lane builds lib's library"), alone)
+    check("a presubmit build of the library alone holds it",
+          alone_findings(shipping, sws, [tested, linked], tiers) == [],
+          alone_findings(shipping, sws, [tested, linked], tiers))
+    # Red if a postsubmit lane's build is read as one that gates a landing.
+    check("a postsubmit lane's build of it does not", len(alone_findings(shipping, sws, [late], tiers)) == 1)
+
     holed = MemoryTree({**{p: planned.text(p) for p in planned.entries},
                         "w/pick/Cargo.toml": planned.text("w/pick/Cargo.toml").replace('except = ["heap"]',
                                                                                      'except = ["heap", "bare"]')

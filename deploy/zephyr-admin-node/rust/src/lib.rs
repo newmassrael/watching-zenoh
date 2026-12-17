@@ -110,6 +110,12 @@ mod fixed_tcp;
 mod fixed_admin;
 #[cfg(feature = "secure-channel")]
 mod fixed_tls;
+// The client's `dtls/` link, sealed by a pre-shared key the build states.
+#[cfg(feature = "dtls")]
+mod fixed_dtls;
+// The channel library's arena, which every image with a sealed link reports.
+#[cfg(any(feature = "secure-channel", feature = "dtls"))]
+mod channel_arena;
 #[cfg(feature = "mac-cyt4bf")]
 mod mac_cyt4bf;
 #[cfg(feature = "t1s-lan865x")]
@@ -627,6 +633,11 @@ compile_error!(
     "the admin node over Zephyr's sockets exists to be commanded in band: with \
      CONFIG_WZ_LIFECYCLE_DECLARED it binds no verb, and a build that declares its peers is the \
      lwIP admin node's"
+);
+
+#[cfg(all(feature = "tls", feature = "dtls"))]
+compile_error!(
+    "two sealed links: the client dials its router over `tls/` (`tls`) or over `dtls/`      (`dtls`), and CMakeLists.txt turns on one from CONFIG_WZ_TLS or CONFIG_WZ_DTLS"
 );
 
 #[cfg(all(feature = "fixed-client", feature = "client-node"))]
