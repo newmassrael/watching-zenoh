@@ -2214,7 +2214,16 @@ mod tests {
             value_at(Slot::<Wide>::PLACE),
             core::mem::offset_of!(Slot<Wide>, value)
         );
-        assert!(value_at(Slot::<Wide>::PLACE) > size_of::<CellHead>());
+        // A value aligned past the head's whole size lies past padding after it.
+        // Named for its layout alone, never made.
+        #[allow(dead_code)]
+        #[repr(align(64))]
+        struct Widest(u8);
+        assert_eq!(
+            value_at(Slot::<Widest>::PLACE),
+            core::mem::offset_of!(Slot<Widest>, value)
+        );
+        assert!(value_at(Slot::<Widest>::PLACE) > size_of::<CellHead>());
         assert_eq!(
             size_of::<CellHead>(),
             size_of::<(CountWord, Owner, DropWhole)>()
