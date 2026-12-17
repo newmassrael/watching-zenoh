@@ -251,10 +251,29 @@ impl NamedKeyexpr {
         }
     }
 
-    /// The extension's value, borrowing this body: what a retraction laid out from its parts
+    /// The body as a retraction names its key by, borrowed.
+    pub fn ext(&self) -> KeyexprExt<'_> {
+        KeyexprExt {
+            body: self.body.as_bytes(),
+        }
+    }
+}
+
+/// The `ext_keyexpr` body a retraction names its key by, `[inner header | VLE(mapping id) |
+/// suffix]`, borrowed from where it was written: a session's [`NamedKeyexpr`], or, for a key no
+/// session bound holds, a node's heap (`LiteralKeyexpr`).
+#[cfg(feature = "codec-declare")]
+#[derive(Clone, Copy)]
+pub struct KeyexprExt<'a> {
+    body: &'a [u8],
+}
+
+#[cfg(feature = "codec-declare")]
+impl<'a> KeyexprExt<'a> {
+    /// The extension's value, borrowing the body: what a retraction laid out from its parts
     /// lends its entry ([`Self::parts_entry`]).
-    pub fn value(&self) -> Result<Bytes<'_, 4294967295>, CodecError> {
-        Bytes::try_from(self.body.as_bytes())
+    pub fn value(self) -> Result<Bytes<'a, 4294967295>, CodecError> {
+        Bytes::try_from(self.body)
     }
 
     /// The extension entry as the codec's parts, lending `value` ([`Self::value`]).
@@ -269,6 +288,30 @@ impl NamedKeyexpr {
                 },
             ),
         }
+    }
+}
+
+/// The `ext_keyexpr` body of a LITERAL key (mapping id `0`) on the heap, of any length the
+/// protocol carries: what a node retracts a key it relays for others by, which no session's
+/// `MAX_KEYEXPR_BYTES` bounds. [`NamedKeyexpr::literal`] is its bounded twin, of the same bytes.
+#[cfg(feature = "declare-relay")]
+pub struct LiteralKeyexpr {
+    body: alloc::vec::Vec<u8>,
+}
+
+#[cfg(feature = "declare-relay")]
+impl LiteralKeyexpr {
+    /// The body naming `keyexpr`, written by the one writer of the body
+    /// (`crate::declare_ext_keyexpr::ext_wireexpr_body_into`).
+    pub fn new(keyexpr: &str) -> Self {
+        Self {
+            body: crate::declare_ext_keyexpr::ext_wireexpr_body(0, keyexpr),
+        }
+    }
+
+    /// The body as a retraction names its key by, borrowed.
+    pub fn ext(&self) -> KeyexprExt<'_> {
+        KeyexprExt { body: &self.body }
     }
 }
 
@@ -1133,13 +1176,18 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
-        feature = "liveliness-token"
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
 ))]
 #[derive(Clone, Copy)]
 pub enum LentDeclaration<'a> {
     /// The close of an interest's answer.
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+    #[cfg(any(
+        feature = "liveliness-token",
+        feature = "declare-subscriber",
+        feature = "declare-relay"
+    ))]
     FinalReply {
         /// The interest it closes.
         interest_id: u64,
@@ -1196,7 +1244,7 @@ pub enum LentDeclaration<'a> {
         interest_id: u64,
     },
     /// A subscriber declared on `mapping_id` and `suffix`.
-    #[cfg(feature = "declare-subscriber")]
+    #[cfg(any(feature = "declare-subscriber", feature = "declare-relay"))]
     Subscriber {
         /// The subscriber's id.
         id: u64,
@@ -1206,7 +1254,7 @@ pub enum LentDeclaration<'a> {
         suffix: Option<&'a str>,
     },
     /// A queryable declared on `mapping_id` and `suffix`.
-    #[cfg(feature = "declare-queryable")]
+    #[cfg(any(feature = "declare-queryable", feature = "declare-relay"))]
     Queryable {
         /// The queryable's id.
         id: u64,
@@ -1214,12 +1262,13 @@ pub enum LentDeclaration<'a> {
         mapping_id: crate::wire_id::ExprId,
         /// The key's suffix, if it has one.
         suffix: Option<&'a str>,
-        /// Whether the queryable is complete.
-        complete: bool,
+        /// Its completeness and distance; the default values ride no extension.
+        info: crate::queryable_info::QueryableInfo,
     },
     /// A liveliness token declared on `mapping_id` and `suffix`.
     #[cfg(any(
         feature = "declare-token",
+        feature = "declare-relay",
         all(
             feature = "liveliness-token",
             all(feature = "session-multicast", feature = "alloc")
@@ -1254,32 +1303,38 @@ pub enum LentDeclaration<'a> {
         mapping_id: crate::wire_id::ExprId,
     },
     /// The retraction of a subscriber, naming its key when `key` holds it.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        any(
-            feature = "declare-undeclare",
-            all(feature = "session-multicast", feature = "alloc")
-        )
+    #[cfg(any(
+        all(
+            feature = "declare-subscriber",
+            any(
+                feature = "declare-undeclare",
+                all(feature = "session-multicast", feature = "alloc")
+            )
+        ),
+        feature = "declare-relay"
     ))]
     UndeclareSubscriber {
         /// The id it was declared by.
         id: u64,
         /// The `ext_keyexpr` body of the key it was declared on, if it is named.
-        key: Option<&'a NamedKeyexpr>,
+        key: Option<KeyexprExt<'a>>,
     },
     /// The retraction of a queryable, naming its key when `key` holds it.
-    #[cfg(all(
-        feature = "declare-queryable",
-        any(
-            feature = "declare-undeclare",
-            all(feature = "session-multicast", feature = "alloc")
-        )
+    #[cfg(any(
+        all(
+            feature = "declare-queryable",
+            any(
+                feature = "declare-undeclare",
+                all(feature = "session-multicast", feature = "alloc")
+            )
+        ),
+        feature = "declare-relay"
     ))]
     UndeclareQueryable {
         /// The id it was declared by.
         id: u64,
         /// The `ext_keyexpr` body of the key it was declared on, if it is named.
-        key: Option<&'a NamedKeyexpr>,
+        key: Option<KeyexprExt<'a>>,
     },
     /// The retraction of a liveliness token, naming its key when `key` holds it.
     #[cfg(any(
@@ -1287,13 +1342,14 @@ pub enum LentDeclaration<'a> {
         all(
             feature = "liveliness-token",
             all(feature = "session-multicast", feature = "alloc")
-        )
+        ),
+        feature = "declare-relay"
     ))]
     UndeclareToken {
         /// The id it was declared by.
         id: u64,
         /// The `ext_keyexpr` body of the key it was declared on, if it is named.
-        key: Option<&'a NamedKeyexpr>,
+        key: Option<KeyexprExt<'a>>,
     },
 }
 
@@ -1305,7 +1361,8 @@ pub enum LentDeclaration<'a> {
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
-        feature = "liveliness-token"
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
 ))]
 impl LentDeclaration<'_> {
@@ -1369,7 +1426,11 @@ impl LentDeclaration<'_> {
             },
         };
         match *self {
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            #[cfg(any(
+                feature = "liveliness-token",
+                feature = "declare-subscriber",
+                feature = "declare-relay"
+            ))]
             Self::FinalReply { interest_id } => {
                 let body = wz_codecs::decl_final::DeclFinalParts {
                     header: wire_const::D_MID_FINAL,
@@ -1493,7 +1554,7 @@ impl LentDeclaration<'_> {
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_token(&envelope, &body, out);
             }
-            #[cfg(feature = "declare-subscriber")]
+            #[cfg(any(feature = "declare-subscriber", feature = "declare-relay"))]
             Self::Subscriber {
                 id,
                 mapping_id,
@@ -1515,17 +1576,15 @@ impl LentDeclaration<'_> {
                     out,
                 );
             }
-            #[cfg(feature = "declare-queryable")]
+            #[cfg(any(feature = "declare-queryable", feature = "declare-relay"))]
             Self::Queryable {
                 id,
                 mapping_id,
                 suffix,
-                complete,
+                info,
             } => {
                 let info_value = ExtZintParts {
-                    value: crate::queryable_info::pack(
-                        crate::queryable_info::QueryableInfo::local(complete),
-                    ),
+                    value: crate::queryable_info::pack(info),
                 };
                 // An info of the default values rides no extension.
                 let carried = usize::from(info_value.value != 0);
@@ -1551,6 +1610,7 @@ impl LentDeclaration<'_> {
             }
             #[cfg(any(
                 feature = "declare-token",
+                feature = "declare-relay",
                 all(
                     feature = "liveliness-token",
                     all(feature = "session-multicast", feature = "alloc")
@@ -1605,16 +1665,19 @@ impl LentDeclaration<'_> {
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_undecl_kexpr(&envelope(None), &body, out);
             }
-            #[cfg(all(
-                feature = "declare-subscriber",
-                any(
-                    feature = "declare-undeclare",
-                    all(feature = "session-multicast", feature = "alloc")
-                )
+            #[cfg(any(
+                all(
+                    feature = "declare-subscriber",
+                    any(
+                        feature = "declare-undeclare",
+                        all(feature = "session-multicast", feature = "alloc")
+                    )
+                ),
+                feature = "declare-relay"
             ))]
             Self::UndeclareSubscriber { id, key } => {
-                let value = key.map(NamedKeyexpr::value).transpose()?;
-                let named = value.as_ref().map(NamedKeyexpr::parts_entry);
+                let value = key.map(KeyexprExt::value).transpose()?;
+                let named = value.as_ref().map(KeyexprExt::parts_entry);
                 let body = wz_codecs::undecl_subscriber::UndeclSubscriberParts {
                     header: wire_const::D_MID_UNDECL_SUBSCRIBER,
                     id,
@@ -1626,16 +1689,19 @@ impl LentDeclaration<'_> {
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_undecl_subscriber(&envelope(None), &body, out);
             }
-            #[cfg(all(
-                feature = "declare-queryable",
-                any(
-                    feature = "declare-undeclare",
-                    all(feature = "session-multicast", feature = "alloc")
-                )
+            #[cfg(any(
+                all(
+                    feature = "declare-queryable",
+                    any(
+                        feature = "declare-undeclare",
+                        all(feature = "session-multicast", feature = "alloc")
+                    )
+                ),
+                feature = "declare-relay"
             ))]
             Self::UndeclareQueryable { id, key } => {
-                let value = key.map(NamedKeyexpr::value).transpose()?;
-                let named = value.as_ref().map(NamedKeyexpr::parts_entry);
+                let value = key.map(KeyexprExt::value).transpose()?;
+                let named = value.as_ref().map(KeyexprExt::parts_entry);
                 let body = wz_codecs::undecl_queryable::UndeclQueryableParts {
                     header: wire_const::D_MID_UNDECL_QUERYABLE,
                     id,
@@ -1652,11 +1718,12 @@ impl LentDeclaration<'_> {
                 all(
                     feature = "liveliness-token",
                     all(feature = "session-multicast", feature = "alloc")
-                )
+                ),
+                feature = "declare-relay"
             ))]
             Self::UndeclareToken { id, key } => {
-                let value = key.map(NamedKeyexpr::value).transpose()?;
-                let named = value.as_ref().map(NamedKeyexpr::parts_entry);
+                let value = key.map(KeyexprExt::value).transpose()?;
+                let named = value.as_ref().map(KeyexprExt::parts_entry);
                 let body = wz_codecs::undecl_token::UndeclTokenParts {
                     header: wire_const::D_MID_UNDECL_TOKEN,
                     id,
@@ -1684,7 +1751,8 @@ impl LentDeclaration<'_> {
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
-        feature = "liveliness-token"
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
 ))]
 #[derive(Clone, Copy)]
@@ -1702,7 +1770,8 @@ pub struct WrittenDeclaration<'d, 'a> {
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
-        feature = "liveliness-token"
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
 ))]
 impl WrittenDeclaration<'_, '_> {
@@ -1766,7 +1835,8 @@ impl WrittenDeclaration<'_, '_> {
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
-        feature = "liveliness-token"
+        feature = "liveliness-token",
+        feature = "declare-relay"
     )
 ))]
 impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
@@ -2007,27 +2077,21 @@ mod tests {
                     ),
                     "token {id} {mapping_id} {suffix:?}"
                 );
-                for complete in [false, true] {
+                for info in infos() {
                     assert_eq!(
                         one_kind(&LentDeclaration::Queryable {
                             id,
                             mapping_id,
                             suffix,
-                            complete
+                            info
                         }),
                         (
-                            declare_queryable(
-                                DeclareQosExt::Stamped,
-                                id,
-                                mapping_id,
-                                suffix,
-                                QueryableInfo::local(complete)
-                            )
-                            .unwrap()
-                            .encode_to_vec(),
+                            declare_queryable(DeclareQosExt::Stamped, id, mapping_id, suffix, info)
+                                .unwrap()
+                                .encode_to_vec(),
                             QUERYABLE
                         ),
-                        "queryable {id} {mapping_id} {suffix:?} {complete}"
+                        "queryable {id} {mapping_id} {suffix:?} {info:?}"
                     );
                     compared += 1;
                 }
@@ -2060,7 +2124,10 @@ mod tests {
             );
             compared += 1;
         }
-        assert_eq!(compared, IDS.len() * (keys().len() * 4 + 3));
+        assert_eq!(
+            compared,
+            IDS.len() * (keys().len() * (2 + infos().len()) + 3)
+        );
     }
 
     /// The answer to an interest in tokens is the borrowed reply the token responder builds, byte
@@ -2149,7 +2216,7 @@ mod tests {
                 id: 1,
                 mapping_id: 0,
                 suffix,
-                complete: false
+                info: QueryableInfo::DEFAULT
             }),
             Some(CodecError::LengthOutOfRange)
         );
@@ -2254,7 +2321,7 @@ mod tests {
                 assert_eq!(
                     one_kind(&LentDeclaration::UndeclareSubscriber {
                         id,
-                        key: Some(&key)
+                        key: Some(key.ext())
                     }),
                     owned_of(
                         &owned::build_undeclare_subscriber_on_wire(
@@ -2270,7 +2337,7 @@ mod tests {
                 assert_eq!(
                     one_kind(&LentDeclaration::UndeclareQueryable {
                         id,
-                        key: Some(&key)
+                        key: Some(key.ext())
                     }),
                     owned_of(
                         &owned::build_undeclare_queryable_on_wire(
@@ -2286,7 +2353,7 @@ mod tests {
                 assert_eq!(
                     one_kind(&LentDeclaration::UndeclareToken {
                         id,
-                        key: Some(&key)
+                        key: Some(key.ext())
                     }),
                     owned_of(
                         &owned::build_undeclare_token_on_wire(
@@ -2375,7 +2442,7 @@ mod tests {
         let key = NamedKeyexpr::literal("a/b", build_keys()).unwrap();
         let (named, _) = one_kind(&LentDeclaration::UndeclareSubscriber {
             id: 1,
-            key: Some(&key),
+            key: Some(key.ext()),
         });
         let (bare, _) = one_kind(&LentDeclaration::UndeclareSubscriber { id: 1, key: None });
         assert!(
@@ -3564,6 +3631,188 @@ mod tests {
         assert_eq!(
             written.read_back().err(),
             Some(CodecError::LengthOutOfRange)
+        );
+    }
+    /// Every declaration a node relays for others, written by the one writer and read back, is
+    /// the owned record the node's builders make, byte for byte, in both forms, answering an
+    /// interest or none: a key longer than any session's bound included, which a retraction
+    /// names on the heap. Turned red by a queryable that drops its distance, a reply whose
+    /// envelope loses its interest or its `ext_qos`, or a retraction whose key is cut short.
+    #[cfg(all(feature = "declare-relay", feature = "codec-frame"))]
+    #[test]
+    fn a_relayed_declaration_reads_back_as_the_record_its_builder_makes() {
+        fn read(
+            declaration: &LentDeclaration<'_>,
+            form: DeclareQosExt,
+            interest: Option<u64>,
+        ) -> Vec<u8> {
+            owned_declare(
+                &declaration
+                    .written_as(form)
+                    .in_interest(interest)
+                    .read_back()
+                    .expect("a relayed declaration reads back"),
+            )
+        }
+        let long = "k/".repeat(crate::caps::MAX_KEYEXPR_BYTES);
+        let mut compared = 0;
+        for form in [DeclareQosExt::Stamped, DeclareQosExt::Implied] {
+            for keyexpr in ["demo/a", long.as_str()] {
+                for id in [0, 7] {
+                    for interest in [None, Some(4)] {
+                        let subscriber = LentDeclaration::Subscriber {
+                            id,
+                            mapping_id: 0,
+                            suffix: Some(keyexpr),
+                        };
+                        let owned_subscriber = match interest {
+                            Some(i) => {
+                                owned::build_declare_subscriber_reply_with_id(form, i, id, keyexpr)
+                            }
+                            None => owned::build_declare_subscriber(form, id, 0, Some(keyexpr)),
+                        }
+                        .expect("the owned subscriber");
+                        assert_eq!(
+                            read(&subscriber, form, interest),
+                            owned_declare(&owned_subscriber),
+                            "subscriber {form:?} {id} {interest:?}"
+                        );
+                        for info in infos() {
+                            let queryable = LentDeclaration::Queryable {
+                                id,
+                                mapping_id: 0,
+                                suffix: Some(keyexpr),
+                                info,
+                            };
+                            let owned_queryable = match interest {
+                                Some(i) => owned::build_declare_queryable_reply_with_id(
+                                    form, i, id, keyexpr, info,
+                                ),
+                                None => owned::build_declare_queryable(form, id, 0, Some(keyexpr))
+                                    .and_then(|mut declare| {
+                                        owned::set_declare_queryable_info(&mut declare, info)
+                                            .map(|()| declare)
+                                    }),
+                            }
+                            .expect("the owned queryable");
+                            assert_eq!(
+                                read(&queryable, form, interest),
+                                owned_declare(&owned_queryable),
+                                "queryable {form:?} {id} {interest:?} {info:?}"
+                            );
+                        }
+                        let token = LentDeclaration::Token {
+                            id,
+                            mapping_id: 0,
+                            suffix: Some(keyexpr),
+                        };
+                        let owned_token = match interest {
+                            Some(i) => {
+                                owned::build_declare_token_reply_with_id(form, i, id, keyexpr)
+                            }
+                            None => owned::build_declare_token(form, id, 0, Some(keyexpr)),
+                        }
+                        .expect("the owned token");
+                        assert_eq!(
+                            read(&token, form, interest),
+                            owned_declare(&owned_token),
+                            "token {form:?} {id} {interest:?}"
+                        );
+                        compared += 2 + infos().len();
+                    }
+                    assert_eq!(
+                        read(
+                            &LentDeclaration::UndeclareSubscriber { id, key: None },
+                            form,
+                            None
+                        ),
+                        owned_declare(&owned::build_undeclare_subscriber(form, id)),
+                        "subscriber retraction {form:?} {id}"
+                    );
+                    assert_eq!(
+                        read(
+                            &LentDeclaration::UndeclareQueryable { id, key: None },
+                            form,
+                            None
+                        ),
+                        owned_declare(&owned::build_undeclare_queryable(form, id)),
+                        "queryable retraction {form:?} {id}"
+                    );
+                    assert_eq!(
+                        read(
+                            &LentDeclaration::UndeclareToken { id, key: None },
+                            form,
+                            None
+                        ),
+                        owned_declare(&owned::build_undeclare_token(form, id)),
+                        "token retraction {form:?} {id}"
+                    );
+                    compared += 3;
+                }
+                let key = LiteralKeyexpr::new(keyexpr);
+                assert_eq!(
+                    read(
+                        &LentDeclaration::UndeclareSubscriber {
+                            id: 0,
+                            key: Some(key.ext())
+                        },
+                        form,
+                        None
+                    ),
+                    owned_declare(
+                        &owned::build_undeclare_subscriber_with_keyexpr(form, keyexpr)
+                            .expect("the owned retraction")
+                    ),
+                    "sourced subscriber retraction {form:?}"
+                );
+                assert_eq!(
+                    read(
+                        &LentDeclaration::UndeclareQueryable {
+                            id: 0,
+                            key: Some(key.ext())
+                        },
+                        form,
+                        None
+                    ),
+                    owned_declare(
+                        &owned::build_undeclare_queryable_with_keyexpr(form, keyexpr)
+                            .expect("the owned retraction")
+                    ),
+                    "sourced queryable retraction {form:?}"
+                );
+                assert_eq!(
+                    read(
+                        &LentDeclaration::UndeclareToken {
+                            id: 0,
+                            key: Some(key.ext())
+                        },
+                        form,
+                        None
+                    ),
+                    owned_declare(
+                        &owned::build_undeclare_token_with_keyexpr(form, keyexpr)
+                            .expect("the owned retraction")
+                    ),
+                    "sourced token retraction {form:?}"
+                );
+                compared += 3;
+            }
+            for interest_id in [0, 4, 1 << 40] {
+                assert_eq!(
+                    read(&LentDeclaration::FinalReply { interest_id }, form, None),
+                    owned_declare(&owned::build_declare_final_reply(form, interest_id)),
+                    "final reply {form:?} {interest_id}"
+                );
+                compared += 1;
+            }
+        }
+        assert_eq!(
+            compared,
+            2 * (2 * (2 * (2 * (2 + infos().len()) + 3) + 3) + 3)
+        );
+        assert!(
+            NamedKeyexpr::literal(&long, build_keys()).is_err(),
+            "the long key is past every session's bound, so only the heap's body names it"
         );
     }
 }
