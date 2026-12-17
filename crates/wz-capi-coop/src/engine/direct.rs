@@ -1336,7 +1336,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // the watchers of the faces the hand-out below tells.
         #[cfg(all(feature = "group", feature = "connectivity"))]
         if let Some(group) = &self.group {
-            group.notes.tell_member(&event, &held.0.watchers);
+            let at = self.records.face.at();
+            group.notes.tell_member(&event, &held.0.watchers, at);
         }
         self.engine
             .dispatch_records(&mut held, &self.records, event);
@@ -2154,6 +2155,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.group.is_some() {
             self.take_again();
         }
+    }
+
+    /// A group's member table grows a row past the most it grew to: the plane's queue of the
+    /// changes held untold takes room for that row's two (`FacePlane::room_for`), of the heap as
+    /// the row is, so a change of the member is never refused a seat. Where the heap refuses it,
+    /// the JOIN is refused as the table's own row would be.
+    #[cfg(all(feature = "group", feature = "connectivity"))]
+    fn room_for_member(&self) -> bool {
+        self.engine.faces.room_for(1)
     }
 
     // The one record walk of every face hands each record here, a link's and a group's member's
@@ -17076,7 +17086,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pump = column.group_mut().filter(|pump| pump.holds_session())?;
         let now_us = pump.lend().clock.now_us();
         super::group::GROUP_WAIT.set(Some(alloc::boxed::Box::new(wait)));
-        let mut took = Took::NONE;
         self.step_group(
             row,
             pump,
@@ -17085,7 +17094,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::num::NonZeroUsize::MIN,
             now_us,
             now_us.saturating_add(5_000_000),
-            &mut took,
         );
         super::group::GROUP_WAIT.set(None);
         Some(())

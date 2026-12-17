@@ -1,0 +1,9 @@
+title = "the op once: a declaration one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare"]
+cases = ["*"]
+owner = "l3-decl"
+estimate = [500, 1500]
+after = ["OL-2d", "OL-2a"]

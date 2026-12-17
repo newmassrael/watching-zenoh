@@ -2904,11 +2904,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("handshake-cookie", Original::Zenoh, "stateless"),
     (
         "key-declaration-demand",
-        Original::ZenohC,
-        "south-on-interest",
-    ),
-    (
-        "key-declaration-demand",
         Original::Zenoh,
         "south-on-interest",
     ),
@@ -9166,13 +9161,6 @@ impl PolicyValue for KeyDeclarationDemand {
         option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
         Self::SouthOnInterest as usize,
         !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-keyexpr-declare-on-interest"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
-        Self::SouthOnInterest as usize,
-        !Self::STATED
             && cfg!(feature = "original-zenoh")
             && cfg!(feature = "carries-keyexpr-declare-on-interest"),
     );
@@ -9215,7 +9203,6 @@ impl KeyDeclarationDemand {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohC => Self::SouthOnInterest,
             Original::Zenoh => Self::SouthOnInterest,
             _ => Self::DEFAULT,
         };
@@ -9230,9 +9217,6 @@ impl KeyDeclarationDemand {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohC => {
-                option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
-            }
             Original::Zenoh => {
                 option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
             }
@@ -19363,7 +19347,7 @@ const OWN_ZENOH_C: [OwnValue; 109] = [
     ),
     OwnValue::new(
         "key-declaration-demand",
-        "south-on-interest",
+        "every-link",
         <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -19741,7 +19725,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
         Statement::new("declaration-sync-timeout", "give-up-interest"),
-        Statement::new("key-declaration-demand", "south-on-interest"),
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "on"),

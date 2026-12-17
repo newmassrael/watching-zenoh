@@ -63,6 +63,12 @@ impl AbiCallbacks for PicoCallbacks {
 
 impl wz_capi_port::EngineCallbacks for PicoCallbacks {
     type Places = crate::session_places::PicoPlaces;
+    /// A program's connectivity listeners, in their rows of the face plane.
+    #[cfg(feature = "connectivity")]
+    type FaceListeners = crate::connectivity::Listeners;
+    // A build with no connectivity listener watches its faces through sinks alone.
+    #[cfg(not(feature = "connectivity"))]
+    type FaceListeners = ();
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of

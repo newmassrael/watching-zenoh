@@ -285,7 +285,7 @@ impl Slots<'_> {
         if slot.state != State::Live {
             return None;
         }
-        Handle::<()>::at(place, slot.generation).map(Handle::to_bits)
+        Handle::<()>::at(place, slot.named()).map(Handle::to_bits)
     }
 }
 
@@ -360,6 +360,9 @@ enum State {
     Retired,
     /// No row, and off the free list: a slot kept past its row ([`Core::keep`]).
     Kept,
+    /// No row, and off the free list for good: freed at its last generation
+    /// ([`LAST_GENERATION`]).
+    Spent,
 }
 
 impl State {
@@ -376,25 +379,40 @@ impl State {
 /// One slot's metadata, apart from its row so the core reads no row.
 #[derive(Clone, Copy, Debug)]
 struct Meta {
-    generation: u16,
-    /// The link of the next free slot ([`link`]), or [`NIL`], while the slot is free.
-    next: u16,
-    pins: u16,
+    /// Counted in 32 bits, so the slot is spent ([`LAST_GENERATION`]) only after as many rows; a
+    /// handle names the low half ([`Self::named`]).
+    generation: u32,
+    /// One word for two uses that never meet: the link of the next free slot ([`link`]) or
+    /// [`NIL`] while the slot is free, or the next row of its chain while a chain holds it
+    /// ([`ChainSlots::next`]), which pins no row; the count of pins while a table's row is in it.
+    /// One word keeps the slot at 8 bytes with its generation at 32 bits.
+    link: u16,
     state: State,
     /// Whether the slot is kept once its row leaves it ([`Core::keep`]).
     keep: bool,
 }
+
+const _: () = assert!(core::mem::size_of::<Meta>() == 8);
+
+/// The generation a slot is spent at: freed into it, no row takes the slot again, so a handle
+/// kept past its row never names a later row of it by a generation that wrapped.
+const LAST_GENERATION: u32 = u32::MAX;
 
 impl Meta {
     /// A slot added after every slot there was, holding no row until it is taken from the free
     /// list it is put on ([`Core::adopt`]).
     const FREED: Self = Self {
         generation: 0,
-        next: NIL,
-        pins: 0,
+        link: NIL,
         state: State::Free,
         keep: false,
     };
+
+    /// The generation as a handle names it: its low half.
+    #[inline(always)]
+    fn named(&self) -> u16 {
+        self.generation as u16
+    }
 }
 
 /// What retiring a row did.
@@ -417,8 +435,12 @@ enum Unpinned {
 /// rows' type.
 #[derive(Debug)]
 struct Core {
-    /// The link of the first free slot ([`link`]), or [`NIL`].
+    /// The link of the first free slot ([`link`]), or [`NIL`]: the slot freed longest ago, so a
+    /// slot is taken again after every other free one, and the slots wear evenly toward their
+    /// last generation.
     free: u16,
+    /// The link of the last free slot, which a freed slot is linked after, or [`NIL`].
+    last: u16,
     /// The slots that hold a row, retired ones among them.
     held: u16,
     /// The most slots that may hold a row at once, its bits inverted: zero is no bound but the
@@ -434,6 +456,7 @@ impl Core {
     fn new(rows: usize) -> Self {
         let mut core = Self {
             free: NIL,
+            last: NIL,
             held: 0,
             unlimit: 0,
         };
@@ -464,22 +487,38 @@ impl Core {
         }
         let at = linked(self.free)?;
         let slot = meta.get_mut(at)?;
-        self.free = slot.next;
-        slot.next = NIL;
-        slot.pins = 0;
+        self.free = slot.link;
+        if self.free == NIL {
+            self.last = NIL;
+        }
+        // No pins.
+        slot.link = 0;
         slot.state = State::Live;
         self.held = self.held.saturating_add(1);
-        Some((at, slot.generation))
+        Some((at, slot.named()))
     }
 
     /// Put the slot at `at`, just added after every slot there was, on the free list, at the
     /// generation it was added at.
     fn adopt(&mut self, meta: &mut [Meta], at: usize) {
+        let Some(slot) = meta.get_mut(at) else {
+            return;
+        };
+        slot.state = State::Free;
+        self.link_free(meta, at);
+    }
+
+    /// Link the free slot at `at` last on the free list.
+    fn link_free(&mut self, meta: &mut [Meta], at: usize) {
+        let named = link(at);
         if let Some(slot) = meta.get_mut(at) {
-            slot.state = State::Free;
-            slot.next = self.free;
-            self.free = link(at);
+            slot.link = NIL;
         }
+        match linked(self.last).and_then(|last| meta.get_mut(last)) {
+            Some(last) => last.link = named,
+            None => self.free = named,
+        }
+        self.last = named;
     }
 
     /// `place`, when its slot holds a live row taken at `generation`, or with `retired_too` a
@@ -487,12 +526,13 @@ impl Core {
     #[inline(never)]
     fn find(meta: &[Meta], place: usize, generation: u16, retired_too: bool) -> Option<usize> {
         let slot = meta.get(place)?;
-        let named = slot.generation == generation
+        let named = slot.named() == generation
             && (slot.state == State::Live || (retired_too && slot.state == State::Retired));
         named.then_some(place)
     }
 
-    /// Put the slot at `at` back on the free list.
+    /// Put the slot at `at` back on the free list, last, at its next generation; at its last
+    /// ([`LAST_GENERATION`]) the slot is spent instead, and a table that adds slots adds another.
     ///
     /// Out of line: a slot taken and let go of unwritten ([`Vacant`]) frees it at each insert's
     /// caller, which carried this body again where one call does.
@@ -501,16 +541,20 @@ impl Core {
         let Some(slot) = meta.get_mut(at) else {
             return;
         };
-        slot.pins = 0;
+        // No pins.
+        slot.link = 0;
         if slot.keep {
             slot.state = State::Kept;
             return;
         }
-        slot.state = State::Free;
-        slot.generation = slot.generation.wrapping_add(1);
-        slot.next = self.free;
-        self.free = link(at);
         self.held = self.held.saturating_sub(1);
+        slot.generation = slot.generation.saturating_add(1);
+        if slot.generation == LAST_GENERATION {
+            slot.state = State::Spent;
+            return;
+        }
+        slot.state = State::Free;
+        self.link_free(meta, at);
     }
 
     /// Remove the live row at `place` taken at `generation`: freed now, or retired while pinned.
@@ -524,7 +568,7 @@ impl Core {
     #[inline(never)]
     fn retire_at(&mut self, meta: &mut [Meta], at: usize) -> Option<Retired> {
         let slot = meta.get_mut(at)?;
-        if slot.pins == 0 {
+        if slot.link == 0 {
             self.free(meta, at);
             Some(Retired::Now(at))
         } else {
@@ -550,7 +594,7 @@ impl Core {
         let Some(slot) = meta.get_mut(place) else {
             return false;
         };
-        if slot.generation != generation || !slot.keep {
+        if slot.named() != generation || !slot.keep {
             return false;
         }
         slot.keep = false;
@@ -573,9 +617,9 @@ impl Core {
         let Some(slot) = meta.get_mut(at) else {
             return false;
         };
-        match slot.pins.checked_add(1) {
+        match slot.link.checked_add(1) {
             Some(pins) => {
-                slot.pins = pins;
+                slot.link = pins;
                 true
             }
             None => false,
@@ -587,8 +631,8 @@ impl Core {
     fn unpin(&mut self, meta: &mut [Meta], place: usize, generation: u16) -> Option<Unpinned> {
         let at = Self::find(meta, place, generation, true)?;
         let slot = meta.get_mut(at)?;
-        slot.pins = slot.pins.checked_sub(1)?;
-        if slot.pins == 0 && slot.state == State::Retired {
+        slot.link = slot.link.checked_sub(1)?;
+        if slot.link == 0 && slot.state == State::Retired {
             self.free(meta, at);
             Some(Unpinned::Freed(at))
         } else {
@@ -613,7 +657,7 @@ impl Core {
             .enumerate()
             .filter(|(_, slot)| slot.state == State::Live)
             .nth(rank)
-            .map(|(at, slot)| (at, slot.generation))
+            .map(|(at, slot)| (at, slot.named()))
     }
 }
 
@@ -817,7 +861,7 @@ impl ChainSlots {
         self.with(|head| {
             head.meta
                 .get(usize::from(at))
-                .and_then(|slot| linked(slot.next))
+                .and_then(|slot| linked(slot.link))
                 // Below `MAX_CHAIN_SLOTS`, a `u16`.
                 .map(|next| next as u16)
         })
@@ -827,7 +871,7 @@ impl ChainSlots {
     pub fn set_next(self, at: u16, next: Option<u16>) {
         self.with(|head| {
             if let Some(slot) = head.meta.get_mut(usize::from(at)) {
-                slot.next = next.map_or(NIL, |next| link(usize::from(next)));
+                slot.link = next.map_or(NIL, |next| link(usize::from(next)));
             }
         });
     }
@@ -1047,7 +1091,7 @@ fn find_in<L: RowLayout>(
     retired_too: bool,
 ) -> Option<NonNull<u8>> {
     let slot = meta.get(place)?;
-    let named = slot.generation == generation
+    let named = slot.named() == generation
         && (slot.state == State::Live || (retired_too && slot.state == State::Retired));
     // SAFETY: `place` is a slot of the metadata column, whose length is the rows column's.
     named.then(|| unsafe { rows.row(place, stride) })
@@ -1084,7 +1128,7 @@ fn next_in_slots<L: RowLayout>(
         if slot.state != state {
             continue;
         }
-        if let Some(handle) = RawHandle::in_walk(at, slot.generation) {
+        if let Some(handle) = RawHandle::in_walk(at, slot.named()) {
             // SAFETY: `at` is a slot of the metadata column, and the rows' column is at least as
             // long (a slot is added to the rows' column first).
             return Some((handle.to_bits(), unsafe { rows.row(at, stride) }));
@@ -1211,7 +1255,7 @@ impl<L: RowLayout> RawSlots<'_, L> {
         if slot.state != State::Retired {
             return None;
         }
-        let generation = slot.generation;
+        let generation = slot.named();
         self.unpin_at(place, generation)
     }
 
@@ -2837,7 +2881,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsRef<'a, K, T, L> {
         if slot.state != State::Live {
             return None;
         }
-        let handle = Handle::at(place, slot.generation)?;
+        let handle = Handle::at(place, slot.named())?;
         // SAFETY: `place` is a slot of the metadata column, whose rows' column is at least as long.
         let row = unsafe { Self::row(self.rows.row(place, Self::STRIDE)) }?;
         Some((handle, row))
@@ -3151,7 +3195,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsMut<'a, K, T, L> {
         if slot.state != State::Live {
             return None;
         }
-        let handle = Handle::at(place, slot.generation)?;
+        let handle = Handle::at(place, slot.named())?;
         // SAFETY: `place` is a slot of the metadata column, whose rows' column is at least as
         // long, reached through the table's mutable lend.
         let row = unsafe {

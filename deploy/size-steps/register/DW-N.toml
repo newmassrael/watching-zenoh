@@ -1,0 +1,9 @@
+title = "a namespace's declarations written from their parts, its prefix the key's first piece"
+design = "docs/size/steps/one-declaration-writer.md"
+section = "4"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "pp-send-1217"
+after = ["DW-A"]
+deletes = ["send_owned_declaration", "namespace_egress_declare"]

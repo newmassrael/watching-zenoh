@@ -1074,6 +1074,13 @@ pub struct MulticastDispatcher<
     /// terms are not the node's is heard from no further, and this is what says so. Beacons, as
     /// [`Self::join_refusals`] counts them.
     incompatible_joins: u32,
+    /// How many rows past the fixed ones the host was asked room for beside each, which it keeps
+    /// for the table's every session after, as the rows' own memory is kept
+    /// ([`EventSink::room_for_member`]): a row grown again after the grown ones were let go of
+    /// asks for none.
+    ///
+    /// [`EventSink::room_for_member`]: crate::driver_loop::EventSink::room_for_member
+    seated: u32,
     /// §5.21 routing-namespace — the per-session EGRESS prefix (the master
     /// namespace value). `None` until [`Self::set_namespace`] installs it at
     /// bring-up (mirrors the unicast `SessionLinkActions::set_namespace`
@@ -1546,6 +1553,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.hold()
     }
 
+    fn room_for_member(&self) -> bool {
+        self.sink.room_for_member()
+    }
+
     fn judges(&self) -> bool {
         self.gate.is_some() || self.sink.judges()
     }
@@ -1652,6 +1663,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 owed_release: _,
                 join_refusals: _,
                 incompatible_joins: _,
+                seated: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
@@ -1690,6 +1702,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).owed_release).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
+            addr_of_mut!((*at).seated).write(0);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
@@ -2175,13 +2188,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// JOIN admits nothing but a replacing node; `end-transport` ends the session
     /// ([`JoinRefuse::EndedTransport`]). Whichever member is let go, at most one a JOIN, `on_evict` is handed its row and what the row keeps of its messages
     /// before the row can be issued again, and its departure is answered in [`JoinMet::left`].
-    // Out of line: inlined into the receive's walk, it cost that walk more than the bodies it
-    // replaced cost apart.
-    #[inline(never)]
+    #[inline]
     pub fn meet_join(
         &mut self,
         join: HeardJoin,
         on_evict: impl FnOnce(usize, &mut W::Chains),
+    ) -> JoinMet {
+        self.meet_join_seated(join, on_evict, || true)
+    }
+
+    /// [`Self::meet_join`] for a host that keeps something beside each row: a row grown past the
+    /// table's rows is first asked of `room`, which answers whether the host has room for what it
+    /// keeps beside it, and a JOIN it has none for is refused as one the table has no row for.
+    // Out of line: inlined into the receive's walk, it cost that walk more than the bodies it
+    // replaced cost apart.
+    #[inline(never)]
+    pub fn meet_join_seated(
+        &mut self,
+        join: HeardJoin,
+        on_evict: impl FnOnce(usize, &mut W::Chains),
+        room: impl FnOnce() -> bool,
     ) -> JoinMet {
         let HeardJoin {
             zid,
@@ -2362,7 +2388,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             None => {
                 let row = if self.has_room() {
-                    self.free_row()
+                    self.free_row(room)
                 } else {
                     None
                 };
@@ -2455,6 +2481,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             owed_release,
             join_refusals,
             incompatible_joins,
+            seated: _,
             #[cfg(feature = "routing-namespace")]
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
@@ -2523,11 +2550,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// A free row for a new member: the first free one, else, when there is none and the table
-    /// grows, a row added past the last. `None` when every row of a table that does not grow is
-    /// live.
-    fn free_row(&mut self) -> Option<usize> {
+    /// grows, a row added past the last, once `room` answers that the host has room for what it
+    /// keeps beside a row past the most this table grew to. `None` when every row of a table that
+    /// does not grow is live, or the host has no room.
+    fn free_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
         if let Some(idx) = self.peers.iter().position(|row| row.is_free()) {
             return Some(idx);
+        }
+        if Grow::GROWS && !self.peers.has_fixed_left() {
+            let grown = self.peers.len().saturating_sub(MAX_PEERS);
+            if grown >= self.seated as usize {
+                if !room() {
+                    return None;
+                }
+                self.seated = self.seated.saturating_add(1);
+            }
         }
         // SAFETY: `PeerSlot::init_in` writes a whole slot into the cell it is given.
         unsafe {
@@ -4204,6 +4241,132 @@ mod tests {
         assert!(d.stop().release());
         assert_eq!(d.rows(), 2, "the grown row is kept");
         assert!(d.member_at(1).is_none(), "and no member stands in it");
+    }
+
+    /// A row grown past the most the table grew to is asked of the host's room first: a fixed row
+    /// asks nothing, a host with no room has the JOIN refused with no row grown, and a row grown
+    /// again after the grown ones were let go of asks nothing, the host's room for it kept. Turned
+    /// red by a growth that asks no room (`MulticastDispatcher::free_row`), one that asks it for a
+    /// fixed row, or one that asks it again for a row it had room for.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_row_grown_past_the_most_the_table_grew_to_asks_the_host_for_room() {
+        let config = MulticastConfig::new(5_000).with_max_sessions(Some(4));
+        let mut d = MulticastDispatcher::<1, GrowingTable, MarkedRow>::new_keyed(
+            config,
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        );
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        let asked = core::cell::Cell::new(0);
+        let room = |granted: bool| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                granted
+            }
+        };
+        let join = |d: &mut MulticastDispatcher<1, GrowingTable, MarkedRow>, zid, src, granted| {
+            d.meet_join_seated(heard(zid, src, sn0(), false, 0), |_, _| {}, room(granted))
+                .outcome
+        };
+        assert_eq!(join(&mut d, ZID_A, SRC_A, true), JoinOutcome::Admitted);
+        assert_eq!(asked.get(), 0, "the fixed row asks no room");
+        assert_eq!(
+            join(&mut d, ZID_B, SRC_B, false),
+            JoinOutcome::Refused(JoinRefuse::PeerTableFull)
+        );
+        assert_eq!((asked.get(), d.rows()), (1, 1), "no room, no row");
+        assert_eq!(join(&mut d, ZID_B, SRC_B, true), JoinOutcome::Admitted);
+        assert_eq!((asked.get(), d.rows()), (2, 2), "the grown row had room");
+
+        assert!(d.stop().release());
+        assert_eq!(d.rows(), 1, "CONTROL: the grown row was let go of");
+        d.renew(config);
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        assert_eq!(join(&mut d, ZID_A, SRC_A, true), JoinOutcome::Admitted);
+        assert_eq!(join(&mut d, ZID_B, SRC_B, false), JoinOutcome::Admitted);
+        assert_eq!(
+            (asked.get(), d.rows()),
+            (2, 2),
+            "a row grown again asks nothing: its room was kept"
+        );
+    }
+
+    /// A member's departure held untold keeps its row, so the next member's JOIN grows a row past
+    /// it, the host's queue of the changes held untold taking room for that row first; every
+    /// change is then told in the order it was held, from the cells the queue's seats name. The
+    /// queue's own seats are the one fixed row's two. Turned red by a JOIN refused for the row the
+    /// departure keeps, by a queue left too short for the grown row's arrival (a fault of the full
+    /// queue), or by a change told out of the order held.
+    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+    #[test]
+    fn a_join_past_a_departure_untold_grows_a_row_and_the_queue_beside_it() {
+        use crate::face_plane::{FacePlane, MemberChanges, Seat, SeatCells, UntoldChange};
+        use crate::plane_lock::StdLocks;
+        type ToldRow = crate::member_row::RowWithChains<core::cell::Cell<u64>, (), MemberChanges>;
+        let mut seats = [MaybeUninit::<Seat>::uninit(); crate::face_plane::SEATS_PER_CELL];
+        // SAFETY: the box's place is valid for writes of the plane, which stays there; the seats
+        // are reached through the plane alone and outlive it.
+        let plane = crate::plane_lock::boxed_at(|at| unsafe {
+            FacePlane::<StdLocks>::init_at(
+                at,
+                &crate::limits::SessionLimits::BUILD,
+                SeatCells::lent(core::ptr::NonNull::from(&mut seats[..])),
+            )
+        });
+        let mut d = MulticastDispatcher::<1, GrowingTable, ToldRow>::new_keyed(
+            MulticastConfig::new(5_000).with_max_sessions(Some(4)),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        );
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        let seat = |row: usize| Seat::new(u32::try_from(row).unwrap());
+        let facts = |zid, addr| crate::face_table::PeerFacts {
+            zid,
+            addr,
+            whatami: WhatAmI::Peer,
+        };
+
+        let met = d.meet_join_seated(
+            heard(ZID_A, SRC_A, sn0(), false, 0),
+            |_, _| {},
+            || plane.room_for(1),
+        );
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        let row_a = d.row_of(SRC_A).expect("the first member's row");
+        d.told_at(row_a)
+            .unwrap()
+            .came(facts(ZID_A, SRC_A), &*plane, seat(row_a));
+        assert_eq!(d.sweep(0), 0, "the admissions' walk");
+        assert_eq!(d.sweep(5_500), 1, "the first member's lease ran out");
+        d.told_at(row_a).unwrap().went(&*plane, seat(row_a));
+
+        let met = d.meet_join_seated(
+            heard(ZID_B, SRC_B, sn0(), false, 5_500),
+            |_, _| {},
+            || plane.room_for(1),
+        );
+        assert_eq!(
+            met.outcome,
+            JoinOutcome::Admitted,
+            "a row grown past the kept one"
+        );
+        let row_b = d.row_of(SRC_B).expect("the second member's row");
+        assert_eq!((row_a, row_b), (0, 1));
+        d.told_at(row_b)
+            .unwrap()
+            .came(facts(ZID_B, SRC_B), &*plane, seat(row_b));
+
+        let mut told = alloc::vec::Vec::new();
+        while let Some(at) = plane.next_seat() {
+            let row = usize::try_from(at.number()).unwrap();
+            let (change, member) = d.told_at(row).unwrap().take_first().unwrap();
+            told.push((matches!(change, UntoldChange::Came(_)), member.zid));
+        }
+        assert_eq!(told, [(true, ZID_A), (false, ZID_A), (true, ZID_B)]);
+        drop(plane);
     }
 
     /// A link loss during LinkOpening goes straight to Stopped (§3.1), and
