@@ -966,6 +966,35 @@ deletion of `Placer` land together, with a test of the offsets of each lender an
 of every plan. Its crates: `wz-session-core`, `wz-runtime-coop`, `wz-capi-port`,
 `wz-capi-coop`, `wz-capi-pico`.
 
+**Completion proof (2026-12-18).** (a) the bodies OI-R1 deletes, as the images link them at
+`4640adf282`; (b) what the new path links at `af959cdbf5`, the step itself (one form, no
+`dyn`, no closure of its own), measured by `scripts/size-verdict.sh` against that base; the
+step's whole delta so far, OI-R1 being one step:
+
+| image | (a) deleted | (b) added | (b) - (a) |
+|---|---:|---:|---:|
+| nostd | 1,569 | 2,574 | +1,005 |
+| pdef | 0 | 0 | 0 |
+| api | 2,063 | 3,696 | +1,633 |
+| ship | not measured | not measured | the base's `size-ship` failed on its build machine |
+
+(a) nostd: `Placer::place` 139, `place_rows` 154, `cells_record` 221, `short` 21,
+`vacant` 96, `TransportRows::lent_from` 422, `PicoPlaces::lent_from` 57, the lend's runtime
+closure 459. (a) api: the same bodies (`place_rows` 144, `lent_from` 502 and 176), the faces'
+`LentOnceRows` lend 79, `assemble` -170, the lend 515. (b) nostd: `TransportRows::laid`
+1,355, `assemble` +795, the runtime's placing out of line 384, `PRESET_REGIONS` +40. (b) api:
+`TransportRows::laid` 1,618, `PicoPlaces::laid` 1,117, `PRESET_REGIONS` +528, the runtime 401,
+the lend +32. (b) - (a) is above 0 in two images: the step does not start its next part, and the
+coordinator decides.
+
+Why it grew, read from the symbols: a table is not a store. The placer laid each table's record
+in one out-of-line body (`cells_record`, 221), which every table called; `Laid` lays it in a
+body the compiler inlines at each of its callers, so `TransportRows::laid` carries one copy for
+each table of cells and `PicoPlaces::laid` one for each row of the ABI's places, unrolled. The
+regions of a build of several shapes hold 4 B for each table and shape (api's 528 of rodata),
+which OI-R2 was to fold. The cursor and its test, the part the offsets delete, were the smaller
+part of the placer's bytes (`place`, `place_rows`, `short`, `vacant`: 410 on nostd).
+
 ## 9. What this note does not claim
 
 No figure past section 5 until a step is measured. It does not change what a caller sees: no wire
