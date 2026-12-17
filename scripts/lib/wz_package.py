@@ -157,6 +157,7 @@ import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
 import capi_headers  # noqa: E402  (wz's own headers as every package ships them)
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import elf_facts  # noqa: E402
+import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import pico_windows_package  # noqa: E402  (zenoh-pico's headers and a build's config.h, one render for both packages)
 import profile_input  # noqa: E402  (the one reading of a profile, registered or kept outside this tree)
 import run_text  # noqa: E402  (the list a C library's code is laid out by, and its checks)
@@ -454,13 +455,19 @@ def artifact_entry(decl: dict, platform: dict, row: dict, relpath: str, blob: by
                    resolved: dict[str, list[str]] | None = None,
                    declarations: dict[str, dict] | None = None) -> dict:
     """The manifest's entry for one built file, from its bytes: the same call serves `package`
-    (which writes it) and `--verify` (which compares it).
+    (which writes it) and `--verify` (which compares it). A file built under coverage or a sanitizer is
+    refused by what it holds (`instrumentation.marks`).
 
     `resolved` is the features cargo enabled in each package of the build (a build fact, recorded
     in the manifest for the assessed packages only, so a re-measurement can recompute from it).
     `declarations` are the node declarations the package carries, by digest (`node_of_file`).
     """
     measured = elf_facts.describe(blob)
+    held = instrumentation.marks((section.name for section in elf_facts.sections(blob)),
+                                 elf_facts.imported_symbols(blob))
+    if held:
+        raise Refusal(f"{row['id']}'s file was built instrumented (it holds {', '.join(held)}), and a package ships what "
+                      "its users run, with no counters or checks of a test build")
     stamp = measured["abi_stamp"]
     if stamp["family"] != row["family"]:
         raise Refusal(f"{row['id']}'s stamp says family {stamp['family']!r}, not {row['family']!r}")
@@ -2266,13 +2273,16 @@ SYNTHETIC_TARGETS = {
 
 def _synthetic(row: dict, needed: list[str], roles: list[str] | None = None, family: str | None = None,
                revision: int = 1, facts_lists: dict[str, list[str]] | None = None,
-               triple: str = "x86_64-unknown-linux-gnu", imports: list[str] | None = None) -> bytes:
+               triple: str = "x86_64-unknown-linux-gnu", imports: list[str] | None = None,
+               notes_of: str | None = None) -> bytes:
     machine, interp, verneed = SYNTHETIC_TARGETS[triple]
     notes = [(elf_facts.STAMP_SECTION, elf_facts.STAMP_OWNER, 1, _stamp(family or row["family"], revision))]
     if roles is not None:
         notes.append((elf_facts.FACTS_SECTION, elf_facts.STAMP_OWNER, 2, _facts(roles)))
     elif facts_lists is not None:
         notes.append((elf_facts.FACTS_SECTION, elf_facts.STAMP_OWNER, 2, _facts(lists=facts_lists)))
+    if notes_of is not None:
+        notes.append((notes_of, "n", 1, b"\0"))
     return elf_facts.build_test_elf(
         notes_=notes, needed=needed, machine=machine,
         soname=f"lib{row['file']}.so" if row["kind"] == "shared-library" else None,
@@ -2860,6 +2870,12 @@ def _selftest_cases() -> int:
     refuses("a NEEDED nobody assumed", "libfoo.so.1",
             lambda: artifact_entry(decl, platform, demo, "bin/wz-ap-demo",
                                    _synthetic(demo, [*needs, "libfoo.so.1"], roles=["publish"]), demo_features))
+    for mark, notes_of, imports in (("__llvm_covmap", "__llvm_covmap", None), ("__llvm_prf_cnts", "__llvm_prf_cnts", None),
+                                    ("__asan_init", None, ["__asan_init"])):
+        refuses(f"a library that holds {mark}, which an instrumented build alone does", "instrumented",
+                lambda notes_of=notes_of, imports=imports: artifact_entry(
+                    decl, platform, pico, "lib/libwz_capi_pico.so",
+                    _synthetic(pico, needs, imports=imports, notes_of=notes_of), pico_features))
     refuses("a stamp of another family", "family",
             lambda: artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so",
                                    _synthetic(pico, needs, family="capi-c"), pico_features))
