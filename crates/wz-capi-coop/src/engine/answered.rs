@@ -71,21 +71,24 @@ impl Answered {
 
     /// Run each node `over` names the query of, in the order they were kept. Called with nothing
     /// of the session held.
-    pub(super) fn run(&self, over: impl Fn(QueryRow) -> bool) {
+    pub(super) fn run(&self, over: &dyn Fn(QueryRow) -> bool) {
         if self.waits.load(Ordering::SeqCst) {
-            run_all(self.take(over, false));
+            self.run_taken(Some(over));
         }
     }
 
     /// Run every node, and keep none from here on.
     pub(super) fn close(&self) {
-        run_all(self.take(|_| true, true));
+        self.run_taken(None);
     }
 
-    /// The nodes `over` names the query of, out of the list, linked in the order they were kept.
-    fn take(&self, over: impl Fn(QueryRow) -> bool, closes: bool) -> *mut AfterAnswer {
+    /// Run the nodes `over` names the query of, out of the list, in the order they were kept:
+    /// with no `over`, every node, the list closed. One body for every caller, the session's close
+    /// and its drop among them.
+    #[inline(never)]
+    fn run_taken(&self, over: Option<&dyn Fn(QueryRow) -> bool>) {
         let mut nodes = self.nodes.lock();
-        nodes.closed |= closes;
+        nodes.closed |= over.is_none();
         let mut taken = core::ptr::null_mut();
         let mut before: Option<NonNull<AfterAnswer>> = None;
         let mut at = nodes.last;
@@ -93,7 +96,7 @@ impl Answered {
             // SAFETY: a node in the list stands until it has run (`Self::keep`).
             let node = unsafe { here.as_ref() };
             at = node.next();
-            if !over(node.row()) {
+            if over.is_some_and(|over| !over(node.row())) {
                 before = Some(here);
                 continue;
             }
@@ -106,18 +109,15 @@ impl Answered {
             taken = here.as_ptr();
         }
         self.waits.store(!nodes.last.is_null(), Ordering::SeqCst);
-        taken
-    }
-}
-
-/// Run each node of the list `first` begins, which is in no other.
-fn run_all(mut first: *mut AfterAnswer) {
-    while let Some(here) = NonNull::new(first) {
-        // SAFETY: a node taken stands until it has run, which is here, once; its link is read
-        // before.
-        unsafe {
-            first = here.as_ref().next();
-            AfterAnswer::run(here);
+        drop(nodes);
+        let mut first = taken;
+        while let Some(here) = NonNull::new(first) {
+            // SAFETY: a node taken stands until it has run, which is here, once; its link is read
+            // before.
+            unsafe {
+                first = here.as_ref().next();
+                AfterAnswer::run(here);
+            }
         }
     }
 }
@@ -169,11 +169,11 @@ mod tests {
         for rid in 1..=5 {
             assert!(keep(&list, rid, true));
         }
-        list.run(|row| row.rid % 2 == 1);
+        list.run(&|row| row.rid % 2 == 1);
         assert_eq!(told(), [1, 3, 5]);
-        list.run(|row| row.rid % 2 == 1);
+        list.run(&|row| row.rid % 2 == 1);
         assert_eq!(told(), [], "once");
-        list.run(|_| true);
+        list.run(&|_| true);
         assert_eq!(told(), [2, 4], "CONTROL: the rest waited");
         assert!(!list.waits.load(Ordering::SeqCst), "nothing looked for");
     }
