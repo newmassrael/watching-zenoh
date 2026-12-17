@@ -4911,3 +4911,17 @@ mod kept_query_tests {
         }
     }
 }
+
+// The reply doors met through a session of the simulated world that a second one asks.
+#[cfg(all(
+    test,
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod door_tests;
