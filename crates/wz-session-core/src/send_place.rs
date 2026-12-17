@@ -5733,7 +5733,8 @@ mod tests {
             assert_eq!(socket.framed_data_lost.get(), data);
             assert_eq!(
                 ride(&mut window, &socket, message(true, false), b"d", ALONE),
-                Ok(PushOutcome::Pushed)
+                Ok(PushOutcome::Lost),
+                "the next message, its link failing still, is answered lost"
             );
             assert_eq!(
                 socket.framed_data_lost.get(),
