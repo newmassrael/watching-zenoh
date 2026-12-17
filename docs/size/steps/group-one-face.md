@@ -264,7 +264,7 @@ part estimated from the bodies it is folded into.
 | G0-L the link's writers of each kind lifted above the face's push (GKN-4 reopened at the writer; G0-a to G0-c folded into it) | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group` | 1,425 + 101 + 265 in `api` at `9965c630f0` | one writer of each kind over an enum of the link's and the group's sends, the group's policy a face fact | -500 to -1,000 |
 | G0-d a group's face made by the one face maker | the row's making and the tables' telling copied in `Groups::make_group_face` (inlined in `Session::settle_groups`, 2,844 / 2,953 / 3,608 in all) | a part of `settle_groups` | the group's row taken by `FaceLinks::take_row`, as an added face's; its tables told by `FaceLinks::link_tables`, its link a group | 0 to -800 |
 | G0-e a group's join placed as a link's | `GroupPump::seat`, `GroupRow::place`, the `LendTx` call of `group_last`, the group arms of `Session::look` (`group_after`, `group_last`) | 2,561 / 1,526 / 3,217, and the arms inlined in the look | the join's send part placed by the look's one placing of a link (`owe_placing`, `begin_handshake`) | -1,500 to -2,500 |
-| G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait; a `FaceRx`, not a `HandedRx`, as its read stops inside a datagram the socket keeps (`ReadOne::Kept`), which `take_held` states | -2,000 to -3,000 |
+| G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a mode of the row's one receive (`LinkRx`'s `face_read::walk::FaceRx` over `GroupStep`, section 2.5), its wait in the receive that mode's take; a `FaceRx`, not a `HandedRx`, as its read stops inside a datagram the socket keeps (`ReadOne::Kept`), which `take_held` states | -2,000 to -3,000 |
 | G0-g the member table as the face's peers (GKN-5 (a)) | `MulticastDispatcher`'s `find_by_src`, `depart`, `session_duties`, `peer_zid`, `PeerSlot::leave` as named bodies | 1,087 / 1,316 / 1,070 | one body of the member's peer row | -600 to -1,100 |
 | G0-o the group's open one body, read by line against zenoh-pico's `_z_listen_udp_multicast`, `_z_open_udp_multicast`, `_z_multicast_transport_create` and `_z_multicast_open_peer` (4,510 B with their small bodies, section 1.1; read by line in section 2.4) | the open's bodies of section 1.2 (`TransportState::open_group`, `Session::settle_groups`, `GroupFaces::join_group`, `parse_group_locator`, the socket's `drop_sent_by` and `leaving_by`, ...) | 12,582 in the cell | one open of the group's transport and socket, its endpoint read as a link's | -5,200 to -6,950 |
 
@@ -371,6 +371,50 @@ commit that lands as it is ready and whose image change goes on the register row
 The MCU images open their group in `wz-session-mcu` over their own stacks and parse its endpoint
 with `parse_group_locator`: walk 1 is read on them and must not grow them; walks 2 and 3 do not
 reach them.
+
+### 2.5 G0-f, the group read as a mode of the row's one receive
+
+Decided 2026-12-17: a group's step is walked by the same `Session::walk` and the same
+`FaceRead::walk_beside` as a link's, with the group as a mode of the row's receive (`LinkRx`'s
+`FaceRx`). Inlining the group's choreography at the head of `walk` was refused: it would leave a
+body that this shape then has to delete again. The wait in the group's receive stays. It keeps one
+system call per datagram, as zenoh-pico's receive with its socket timeout does, and that was
+measured against zenoh-pico (`WAKE_LEFT_MOST_MS`, `awaited_alone`). In the new shape the wait is
+the group mode's `take_held`, not a loop of its own.
+
+What it ends: two monomorphs of the walk (`walk_rx` over `LinkRx` and over `StepReads`) become
+one. Two hands become one: `GroupHand` goes, and the row's one hand is `DirectSink`. Two
+choreographies around the walk become one tail: `Session::group_step`, `step_group`, and the
+engine's `GroupStep::run` with `GroupPlace::step`'s part-making go.
+
+The walk's state lives with the step. `StepReads` carries a step's walk on the stack between
+`begin` and `settle`: `Begun` (the reading, whether the due came, whether a read may stop
+inside a datagram, the stop), the bound, the reads made, the datagram kept, and the end. A receive
+walked call by call keeps that state where the calls find it. So it moves into `GroupStep`, and
+the parts (table handle, socket, holder's sends, chains, counters) are lent again at each call as a
+view over the group's place. The parts are references, built where `GroupPlace::step` built them
+once. RAM grows by the walk's state in each group's step: about 40 B (a u64 reading, four flags, a
+bound, a count, and an end of 16 B), in the engine's group row and in the MCU's `MulticastPump`.
+The stack peak does not grow, since the view is the parts a step already held. Both are measured
+at the step that makes them, and the RAM is weighed at the completion verdict (section 2.3).
+
+The hold of the row's send place, which the step's own sends leave through, is taken by the walk
+before the walk's hand as `step_group` takes it (waited for where the step owes sends, tried
+otherwise). It is lent to the group's receive for that walk and taken back before the walk
+returns. The group's records lie where a link's lie, beside the receive (`RowRead`'s `beside`),
+so the walk's one hand-making makes the group's `DirectSink` there too.
+
+| step | does | goes | adds |
+|---|---|---|---|
+| G0-f1 | the stop made by a step's begin | `GroupStep::stop`, `GroupPlace::stop` | a stop flag in `Begun` |
+| G0-f2 | the walk's state kept by the step (session-core) | `Begun`, `StepReads`'s fields | `GroupStep`'s walk state, the view lent each call |
+| G0-f3 | the group a mode of the row's receive; the group's records beside it; the wait in the receive the mode's `take_held`, the lock let go through the hand | `Session::group_step`, `step_group`, `GroupHand`, `GroupStep::run` (engine), `StepReads::run`, `RunReader`, the second `walk_rx` | a group arm in each of `LinkRx`'s `FaceRx` methods; a hand hook for the wait |
+| G0-f4 | a leave a walk whose stop is asked | `LinkRx::leave_group`, `GroupPump::leave`, `Leaving` | - |
+| G0-f5 | the group's due armed by the walk's tail as a link's, from the row's word and its tick | `GroupFace::due_us`, `group_after`'s arm | the tick cases read off the row's cells |
+
+G0-f2 changes no image's code path: it moves state and keeps `StepReads` as a view, so the MCU's
+step (`GroupStep::step`) and the engine's run read as before. Its RAM is the 40 B above. G0-f3
+is the one that deletes. The MCU images keep `GroupStep::step` over the view and lose nothing.
 
 ## 3. The withdrawn steps, judged again under G0
 
