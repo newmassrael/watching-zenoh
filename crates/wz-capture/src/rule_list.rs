@@ -155,6 +155,29 @@ impl<T> RuleList<T> {
         first
     }
 
+    /// Every rule whose pattern covers `keyexpr`, with its value, in no set
+    /// order: for a caller that weighs every covering rule and not only the
+    /// first.
+    pub(crate) fn covering<'s>(
+        &'s self,
+        keyexpr: &'s str,
+    ) -> impl Iterator<Item = (usize, &'s T)> + 's {
+        self.reached(keyexpr)
+            .into_iter()
+            .flat_map(move |node| self.nodes[node].ends.iter().copied())
+            .filter(move |&at| {
+                #[cfg(test)]
+                work::one_more();
+                keyexpr_matches(&self.rules[at].0, keyexpr)
+            })
+            .map(move |at| (at, &self.rules[at].1))
+    }
+
+    /// The value of the rule at `at`, to change; its pattern stays.
+    pub(crate) fn value_mut(&mut self, at: usize) -> &mut T {
+        &mut self.rules[at].1
+    }
+
     /// The position of the first rule whose pattern is `pattern`, as text.
     pub(crate) fn first_spelled(&self, pattern: &str) -> Option<usize> {
         let mut at = 0;

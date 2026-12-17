@@ -7,7 +7,7 @@
 //!
 //! **Equality.** Lists of random patterns, most of them wild, and random keys:
 //! the rule found is the rule the scan finds, for every key and with a value
-//! filter too.
+//! filter too, and the rules found covering a key are the ones the scan finds.
 //!
 //! **Work.** The steps a lookup takes are counted (a node walked, a pattern
 //! matched), and not timed: they stay the same when a thousand rules the key
@@ -31,10 +31,10 @@ fn scanned<T>(rules: &[(String, T)], keyexpr: &str, accept: impl Fn(&T) -> bool)
 }
 
 /// A small deterministic generator (xorshift64), so a failure names its seed.
-struct Draw(u64);
+pub(crate) struct Draw(pub(crate) u64);
 
 impl Draw {
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -42,7 +42,7 @@ impl Draw {
     }
 
     /// Between one and `most` chunks out of `chunks`, joined by `/`.
-    fn key(&mut self, chunks: &[&str], most: usize) -> String {
+    pub(crate) fn key(&mut self, chunks: &[&str], most: usize) -> String {
         let count = 1 + self.below(most);
         let picked: Vec<&str> = (0..count)
             .map(|_| chunks[self.below(chunks.len())])
@@ -53,10 +53,11 @@ impl Draw {
 
 /// The chunks a pattern is drawn from: literals, a verbatim chunk, every
 /// wildcard and two chunks that are neither literal nor whole wildcards.
-const PATTERN_CHUNKS: [&str; 10] = ["a", "b", "c", "@v", "*", "**", "$*", "a$*", "$*b", "ab"];
+pub(crate) const PATTERN_CHUNKS: [&str; 10] =
+    ["a", "b", "c", "@v", "*", "**", "$*", "a$*", "$*b", "ab"];
 
 /// The chunks a key is drawn from, a `*` among them, read as a literal.
-const KEY_CHUNKS: [&str; 8] = ["a", "b", "c", "ab", "@v", "cb", "*", "a$b"];
+pub(crate) const KEY_CHUNKS: [&str; 8] = ["a", "b", "c", "ab", "@v", "cb", "*", "a$b"];
 
 #[test]
 fn the_tree_finds_the_rule_the_scan_finds() {
@@ -81,6 +82,15 @@ fn the_tree_finds_the_rule_the_scan_finds() {
                 list.first_covering(key, odd),
                 scanned(&rules, key, odd),
                 "seed {seed}, key {key:?} filtered, rules {rules:?}"
+            );
+            let mut every: Vec<usize> = list.covering(key).map(|(at, _)| at).collect();
+            every.sort_unstable();
+            let scan: Vec<usize> = (0..rules.len())
+                .filter(|&at| keyexpr_matches(&rules[at].0, key))
+                .collect();
+            assert_eq!(
+                every, scan,
+                "seed {seed}, key {key:?} every, rules {rules:?}"
             );
         }
         for (pattern, _) in &rules {
