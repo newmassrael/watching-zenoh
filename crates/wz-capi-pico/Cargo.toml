@@ -1066,6 +1066,10 @@ close-tells-peers = [
 # the session's value (`src/session.rs`, `initial_final`); a build without `peer` has no peer
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
+# `congestion-control-check`: a session whose policy of the same name is on refuses a write, a get
+# and a declaration whose options state a congestion control zenoh-pico's enum does not name. Off,
+# or with the policy off, such a value is taken and sent as DROP, as zenoh-pico sends it.
+congestion-control-check = ["wz-session-core/carries-congestion-control-check"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1946,6 +1950,7 @@ pinning-lock = [
     "lease-expiry-close",
     "close-tells-peers",
     "initial-final-every-peer-link",
+    "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
