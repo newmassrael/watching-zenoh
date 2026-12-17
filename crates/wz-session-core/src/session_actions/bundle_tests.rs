@@ -8399,6 +8399,54 @@ mod link_stamps {
         );
     }
 
+    /// A step that moves the session's machine to another state has the timers read the
+    /// deadlines anew: the handshake's deadline is the state's, and a step that leaves the Opening
+    /// for Closing (an InitAck refused) owes the Closing's hold, not the Opening's bound. An event
+    /// the state has no use for re-arms nothing. Turned red by a step that leaves the due held in
+    /// the state before (`crate::drive::step_session`).
+    #[test]
+    fn a_step_that_moves_the_machine_has_the_timers_read_again() {
+        use crate::drive::step_session;
+        use crate::session_fsm_unicast::{
+            SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+        };
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        step_session(&mut engine, E::OutboundStart);
+        step_session(&mut engine, E::LinkOpened);
+        assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let opening = timers.due_ms(&mut engine, &*actions, 0);
+        let held = actions.link.held_due_ms();
+        assert!(held.is_some(), "CONTROL: the Opening's bound is held");
+
+        step_session(&mut engine, E::OpenAckReceived);
+        assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
+        assert_eq!(
+            actions.link.held_due_ms(),
+            held,
+            "an event the state has no use for re-arms nothing"
+        );
+
+        step_session(&mut engine, E::FramingError);
+        assert_eq!(engine.get_current_state(), S::Closing, "CONTROL");
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "a step into another state re-arms the due"
+        );
+        let closing = timers.due_ms(&mut engine, &*actions, 0);
+        assert!(
+            closing
+                .zip(opening)
+                .is_some_and(|(closing, opening)| closing < opening),
+            "the Closing's hold ({closing:?}) comes before the Opening's bound ({opening:?})"
+        );
+    }
+
     /// A duty armed after the timers read the deadlines without it is read at the next step: its
     /// door re-arms the due. Turned red by an arming that leaves the held due.
     #[test]
