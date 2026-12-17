@@ -11,7 +11,6 @@ use std::sync::atomic::Ordering;
 
 #[cfg(wz_prepared_puts)]
 use wz_capi_port::BatchStep;
-#[cfg(wz_prepared_puts)]
 use wz_capi_port::SubscriberSink;
 use wz_capi_port::{
     FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
@@ -20,7 +19,6 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::reliability::Reliability;
-#[cfg(wz_prepared_puts)]
 use wz_session_core::sink::SampleRef;
 
 #[cfg(wz_prepared_puts)]
@@ -879,6 +877,118 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
+/// A declaration of the session's own judges the verdicts of the write filters it moves and no
+/// other: a subscriber whose key meets no filter's judges none as it is declared and as it goes,
+/// one whose key meets one filter's judges that filter's alone each time, and a filter declared
+/// judges its own. Turned red by a let-go that judges every filter kept whenever the session's
+/// own declarations moved (`Declarations::publish_verdicts_at` walking every row).
+#[test]
+fn a_declaration_of_the_session_judges_the_filters_it_moves_alone() {
+    let sim = Sim::new(0x5eed_d2d2);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let _x = filter_on(&engine, "demo/judged/x");
+    let _y = filter_on(&engine, "demo/judged/y");
+    let subscriber = |key: &str| {
+        engine
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with rows left declares")
+            .id
+    };
+    let judged = |what: &str, step: &dyn Fn()| {
+        let before = engine.rows_judged();
+        step();
+        (engine.rows_judged() - before, what.to_owned())
+    };
+
+    let elsewhere = std::cell::Cell::new(None);
+    let (count, what) = judged("a subscriber no filter's key meets, declared", &|| {
+        elsewhere.set(Some(subscriber("other/s")));
+    });
+    assert_eq!(count, 0, "{what}");
+    let (count, what) = judged("the same subscriber undeclared", &|| {
+        engine.undeclare_entity(elsewhere.take().expect("declared above"));
+    });
+    assert_eq!(count, 0, "{what}");
+
+    let meeting = std::cell::Cell::new(None);
+    let (count, what) = judged("a subscriber on one filter's key, declared", &|| {
+        meeting.set(Some(subscriber("demo/judged/x")));
+    });
+    assert_eq!(count, 1, "{what}");
+    let (count, what) = judged("the same subscriber undeclared", &|| {
+        engine.undeclare_entity(meeting.take().expect("declared above"));
+    });
+    assert_eq!(count, 1, "{what}");
+
+    let (count, what) = judged("CONTROL: a third filter declared", &|| {
+        let _ = filter_on(&engine, "demo/judged/z");
+    });
+    assert_eq!(count, 1, "{what}");
+}
+
+/// A prepared put stands on the session's own subscribers whose key meets its publisher's, and on
+/// no other: a subscriber declared on a key the publisher's does not meet leaves the put prepared,
+/// and one declared on the publisher's key forgets it. Turned red by a let-go that forgets every
+/// prepared put whenever any subscriber of the session moved (`PreparedPuts::forget_all`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_subscriber_whose_key_meets_no_publishers_leaves_its_put_prepared() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let subscriber = |key: &str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("a session with rows left declares")
+                .id
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert!(
+            engine.prepared_stands(filter),
+            "CONTROL: the put is prepared"
+        );
+        let elsewhere = subscriber("other/s");
+        assert!(
+            engine.prepared_stands(filter),
+            "a subscriber on a key the publisher's does not meet leaves it prepared"
+        );
+        engine.undeclare_entity(elsewhere);
+        assert!(
+            engine.prepared_stands(filter),
+            "and so does that subscriber's going"
+        );
+        let _meeting = subscriber("demo/x");
+        assert!(
+            !engine.prepared_stands(filter),
+            "a subscriber on the publisher's key forgets it"
+        );
+    });
+}
+
 /// Every write of a table a prepared put reads makes the put kept before it stale: the hold that
 /// wrote forgets it as it lets go, and the next bare put is not sent as prepared but takes the
 /// session. One row a kind of write, each made through the engine as a program makes it. Turned
@@ -909,14 +1019,15 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
         #[cfg(feature = "listen")]
         let second = std::cell::RefCell::new(None);
         let writes: &[(&str, &dyn Fn())] = &[
-            ("a subscriber of the session declared", &|| {
+            ("a subscriber of the session declared on its key", &|| {
                 let row = engine
                     .declare_entity_on_wire(
-                        "other/s",
+                        "demo/x",
                         WireKey::literal(),
                         None,
                         wz_capi_port::EntityOrder::subscriber(
-                            Locality::Any,
+                            // Heard from the peers alone, so the bare puts after it stay plain.
+                            Locality::Remote,
                             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                         ),
                     )

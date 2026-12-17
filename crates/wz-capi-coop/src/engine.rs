@@ -8028,6 +8028,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
     let_go_runs: core::cell::Cell<usize>,
+    /// How many write filters' verdicts were judged, which the tests count.
+    #[cfg(all(test, feature = "std"))]
+    rows_judged: core::cell::Cell<usize>,
     /// Where the endpoints the session dials besides its dial role's settled one stand
     /// ([`DialSet::Every`]).
     #[cfg(feature = "listen")]
@@ -12934,6 +12937,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 if forget {
                     row.forget_plan();
                 }
+                #[cfg(all(test, feature = "std"))]
+                self.engine
+                    .rows_judged
+                    .set(self.engine.rows_judged.get() + 1);
                 tables.judge_filter(row, judging, &peers)
             });
     }
@@ -15763,6 +15770,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*at).engine.let_go_runs).write(core::cell::Cell::new(0));
+            #[cfg(all(test, feature = "std"))]
+            addr_of_mut!((*at).engine.rows_judged).write(core::cell::Cell::new(0));
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).engine.due_left).write(core::cell::Cell::new(None));
             #[cfg(all(
@@ -15918,6 +15927,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let_go_at: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
+                        #[cfg(all(test, feature = "std"))]
+                            rows_judged: _,
                         #[cfg(feature = "listen")]
                             besides: _,
                         seat: _,
@@ -17243,6 +17254,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|row| row.planned_put(row.key()).is_some());
         core.0.matching.wrote();
         stood
+    }
+
+    /// How many write filters' verdicts the session judged since it opened, each row once a judging
+    /// (`Declarations::publish_verdicts_at`). Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn rows_judged(&self) -> usize {
+        let core = self.lock();
+        core.0.engine.rows_judged.get()
     }
 
     /// Whether the second of two let-goes under one hold, with `between` done between them, wrote
