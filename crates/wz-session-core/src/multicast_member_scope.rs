@@ -247,15 +247,11 @@ mod tests {
 
     /// The id the subscriber `id` reaches the observer under from the member tagged `sender`.
     fn subscriber_from(sender: u64, id: u64) -> u64 {
-        let wire = lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                0,
-                Some("demo/mc/**"),
-            )
-            .expect("the subscriber builds"),
-        );
+        let wire = lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            id,
+            0,
+            Some("demo/mc/**"),
+        ))));
         let mut view = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )
@@ -310,15 +306,11 @@ mod tests {
     #[test]
     fn a_walk_handed_a_members_tag_scopes_its_declare_under_it() {
         use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
-        let payload = lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some("demo/mc/**"),
-            )
-            .expect("the subscriber builds"),
-        );
+        let payload = lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            2,
+            0,
+            Some("demo/mc/**"),
+        ))));
         let tag = 5;
         let mut seen: Vec<(u64, Option<u64>)> = Vec::new();
         {
@@ -380,24 +372,16 @@ mod tests {
                 self.takes
             }
         }
-        let mut payload = lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some("demo/mc/a"),
-            )
-            .expect("the subscriber builds"),
-        );
-        payload.extend(lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                3,
-                0,
-                Some("demo/mc/b"),
-            )
-            .expect("the subscriber builds"),
-        ));
+        let mut payload = lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            2,
+            0,
+            Some("demo/mc/a"),
+        ))));
+        payload.extend(lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            3,
+            0,
+            Some("demo/mc/b"),
+        )))));
         let walked = |takes: bool, may_stop: bool| {
             let mut session = Session { records: 0, takes };
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -446,24 +430,16 @@ mod tests {
     #[test]
     fn a_step_that_reads_nothing_lends_no_record_of_a_payload() {
         use crate::driver_loop::{EventSink, IterationEvent, LentWalk, Unread};
-        let mut payload = lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some("demo/mc/a"),
-            )
-            .expect("the subscriber builds"),
-        );
-        payload.extend(lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                3,
-                0,
-                Some("demo/mc/b"),
-            )
-            .expect("the subscriber builds"),
-        ));
+        let mut payload = lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            2,
+            0,
+            Some("demo/mc/a"),
+        ))));
+        payload.extend(lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            3,
+            0,
+            Some("demo/mc/b"),
+        )))));
         let counted = |sink: &mut dyn EventSink| {
             let mut records = 0_usize;
             let walked = {
@@ -553,15 +529,11 @@ mod tests {
                 );
             }
         }
-        let message = lent_wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some("demo/mc/**"),
-            )
-            .expect("the subscriber builds"),
-        );
+        let message = lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
+            2,
+            0,
+            Some("demo/mc/**"),
+        ))));
         // The keyexpr's last byte cut off: its length says more than the chain holds.
         let cut = message
             .get(..message.len() - 1)

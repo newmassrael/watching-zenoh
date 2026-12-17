@@ -182,7 +182,7 @@ pub enum GroupDeclare<'a> {
         interest_id: u64,
     },
     /// An entity of the session told to the group, its key named as the group names keys
-    /// ([`crate::declare_build::build_group_announcement`]).
+    /// ([`GroupKey`](crate::declare_form::GroupKey)).
     Announcement {
         /// The kind of entity.
         what: crate::declare_form::GroupDeclaration,
@@ -191,8 +191,7 @@ pub enum GroupDeclare<'a> {
         /// Its key, as the group names it.
         key: crate::declare_form::GroupKey<'a>,
     },
-    /// The retraction of an entity the group was told of, its key named in its `ext_keyexpr`
-    /// ([`crate::declare_build::build_group_retraction`]).
+    /// The retraction of an entity the group was told of, its key named in its `ext_keyexpr`.
     Retraction {
         /// The kind of entity.
         what: crate::declare_form::GroupDeclaration,
@@ -474,11 +473,10 @@ pub fn multicast_tx_request<R>(
     )))
 }
 
-/// [`crate::declare_build::build_group_announcement`] written in `form` from its parts
-/// ([`GroupDeclare::Announcement`]) and handed to `f` as a message lent for the call
+/// The announcement of the entity `what` as `id` on `key` to a group, written in `form` from
+/// its parts ([`GroupDeclare::Announcement`]) and handed to `f` as a message lent for the call
 /// ([`multicast_tx_declaration`]); refused with `LengthOutOfRange` for a key past the protocol's
-/// bound, as the builder refuses it, and `FeatureDisabled` for a kind this build has no
-/// declaration plane of.
+/// bound, and `FeatureDisabled` for a kind this build has no declaration plane of.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
 pub fn multicast_tx_group_announcement<R>(
     form: crate::policy::DeclareQosExt,
@@ -496,8 +494,8 @@ pub fn multicast_tx_group_announcement<R>(
     )
 }
 
-/// [`crate::declare_build::build_group_retraction`] written in `form` from its parts
-/// ([`GroupDeclare::Retraction`]), its key's `ext_keyexpr` body on the stack, and handed to `f`
+/// The retraction of the entity `what` as `id` from a group, naming `key`, written in `form`
+/// from its parts ([`GroupDeclare::Retraction`]), its key's `ext_keyexpr` body on the stack, and handed to `f`
 /// as a message lent for the call; refused with `LengthOutOfRange` for a key past the build's
 /// longest, and `FeatureDisabled` for a kind this build has no declaration plane of.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
@@ -892,12 +890,7 @@ mod qos_framing_tests {
     #[test]
     fn a_declaration_rides_the_control_band_the_groups_conduits_map() {
         let send = OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_kexpr(
-                crate::policy::DeclareQosExt::Stamped,
-                7,
-                "demo/test",
-            )
-            .unwrap(),
+            fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test"))),
         )));
         let message = with_send(&send, crate::policy::DeclareQosExt::Stamped, |message| {
             message.outbound
@@ -1008,12 +1001,7 @@ mod push_tests {
         }
         #[cfg(feature = "codec-declare")]
         {
-            let declare = crate::declare_build::build_declare_kexpr(
-                crate::policy::DeclareQosExt::Stamped,
-                7,
-                "demo/test",
-            )
-            .unwrap();
+            let declare = fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test")));
             let qos = crate::declare_ext_qos::read_declare_qos(
                 &declare,
                 crate::policy::DeclareQosExt::Stamped,
@@ -1292,8 +1280,8 @@ mod push_tests {
     }
 }
 
-/// A group's declaration written from its parts is the bytes its owned builder builds, framed as the
-/// owned one is.
+/// A group's declaration written from its parts is the bytes of a peer's, built apart from the
+/// writer, and is framed as that one is.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -1305,56 +1293,76 @@ mod group_declarations_written_from_parts {
     use crate::declare_form::{GroupDeclaration, GroupKey};
     use alloc::vec::Vec;
 
-    /// The owned `Declare` the owned builders build for `reply` in `form`, the oracle its writer
-    /// is held to: `None` for a keyexpr past the protocol's bound.
+    /// The `Declare` a peer answers with for `reply` in `form`, built apart from the writer, the
+    /// oracle its writer is held to: `None` for a keyexpr past the protocol's bound, which the
+    /// writer refuses.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn owned_answer(
         reply: DeclarationReply<'_>,
         form: crate::policy::DeclareQosExt,
     ) -> Option<crate::transport_profile::owned::DeclareOwned> {
-        use crate::declare_build as build;
-        match reply {
+        let within = |keyexpr: &str| keyexpr.len() <= usize::from(u16::MAX);
+        let answer = match reply {
             DeclarationReply::Final { interest_id } => {
-                Some(build::build_declare_final_reply(form, interest_id))
+                fx::answering(fx::declare(fx::decl_final()), interest_id)
             }
             #[cfg(feature = "declare-subscriber")]
             DeclarationReply::Subscriber {
                 interest_id,
                 subscriber_id,
                 keyexpr,
-            } => build::build_declare_subscriber_reply_with_id(
-                form,
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            )
-            .ok(),
+            } => {
+                if !within(keyexpr) {
+                    return None;
+                }
+                fx::answering(
+                    fx::declare(fx::decl_subscriber(subscriber_id, 0, Some(keyexpr))),
+                    interest_id,
+                )
+            }
             #[cfg(feature = "declare-queryable")]
             DeclarationReply::Queryable {
                 interest_id,
                 queryable_id,
                 keyexpr,
                 complete,
-            } => build::build_declare_queryable_reply_with_id(
-                form,
-                interest_id,
-                queryable_id,
-                keyexpr,
-                crate::queryable_info::QueryableInfo::local(complete),
-            )
-            .ok(),
+            } => {
+                if !within(keyexpr) {
+                    return None;
+                }
+                fx::answering(
+                    fx::declare(fx::decl_queryable_with_info(
+                        queryable_id,
+                        0,
+                        Some(keyexpr),
+                        complete,
+                        0,
+                    )),
+                    interest_id,
+                )
+            }
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
             DeclarationReply::UndeclareSubscriber { subscriber_id } => {
-                Some(build::build_undeclare_subscriber(form, subscriber_id))
+                fx::declare(fx::undecl_subscriber(subscriber_id))
             }
             DeclarationReply::Keyexpr {
                 interest_id,
                 mapping_id,
                 keyexpr,
             } => {
-                build::build_declare_kexpr_reply(form, interest_id, mapping_id.get(), keyexpr).ok()
+                if !within(keyexpr) {
+                    return None;
+                }
+                fx::answering(
+                    fx::declare(fx::decl_kexpr(mapping_id.get().into(), keyexpr)),
+                    interest_id,
+                )
             }
-        }
+        };
+        Some(fx::stamped_if(
+            form == crate::policy::DeclareQosExt::Stamped,
+            answer,
+        ))
     }
 
     /// The bytes `body` writes.
@@ -1402,22 +1410,53 @@ mod group_declarations_written_from_parts {
         ]
     }
 
-    /// A retraction written from its parts is `build_group_retraction`'s bytes (the
-    /// `build_undeclare_*_on_wire` form, the key in its `ext_keyexpr`), counted as long as it is,
-    /// and framed as a declaration. Turned red by a retraction that names its key apart from the
-    /// owned one, or by one that drops the key.
+    /// The announcement of `what` as `id` on `key` in the stamped form, built apart from the
+    /// writer as a peer's is.
+    fn announced(
+        what: GroupDeclaration,
+        id: u64,
+        key: GroupKey<'_>,
+    ) -> crate::transport_profile::owned::DeclareOwned {
+        let GroupKey { mapping_id, suffix } = key;
+        fx::stamped(match what {
+            GroupDeclaration::Subscriber => {
+                fx::declare(fx::decl_subscriber(id, mapping_id, suffix))
+            }
+            GroupDeclaration::Queryable { complete } => fx::declare(fx::decl_queryable_with_info(
+                id, mapping_id, suffix, complete, 0,
+            )),
+            GroupDeclaration::Token => fx::declare(fx::decl_token(id, mapping_id, suffix)),
+        })
+    }
+
+    /// The retraction of `what` as `id`, naming `key` in its `ext_keyexpr`, in the stamped
+    /// form, built apart from the writer as a peer's is.
+    fn retracted(
+        what: GroupDeclaration,
+        id: u64,
+        key: GroupKey<'_>,
+    ) -> crate::transport_profile::owned::DeclareOwned {
+        let (mapping_id, suffix) = (key.mapping_id, key.suffix.unwrap_or(""));
+        fx::stamped(match what {
+            GroupDeclaration::Subscriber => {
+                fx::declare(fx::undecl_subscriber_naming(id, mapping_id, suffix))
+            }
+            GroupDeclaration::Queryable { .. } => {
+                fx::declare(fx::undecl_queryable_naming(id, mapping_id, suffix))
+            }
+            GroupDeclaration::Token => fx::declare(fx::undecl_token_naming(id, mapping_id, suffix)),
+        })
+    }
+
+    /// A retraction written from its parts is a peer's retraction of the entity (the key in its
+    /// `ext_keyexpr`), counted as long as it is, and framed as a declaration. Turned red by a
+    /// retraction that names its key apart from the peer's, or by one that drops the key.
     #[test]
     fn a_group_retraction_written_from_its_parts_is_its_builders_bytes() {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
-                let owned = crate::declare_build::build_group_retraction(
-                    crate::policy::DeclareQosExt::Stamped,
-                    what,
-                    5,
-                    key,
-                )
-                .expect("an owned retraction");
+                let owned = retracted(what, 5, key);
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
                 let (bytes, framing) = multicast_tx_group_retraction(
                     crate::policy::DeclareQosExt::Stamped,
@@ -1445,20 +1484,14 @@ mod group_declarations_written_from_parts {
         assert_eq!(compared, kinds().len() * keys().len());
     }
 
-    /// An announcement written from its parts is `build_group_announcement`'s bytes. Turned red by a
-    /// writer that announces another id, key or queryable info than the owned builder.
+    /// An announcement written from its parts is a peer's announcement of the entity. Turned red by
+    /// a writer that announces another id, key or queryable info than the peer's.
     #[test]
     fn a_group_announcement_written_from_its_parts_is_its_builders_bytes() {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
-                let owned = crate::declare_build::build_group_announcement(
-                    crate::policy::DeclareQosExt::Stamped,
-                    what,
-                    5,
-                    key,
-                )
-                .expect("an owned announcement");
+                let owned = announced(what, 5, key);
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
                 let bytes = multicast_tx_group_announcement(
                     crate::policy::DeclareQosExt::Stamped,
@@ -1476,11 +1509,10 @@ mod group_declarations_written_from_parts {
     }
 
     /// A keyexpr the session declares to the group and its undeclaration, written from their parts
-    /// by the group's one writer, are the bytes of the owned builders a heap session sends (one
-    /// with a multi-byte id and key among them), counted as long as they are and framed as a
-    /// declaration; a keyexpr past the protocol's bound is refused with `f` not called. Turned red
-    /// by a writer arm that declares another id or key, or carries another envelope, than the
-    /// owned builder.
+    /// by the group's one writer, are the bytes of a peer's (one with a multi-byte id and key among
+    /// them), counted as long as they are and framed as a declaration; a keyexpr past the
+    /// protocol's bound is refused with `f` not called. Turned red by a writer arm that declares
+    /// another id or key, or carries another envelope, than the peer's.
     #[test]
     fn a_keyexpr_declared_to_the_group_is_its_builders_bytes() {
         let long = "k".repeat(300);
@@ -1493,19 +1525,11 @@ mod group_declarations_written_from_parts {
                         mapping_id,
                         keyexpr,
                     },
-                    crate::declare_build::build_declare_kexpr(
-                        crate::policy::DeclareQosExt::Stamped,
-                        id,
-                        keyexpr,
-                    )
-                    .expect("an owned one"),
+                    fx::stamped(fx::declare(fx::decl_kexpr(id.into(), keyexpr))),
                 ),
                 (
                     GroupDeclare::UndeclareKeyexpr { mapping_id: id },
-                    crate::declare_build::build_undeclare_kexpr(
-                        crate::policy::DeclareQosExt::Stamped,
-                        id,
-                    ),
+                    fx::stamped(fx::declare(fx::undecl_kexpr(id.into()))),
                 ),
             ];
             for (declaration, owned) in cases {
@@ -1726,9 +1750,9 @@ mod group_declarations_written_from_parts {
 
     /// An answer to an interest written from its parts is the bytes of the owned `Declare` a
     /// backing that queues owned items builds, counted as long as it is, and framed and tallied as
-    /// that one is; a keyexpr past the protocol's bound is refused with `f` not called, as its owned
-    /// form is never built. Turned red by a writer of a kind that answers with another header, id,
-    /// key or info than its owned builder (`LentDeclaration`'s writer), a size that is not its
+    /// that one is; a keyexpr past the protocol's bound is refused with `f` not called. Turned red
+    /// by a writer of a kind that answers with another header, id, key or info than a peer's
+    /// (`LentDeclaration`'s writer), a size that is not its
     /// length, or a framing or a tally that reads another QoS than the owned reply's.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     #[test]
@@ -2317,12 +2341,9 @@ mod reply_tallies {
     #[test]
     fn a_declare_reply_is_counted_as_a_control_declaration() {
         let send = crate::owned_send::OwnedSend::reliable(
-            crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-                crate::declare_build::build_declare_final_reply(
-                    crate::policy::DeclareQosExt::Stamped,
-                    7,
-                ),
-            )),
+            crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(fx::stamped(
+                fx::answering(fx::declare(fx::decl_final()), 7),
+            ))),
         );
         assert!(send.is_reply(), "the final of an interest's answer");
         assert_eq!(

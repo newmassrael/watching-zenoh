@@ -121,6 +121,11 @@ extern crate alloc;
 ))]
 extern crate std;
 
+// The declarations a peer sends, built apart from the session's writer so that a test holds the
+// writer to a second source, under the short name every test reads them by.
+#[cfg(test)]
+extern crate wz_session_core_test_support as fx;
+
 // R311y211 (reconnect×multilink coherence slice-1) — the y205
 // `transport-multilink` × `session-reconnect` `compile_error!` XOR is REMOVED.
 // The single real hazard it guarded — `reset_for_reopen` (gated

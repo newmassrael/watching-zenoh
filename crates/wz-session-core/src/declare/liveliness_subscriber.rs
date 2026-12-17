@@ -2107,9 +2107,8 @@ impl<P: Storage> RemoteTokens<P> {
             //
             // This is what a SOURCED retraction always looks like: zenoh
             // identifies a sourced token by its KEYEXPR, not an id (the
-            // id is 0 — see
-            // [`build_undeclare_token_with_keyexpr`](crate::declare_build::build_undeclare_token_with_keyexpr)),
-            // so the table can never hold it and dropping on a table miss
+            // id is 0, as a relay's retraction writes it), so the table can never
+            // hold it and dropping on a table miss
             // discarded every one of them.
             //
             // [`resolve_ext_keyexpr`](crate::declare_ext_keyexpr::resolve_ext_keyexpr)
@@ -3830,7 +3829,6 @@ mod tests {
     #[test]
     fn a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held() {
         let keys = crate::bounded::InlineKeys;
-        use crate::declare_build::build_undeclare_token_with_keyexpr;
 
         let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
         let peer: &mut RemoteTokens = decls.kind_mut();
@@ -3876,10 +3874,7 @@ mod tests {
                 "t/a".to_string()
             )
         );
-        let unheld =
-            build_undeclare_token_with_keyexpr(crate::policy::DeclareQosExt::Stamped, "t/b")
-                .expect("build sourced undeclare")
-                .body;
+        let unheld = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "t/b"))).body;
         assert!(peer.take_token(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &unheld,
@@ -4105,8 +4100,6 @@ mod tests {
     /// retracts its own.
     #[test]
     fn tokens_declared_by_keyexpr_are_one_token_for_each_keyexpr() {
-        use crate::declare_build::build_undeclare_token_with_keyexpr;
-
         let mut reg = LivelinessSubscriberRegistry::new();
         let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
         // A subscriber on each key, both into one sink, so the sink reads the order the tokens
@@ -4141,11 +4134,7 @@ mod tests {
         }
         assert_eq!(reg.peer_token_count(), 2);
         sink.lock().unwrap().clear();
-        let retract = |key: &str| {
-            build_undeclare_token_with_keyexpr(crate::policy::DeclareQosExt::Stamped, key)
-                .expect("build sourced undeclare")
-                .body
-        };
+        let retract = |key: &str| fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, key))).body;
         reg.dispatch_declare(&retract("liveliness/first"), &HashMap::new());
         reg.dispatch_declare(&retract("liveliness/second"), &HashMap::new());
         let captured = sink.lock().unwrap().clone();
@@ -4173,30 +4162,27 @@ mod tests {
     /// observed, which is what a SOURCED token (`id == 0`, keyexpr IS the
     /// identity) always looks like.
     ///
-    /// The message is built by the PRODUCTION builder
-    /// [`build_undeclare_token_with_keyexpr`](crate::declare_build::build_undeclare_token_with_keyexpr),
-    /// not a hand-rolled fixture, so what the reader accepts is what wz emits.
+    /// The message is a peer's sourced retraction, built apart from the writer
+    /// (`wz_session_core_test_support::undecl_token_naming`).
     #[cfg(all(
         feature = "keyexpr-wildcard-double",
         feature = "unheld-token-retraction"
     ))]
     #[test]
     fn an_undecl_token_for_an_unknown_id_falls_back_to_its_ext_keyexpr() {
-        use crate::declare_build::build_undeclare_token_with_keyexpr;
-
         let mut reg = LivelinessSubscriberRegistry::new();
         let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
         reg.register(1, "liveliness/**", false, make_subscriber(sink.clone()))
             .unwrap();
 
-        let body = build_undeclare_token_with_keyexpr(
-            crate::policy::DeclareQosExt::Stamped,
+        let body = fx::stamped(fx::declare(fx::undecl_token_naming(
+            0,
+            0,
             "liveliness/svc/api",
-        )
-        .expect("build sourced undeclare")
+        )))
         .body;
         let DeclareOwnedVariant::CodecZenohUndeclToken(ref undecl) = body else {
-            unreachable!("the builder emits an UndeclToken")
+            unreachable!("the fixture is an UndeclToken")
         };
         assert_eq!(
             undecl.id, 0,
@@ -4232,17 +4218,12 @@ mod tests {
     #[cfg(not(feature = "unheld-token-retraction"))]
     #[test]
     fn an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it() {
-        use crate::declare_build::build_undeclare_token_with_keyexpr;
-
         let mut reg = LivelinessSubscriberRegistry::new();
         let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
         reg.register(1, "t/a", false, make_subscriber(sink.clone()))
             .unwrap();
         let declared = DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a")));
-        let unheld =
-            build_undeclare_token_with_keyexpr(crate::policy::DeclareQosExt::Stamped, "t/a")
-                .expect("build sourced undeclare")
-                .body;
+        let unheld = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "t/a"))).body;
         let retracted = DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7));
         for record in [&unheld, &declared, &retracted, &unheld] {
             reg.dispatch_declare(record, &HashMap::new());
@@ -4294,8 +4275,6 @@ mod tests {
     #[cfg(feature = "keyexpr-wildcard-double")]
     #[test]
     fn a_known_id_retracts_by_its_remembered_keyexpr_not_the_ext() {
-        use crate::declare_build::build_undeclare_token_with_keyexpr;
-
         let mut reg = LivelinessSubscriberRegistry::new();
         let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
         reg.register(1, "liveliness/**", false, make_subscriber(sink.clone()))
@@ -4311,14 +4290,14 @@ mod tests {
         );
         sink.lock().unwrap().clear();
 
-        let mut body = build_undeclare_token_with_keyexpr(
-            crate::policy::DeclareQosExt::Stamped,
+        let mut body = fx::stamped(fx::declare(fx::undecl_token_naming(
+            0,
+            0,
             "liveliness/from-the-ext",
-        )
-        .expect("build sourced undeclare")
+        )))
         .body;
         let DeclareOwnedVariant::CodecZenohUndeclToken(ref mut undecl) = body else {
-            unreachable!("the builder emits an UndeclToken")
+            unreachable!("the fixture is an UndeclToken")
         };
         undecl.id = 7;
 

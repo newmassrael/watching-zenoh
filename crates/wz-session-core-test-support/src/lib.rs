@@ -41,21 +41,26 @@
 //! walk never hands on.
 
 use wz_codecs::declare::DeclareOwnedVariant;
+use wz_codecs::ext_entry::ExtEntryOwnedVariant;
+use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::lent::{
     DeclFinal, DeclKexpr, DeclQueryable, DeclSubscriber, DeclToken, Interest, InterestBody,
     UndeclKexpr, UndeclQueryable, UndeclSubscriber, UndeclToken, Wireexpr, WireexprLocal,
     WireexprNonlocal, WireexprVariant,
 };
-use wz_codecs::{Heap, Maybe, Text};
+use wz_codecs::{Bounded, Heap, Maybe, SceCursor, Text};
 
 // The fixtures are owned on the heap, the profile the registries under test
 // hold a decoded message in on every build that compiles them.
+type DeclFinalOwned = wz_codecs::decl_final::DeclFinalOwned<Heap>;
 type DeclKexprOwned = wz_codecs::decl_kexpr::DeclKexprOwned<Heap>;
 type DeclQueryableOwned = wz_codecs::decl_queryable::DeclQueryableOwned<Heap>;
 type DeclSubscriberOwned = wz_codecs::decl_subscriber::DeclSubscriberOwned<Heap>;
 type DeclTokenOwned = wz_codecs::decl_token::DeclTokenOwned<Heap>;
 type DeclareOwned = wz_codecs::declare::DeclareOwned<Heap>;
+type ExtEntryOwned = wz_codecs::ext_entry::ExtEntryOwned<Heap>;
+type ExtZbufOwned = wz_codecs::ext_zbuf::ExtZbufOwned<Heap>;
 type InterestOwned = wz_codecs::interest::InterestOwned<Heap>;
 type UndeclKexprOwned = wz_codecs::undecl_kexpr::UndeclKexprOwned<Heap>;
 type UndeclQueryableOwned = wz_codecs::undecl_queryable::UndeclQueryableOwned<Heap>;
@@ -364,4 +369,167 @@ pub fn declare_envelope_decl_final_with_interest(interest_id: u64) -> DeclareOwn
                 .expect("DeclFinal::default owns no borrowed data"),
         ),
     )
+}
+
+/// A declaration's body, which a `Declare` envelope carries.
+pub trait DeclarationBody {
+    /// The envelope's arm that carries this body.
+    fn into_variant(self) -> DeclareOwnedVariant<Heap>;
+}
+
+macro_rules! declaration_body {
+    ($($owned:ty => $arm:ident),* $(,)?) => {
+        $(impl DeclarationBody for $owned {
+            fn into_variant(self) -> DeclareOwnedVariant<Heap> {
+                DeclareOwnedVariant::$arm(self)
+            }
+        })*
+    };
+}
+
+declaration_body! {
+    DeclKexprOwned => CodecZenohDeclKexpr,
+    DeclSubscriberOwned => CodecZenohDeclSubscriber,
+    DeclQueryableOwned => CodecZenohDeclQueryable,
+    DeclTokenOwned => CodecZenohDeclToken,
+    DeclFinalOwned => CodecZenohDeclFinal,
+    UndeclKexprOwned => CodecZenohUndeclKexpr,
+    UndeclSubscriberOwned => CodecZenohUndeclSubscriber,
+    UndeclQueryableOwned => CodecZenohUndeclQueryable,
+    UndeclTokenOwned => CodecZenohUndeclToken,
+}
+
+/// `body` in a `Declare` envelope as zenoh-pico writes one: no extension chain, answering no
+/// interest.
+pub fn declare(body: impl DeclarationBody) -> DeclareOwned {
+    as_read(envelope(None, body.into_variant()))
+}
+
+/// `declare` as a receiver reads it off its link: written and read again, so that each header
+/// carries the flags the writer derives from what the message holds, and the fixture is equal to
+/// a session's message read back from its bytes.
+fn as_read(declare: DeclareOwned) -> DeclareOwned {
+    let bytes = declare
+        .try_as_borrowed()
+        .expect("test: a fixture has a borrowed view")
+        .encode_to_vec();
+    wz_codecs::lent::Declare::decode(&mut SceCursor::new(&bytes))
+        .and_then(|read| read.try_into_owned_in::<Heap>())
+        .expect("test: a fixture reads back")
+}
+
+/// The `Z` flag of a header: an extension chain follows it.
+const FLAG_Z: u8 = 0x80;
+
+/// The header of a z64 extension of id 1: zenoh's `ext_qos` on a `Declare`, and its
+/// `QueryableInfo` on a declared queryable.
+const EXT_Z64_ID_1: u8 = 0x21;
+
+/// The header of zenoh's keyexpr extension on an undeclaration: id `0x0f`, mandatory, a ZBuf.
+const EXT_KEYEXPR: u8 = 0x5f;
+
+fn ext_z64(header: u8, value: u64) -> ExtEntryOwned {
+    ExtEntryOwned {
+        header,
+        body: ExtEntryOwnedVariant::CodecZenohExtZint(ExtZint { value }),
+    }
+}
+
+/// `declare` as zenoh writes it: its envelope carries the `ext_qos` zenoh stamps on every
+/// declaration (`QoSType::DECLARE`: priority Control, congestion control Block, not express,
+/// the value `0x08`), which zenoh-pico leaves out.
+pub fn stamped(mut declare: DeclareOwned) -> DeclareOwned {
+    declare.header |= FLAG_Z;
+    declare.extensions = Some(Bounded::one(ext_z64(EXT_Z64_ID_1, 0x08))).into();
+    as_read(declare)
+}
+
+/// `declare` as a session writes it whose form is `stamped` ([`stamped`]) or not, as zenoh-pico
+/// writes it.
+pub fn stamped_if(stamped: bool, declare: DeclareOwned) -> DeclareOwned {
+    if stamped {
+        self::stamped(declare)
+    } else {
+        declare
+    }
+}
+
+/// `declare` as an answer to the interest `interest_id`: the envelope's `I` flag and the
+/// id, which go together.
+pub fn answering(mut declare: DeclareOwned, interest_id: u64) -> DeclareOwned {
+    declare.header |= wz_codecs::wire_const::FLAG_N_DECLARE_I;
+    declare.interest_id = Some(interest_id).into();
+    as_read(declare)
+}
+
+/// The close of a run of declarations.
+pub fn decl_final() -> DeclFinalOwned {
+    DeclFinal::default()
+        .try_into_owned_in::<Heap>()
+        .expect("DeclFinal::default owns no borrowed data")
+}
+
+/// [`decl_queryable`] with its `QueryableInfo`: whether it is `complete`, and its
+/// `distance`, packed as zenoh packs them (the completeness in bit 0, the distance from bit 8)
+/// and left out when both are the defaults, as zenoh leaves it out.
+pub fn decl_queryable_with_info(
+    id: u64,
+    mapping_id: u16,
+    suffix: Option<&str>,
+    complete: bool,
+    distance: u16,
+) -> DeclQueryableOwned {
+    let mut queryable = decl_queryable(id, mapping_id, suffix);
+    let value = u64::from(complete) | (u64::from(distance) << 8);
+    if value != 0 {
+        queryable.header |= FLAG_Z;
+        queryable.extensions = Some(Bounded::one(ext_z64(EXT_Z64_ID_1, value))).into();
+    }
+    queryable
+}
+
+/// The keyexpr extension an undeclaration names its key by: `[inner header | VLE(id) |
+/// suffix]` in a ZBuf, the inner header telling a key of the sender's (`0x02`) and whether a
+/// suffix follows (`0x01`).
+fn keyexpr_ext(mapping_id: u16, suffix: &str) -> ExtEntryOwned {
+    let mut body = vec![0x02 | u8::from(!suffix.is_empty())];
+    let mut id = mapping_id;
+    while id >= 0x80 {
+        body.push((id as u8 & 0x7f) | 0x80);
+        id >>= 7;
+    }
+    body.push(id as u8);
+    body.extend_from_slice(suffix.as_bytes());
+    ExtEntryOwned {
+        header: EXT_KEYEXPR,
+        body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
+            value_len: body.len() as u64,
+            value: Bounded::from_slice(&body).expect("test: a fixture's key fits a ZBuf"),
+        }),
+    }
+}
+
+/// [`undecl_subscriber`] naming the key it retracts: `mapping_id` (0 for none) and `suffix`.
+pub fn undecl_subscriber_naming(id: u64, mapping_id: u16, suffix: &str) -> UndeclSubscriberOwned {
+    let mut undeclare = undecl_subscriber(id);
+    undeclare.header |= FLAG_Z;
+    undeclare.extensions = Some(Bounded::one(keyexpr_ext(mapping_id, suffix))).into();
+    undeclare
+}
+
+/// [`undecl_queryable`] naming the key it retracts: `mapping_id` (0 for none) and `suffix`.
+pub fn undecl_queryable_naming(id: u64, mapping_id: u16, suffix: &str) -> UndeclQueryableOwned {
+    let mut undeclare = undecl_queryable(id);
+    undeclare.header |= FLAG_Z;
+    undeclare.extensions = Some(Bounded::one(keyexpr_ext(mapping_id, suffix))).into();
+    undeclare
+}
+
+/// [`undecl_token`] naming the key it retracts: `mapping_id` (0 for none) and `suffix`. A
+/// router retracts a token it relays by its key alone, with id 0.
+pub fn undecl_token_naming(id: u64, mapping_id: u16, suffix: &str) -> UndeclTokenOwned {
+    let mut undeclare = undecl_token(id);
+    undeclare.header |= FLAG_Z;
+    undeclare.extensions = Some(Bounded::one(keyexpr_ext(mapping_id, suffix))).into();
+    undeclare
 }

@@ -1596,11 +1596,9 @@ mod tests {
     ))]
     #[test]
     fn a_peers_declarations_handed_over_are_said_again_and_kept_no_more() {
-        use crate::declare_form::{GroupDeclaration, GroupKey};
         use crate::network_message::NetworkMessage;
         use crate::policy::DeclareQosExt;
         use std::string::ToString;
-        use wz_session_core_test_support as fx;
 
         let mut silent: PeerTables = PeerTables::default();
         assert!(
@@ -1608,16 +1606,13 @@ mod tests {
             "a peer that declared nothing hands over nothing"
         );
 
-        let queryable = crate::declare_build::build_group_announcement(
-            DeclareQosExt::Stamped,
-            GroupDeclaration::Queryable { complete: true },
+        let queryable = fx::stamped(fx::declare(fx::decl_queryable_with_info(
             2,
-            GroupKey {
-                mapping_id: 0,
-                suffix: Some("lab/q"),
-            },
-        )
-        .expect("a queryable of this build");
+            0,
+            Some("lab/q"),
+            true,
+            0,
+        )));
         let declared: std::vec::Vec<NetworkMessage> = [
             fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, "lab/alias")),
             fx::declare_envelope_decl_subscriber(fx::decl_subscriber(1, 0, Some("lab/sub"))),

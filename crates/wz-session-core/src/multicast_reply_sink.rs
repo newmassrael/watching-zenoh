@@ -1132,9 +1132,9 @@ mod tests {
     }
 
     /// A backing that queues what its replies were written to is handed, for each answer to an
-    /// interest, a send of the bytes the builder of its kind builds, which reads back, and nothing
+    /// interest, a send of the bytes of a peer's reply of its kind, which reads back, and nothing
     /// for a keyexpr past the protocol's bound; the final of a query's replies is sent as the final.
-    /// Turned red by a `MulticastReply::written` that writes another reply than the builder of its
+    /// Turned red by a `MulticastReply::written` that writes another reply than a peer's of its
     /// kind, queues a refused reply, or writes another message for a final.
     #[test]
     fn an_answer_reaches_an_owned_backing_as_its_builders_reply() {
@@ -1162,36 +1162,22 @@ mod tests {
             NetworkMessage::Declare(alloc::boxed::Box::new(declare))
         };
         let expected = Vec::from([
-            declare(crate::declare_build::build_declare_final_reply(
-                crate::policy::DeclareQosExt::Stamped,
+            declare(fx::stamped(fx::answering(
+                fx::declare(fx::decl_final()),
                 42,
-            )),
+            ))),
             #[cfg(feature = "declare-subscriber")]
-            declare(
-                crate::declare_build::build_declare_subscriber_reply_with_id(
-                    crate::policy::DeclareQosExt::Stamped,
-                    42,
-                    9,
-                    "demo/s",
-                )
-                .expect("a reply"),
-            ),
+            declare(fx::stamped(fx::answering(
+                fx::declare(fx::decl_subscriber(9, 0, Some("demo/s"))),
+                42,
+            ))),
             #[cfg(feature = "declare-queryable")]
-            declare(
-                crate::declare_build::build_declare_queryable_reply_with_id(
-                    crate::policy::DeclareQosExt::Stamped,
-                    42,
-                    8,
-                    "demo/q",
-                    crate::queryable_info::QueryableInfo::local(false),
-                )
-                .expect("a reply"),
-            ),
+            declare(fx::stamped(fx::answering(
+                fx::declare(fx::decl_queryable_with_info(8, 0, Some("demo/q"), false, 0)),
+                42,
+            ))),
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            declare(crate::declare_build::build_undeclare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                9,
-            )),
+            declare(fx::stamped(fx::declare(fx::undecl_subscriber(9)))),
             #[cfg(feature = "codec-response-final")]
             NetworkMessage::ResponseFinal(crate::response_final_build::build_response_final(
                 7,
@@ -1439,7 +1425,6 @@ mod tests {
     ))]
     #[test]
     fn a_members_keyexpr_interest_is_answered_with_the_keys_it_meets_and_its_final() {
-        use crate::declare_build::{build_declare_final_reply, build_declare_kexpr_reply};
         use crate::driver_loop::DriverLoopOutcome;
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
@@ -1480,9 +1465,11 @@ mod tests {
         assert_eq!(
             replies,
             [
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 5, "demo/a/x")
-                    .expect("a reply"),
-                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
+                fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(5, "demo/a/x")),
+                    42
+                )),
+                fx::stamped(fx::answering(fx::declare(fx::decl_final()), 42)),
             ]
         );
         let mut again = 0usize;
@@ -1500,7 +1487,6 @@ mod tests {
     ))]
     #[test]
     fn keys_are_answered_in_id_order_and_a_redeclared_id_by_its_new_key() {
-        use crate::declare_build::{build_declare_final_reply, build_declare_kexpr_reply};
         use crate::driver_loop::DriverLoopOutcome;
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
@@ -1534,16 +1520,12 @@ mod tests {
         assert_eq!(
             replies,
             [
-                build_declare_kexpr_reply(
-                    crate::policy::DeclareQosExt::Stamped,
-                    42,
-                    3,
-                    "k/three/again"
-                )
-                .expect("a reply"),
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 9, "k/nine")
-                    .expect("a reply"),
-                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
+                fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(3, "k/three/again")),
+                    42
+                )),
+                fx::stamped(fx::answering(fx::declare(fx::decl_kexpr(9, "k/nine")), 42)),
+                fx::stamped(fx::answering(fx::declare(fx::decl_final()), 42)),
             ]
         );
     }
@@ -1559,7 +1541,6 @@ mod tests {
     ))]
     #[test]
     fn a_keyexpr_interest_is_answered_with_the_parts_of_its_owned_replies() {
-        use crate::declare_build::{build_declare_final_reply, build_declare_kexpr_reply};
         use crate::driver_loop::DriverLoopOutcome;
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
@@ -1610,15 +1591,10 @@ mod tests {
                             keyexpr: "k/three",
                         }
                     ),
-                    Some(
-                        build_declare_kexpr_reply(
-                            crate::policy::DeclareQosExt::Stamped,
-                            42,
-                            3,
-                            "k/three"
-                        )
-                        .expect("a reply")
-                    ),
+                    Some(fx::stamped(fx::answering(
+                        fx::declare(fx::decl_kexpr(3, "k/three")),
+                        42
+                    ))),
                 ),
                 (
                     alloc::format!(
@@ -1629,22 +1605,17 @@ mod tests {
                             keyexpr: "k/nine",
                         }
                     ),
-                    Some(
-                        build_declare_kexpr_reply(
-                            crate::policy::DeclareQosExt::Stamped,
-                            42,
-                            9,
-                            "k/nine"
-                        )
-                        .expect("a reply")
-                    ),
+                    Some(fx::stamped(fx::answering(
+                        fx::declare(fx::decl_kexpr(9, "k/nine")),
+                        42
+                    ))),
                 ),
                 (
                     alloc::format!("{:?}", DeclarationReply::Final { interest_id: 42 }),
-                    Some(build_declare_final_reply(
-                        crate::policy::DeclareQosExt::Stamped,
+                    Some(fx::stamped(fx::answering(
+                        fx::declare(fx::decl_final()),
                         42
-                    )),
+                    ))),
                 ),
             ]
         );
@@ -1665,7 +1636,6 @@ mod tests {
     ))]
     #[test]
     fn an_ask_answered_from_the_callers_table_is_answered_as_one_taken_later() {
-        use crate::declare_build::{build_declare_final_reply, build_declare_kexpr_reply};
         use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
@@ -1719,14 +1689,17 @@ mod tests {
         assert_eq!(
             sent,
             [
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 5, "demo/a/x")
-                    .expect("a reply"),
-                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 6, "other/y")
-                    .expect("a reply"),
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 5, "demo/a/x")
-                    .expect("a reply"),
-                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 45),
+                fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(5, "demo/a/x")),
+                    42
+                )),
+                fx::stamped(fx::answering(fx::declare(fx::decl_final()), 42)),
+                fx::stamped(fx::answering(fx::declare(fx::decl_kexpr(6, "other/y")), 45)),
+                fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(5, "demo/a/x")),
+                    45
+                )),
+                fx::stamped(fx::answering(fx::declare(fx::decl_final()), 45)),
             ]
         );
         let mut answers = GroupKeyexprAnswers::default();
@@ -1745,14 +1718,17 @@ mod tests {
         assert_eq!(
             later,
             [
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 5, "demo/a/x")
-                    .expect("a reply"),
-                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 5, "demo/a/x")
-                    .expect("a reply"),
-                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 6, "other/y")
-                    .expect("a reply"),
-                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 45),
+                fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(5, "demo/a/x")),
+                    42
+                )),
+                fx::stamped(fx::answering(fx::declare(fx::decl_final()), 42)),
+                fx::stamped(fx::answering(
+                    fx::declare(fx::decl_kexpr(5, "demo/a/x")),
+                    45
+                )),
+                fx::stamped(fx::answering(fx::declare(fx::decl_kexpr(6, "other/y")), 45)),
+                fx::stamped(fx::answering(fx::declare(fx::decl_final()), 45)),
             ],
             "the same answers, the held table's in the order of its ids"
         );

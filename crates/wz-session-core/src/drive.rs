@@ -3981,13 +3981,11 @@ mod walk_admission_tests {
             (cfg!(feature = "rx-response"), wire!(done)),
             (
                 cfg!(feature = "rx-control"),
-                wire!(crate::declare_build::build_declare_subscriber(
-                    crate::policy::DeclareQosExt::Stamped,
+                wire!(fx::stamped(fx::declare(fx::decl_subscriber(
                     9,
                     0,
                     Some("home/sub")
-                )
-                .expect("declare")),
+                )))),
             ),
             (
                 cfg!(feature = "rx-control"),

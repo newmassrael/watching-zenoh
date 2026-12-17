@@ -8302,15 +8302,10 @@ mod tests {
         );
         let most = u16::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("the bound fits an id");
         let mut declare = |id: u16| {
-            let wire = crate::declare_build::build_declare_kexpr(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                "theirs/more",
-            )
-            .expect("a keyexpr")
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec();
+            let wire = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), "theirs/more")))
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec();
             let declare = wz_codecs::declare::DeclareView::decode(
                 &mut sce_forge_runtime::codec::SceCursor::new(&wire),
             )
