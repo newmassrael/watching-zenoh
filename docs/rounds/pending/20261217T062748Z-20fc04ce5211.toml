@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The session-core bundle tests build without codec-join again: the JOIN S flag is imported from the codec where it exists and named in the test module where it does not (repays E0432 from 2f6ba7765b and 16ec3e46a7).
+'''
+changes = '''
+crates/wz-session-core/src/session_actions/bundle_tests.rs
+'''
+verification = '''
+wz-session-core --features storage-profile,session-unicast,action-trace,rx-push,codec-push no_unicast_use 5 passed, +codec-join 5 passed; clippy --all-targets -D warnings rc0.
+'''
+carry = '''
+none
+'''
