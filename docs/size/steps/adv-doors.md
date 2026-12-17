@@ -365,7 +365,9 @@ with a cache and no subscriber has it.
 sample (`pubsub::marshal_sample`) reads each part in one slice, so a record across several
 chunks is copied whole for the call. zenoh-pico's `z_bytes` holds fragments, and is opaque, so
 wz's C sample bytes taking fragments is a replacement of the ABI's inside, not of its promise:
-step ADV-B, after the ADV steps, deletes those three bodies and the copy.
+step ADV-B, the consumer of the byte chain (`docs/size/steps/t-bytes.md` 5.5) after its last
+step, deletes those three bodies; the copy stays the default policy's, through the chain's one
+copy body.
 
 ### 4.3 Step WS-4: the advanced subscriber a row, its parts rows it owns
 

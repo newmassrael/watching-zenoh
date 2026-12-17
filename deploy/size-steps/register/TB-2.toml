@@ -1,0 +1,10 @@
+title = "a payload is a chain of pieces, read by one walk"
+design = "docs/size/steps/t-bytes.md"
+section = "5.2"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [600, 1200]
+deletes = ["ByteBuf::segments", "ByteBuf::segment", "ByteBuf::append_segments", "Block::kept_parts", "get::lend_whole", "get::lend_copied", "get::whole_parts"]
+after = ["TB-1"]

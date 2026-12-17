@@ -1,0 +1,10 @@
+title = "slices and strings are one-piece payloads"
+design = "docs/size/steps/t-bytes.md"
+section = "5.4"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [0, 1000]
+deletes = ["HeldRun::joined", "HeldRun::text", "HeldRun::store_shared", "store_run", "free_run"]
+after = ["TB-3"]
