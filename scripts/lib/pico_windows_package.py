@@ -487,6 +487,7 @@ from profile_input import PRESETS, PROFILE_ID_RE, preset_word  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
@@ -2521,7 +2522,7 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     configuration document of a capability the build lacks or one missing of a capability it has
     (`fixed_file_findings`), a file its notes name that it does not carry (`reference_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
-    (`unshipped_library_findings`), and its licence grants as its build judged them, against
+    (`unshipped_library_findings`) or one built instrumented (`instrumented_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
     findings = verify_findings(directory)
     if findings:
@@ -2548,6 +2549,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
         return [str(err)]
     try:
         exports = {rel: pe_exports(path.read_bytes()) for rel, path in dlls.items()}
+        instrumented = [f"{rel} {finding}" for rel, path in dlls.items()
+                        for finding in instrumented_findings(path.read_bytes())]
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
@@ -2559,7 +2562,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
                                           for path in directory.rglob("*") if path.is_file()],
-                                         libraries, named))
+                                         libraries, named)
+            + instrumented)
 
 
 def unshipped_library_findings(files: list[str], libraries: tuple[str, ...] | list[str],
@@ -3543,6 +3547,13 @@ def unnamed_import_findings(image: bytes) -> list[str]:
             if dll.lower() in NAMED_SYSTEM_IMPORTS and name not in NAMED_SYSTEM_IMPORTS[dll.lower()]]
 
 
+def instrumented_findings(image: bytes) -> list[str]:
+    """What the DLL `image` holds of a build under coverage, a fuzzer's counters or a sanitizer
+    (`instrumentation.marks`), which no package ships: its counters and checks are no part of the library."""
+    held = instrumentation.marks(row.name for row in pe_facts.sections(image))
+    return [f"was built instrumented (it holds {', '.join(held)}), and a package ships the library alone"] if held else []
+
+
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
     and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS`, nor one of
@@ -3551,7 +3562,8 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
     redistributable; a function it imports from an API set of the C runtime by a name the set does
     not export (`import_name_findings`); and a name of the C runtime it exports, which a program
-    linking its import library would take in place of its own C runtime's."""
+    linking its import library would take in place of its own C runtime's; or an instrumented build
+    (`instrumented_findings`)."""
     beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
@@ -3563,7 +3575,7 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
-    return findings
+    return findings + instrumented_findings(image)
 
 
 def guard_findings(image: bytes) -> list[str]:
@@ -10469,6 +10481,16 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+
+    def with_section(image: bytes, name: bytes) -> bytes:
+        """`image`, its code section named `name`: what is read of an instrumented DLL is a section's name."""
+        return image.replace(b".text\0\0\0", name.ljust(8, b"\0"), 1)
+
+    marked = {name: library_findings(with_section(clean, name)) for name in (b".lcovmap", b".lprfc", b".SCOV", b".ASAN")}
+    expect(f"a DLL built under coverage, a fuzzer's counters or a sanitizer is a finding, named by the section it "
+           f"holds ({marked})",
+           all(len(found) == 1 and "instrumented" in found[0] and name.decode() in found[0]
+               for name, found in marked.items()))
     # Control Flow Guard: a DLL as a `/guard:cf` link leaves it is no finding, at either width; one as
     # the link without it leaves it (no GUARD_CF, no load configuration) is a finding of each.
     expect(f"a DLL that takes part in Control Flow Guard is no finding, x64 and x86 "
@@ -12233,7 +12255,8 @@ def selftest() -> int:
                 for where, _ in NOSTD_BUILDS:
                     dll = stage / shipped_dll(where, differs.get("dll_library", libraries[0]), named)
                     dll.parent.mkdir(parents=True)
-                    dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
+                    dll.write_bytes(with_section(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]),
+                                                 differs.get("dll_section", b".text")))
                 named = differs.get("statement_digest", statement["digest"])
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
                             "input_digest": "sha256:" + "1" * 64,
@@ -12399,6 +12422,17 @@ def selftest() -> int:
                    f"its place in the release is missing ({word}: {findings})",
                    any(word in f for f in findings)
                    and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        instrumented = release_dir(every[:-1] + [(last_arch, last_form, {**last, "dll_section": b".lprfc"})])
+        findings, _ = release_in_major(instrumented, commit, "v0.1.0")
+        expect(f"a package whose DLL was built under coverage is a finding, and no package of a release ({findings})",
+               any("instrumented" in f and ".lprfc" in f for f in findings)
+               and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        try:
+            read_package(next(release_dir([("x64", "single", {"dll_section": b".lprfc"})]).glob("*.zip")))
+            expect("a package whose DLL was built under coverage is not weighed", False)
+        except Refusal as err:
+            expect(f"a package whose DLL was built under coverage is not weighed, saying why ({err})",
+                   "instrumented" in str(err) and ".lprfc" in str(err))
         # A package as `--build` lays it out: the manifest names its build statement by digest and
         # does not hold it, and the statement is the package's own file beside it.
         laid_out = next(release_dir([("x64", "single", {})]).glob("*.zip"))

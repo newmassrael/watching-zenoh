@@ -1838,6 +1838,23 @@ pub trait BoxedLinkDriver {
         self.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
     }
 
+    /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
+    /// batches behind it: a link whose ring holds several batches leaves it there unwritten while
+    /// it has room for another, and writes what it holds in one write once it has not, or once a
+    /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
+    ///
+    /// The default commits the record as any other, written as the link writes every frame.
+    #[cfg(wz_link_parks)]
+    fn ring_park(
+        &self,
+        record: RingRecord,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> LinkSendOutcome {
+        self.ring_commit(record, len, reliability, priority)
+    }
+
     /// Give `record` back unwritten: the batch was let go, or the session is unwinding.
     ///
     /// The default aborts the slot the record was lent as.
