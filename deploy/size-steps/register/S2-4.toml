@@ -1,0 +1,10 @@
+title = "the told writer in one step: one body of what a face is owed"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "branch"
+branch = "perfdecl-s28"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "perfdecl"
+after = ["S2-2"]
+estimate = [2500, 4500]

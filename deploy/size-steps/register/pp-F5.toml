@@ -1,0 +1,10 @@
+title = "the look and the wait of many faces"
+design = "docs/size/steps/peer-proportion.md"
+section = "9.9"
+status = "folded"
+into = ["l3-W1"]
+families = ["read-turn"]
+cases = ["pico-peer-coop"]
+owner = "sz-get"
+estimate = [0, 3000]
+after = ["rem-P7"]

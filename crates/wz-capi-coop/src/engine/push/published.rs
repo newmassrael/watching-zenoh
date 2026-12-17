@@ -62,6 +62,10 @@ pub(crate) struct PublishedRows<Row> {
     /// it (`repeats`), and calls no row past the telling that it goes.
     #[cfg(wz_push_runs)]
     moves: AtomicUsize,
+    /// The events a run of Pushes ends at before its next Push: each change begun, and what the
+    /// session tells besides ([`Self::cut`]).
+    #[cfg(wz_push_runs)]
+    cuts: AtomicUsize,
     /// The spins writers waited for readers, and the times one slept on the gate.
     #[cfg(test)]
     spins: AtomicUsize,
@@ -134,6 +138,19 @@ impl<Row> PublishedRows<Row> {
         self.moves.load(Ordering::SeqCst)
     }
 
+    /// How many events a run of Pushes ends at were told by now ([`Self::cut`]).
+    #[cfg(wz_push_runs)]
+    #[inline]
+    pub(in crate::engine) fn cuts(&self) -> usize {
+        self.cuts.load(Ordering::SeqCst)
+    }
+
+    /// Tell a run of Pushes to end before its next Push, told after what it ends for is written.
+    #[cfg(wz_push_runs)]
+    pub(in crate::engine) fn cut(&self) {
+        self.cuts.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Hold the list the readers are turned to, until the reading drops.
     pub(in crate::engine) fn read(&self) -> Reading<'_, Row> {
         loop {
@@ -197,6 +214,8 @@ impl<Row> PublishedRows<Row> {
     fn change(&self, mut change: impl FnMut(&mut RowList<Row>)) {
         #[cfg(wz_push_runs)]
         self.moves.fetch_add(1, Ordering::SeqCst);
+        #[cfg(wz_push_runs)]
+        self.cut();
         #[cfg(wz_push_runs)]
         let mut change = |list: &mut RowList<Row>| {
             change(list);

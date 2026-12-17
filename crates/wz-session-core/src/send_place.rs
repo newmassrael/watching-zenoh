@@ -923,8 +923,9 @@ impl crate::tx_buf::TxBuf for MessageDigest {
 trait PlaceIo {
     /// The lender's `BatchLend::offer`.
     fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
-    /// The lender's `BatchLend::offer_parked`.
-    #[cfg(any(wz_link_parks, test))]
+    /// The lender's `BatchLend::offer_parked`, which only a window's push asks
+    /// (`PlaceState::park_batch`).
+    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
     fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
     /// The lender's `BatchLend::release`.
     fn release(&mut self);
@@ -1041,7 +1042,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
         self.lend.offer(self.wire, len, priority, reliable)
     }
 
-    #[cfg(any(wz_link_parks, test))]
+    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
     fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
         self.lend.offer_parked(self.wire, len, priority, reliable)
     }

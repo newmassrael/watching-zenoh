@@ -3120,6 +3120,11 @@ pub struct SessionPolicy {
     /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
     /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
     initial_final_every_peer_link: InitialFinalEveryPeerLinkBound,
+    /// `congestion-control-check`. Upstream: zenoh-pico judges no congestion control a
+    /// program states: a value its enum does not name is sent as DROP
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`).
+    congestion_control_check: CongestionControlCheckBound,
     /// `initial-push-interest-id`. Upstream: A peer pushes what it declares to a
     /// north-bound peer with no interest id, the push being no answer to an interest on the
     /// wire (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
@@ -3254,6 +3259,7 @@ impl SessionPolicy {
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
+            congestion_control_check: Bound::build_default(),
             initial_push_interest_id: Bound::build_default(),
             initial_push_remote: Bound::build_default(),
             link_refusal: Bound::build_default(),
@@ -4777,6 +4783,20 @@ impl SessionPolicy {
         value: InitialFinalEveryPeerLink,
     ) -> Result<(), OutsideDomain<InitialFinalEveryPeerLink>> {
         self.initial_final_every_peer_link = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `congestion-control-check` as this snapshot holds it: `true` for `on`.
+    pub const fn congestion_control_check(&self) -> bool {
+        self.congestion_control_check.get().is_on()
+    }
+
+    /// Selects `congestion-control-check`, when the build's domain holds `value`.
+    pub fn select_congestion_control_check(
+        &mut self,
+        value: CongestionControlCheck,
+    ) -> Result<(), OutsideDomain<CongestionControlCheck>> {
+        self.congestion_control_check = Bound::select(value)?;
         Ok(())
     }
 
@@ -15231,6 +15251,131 @@ impl PolicyField for InitialFinalEveryPeerLink {
     }
 }
 
+/// `congestion-control-check` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CongestionControlCheck {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl CongestionControlCheck {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for CongestionControlCheck {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<CongestionControlCheck> for bool {
+    fn from(value: CongestionControlCheck) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for CongestionControlCheck {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `congestion-control-check` is held: in no byte when its domain is one value.
+type CongestionControlCheckBound = Bound<CongestionControlCheck, { CongestionControlCheck::HELD }>;
+
+impl PolicyValue for CongestionControlCheck {
+    const POLICY: &'static str = "congestion-control-check";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "congestion-control-check\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-congestion-control-check"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl CongestionControlCheck {
+    /// The domain the build states of `congestion-control-check`, read as though it carried
+    /// `carries-congestion-control-check`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    CongestionControlCheck::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CongestionControlCheck>(CongestionControlCheck::DEFAULT as usize),
+    "the default of congestion-control-check is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-congestion-control-check")]
+impl PolicyField for CongestionControlCheck {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CongestionControlCheck);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_congestion_control_check(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.congestion_control_check.get()
+    }
+}
+
 /// How `initial-push-interest-id` is held: in no byte when its domain is one value.
 type InitialPushInterestIdBound = Bound<InitialPushInterestId, { InitialPushInterestId::HELD }>;
 
@@ -16020,6 +16165,8 @@ pub enum SnapshotField {
     CloseTellsPeers,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
+    #[cfg(feature = "carries-congestion-control-check")]
+    CongestionControlCheck,
     InitialPushInterestId,
     #[cfg(feature = "carries-zenoh-session-rules")]
     InitialPushRemote,
@@ -16173,6 +16320,8 @@ impl SnapshotField {
             Self::CloseTellsPeers => CloseTellsPeers::NAMES,
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
+            #[cfg(feature = "carries-congestion-control-check")]
+            Self::CongestionControlCheck => CongestionControlCheck::NAMES,
             Self::InitialPushInterestId => InitialPushInterestId::NAMES,
             #[cfg(feature = "carries-zenoh-session-rules")]
             Self::InitialPushRemote => InitialPushRemote::NAMES,
@@ -16390,6 +16539,144 @@ impl SnapshotField {
     }
 }
 
+/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of
+/// numbers made when the build is compiled, which the one reader and writer of every policy's
+/// field reads. A table, not a match over the fields: the arms of a match are constants the
+/// compiler specializes that reader and writer into, a body of code for each policy.
+static HELD_AT: [HeldAt; POLICY_COUNT] = [
+    field_held!(MulticastLoopback, multicast_loopback),
+    field_held!(TcpKeepalive, tcp_keepalive),
+    field_held!(TxNoProgressDeadline, tx_no_progress_deadline),
+    field_held!(TxExpiryKeepsSession, tx_expiry_keeps_session),
+    field_held!(DeclarationSyncPacing, declaration_sync_pacing),
+    field_held!(DeclarationSyncFinalInBurst, declaration_sync_final_in_burst),
+    field_held!(DatagramFragmentPacing, datagram_fragment_pacing),
+    field_held!(MulticastLinkRequiresIface, multicast_link_requires_iface),
+    field_held!(ReliableGapReconnect, reliable_gap_reconnect),
+    #[cfg(feature = "carries-switch-doors")]
+    field_held!(EntityLinkRestriction, entity_link_restriction),
+    field_held!(TargetedQuery, targeted_query),
+    field_held!(TargetedPublication, targeted_publication),
+    field_held!(PublisherAdmissionRetry, publisher_admission_retry),
+    field_held!(MultiRouteAtomicTx, multi_route_atomic_tx),
+    field_held!(EntityTimestampOptIn, entity_timestamp_opt_in),
+    field_held!(ReplyAutoTimestamp, reply_auto_timestamp),
+    field_held!(SubscriberOverload, subscriber_overload),
+    field_held!(KeySet, key_set),
+    field_held!(SnResolution, sn_resolution),
+    field_held!(SupervisionAfterExpiry, supervision_after_expiry),
+    field_held!(E2eSupervisionNotify, e2e_supervision_notify),
+    field_held!(ReplayReplyShape, replay_reply_shape),
+    field_held!(ReplayServeHoldsSends, replay_serve_holds_sends),
+    field_held!(ReplayLiveBeforeAnswer, replay_live_before_answer),
+    field_held!(EventRingFull, event_ring_full),
+    field_held!(ClockQualityStamping, clock_quality_stamping),
+    field_held!(RoutingFaceDrive, routing_face_drive),
+    field_held!(RoutingTableSharing, routing_table_sharing),
+    field_held!(ReassemblyPoolOverflow, reassembly_pool_overflow),
+    field_held!(LinkTieOrder, link_tie_order),
+    field_held!(CrossingLinks, crossing_links),
+    field_held!(QueryUnanswerableFinal, query_unanswerable_final),
+    field_held!(ZidDerivation, zid_derivation),
+    field_held!(HandshakeStrayMessage, handshake_stray_message),
+    field_held!(HandshakeCookie, handshake_cookie),
+    field_held!(KeyWireForm, key_wire_form),
+    field_held!(HeldPublishDrop, held_publish_drop),
+    field_held!(WriteFilterScope, write_filter_scope),
+    field_held!(QuerierMatchingIncludes, querier_matching_includes),
+    field_held!(AggregateFilterMatch, aggregate_filter_match),
+    #[cfg(feature = "carries-multicast-declarations")]
+    field_held!(MulticastDeclarations, multicast_declarations),
+    #[cfg(feature = "carries-local-subscriber")]
+    field_held!(LocalSubscriber, local_subscriber),
+    #[cfg(feature = "carries-local-queryable")]
+    field_held!(LocalQueryable, local_queryable),
+    #[cfg(feature = "carries-advanced-source-retention")]
+    field_held!(AdvancedSourceRetention, advanced_source_retention),
+    #[cfg(feature = "carries-advanced-node-clock")]
+    field_held!(AdvancedNodeClock, advanced_node_clock),
+    #[cfg(feature = "carries-advanced-time-grammar")]
+    field_held!(AdvancedTimeGrammar, advanced_time_grammar),
+    #[cfg(feature = "carries-scout-group-socket")]
+    field_held!(ScoutGroupSocket, scout_group_socket),
+    #[cfg(feature = "carries-scout-wildcard-ask")]
+    field_held!(ScoutWildcardAsk, scout_wildcard_ask),
+    #[cfg(feature = "carries-scout-rx-verdicts")]
+    field_held!(ScoutRxVerdicts, scout_rx_verdicts),
+    #[cfg(feature = "carries-scouting-ext-read-past")]
+    field_held!(ScoutingExtReadPast, scouting_ext_read_past),
+    #[cfg(feature = "carries-tx-fragment-credit")]
+    field_held!(TxFragmentCredit, tx_fragment_credit),
+    #[cfg(feature = "carries-tx-held-wait")]
+    field_held!(TxHeldWait, tx_held_wait),
+    #[cfg(feature = "carries-dial-in-flight")]
+    field_held!(DialInFlight, dial_in_flight),
+    #[cfg(feature = "carries-dial-address-reader")]
+    field_held!(DialAddressReader, dial_address_reader),
+    #[cfg(feature = "carries-handshake-sieve")]
+    field_held!(HandshakeSieve, handshake_sieve),
+    #[cfg(feature = "carries-interest-future")]
+    field_held!(InterestFuture, interest_future),
+    #[cfg(feature = "carries-interest-answer")]
+    field_held!(InterestAnswer, interest_answer),
+    field_held!(LookupAfterLoss, lookup_after_loss),
+    #[cfg(feature = "carries-reconnect-pace")]
+    field_held!(Reconnect, reconnect),
+    #[cfg(feature = "carries-peer-close-final")]
+    field_held!(PeerCloseIsFinal, peer_close_is_final),
+    field_held!(LossClose, loss_close),
+    #[cfg(feature = "carries-listen-in-background")]
+    field_held!(ListenInBackground, listen_in_background),
+    #[cfg(feature = "carries-accept-pending-close")]
+    field_held!(AcceptPendingClose, accept_pending_close),
+    #[cfg(feature = "carries-concurrent-reads")]
+    field_held!(ConcurrentReads, concurrent_reads),
+    #[cfg(feature = "carries-query-replies-with-final")]
+    field_held!(QueryRepliesWithFinal, query_replies_with_final),
+    #[cfg(feature = "carries-reassembly-router")]
+    field_held!(ReassemblyRouter, reassembly_router),
+    #[cfg(feature = "carries-multicast-send-hold")]
+    field_held!(MulticastSendHold, multicast_send_hold),
+    #[cfg(feature = "carries-group-tx-coalesce")]
+    field_held!(GroupTxCoalesce, group_tx_coalesce),
+    #[cfg(feature = "carries-access-acl-multicast")]
+    field_held!(GovernMulticast, govern_multicast),
+    #[cfg(feature = "carries-link-admission")]
+    field_held!(LinkAdmission, link_admission),
+    #[cfg(feature = "carries-link-takeover")]
+    field_held!(LinkTakeover, link_takeover),
+    #[cfg(feature = "carries-handshake-regions")]
+    field_held!(HandshakeRegions, handshake_regions),
+    #[cfg(feature = "carries-ext-body-rules")]
+    field_held!(ExtBodyRules, ext_body_rules),
+    #[cfg(feature = "carries-outbound-key-canon")]
+    field_held!(OutboundKeyCanon, outbound_key_canon),
+    #[cfg(feature = "carries-tls-material-at-link")]
+    field_held!(TlsMaterialAtLink, tls_material_at_link),
+    #[cfg(feature = "carries-tls-empty-roots-refused")]
+    field_held!(TlsEmptyRootsRefused, tls_empty_roots_refused),
+    field_held!(DeclareQosExt, declare_qos_ext),
+    field_held!(HeldRepliesAtDeadline, held_replies_at_deadline),
+    field_held!(RedeclaredKeyAnnounce, redeclared_key_announce),
+    field_held!(ReplyErrKey, reply_err_key),
+    field_held!(LivelinessInterestKeyexprs, liveliness_interest_keyexprs),
+    field_held!(DeclaredKeyAnnounce, declared_key_announce),
+    field_held!(DeclaredKeyRetire, declared_key_retire),
+    field_held!(RetractionNaming, retraction_naming),
+    field_held!(EntityKeyDeclaration, entity_key_declaration),
+    #[cfg(feature = "carries-close-tells-peers")]
+    field_held!(CloseTellsPeers, close_tells_peers),
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    field_held!(InitialFinalEveryPeerLink, initial_final_every_peer_link),
+    #[cfg(feature = "carries-congestion-control-check")]
+    field_held!(CongestionControlCheck, congestion_control_check),
+    field_held!(InitialPushInterestId, initial_push_interest_id),
+    field_held!(LinkRefusal, link_refusal),
+    field_held!(EstablishmentFailure, establishment_failure),
+    field_held!(LinkActivation, link_activation),
+    field_held!(LeaseExpiry, lease_expiry),
+];
+
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
 pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
@@ -16537,6 +16824,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<CloseTellsPeers>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
+    #[cfg(feature = "carries-congestion-control-check")]
+    PolicyEntry::of::<CongestionControlCheck>(),
     PolicyEntry::of::<InitialPushInterestId>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<InitialPushRemote>(),
@@ -16645,6 +16934,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 99] = [
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
     InitialFinalEveryPeerLink::NAMES,
+    CongestionControlCheck::NAMES,
     InitialPushInterestId::NAMES,
     InitialPushRemote::NAMES,
     LinkRefusal::NAMES,
@@ -16798,6 +17088,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("close-tells-peers", "off"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
@@ -16955,6 +17247,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("close-tells-peers", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "on"),
         Statement::new("initial-push-interest-id", "zero"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
@@ -17445,6 +17739,11 @@ const OWN_ZENOH_PICO: [OwnValue; 101] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "zero",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -17575,6 +17874,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
@@ -18058,6 +18358,11 @@ const OWN_ZENOH_C: [OwnValue; 101] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "none",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -18188,6 +18493,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),
         Statement::new("link-refusal", "close-with-reason"),
@@ -18671,6 +18977,11 @@ const OWN_ZENOH: [OwnValue; 101] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "none",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -18801,6 +19112,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),
         Statement::new("link-refusal", "close-with-reason"),

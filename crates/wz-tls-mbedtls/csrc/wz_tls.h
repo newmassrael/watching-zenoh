@@ -173,6 +173,93 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 			      const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
 			      const struct wz_tls_server_name *name, const struct wz_tls_io *io);
 
+#if defined(WZ_TLS_PSK)
+/** A pre-shared key and the identity a client names it by, `key_len` and `identity_len` bytes. */
+struct wz_tls_psk {
+	const unsigned char *key;
+	size_t key_len;
+	const unsigned char *identity;
+	size_t identity_len;
+};
+
+/**
+ * A session of `role` whose ends prove one pre-shared key (RFC 4279) and present no certificate:
+ * TLS 1.2, the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. `psk` is the key, `identity` the name
+ * a client sends for it and a server requires; both are copied by the open. A key or an identity
+ * of no bytes is WZ_TLS_E_NO_TRUST, a key longer than the library holds
+ * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,
+ * fails the handshake.
+ */
+int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
+			    const struct wz_tls_io *io);
+#endif
+
+#if defined(WZ_TLS_DTLS)
+/**
+ * The largest datagram a DTLS session sends (RFC 6347 section 4.1.1.1): every record and every
+ * fragment of a handshake flight fits one datagram of this many bytes, UDP's and IP's headers
+ * aside. A record of application data carries at most this less its own expansion
+ * (`wz_tls_dtls_payload_max`).
+ */
+#define WZ_TLS_DTLS_DATAGRAM_MAX 1024
+
+/** The longest transport address a DTLS server binds its cookies to: an IPv6 address and a port
+ * are 18 bytes. */
+#define WZ_TLS_DTLS_PEER_MAX 32
+
+/** The clock a DTLS session times its retransmissions by: milliseconds of a monotonic clock,
+ * read with the context the session's io holds when a call reaches it. */
+typedef uint64_t (*wz_tls_now_ms)(void *ctx);
+
+struct wz_tls_cookies;
+
+/**
+ * The key a DTLS server's cookies (RFC 6347 section 4.2.1) are made and checked with: one for a
+ * listener and every session it accepts, a fresh random key in the PSA key store. Free it only
+ * after those sessions.
+ */
+int wz_tls_cookies_new(struct wz_tls_cookies **out);
+
+/** Destroy the key and free the cookies. */
+void wz_tls_cookies_free(struct wz_tls_cookies *cookies);
+
+/** What a DTLS server binds the cookies it requires to: the listener's key, and the client's
+ * transport address, `peer_len` bytes (1 to WZ_TLS_DTLS_PEER_MAX). */
+struct wz_tls_dtls_server {
+	const struct wz_tls_cookies *cookies;
+	const unsigned char *peer;
+	size_t peer_len;
+};
+
+/**
+ * A DTLS 1.2 session of `role` over datagrams whose ends prove one pre-shared key, as
+ * `wz_tls_session_open_psk` states the key, the identity and the suite. Each `io.send` takes one
+ * whole datagram of at most WZ_TLS_DTLS_DATAGRAM_MAX bytes and each `io.recv` returns one whole
+ * datagram; `now_ms` times the retransmission of a flight the peer did not answer.
+ *
+ * A server requires a cookie of every client hello: it answers a hello without a valid one with
+ * a HelloVerifyRequest and nothing more, and `wz_tls_session_handshake` then reads the next
+ * hello, so a hello from a forged address takes nothing but that answer. `server` (required for
+ * a server) names the listener's cookies and the client's transport address; a client reads
+ * none.
+ */
+int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
+			 const struct wz_tls_dtls_server *server, const struct wz_tls_io *io,
+			 wz_tls_now_ms now_ms);
+
+/** Milliseconds until the session's retransmission timer runs out (its final delay, after which
+ * the next handshake call sends the flight again), 0 when it has, or -1 when no timer runs: the longest the caller may wait for a datagram before it asks the handshake
+ * again. Read with the context of the session's last call. */
+int64_t wz_tls_dtls_timer_ms(const struct wz_tls_session *s);
+
+/** How many HelloVerifyRequests a server session has sent. */
+unsigned wz_tls_dtls_cookie_requests(const struct wz_tls_session *s);
+
+/** The most bytes of application data one record of the session carries, once the handshake is
+ * done: a write of more is refused whole, as a datagram is sent whole or not at all. */
+int wz_tls_dtls_payload_max(const struct wz_tls_session *s);
+#endif
+
 /** Point the session at `io`'s context for the calls that follow. */
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx);
 
@@ -220,6 +307,12 @@ int wz_tls_es256_verify(const uint8_t *point, const uint8_t *message, size_t len
 /** Fill `out` with `len` bytes of the library's random generator: 0, or a negative error (not
  * started). */
 int wz_tls_random(uint8_t *out, size_t len);
+
+/** SHA-256 over `head` then `tail` into `out`, by the library's built-in compression: 0, or the
+ * library's negative error. Keeps no state and allocates nothing, so it needs neither the
+ * library's start nor its lock. Defined by `wz_tls_sha256.c`, which the pinned build compiles. */
+int wz_tls_sha256_two(const uint8_t *head, size_t head_len, const uint8_t *tail, size_t tail_len,
+		      uint8_t out[32]);
 
 /** The uncompressed point (65 bytes: 0x04, x, y) of the identity's key: 0, or a negative error
  * (not started, or MBEDTLS_ERR_PK_TYPE_MISMATCH for a key that is not P-256). The key a node seals

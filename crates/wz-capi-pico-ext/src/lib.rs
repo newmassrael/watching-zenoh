@@ -51,6 +51,11 @@ wz_cdylib_runtime::c_library_runtime!();
 #[path = "../../wz-capi-pico/src/result.rs"]
 pub mod result;
 
+// The kinds those codes are the numbers of: the port's file, compiled here as the core names it
+// from the port, a type and its list with nothing to link.
+#[path = "../../wz-capi-port/src/result_kind.rs"]
+mod result_kind;
+
 // The panic guard of an export and the thread-crossing pointer, compiled here as the core compiles
 // them. Which of them a build uses is its doors' choice, so one it does not use is not a defect.
 #[allow(dead_code)]
@@ -76,6 +81,13 @@ mod ffi;
 #[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/door_reads.rs"]
 mod door_reads;
+
+// The rule every owned type's null, take and drop follows, compiled here as the core compiles it:
+// the doors drop their own types by it, named through the view's `abi` as the core's `abi` names
+// it. Which of it a build uses is its doors' choice, as the panic guard's.
+#[allow(dead_code, unused_macros, unused_imports)]
+#[path = "../../wz-capi-pico/src/owned_rule.rs"]
+mod owned_rule;
 
 // The macro each block of imports from the core is written in, naming the core library the build
 // names (`build.rs`).

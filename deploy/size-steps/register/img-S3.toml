@@ -1,0 +1,8 @@
+title = "the engine, port and door layers folded"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D3-left"]
+families = ["doors"]
+cases = ["*"]
+owner = "size"

@@ -514,6 +514,10 @@ multicast-send-hold = []
 # capability's name.
 close-tells-peers = []
 initial-final-every-peer-link = []
+# The congestion control a door's options state judged by the session
+# (`wz-capi-pico/congestion-control-check`): a check of the pico ABI's own doors, so the feature
+# only carries the capability's name.
+congestion-control-check = []
 # A group's messages that leave their frame open for the messages after them
 # (`wz-capi-pico/group-tx-coalesce`): this engine's group writes from a task of its own whatever
 # is named, as zenoh's transmit task does, so the feature carries the capability's name and the
@@ -890,6 +894,14 @@ publisher-metadata = ["publisher-settings"]
 # (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
 # forwards it weakly and this feature turns nothing on but the link it provides.
 tls-mbedtls = ["link-tls"]
+# A tls/ link made of a pre-shared key in place of certificates (`deploy/wz-config.toml`, off by
+# default), over the cooperative engine's Mbed TLS channel alone: it turns nothing on here but
+# that channel.
+link-tls-psk = ["tls-mbedtls"]
+# The dtls/ link, DTLS sessions of a pre-shared key over UDP (`deploy/wz-config.toml`, off by
+# default), over the cooperative engine's Mbed TLS alone: it turns nothing on here but that key and
+# the udp listener whose port a listen of it is.
+link-dtls = ["link-tls-psk", "udp-listen"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
 link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]

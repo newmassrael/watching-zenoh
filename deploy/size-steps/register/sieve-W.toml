@@ -1,0 +1,9 @@
+title = "the sieve a capability of its own, off in the zenoh-pico preset"
+design = "docs/size/steps/handshake-sieve.md"
+section = "2"
+status = "branch"
+branch = "sizemisc-1210"
+families = ["sieve"]
+cases = ["*"]
+owner = "sizemisc"
+measured = ["pico-api-coop-nostd=-2018", "pico-client-coop-nostd=-2009"]

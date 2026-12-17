@@ -1,0 +1,11 @@
+title = "one wait, a face's next look read once as its row's due"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+branch = "s1kept-1212"
+families = ["read-turn"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [300, 900]
+measured = ["pico-client-coop-nostd=-399", "pico-api-coop-nostd=-961"]
+after = ["S1R-4"]
+deletes = ["Timing::idle_wait_after", "Session::kept_turn"]

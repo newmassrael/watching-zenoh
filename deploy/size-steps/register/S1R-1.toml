@@ -1,0 +1,8 @@
+title = "one value for a face's link: the dial, the made link, the placed link"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.4"
+status = "withdrawn"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+reason = "a link is as large as a handle whatever its dial: a dial in the link grows every link written and every frame that holds one"

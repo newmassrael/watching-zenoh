@@ -776,6 +776,7 @@ mod tests {
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
         );
+        carried!(CongestionControlCheck, "carries-congestion-control-check");
         carried!(EntityLinkRestriction, "carries-switch-doors");
         // A choice whose first value runs none of its capability's code.
         macro_rules! carried_choice {

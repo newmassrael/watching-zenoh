@@ -174,18 +174,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
-    ("wz-runtime-coop", "group"): Exemption(
-        "lane",
-        "the groups a session's transport state holds, which the cooperative engine "
-        "forwards its `group` to; the engine's legs with it run the group tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/group"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "queryable"): Exemption(
         "lane",
         "where an answer to a query goes, read off a session's transport state, which "

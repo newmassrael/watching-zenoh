@@ -39,7 +39,7 @@ pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayloa
                 double_star = true;
             }
             if (chunks as usize) < k.len() {
-                chunks = sce_forge_runtime::algorithm::proven::add::<u32>(chunks, 1);
+                chunks = sce_forge_runtime::algorithm::proven::u32::add(chunks, 1);
             }
             run = 0;
             stars = 0;
@@ -50,11 +50,11 @@ pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayloa
             if byte == 42 {
                 star = true;
                 if stars < 3 {
-                    stars = sce_forge_runtime::algorithm::proven::add::<u8>(stars, 1);
+                    stars = sce_forge_runtime::algorithm::proven::u8::add(stars, 1);
                 }
             }
             if run < 3 {
-                run = sce_forge_runtime::algorithm::proven::add::<u8>(run, 1);
+                run = sce_forge_runtime::algorithm::proven::u8::add(run, 1);
             }
         }
     }

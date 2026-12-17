@@ -7899,12 +7899,22 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
 
     out += arms(lambda name: f"{name}::NAMES")
     out += ["        }", "    }", "",
-            "    /// Where the snapshot holds the policy's value, a row of numbers made when the build is",
-            "    /// compiled, which the one reader and writer of every policy's field reads.",
-            "    pub(crate) const fn held_at(self) -> HeldAt {", "        match self {"]
-    fields = {camel(pol["id"]): snake(pol["id"]) for pol in pols}
-    out += arms(lambda name: f"field_held!({name}, {fields[name]})")
-    return out + ["        }", "    }", "}", ""]
+            "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
+            "    pub(crate) fn held_at(self) -> HeldAt {",
+            "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
+            "    }", "}", "",
+            "/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of",
+            "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
+            "/// field reads. A table, not a match over the fields: the arms of a match are constants the",
+            "/// compiler specializes that reader and writer into, a body of code for each policy."]
+    head = "static HELD_AT: [HeldAt; POLICY_COUNT] ="
+    rows = [(pol, f"field_held!({camel(pol['id'])}, {snake(pol['id'])})") for pol in pols]
+    if not any(carried_cfg(pol) for pol in pols):
+        return out + rust_static_array(head, [row for _, row in rows]) + [""]
+    out.append(f"{head} [")
+    for pol, row in rows:
+        out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {row},"]
+    return out + ["];", ""]
 
 
 def carried_cfg(pol: dict) -> list[str]:
@@ -13335,8 +13345,10 @@ Close early.
     expect("each row names its field, which reads its names, and where its value is held as numbers",
            "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
            and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
-           and "            Self::WireMode => field_held!(WireMode, wire_mode),\n" in rpolicies
-           and "            Self::EagerFlush => field_held!(EagerFlush, eager_flush),\n" in rpolicies
+           and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
+               "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
+           and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
+           and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
            and "field_held" not in nothing)
@@ -13345,6 +13357,7 @@ Close early.
            and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
                in crust
            and '#[cfg(feature = "carries-a")]\nimpl PolicyField for EagerFlush {\n' in crust
+           and '    #[cfg(feature = "carries-a")]\n    field_held!(EagerFlush, eager_flush),\n' in crust
            and "#[cfg" not in policy_field_rust({"id": "wire-mode"})[1])
     expect("an arm past the line's width puts its body in a block, as the formatter does",
            match_arm_rust("    ", "Self::A", "b") == ["    Self::A => b,"]

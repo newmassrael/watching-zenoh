@@ -502,6 +502,11 @@ unsafe fn declare_querier_into(
             links,
         )
     }?;
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(
+        Some(shape.qos.congestion_control),
+        &entity.handle.ext.policy,
+    )?;
     let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
         entity.session,
         FilterPlane::Queryables {

@@ -920,7 +920,7 @@ codec-declare = ["wz-codecs/codec-declare", "codec-frame", "wz-session-core/code
 # body-codec-implies-envelope edge. query-get / query-queryable imply
 # codec-request so the wire path is mechanically available whenever
 # the high-level query surface is on.
-codec-request = ["wz-codecs/codec-request", "codec-frame", "wz-session-core/codec-request", "wz-codecs-test-support/codec-request"]
+codec-request = ["wz-codecs/request-query", "codec-frame", "wz-session-core/request-query", "wz-codecs-test-support/codec-request"]
 # R311k — codec-response gates the wz-runtime-tokio Response wire
 # surface in session_glue.rs: Response/ResponseVariant/Reply/Err
 # imports, N_MID_RESPONSE const, 4 build_response_* builders,

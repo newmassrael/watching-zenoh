@@ -1,0 +1,10 @@
+title = "the open's look the dial of the face table's first row, its own holding gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.8"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "win-peer"
+estimate = [300, 700]
+after = ["WP-1"]
+deletes = ["lookup_place", "cell_holding", "PlaceHolder::over", "LookPlace::placed", "ArenaPlan::lay_lookup"]

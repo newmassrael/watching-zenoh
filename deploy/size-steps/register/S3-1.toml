@@ -1,0 +1,8 @@
+title = "one walk of the links for a put"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "4.2"
+status = "folded"
+into = ["S3-1a", "S3-1b", "S3-1c"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "size"

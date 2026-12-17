@@ -1,0 +1,8 @@
+title = "the key expressions"
+design = "docs/design/edge-parity-2.md"
+section = "8.7"
+status = "withdrawn"
+families = ["doors"]
+cases = ["*"]
+owner = "sz-edge"
+estimate = [1300, 1800]

@@ -1,0 +1,8 @@
+title = "one codec write path"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["codec-C5", "codec-C11", "D7-G3", "D7-G1a", "D7-G1b", "D7-G1c"]
+families = ["codec"]
+cases = ["*"]
+owner = "size"

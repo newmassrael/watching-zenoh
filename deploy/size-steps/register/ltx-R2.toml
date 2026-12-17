@@ -1,0 +1,10 @@
+title = "the send place over the link's one record, its lender and lease gone"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "branch"
+branch = "sized-ring2-1211"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [1000, 2000]
+after = ["ltx-R1"]

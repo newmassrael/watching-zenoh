@@ -1,0 +1,11 @@
+title = "one writer of a link's due, the timers' step"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.13"
+status = "branch"
+branch = "s1dues-1212"
+families = ["lease"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [300, 600]
+after = ["S1R-3"]
+deletes = ["TransportTimers::next_due_ms", "read_link_due", "UnicastTransport::due_ms", "LinkSession::wake_budget_ms"]

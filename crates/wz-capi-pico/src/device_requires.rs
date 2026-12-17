@@ -276,6 +276,9 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
         LocatorKind::Ip(LinkProto::Tls) => Proto::Tls,
         LocatorKind::Ws => Proto::Ws,
         LocatorKind::Quic => Proto::Quic,
+        // A DTLS session is the host's UDP socket, its records sealed under a pre-shared key: it
+        // asks what a `udp/` link asks, and no wall clock, as no certificate is checked.
+        LocatorKind::Dtls => Proto::Udp,
         LocatorKind::Unixpipe => return Ok(Ok(Endpoint::UnixPipe)),
         LocatorKind::UnixsockStream => return Ok(Ok(Endpoint::UnixSocket)),
         LocatorKind::Vsock => return Ok(wz_session_core::facilities::vsock_reading(endpoint)),

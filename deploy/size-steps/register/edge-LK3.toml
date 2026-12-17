@@ -1,0 +1,8 @@
+title = "the stream carriage's read"
+design = "docs/size/steps/stream-read.md"
+section = "4"
+branch = "sessionsback-lk3-1210"
+families = ["links", "read-turn"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [50, 80]

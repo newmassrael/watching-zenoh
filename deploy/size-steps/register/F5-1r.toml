@@ -1,0 +1,9 @@
+title = "the end's step and its one loop one body, with no state carried between two"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [400, 800]
+after = ["F5-1"]

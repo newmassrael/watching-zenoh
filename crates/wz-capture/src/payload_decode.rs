@@ -38,6 +38,7 @@ use crate::payload::formats::{
     PayloadField, PayloadFormat,
 };
 use crate::payload::Encoding;
+use crate::transfer_ledger::{At, Begun};
 
 /// R311y726 — THE DECLARATIONS IN FORCE FOR ONE RUN, and which of them applied.
 ///
@@ -82,9 +83,13 @@ pub struct Declarations<'a> {
     /// capture's enumeration of lists: half of the key a frame's judgement is
     /// kept under. See [`Self::enter_judged_list`].
     judged_list: core::cell::Cell<Option<usize>>,
-    /// The produced-index of the row being written now, when the walker says
-    /// which row it is: the other half of that key. See [`Self::at_row`].
-    row: core::cell::Cell<Option<u64>>,
+    /// The row being written now, when the walker says which row it is: the
+    /// other half of that key, and where a transfer a piece of it begins
+    /// begins. See [`Self::at_row`].
+    row: core::cell::Cell<Option<RowAt>>,
+    /// Whether a row of the list entered went by whose pieces no walk read,
+    /// for a list that has no number to keep that under.
+    row_unread: core::cell::Cell<bool>,
     /// The produced-index of the row whose pieces are being joined now, and how
     /// many of them have been, when the walker says which row it is: the key a
     /// piece's verdict is kept under.
@@ -133,6 +138,20 @@ pub struct Declarations<'a> {
     unwalked: RefCell<usize>,
 }
 
+/// The row a walker is at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RowAt {
+    /// Its produced-index in its list.
+    pub(crate) produced: u64,
+    /// The packet that completed it, where the walk knows it.
+    pub(crate) packet: Option<usize>,
+    /// The capture's instant for it, in nanoseconds.
+    pub(crate) observed_at_ns: Option<u64>,
+    /// Its sequence number, as [`Begun::seq`](crate::transfer_ledger::Begun::seq)
+    /// has it.
+    pub(crate) seq: Option<Option<u64>>,
+}
+
 /// What [`Declarations::judge_e2e`] found for one sample: the profile rule that
 /// governs its key, the profile and body schema it names, and the outcome of
 /// judging the payload under it.
@@ -155,6 +174,11 @@ pub struct TransferJudged<'a> {
     pub binding: &'a crate::payload::formats::TransferBinding,
     /// What the sample is.
     pub message: alloc::sync::Arc<crate::transfer_ledger::TransferMessage>,
+    /// Where the transfer it is of began; `None` for a sample of none.
+    pub begun: Option<crate::transfer_ledger::Begun>,
+    /// The `transfer_row` of the transfers document's row for that transfer,
+    /// while there is one.
+    pub transfer_row: Option<u64>,
 }
 
 /// What [`Declarations::judge_segment`] found for one sample: the segment rule
@@ -167,6 +191,8 @@ pub struct SegmentJudged<'a> {
     pub profile: &'a crate::segment_profile::SegmentProfile,
     /// What the ledger made of the piece.
     pub verdict: crate::segment_chain::Verdict,
+    /// Where the transfer it joined began; `None` for a piece that joined none.
+    pub begun: Option<crate::transfer_ledger::Begun>,
 }
 
 /// R311y875 — what one misbinding IS, as a key: the topic, the rule's decoder,
@@ -205,6 +231,7 @@ impl<'a> Declarations<'a> {
             list: core::cell::Cell::new(0),
             judged_list: core::cell::Cell::new(None),
             row: core::cell::Cell::new(None),
+            row_unread: core::cell::Cell::new(false),
             segment_row: core::cell::Cell::new(None),
             misbound: RefCell::new(alloc::collections::BTreeMap::new()),
             refused: RefCell::new(alloc::collections::BTreeMap::new()),
@@ -226,15 +253,17 @@ impl<'a> Declarations<'a> {
     /// `grouping` the document reads senders by, when a profile or a transfer
     /// rule binds a key and none were handed in: one walk of the payload plane in capture
     /// order ([`crate::e2e_plane`]). Made for each document, so a run handed
-    /// two captures reads each by its own.
+    /// two captures reads each by its own. `ids` is the numbering of the rows,
+    /// for a document of a live handle.
     pub(crate) fn judge_capture(
         &self,
         dissection: &crate::Dissection,
         grouping: &crate::node::SessionGrouping,
+        ids: Option<&dyn crate::fields_json::RowCoordinates>,
     ) {
         if self.given.is_none() && self.map.judges_samples() {
             *self.built.borrow_mut() = Some(crate::e2e_plane::judge_capture(
-                dissection, grouping, self.map,
+                dissection, grouping, self.map, ids,
             ));
         }
     }
@@ -251,6 +280,7 @@ impl<'a> Declarations<'a> {
     /// keys their stream. Called by the walker at the start of each list.
     pub fn enter_list(&self, list: usize) {
         self.list.set(list);
+        self.row_unread.set(false);
         self.row.set(None);
         self.segment_row.set(None);
     }
@@ -263,14 +293,32 @@ impl<'a> Declarations<'a> {
         self.judged_list.set(list);
     }
 
-    /// The row being written from now on is the one at produced-index
-    /// `produced` of the list entered (open-debt item 924, D9): its frames'
-    /// judgements are looked up under it, and a row the ledger has joined the
-    /// pieces of before, behind the list's frontier, is read back from what it
-    /// kept and joins nothing a second time.
-    pub(crate) fn at_row(&self, produced: u64) {
-        self.row.set(Some(produced));
-        self.segment_row.set(Some((produced, 0)));
+    /// The row being written from now on is `row` of the list entered
+    /// (open-debt item 924, D9): its frames' judgements are looked up under it,
+    /// a transfer one of its pieces begins begins there, and a row the ledger
+    /// has joined the pieces of before, behind the list's frontier, is read back
+    /// from what it kept and joins nothing a second time.
+    pub(crate) fn at_row(&self, row: RowAt) {
+        self.row.set(Some(row));
+        self.segment_row.set(Some((row.produced, 0)));
+    }
+
+    /// The bytes of the row the walker is at were not to be had, so no piece it
+    /// carried is read.
+    pub(crate) fn pieces_unread(&self) {
+        let Some(row) = self.row.get() else {
+            return;
+        };
+        match self.list.get() {
+            usize::MAX => self.row_unread.set(true),
+            list => self.pieces.borrow_mut().row_unread(list, row.produced),
+        }
+    }
+
+    /// The list entered, which has no number, let go of every row older than
+    /// `first_held` before this walk came to it.
+    pub(crate) fn pieces_begin_at(&self, first_held: u64) {
+        self.row_unread.set(first_held > 0);
     }
 
     /// How far the list at `list` has been joined in order.
@@ -462,8 +510,9 @@ impl<'a> Declarations<'a> {
     /// covers is an ordinary message. `key` is the resolved key or the id and
     /// suffix of an unresolved reference (see [`crate::payload::formats::SegmentKey`]
     /// for which rules cover that), `carrier` what carried the sample (which
-    /// with the key and the sender names its stream), and `from_low` the
-    /// direction the sample travelled, which with the list names the sender.
+    /// with the key and the sender names its stream), `from_low` the direction
+    /// the sample travelled, which with the list names the sender, and `record`
+    /// its place in the row's batch.
     ///
     /// The rule is matched against `key` as the wire wrote it, whatever carried
     /// the sample: a reply is covered by a rule whose pattern covers the
@@ -477,6 +526,7 @@ impl<'a> Declarations<'a> {
         carrier: crate::segment_chain::Carrier,
         payload: &[u8],
         from_low: Option<bool>,
+        record: u32,
     ) -> Option<SegmentJudged<'a>> {
         let map: &'a FormatMap<'a> = self.map;
         if !map.has_segment_rules() {
@@ -502,9 +552,10 @@ impl<'a> Declarations<'a> {
         let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list).produced);
         let kept = behind
             .and_then(|(produced, ordinal)| ledger.segments().recall(list, produced, ordinal));
-        let verdict = match kept {
-            Some(verdict) => verdict,
+        let (verdict, begun) = match kept {
+            Some(judged) => judged,
             None => {
+                let whole = !self.row_unread.get() && ledger.read_whole(list);
                 let verdict = ledger.segments_mut().receive(
                     matched.profile,
                     &piece,
@@ -513,18 +564,34 @@ impl<'a> Declarations<'a> {
                     key,
                     carrier,
                 );
+                // The piece at the front of the message is the one a transfer
+                // begins with. One met first by another, after rows nobody
+                // read, may have begun in them.
+                let known = whole || verdict.missing.is_empty();
+                let row = self.row.get();
+                let begun = ledger.segments_mut().began(&verdict, || Begun {
+                    at: row.filter(|_| known).map(|row| At {
+                        produced: row.produced,
+                        record,
+                        packet: row.packet,
+                        observed_at_ns: row.observed_at_ns,
+                    }),
+                    seq: row.and_then(|row| row.seq),
+                });
+                let judged = (verdict, begun);
                 if let Some((produced, ordinal)) = at {
                     ledger
                         .segments_mut()
-                        .remember(list, produced, ordinal, &verdict);
+                        .remember(list, produced, ordinal, &judged);
                 }
-                verdict
+                judged
             }
         };
         Some(SegmentJudged {
             rule: matched.rule,
             profile: matched.profile,
             verdict,
+            begun,
         })
     }
 
@@ -602,12 +669,18 @@ impl<'a> Declarations<'a> {
             return None;
         }
         let matched = map.transfer_for(keyexpr)?;
-        let message = self.judged(record, |judged| judged.transfer.clone())?;
+        let (message, met) = self.judged(record, |judged, table| {
+            let message = judged.transfer.clone()?;
+            let met = message.transfer.and_then(|number| table.begun(number));
+            Some((message, met))
+        })?;
         self.record_applied(matched.id);
         Some(TransferJudged {
             rule: matched.rule,
             binding: matched.binding,
             message,
+            begun: met.map(|(begun, _)| begun),
+            transfer_row: met.and_then(|(_, row)| row),
         })
     }
 
@@ -645,7 +718,7 @@ impl<'a> Declarations<'a> {
     /// The outcome the payload plane judged for the record at place `record`
     /// of the row being written, when it judged a frame there.
     fn judged_outcome(&self, record: u32) -> Option<crate::e2e_slots::Outcome> {
-        self.judged(record, |judged| judged.outcome.clone())
+        self.judged(record, |judged, _| judged.outcome.clone())
     }
 
     /// What `part` takes of the payload plane's judgement of the record at
@@ -653,12 +726,12 @@ impl<'a> Declarations<'a> {
     fn judged<T>(
         &self,
         record: u32,
-        part: impl FnOnce(&crate::e2e_plane::Judged) -> Option<T>,
+        part: impl FnOnce(&crate::e2e_plane::Judged, &crate::e2e_plane::E2eJudgements) -> Option<T>,
     ) -> Option<T> {
-        let (list, produced) = (self.judged_list.get()?, self.row.get()?);
+        let (list, produced) = (self.judged_list.get()?, self.row.get()?.produced);
         let built = self.built.borrow();
         let judged = self.given.as_ref().or(built.as_ref())?;
-        part(judged.get(list, produced, record)?)
+        part(judged.get(list, produced, record)?, judged)
     }
 
     /// Mark a rule used.

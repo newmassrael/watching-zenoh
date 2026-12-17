@@ -1978,19 +1978,11 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             match self.current {
                 Some(ExtCarrier::Network(NetworkEnvelope::Request)) => kept.keep_own_entry(entry),
                 // A publication's body chain, kept as a Push's body's is, by the Push's keeper.
-                #[cfg(all(
-                    feature = "request-put-del",
-                    feature = "codec-push",
-                    feature = "rx-push"
-                ))]
+                #[cfg(wz_request_publication)]
                 Some(ExtCarrier::Zenoh(ZenohBody::Put)) if marker.is_none() => kept
                     .publication
                     .keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT),
-                #[cfg(all(
-                    feature = "request-put-del",
-                    feature = "codec-push",
-                    feature = "rx-push"
-                ))]
+                #[cfg(wz_request_publication)]
                 Some(ExtCarrier::Zenoh(ZenohBody::Del)) => kept
                     .publication
                     .keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT),
@@ -2053,7 +2045,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// what a Request's dispatch reads (`Self::request`). Out of line, as [`Self::show`] is.
     #[cfg(all(
         feature = "codec-frame",
-        feature = "codec-request",
+        feature = "request-query",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -2075,7 +2067,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         );
         #[cfg(all(
             feature = "codec-frame",
-            feature = "codec-request",
+            feature = "request-query",
             feature = "rx-request",
             feature = "storage-profile",
             any(
@@ -2470,7 +2462,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    feature = "codec-request",
+    feature = "request-query",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",

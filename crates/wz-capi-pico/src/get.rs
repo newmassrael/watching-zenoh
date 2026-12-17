@@ -1657,6 +1657,14 @@ pub(crate) unsafe fn session_get(
     let target_peer = on.addressed?;
     let links = on.links.admitted_links()?;
     let handle = crate::session::open_session_handle(on.zs)?;
+    #[cfg(feature = "congestion-control-check")]
+    match asks {
+        Asks::Query { shape, .. } => {
+            crate::qos::congestion_admitted(Some(shape.qos.congestion_control), &handle.ext.policy)?
+        }
+        #[cfg(feature = "liveliness-get")]
+        Asks::Tokens { .. } => {}
+    }
     let ke = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
     // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
     // SAFETY: the caller's: `zs` was read open just above, and its handle is not let go of
