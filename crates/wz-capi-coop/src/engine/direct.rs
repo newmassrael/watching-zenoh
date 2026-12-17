@@ -17162,6 +17162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 notes,
             ),
             clock,
+            took: Took::NONE,
         };
         hand.waiting();
         let came_to = waiting();
@@ -17191,6 +17192,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pump = column.group_mut().filter(|pump| pump.holds_session())?;
         let now_us = pump.lend().clock.now_us();
         super::group::GROUP_WAIT.set(Some(alloc::boxed::Box::new(wait)));
+        let mut took = Took::NONE;
         self.step_group(
             row,
             pump,
@@ -17199,6 +17201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::num::NonZeroUsize::MIN,
             now_us,
             now_us.saturating_add(5_000_000),
+            &mut took,
         );
         super::group::GROUP_WAIT.set(None);
         Some(())
