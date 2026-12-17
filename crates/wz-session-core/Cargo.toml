@@ -2117,6 +2117,12 @@ process-runtime = ["dep:wz-platform"]
 # listeners; a build without it has no set.
 listener-sets = ["alloc", "dep:wz-platform"]
 
+# A program's listeners of the session's faces, each a row of the face plane (`face_listener_rows`):
+# its closure behind the row's gate, which every call holds and an undeclaration takes it out
+# under, under the platform's lock (`wz-platform`). The zenoh-pico ABI names it for its transport
+# and link events listeners; a build without it has no rows.
+face-listener-rows = ["alloc", "dep:wz-platform"]
+
 # The queries an engine keeps on the heap past their callbacks (`held_slab`), for an engine whose
 # runtime holds a kept query as a value of its own (the tokio registry's faces, a router node),
 # under the platform's lock (`wz-platform`). The cooperative engine keeps a kept query in the row

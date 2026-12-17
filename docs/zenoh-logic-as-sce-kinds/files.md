@@ -1329,6 +1329,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extregion.rs` | S1 | |
 | `crates/wz-session-core/src/extshm.rs` | S1 | |
 | `crates/wz-session-core/src/face.rs` | S1 | |
+| `crates/wz-session-core/src/face_listener_rows.rs` | S7 | |
+| `crates/wz-session-core/src/face_listener_rows/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/face_plane.rs` | S2 | |
 | `crates/wz-session-core/src/face_read.rs` | S1 | |
 | `crates/wz-session-core/src/face_read/walk.rs` | S1 | |
