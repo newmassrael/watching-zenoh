@@ -56,17 +56,20 @@ impl Dropped {
 impl core::fmt::Display for Dropped {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Undecoded(undecoded) if !undecoded.names_a_kind() => write!(
-                f,
-                "dropped a network message of id {:#04x}, which names no kind, and what followed \
-                 it in its frame, {} bytes in all",
-                undecoded.kind, undecoded.bytes
-            ),
-            Self::Undecoded(Undecoded { kind, bytes }) => write!(
-                f,
-                "dropped a network message of kind {kind:#04x}, which this build does not read, \
-                 and what followed it in its frame, {bytes} bytes in all"
-            ),
+            Self::Undecoded(undecoded) => {
+                // One text for both, the words that differ handed to it.
+                let (named, why) = if undecoded.names_a_kind() {
+                    ("kind", "this build does not read")
+                } else {
+                    ("id", "names no kind")
+                };
+                write!(
+                    f,
+                    "dropped a network message of {named} {:#04x}, which {why}, and what \
+                     followed it in its frame, {} bytes in all",
+                    undecoded.kind, undecoded.bytes
+                )
+            }
             Self::Reply(request) => write!(
                 f,
                 "dropped a reply to request {request}, which no query waits for"

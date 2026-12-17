@@ -36,15 +36,6 @@ pub(super) fn tell<
 ) {
     // A message whose id names no kind is told as an error, every other drop as a warning.
     let error = what.is_error();
-    macro_rules! say {
-        ($($arg:tt)+) => {
-            if error {
-                wz_session_core::diag_error!($($arg)+)
-            } else {
-                wz_session_core::diag_warn!($($arg)+)
-            }
-        };
-    }
     let at = face.at();
     let Some(so_far) = core
         .faces
@@ -60,13 +51,14 @@ pub(super) fn tell<
         let endpoint = plan.map_or("", |plan| plan.locator().endpoint());
         #[cfg(wz_group_senders)]
         if let Some(member) = sender {
-            say!(
+            wz_session_core::diag_error_or_warn!(
+                error,
                 "group {endpoint}, member {:x}: {what}; {so_far} so far",
                 zid(member.as_slice())
             );
             return;
         }
-        say!("group {endpoint}: {what}; {so_far} so far");
+        wz_session_core::diag_error_or_warn!(error, "group {endpoint}: {what}; {so_far} so far");
         return;
     }
     let Some(place) = core.faces.place(at) else {
@@ -76,7 +68,8 @@ pub(super) fn tell<
     // Named by its peer's locator where the build keeps the link's row, as the link's end is told.
     #[cfg(feature = "connectivity")]
     if let Some(row) = facts.and_then(|facts| facts.row.as_ref()) {
-        say!(
+        wz_session_core::diag_error_or_warn!(
+            error,
             "link to {}: {what}; {so_far} so far",
             row.dst_locator(&place.up.names)
         );
@@ -84,9 +77,13 @@ pub(super) fn tell<
     }
     match facts.and_then(|facts| facts.peer) {
         Some(peer) => {
-            say!("link to node {:x}: {what}; {so_far} so far", zid(&peer))
+            wz_session_core::diag_error_or_warn!(
+                error,
+                "link to node {:x}: {what}; {so_far} so far",
+                zid(&peer)
+            )
         }
-        None => say!("a link: {what}; {so_far} so far"),
+        None => wz_session_core::diag_error_or_warn!(error, "a link: {what}; {so_far} so far"),
     }
 }
 
