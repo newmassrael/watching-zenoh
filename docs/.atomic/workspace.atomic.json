@@ -5326,6 +5326,51 @@
       "carry_forward_bullets": [
         "kt1 key table (cee437021e) follows on its verdict."
       ]
+    },
+    "Round 6046": {
+      "decision_summary": "Every rest body of the size register belongs to a family; face_link_at counts under connectivity, not peers.",
+      "changes_bullets": [
+        "deploy/size_register.toml family patterns and connectivity family; register/WS-1.toml and register/S4-rest.toml."
+      ],
+      "verification_bullets": [
+        "Family reassignment compared on the api, client and peer explains of origin/main: one move between families (peers to connectivity, 1,919 B of face_link_at), the rest moves from unassigned to families; wz_config, reason_citation, prose_dep_graph, gate_provenance checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6047": {
+      "decision_summary": "The feature gate tables decide carries-switch-doors as a carrier and link-dtls as a feature with no public path.",
+      "changes_bullets": [
+        "scripts/lib/feature_gate_diagnostic.py tables: two rows."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic.py --check rc0 (353 decided), --selftest rc0; repays the red on main from c262bfeff1 and ac6a8fbda5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The check runs only after landing (C1bn); a preflight gate for it is the next item."
+      ]
+    },
+    "Round 6048": {
+      "decision_summary": "The pre-push hook and the landing preflight read the feature-gate tables (gate 1k), so a commit that adds a feature without its row is refused before it lands.",
+      "changes_bullets": [
+        ".githooks/pre-push gate 1k; scripts/lib/land_preflight.py TIP_GATES 1k; tools/wz-verify hook_default_region_gate Required row; docs lists."
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest OK; feature_gate_diagnostic --check rc0; wz-verify hook_default_region 12 passed; bash -n on the hook rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
