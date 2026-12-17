@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI step 1b: what an open fills in is made inside the lend, before any part is written, under one refusal.
+'''
+changes = '''
+- region: the lend's placer pass places port rows, the admission and rooms places and the runtime span, and makes the runtime under lend.whole(); on_use makes the same four inside the lend before the first part.
+- OpenHold carries OpenPlaces (dropped first on a refusal, since the runtime holds a block count); let_go hands them on as GivenUp; lend_session takes the tables and the clock.
+- Deleted old bodies: OpenHold vacant, place, listen_rows, runtime and arena in both forms; LentBeside.runtime; ListenRows::lent (now placed by the Placer).
+'''
+verification = '''
+- coop default, tables-on-use, udp-listen and link-admission named tests ran 6, 6, 2 passed; runtime-coop listen 1 passed; clippy five forms rc0; check pico rc0; static gates and merge_keeps_parents rc0.
+- Kind: structural replacement OI, step 1b.
+'''
+carry = '''
+- OI-1c: the refusals left after the lend (texts, admission heap row, ClaimRoom, on_use gossip, dial place, face slots, group table, lend_ports).
+'''
