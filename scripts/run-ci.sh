@@ -6464,6 +6464,10 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
+    # No combinator that may drop its argument unkept (`then_some`, `unwrap_or`, ...) builds a holder,
+    # whose drop would give back what was never taken: a refused count, a place, a descriptor.
+    _runci_leg eager_drop_gate.selftest -- bash scripts/wz-verify.sh eager_drop_gate --selftest
+    _runci_leg eager_drop_gate --after eager_drop_gate.selftest -- bash scripts/wz-verify.sh eager_drop_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
     _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
