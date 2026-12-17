@@ -26626,7 +26626,7 @@ mod tests {
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::Token {
-                        id: id,
+                        id,
                         mapping_id: 0,
                         suffix: Some(key),
                     }
@@ -26722,7 +26722,7 @@ mod tests {
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::Token {
-                        id: id,
+                        id,
                         mapping_id: 0,
                         suffix: Some(key),
                     }
@@ -26792,7 +26792,7 @@ mod tests {
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::Token {
-                        id: id,
+                        id,
                         mapping_id: 0,
                         suffix: Some(key),
                     }
@@ -26831,7 +26831,7 @@ mod tests {
         let declare = |id: u64, key: &str, complete: bool| {
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::Queryable {
-                    id: id,
+                    id,
                     mapping_id: 0,
                     suffix: Some(key),
                     info: QueryableInfo {
@@ -26893,7 +26893,7 @@ mod tests {
                 FaceId(1),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::UndeclareQueryable {
-                        id: id,
+                        id,
                         key: None,
                     }
                     .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
@@ -27881,7 +27881,7 @@ mod tests {
                     true,
                     NetworkMessage::Declare(Box::new(
                         wz_session_core::lent_control::LentDeclaration::UndeclareQueryable {
-                            id: id,
+                            id,
                             key: None,
                         }
                         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
@@ -27894,7 +27894,7 @@ mod tests {
                     false,
                     NetworkMessage::Declare(Box::new(
                         wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
-                            id: id,
+                            id,
                             key: None,
                         }
                         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
@@ -27912,16 +27912,16 @@ mod tests {
                             distance: (next() % 3) as u16,
                         };
                         wz_session_core::lent_control::LentDeclaration::Queryable {
-                            id: id,
+                            id,
                             mapping_id: 0,
                             suffix: Some(keyexpr),
-                            info: info,
+                            info,
                         }
                         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                         .read_back()
                     } else {
                         wz_session_core::lent_control::LentDeclaration::Subscriber {
-                            id: id,
+                            id,
                             mapping_id: 0,
                             suffix: Some(keyexpr),
                         }
@@ -28119,7 +28119,7 @@ mod tests {
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::Subscriber {
-                        id: id,
+                        id,
                         mapping_id: 0,
                         suffix: Some("demo/data"),
                     }
@@ -28285,7 +28285,7 @@ mod tests {
                 FaceId(1),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::Subscriber {
-                        id: id,
+                        id,
                         mapping_id: 0,
                         suffix: Some("demo/data"),
                     }
@@ -30522,7 +30522,7 @@ mod tests {
     fn declare_client_token_msg(id: u64, keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::Token {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(keyexpr),
             }
@@ -30538,7 +30538,7 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn undeclare_client_token_msg(id: u64) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::lent_control::LentDeclaration::UndeclareToken { id: id, key: None }
+            wz_session_core::lent_control::LentDeclaration::UndeclareToken { id, key: None }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
                 .expect("a retraction"),
@@ -33305,7 +33305,7 @@ mod tests {
                     id: 5,
                     mapping_id: 0,
                     suffix: Some("demo/q"),
-                    info: info,
+                    info,
                 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
@@ -33364,10 +33364,10 @@ mod tests {
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
                     wz_session_core::lent_control::LentDeclaration::Queryable {
-                        id: id,
+                        id,
                         mapping_id: 0,
                         suffix: Some("demo/q"),
-                        info: info,
+                        info,
                     }
                     .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                     .read_back()
@@ -34397,7 +34397,7 @@ mod tests {
     fn declare_sub_id(id: u64, keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::Subscriber {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(keyexpr),
             }
@@ -34410,13 +34410,10 @@ mod tests {
     /// A client's withdrawal of its subscriber `id`, which names only the id.
     fn undeclare_sub_id(id: u64) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
-                id: id,
-                key: None,
-            }
-            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-            .read_back()
-            .expect("a retraction"),
+            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber { id, key: None }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
+                .expect("a retraction"),
         ))
     }
 
@@ -34424,7 +34421,7 @@ mod tests {
     fn declare_qabl_id(id: u64, keyexpr: &str, complete: bool) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::Queryable {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(keyexpr),
                 info: QueryableInfo {
@@ -37044,10 +37041,10 @@ mod tests {
             FaceId(face),
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::Queryable {
-                    id: id,
+                    id,
                     mapping_id: 0,
                     suffix: Some(keyexpr),
-                    info: info,
+                    info,
                 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
@@ -37375,7 +37372,7 @@ mod tests {
             FaceId(face),
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::Subscriber {
-                    id: id,
+                    id,
                     mapping_id: 0,
                     suffix: Some(keyexpr),
                 }

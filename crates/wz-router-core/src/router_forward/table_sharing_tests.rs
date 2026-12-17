@@ -1167,7 +1167,7 @@ fn declarations_in_order() -> Vec<NetworkMessage> {
     let declare = |id: u64, keyexpr: &str| {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::Subscriber {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(keyexpr),
             }
@@ -1178,13 +1178,10 @@ fn declarations_in_order() -> Vec<NetworkMessage> {
     };
     let undeclare = |id: u64| {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
-                id: id,
-                key: None,
-            }
-            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-            .read_back()
-            .expect("a retraction"),
+            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber { id, key: None }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
+                .expect("a retraction"),
         ))
     };
     vec![
@@ -1268,7 +1265,7 @@ fn a_frame_of_more_declarations_than_a_write_holds_is_published_once_per_bound()
         .map(|id| {
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::Subscriber {
-                    id: id,
+                    id,
                     mapping_id: 0,
                     suffix: Some(format!("demo/bound/{id}").as_str()),
                 }
