@@ -5952,6 +5952,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// Answer the peer's Close with a Close of this end's carrying EXPIRED, as a session whose
+    /// `loss-close` owes a Close on a link it lets go of does (`drive::decide_admitted`): written
+    /// on this link as the machine's own Close is, while the session ends as its peer's Close.
+    #[cfg(feature = "codec-close")]
+    pub(crate) fn answer_peer_close(&self) {
+        self.write_close_on_this_link(CloseReason::Expired as u8);
+    }
+
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
