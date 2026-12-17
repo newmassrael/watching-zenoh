@@ -362,3 +362,40 @@ fn the_transfers_kept_are_bounded_and_the_stalest_goes_first() {
         }]
     );
 }
+
+/// A message names its transfer by a number no other has, and the one let go of
+/// to keep a new one is told with the message that made it go.
+#[test]
+fn a_message_names_its_transfer_and_the_one_it_displaced() {
+    let mut bench = bench();
+    let first = bench.open(&offer(0, 257, 4)).transfer;
+    assert_eq!(first, Some(1));
+    assert_eq!(bench.part(&piece(0, 0, true, b"0123")).transfer, first);
+    for id in 1..MAX_TRANSFERS as u64 {
+        let _ = bench.open(&offer(id, 257, 8));
+        assert_eq!(bench.ledger.displaced(), None);
+    }
+    let crowding = bench.open(&offer(MAX_TRANSFERS as u64, 257, 8));
+    assert_eq!(crowding.transfer, Some(MAX_TRANSFERS as u64 + 1));
+    let gone = bench.ledger.displaced().expect("one was let go of");
+    assert!(bench.ledger.get(gone).is_none());
+    assert_eq!(
+        bench.ledger.get(MAX_TRANSFERS as u64 + 1).map(|t| t.number),
+        crowding.transfer
+    );
+    let _ = bench.part(&piece(MAX_TRANSFERS as u64, 0, false, b"0123"));
+    assert_eq!(bench.ledger.displaced(), None, "this one displaced none");
+}
+
+/// A transfer begins with its offer, or, in a protocol with none, with the
+/// piece at the front of its message.
+#[test]
+fn only_an_offer_or_the_front_piece_opens_a_transfer() {
+    let mut offered = bench();
+    assert!(offered.open(&offer(7, 257, 8)).opens());
+    assert!(!offered.part(&piece(7, 0, false, b"0123")).opens());
+    let protocol = r#"{"name":"plain","transfer":{"layouts":{"chunk":{"record":[{"name":"id","bytes":1},{"name":"at","bytes":1},{"name":"size","bytes":1}]}},"channels":{"pieces":{"layout":"chunk","classes":{"piece":{"roles":{"id":"id","offset":"at","total":"size"}}}}},"total_max":16}}"#;
+    let mut plain = Bench::new(&format!("#plain={protocol}\ndemo/ctl/part=plain@pieces"));
+    assert!(!plain.part(&[1, 2, 4, b'c', b'd']).opens());
+    assert!(plain.part(&[1, 0, 4, b'a', b'b']).opens());
+}

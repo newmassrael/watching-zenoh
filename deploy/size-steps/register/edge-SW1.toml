@@ -1,0 +1,10 @@
+title = "the hello doors as rows"
+design = "docs/design/edge-parity-2.md"
+section = "8.3"
+status = "branch"
+branch = "sz-edge-land"
+families = ["scouting"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "sz-edge"
+estimate = [100, 250]
+measured = ["pico-api-coop-nostd=-14"]

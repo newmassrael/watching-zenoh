@@ -1,0 +1,8 @@
+title = "fewer moves, drops and error conversions"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D8-left"]
+families = ["residue"]
+cases = ["*"]
+owner = "size"

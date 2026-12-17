@@ -1,0 +1,16 @@
+title = "a group's step read as a link's: 10,619 B to 7,130, short of the 6,000 aimed at, seven of the eight types it was read through gone"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "a388"
+after = ["GK5c"]
+# At most 6,000 B is 4,619 off; the low end is half of that, as folds of this size have come to less.
+estimate = [2300, 4619]
+# The image, over the verdicts of 0c143697d8, 729f2e63e2 and 9e87b15e86 (-1,616, -480, -64); the
+# bodies of the step lost 3,489, what the callers took up being the rest. The 1,130 left over the
+# aim is the first item of d4r-group-receive.md 8.
+measured = ["pico-api-coop-nostd=-2160"]
+# `GroupHand` is not among them: it is the hand of the wait in the group's receive, which stays.
+deletes = ["StepReader", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]

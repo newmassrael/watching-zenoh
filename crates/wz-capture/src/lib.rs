@@ -190,6 +190,9 @@ mod transfer_ledger_tests;
 pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
+// Where a row says its transfer began, whole, in windows and after a trim.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod transfer_begun_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
 // What a capture says of the transfers two endpoints of one protocol made on a link.
@@ -531,6 +534,9 @@ pub mod payload_decode;
 // [`payload::formats`] where the trait, the map and the dialect are. A caller
 // reads one module.
 mod payload_described;
+// The declared field names of the map in [`payload::formats`], indexed by the key
+// they are declared under.
+mod payload_names;
 // The facts a row's field tree holds that the row also says: a transport
 // header, a declared id, the unnamed extensions and a body's timestamp.
 // Gated on `dissect` because it reads a walked tree.
@@ -614,6 +620,9 @@ mod proto_range_tests;
 // Ungated like the rest of this crate: a writer of text over the schema
 // reader of `wz-app-frame`, with no capture and no codec in it.
 pub mod proto_schema;
+pub mod proto_schema_json;
+#[cfg(test)]
+mod proto_schema_many_tests;
 #[cfg(test)]
 mod proto_schema_tests;
 // Open-debt item 811 — the tracked capture of a publish that sets the three
@@ -661,6 +670,12 @@ pub mod report;
 // Ungated, like [`report`] whose ceilings group it embeds: it counts lists
 // every build has and walks no tree.
 pub mod retention_json;
+// An ordered list of rules by key expression pattern, with the tree of its
+// patterns a key's rule is found through. Ungated: the declarations of every
+// build keep their rules in it.
+mod rule_list;
+#[cfg(test)]
+mod rule_list_tests;
 // The selector's `zid` term over captures that name several zids: a prefix is
 // judged against the zids THE CAPTURE holds, which no other fixture can say.
 //

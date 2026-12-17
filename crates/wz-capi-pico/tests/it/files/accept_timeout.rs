@@ -3,7 +3,7 @@
 //
 //! A listening session of this ABI gives an inbound link as long as the build states for
 //! zenoh-pico's `Z_TRANSPORT_ACCEPT_TIMEOUT` to complete its handshake, and drops it when that has
-//! passed: one second by default (`vendor/zenoh-pico/CMakeLists.txt` @
+//! passed: one second by default (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 //! `set(Z_TRANSPORT_ACCEPT_TIMEOUT 1000`), where the accept loop under it keeps zenoh's ten.
 //!
 //! The peer is a bare TCP client that connects and sends nothing, so what is observed is whether

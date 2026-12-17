@@ -1,0 +1,11 @@
+title = "the querier declared by the declaration's one step, its own body gone"
+design = "docs/design/edge-parity-2.md"
+section = "8.6"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "a5aed"
+after = ["S2-3"]
+# What edge-DR3 left: declare_querier_into 366 in the api image, 311 in pdef's.
+estimate = [0, 366]
+deletes = ["declare_querier_into"]

@@ -571,6 +571,7 @@ switch-doors = [
     "queryable",
     "liveliness",
     "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
     "wz-capi-coop?/link-sets",
 ]
 # `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
@@ -616,12 +617,25 @@ matching-links = [
 # which it implies. The cooperative engine reads a set off its rows with its `set-reads`,
 # selected here.
 link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
-# `entity-link-table`: `zext_config_set_entity_links` and a config document's `zext/entity-links`
-# (with `config-document`), a table of a config that gives an entity declared with no set the set
-# of the first row whose key includes its key. wz's own and part of the unstable surface; a set is
-# `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
-# the engine, which carries nothing of its own for it.
+# `entity-link-table`: `zext_config_set_link_sets` and a config document's `zext/link-sets`
+# (with `config-document`), a config's numbered sets of links, which an entity of its closed key
+# set (`key-set-closed`) names in its own row; an entity declared with no set takes the one its row
+# names. wz's own and part of the unstable surface; a set is `switch-doors`', which it implies.
+# The set is read by this ABI when the entity is declared, before the declaration reaches the
+# engine, which carries nothing of its own for it.
 entity-link-table = ["switch-doors"]
+# `named-link-sets`: a set of a config document's `zext/link-sets` that names group rows by their
+# ids (`groups`) beside its slots, and bears a name of its own (`name`) that only the document and
+# the program composing it read. The open reads each id as the slot of its row's group, so a session
+# keeps the table of slots `entity-link-table` keeps and reads it by number. wz's own, off as the
+# reference build is; the rows are `session-groups`' and the document `config-document`'s. The
+# document's reader takes a member that is a list of names with wz-session-core's `row-name-lists`.
+named-link-sets = [
+    "entity-link-table",
+    "session-groups",
+    "config-document",
+    "wz-session-core/row-name-lists",
+]
 # `entity-link-rules`: the `link_rule` member of the options of the subscriber's, the queryable's,
 # the querier's and the publisher's declaring doors, how an entity's set is read (`ZEXT_LINK_RULE_*`,
 # `wz-session-core`'s `LinkRule`): the links of the set and the peers a table names as two conditions
@@ -1001,8 +1015,8 @@ accept-pending-close = [
     "wz-session-core/carries-accept-pending-close",
 ]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`. Off, or with the policy `keep-held`, the held link
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`. Off, or with the policy `keep-held`, the held link
 # stands until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = [
     "peer",
@@ -1052,6 +1066,10 @@ close-tells-peers = [
 # the session's value (`src/session.rs`, `initial_final`); a build without `peer` has no peer
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
+# `congestion-control-check`: a session whose policy of the same name is on refuses a write, a get
+# and a declaration whose options state a congestion control zenoh-pico's enum does not name. Off,
+# or with the policy off, such a value is taken and sent as DROP, as zenoh-pico sends it.
+congestion-control-check = ["wz-session-core/carries-congestion-control-check"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1349,6 +1367,12 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
+# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
+# own legs, the last ending the get, and a reply or a Final is taken only of a face that owes one
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing, as zenoh-pico's
+# pending query counts the Finals it is owed (`_remaining_finals`) and nothing of a lost peer
+# reaches it: a get whose peer went before its Final ends at its deadline.
+get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -1889,6 +1913,7 @@ pinning-lock = [
     "matching-links",
     "link-set-reads",
     "entity-link-table",
+    "named-link-sets",
     "entity-link-rules",
     "e2e-supervision",
     "e2e-sender",
@@ -1934,6 +1959,7 @@ pinning-lock = [
     "lease-expiry-close",
     "close-tells-peers",
     "initial-final-every-peer-link",
+    "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -1982,6 +2008,7 @@ pinning-lock = [
     "config-drive",
     "redeclare",
     "get-to-peer",
+    "get-legs-by-face",
     "callbacks-refused",
     "get-options",
     "link-report",
@@ -2294,6 +2321,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
 wz-codecs = { path = "../wz-codecs", default-features = false }
+# The record the generated table of pico's links returns (`src/link_properties.rs`,
+# `sources/algorithms/pico_link_properties.scxml`) implements `::sce_forge_runtime::portable::MapKey`, so
+# a record of it could key a map (SCE ADR 0108), and names the crate by its path, so it is declared
+# direct. Already in every build's graph through the session core, which depends on it
+# unconditionally; no feature named, as the core names the ones it needs.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 # The advanced plane's rules (the `@adv` grammar, the cache, the publisher's composite, the
 # subscriber's machine and its host over the port) and the node's time its publisher stamps from,
 # which no engine owns: named where they live, so the plane runs over the engine port

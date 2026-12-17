@@ -1,0 +1,8 @@
+title = "the host's address kept in the kernel's form"
+design = "docs/design/edge-parity-2.md"
+section = "8.14"
+status = "not-started"
+families = ["links"]
+cases = ["*"]
+owner = "peers-job"
+estimate = [300, 450]

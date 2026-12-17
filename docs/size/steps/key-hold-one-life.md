@@ -1,8 +1,9 @@
 # A declared key's life: one count, taken and given back at its row
 
-Status: design, 2026-12-16, lane edge-doors. Step KH-1 (section 5) is built on its
-branch and measured (section 5's last table). Every other byte figure of this note is a reading of the twin explain named in section 1, and
-the step's figures are estimates, marked so.
+Status: design, 2026-12-16, lane edge-doors. Step KH-1 (section 5) is landed and measured
+(section 5's last table); step KH-2 (section 7) is built on its branch. Every other byte figure of
+this note is a reading of the twin explain named in section 1, and the steps' figures are
+estimates, marked so.
 
 ## 1. The reading
 
@@ -132,3 +133,133 @@ the port's tests of a hold the session counted read a hold that names no count i
   the key expression preset and the judgement of whether a copy still begins with the covered
   bytes (`wz_capi_port::still_covered`, the condition `kept_with` keeps a declaration by). KH-1
   changes how the hold is taken once that judgement admits it, never the judgement.
+
+## 7. Step KH-2: a declared key's text read at its row
+
+### 7.1 What KH-1 leaves
+
+The copy still loses (section 3: 1,016 B against zenoh-pico's 187 B, of which KH-1 deletes
+`Session::retain_keyexpr` and `hold_shared`). What is left is one old path in three places:
+
+1. **Two holds for one key.** A key its declaration covers whole holds the row, at its count,
+   and apart from it a hold of its text: a block of the session's key arena, counted under the
+   session's lock (`KeyAsk::Share` on a copy, `KeyAsk::Release` on a drop), or on use a copy
+   of its own on the heap. The row keeps that same text, the declared key, for as long as any
+   hold counts it (the arena's `KeyRef`, one block found by content; on use the row's
+   `HeapKey`). So the second hold keeps nothing the first does not, and costs each copy and
+   each drop the session's lock (in the arena) or an allocation (on use).
+2. **`kept_with`'s branch for the same text** (`kept_text` with `KeyAsk::Share`, or
+   `owned_text` for a key of no session) exists only for that second hold. It is the one
+   caller of `KeyAsk::Share`, whose arms in both `Session::key` bodies, `HeldKey::share`
+   and `HeldKey::uncounted` (the share of a closed session) are reached from nowhere else.
+3. **`Covering::take` makes its parts a `KeyHold`** to share it and takes the parts back,
+   where the count is at hand (`KeyexprCount::retain`). `KeyHold::share` has no caller but
+   it and tests, and its `session` argument serves only `KeyHolds::counted_at_row`, a tally
+   of the cooperative engine's tests carried by the product trait.
+
+### 7.2 The step
+
+The principle: a declared key's text is held in one place, its row, by the row's one count;
+a key the declaration covers whole names the row's text and keeps no copy of it.
+
+- A key its declaration covers whole (`covers` equal to the length of its text, not `0`)
+  keeps no text of its own: words 0 and 1 name the row's key, read at the row's count, lock-free,
+  by the one reader `SessionTables::key_held`. The head, whose first field is the count, lies
+  in its `KeyexprRow` beside the key at an offset the table's policy fixes, and the key is not
+  written while the row stands.
+- The read stands on a counted hold. `SessionTables::key_held` takes the row's count, and its
+  contract (`unsafe`) is that a hold counted there is not given back, nor the tables let go of,
+  while the key is read; the one caller, the key that keeps the text, keeps that hold for as long
+  as it keeps the text. A row whose count holds a hold is not moved (rows stay where they
+  lie on every policy, section `KeyexprHead`), not removed (only its last holder's going removes
+  it in the cooperative engine; `retract_keyexpr`, which removes a held row, is
+  `wz-capi-core`'s and no key of this door reaches it) and so not taken again (a slot is taken
+  only once its row is removed). A key keeps the text past the read in its words, valid while its
+  own hold counts the row; at the close the counts are retracted and the rows left where they lie
+  until the tables go with the engine, which the key holds (word 3).
+- A copy that takes no hold (`Released`, after the close) is handed no proof and keeps its text
+  as a key not covered whole does.
+- Declaring a key keeps no text before the
+  declaration: it reads the text at the row the declaration answers. A key the arena or the
+  table has no room for is refused by the declaration before anything is sent, with the code
+  the keyexpr door answers a full table with, `Z_ERR_SYSTEM_OUT_OF_MEMORY`, as the text's
+  refusal answers it now.
+- `kept_with` keeps one branch for the text: a key the covering declaration covers whole
+  (`still_covered` admits it and `prefix_len` is its length) names the row's text; any
+  other key keeps its text by `text_for` (`KeyAsk::Hold`, the block a text the arena keeps
+  already, found by content; on use a copy of its own). The branch for the same text, and with
+  it `KeyAsk::Share`, `HeldKey::share` and `HeldKey::uncounted`, go.
+- `Covering::take` takes the hold at the row's count and keeps its proof for the text: `Full` is
+  refused with `Z_ERR_OVERFLOW`, and `Released` makes a copy that holds nothing, as now.
+  `KeyHold::share` goes; its tests take the hold at the count.
+- The drop gives back the hold and, for a key not covered whole, the text; a whole key's text
+  goes with its row.
+- `KeyHolds::counted_at_row` goes. The cooperative engine's tests count a declaration's
+  holders at its row (`KeyexprCount::holds`), not by a tally the engine is told of.
+
+Deletes: `KeyAsk::Share`, `HeldKey::share`, `HeldKey::uncounted`, `KeyHold::share`,
+`KeyHolds::counted_at_row`, and `kept_with`'s branch for the same text. Adds: the reader
+`SessionTables::key_held` and the engine's door to it, and `HeldKey::at_row`, the text words of a
+row's key, counted by nothing.
+
+Estimate: 150 to 300 B in each case, wz side, from section 3's bodies and the explain of
+section 1: the `Share` arms of `Session::key` (366 for its three arms in the arena, the
+share inlined; on use a copy of its own), `kept_with`'s branch (552 for the whole body),
+`Covering::take`'s turn through `KeyHold` and `KeyHold::from_parts`'s read of the id, less
+the row's text read at a declaration and a copy and the drop's test of a whole key.
+
+What a program sees does not change. A copy and a drop of a key its declaration covers whole
+take no lock of the session and, on use, no allocation. A copy of a key not covered whole finds
+its block by content (`KeySpace::kept`) where a share named it by address. A copy made after the
+close, whole or not, is a copy of its own on the heap where a share aliased the block, refused
+with `Z_ERR_SYSTEM_OUT_OF_MEMORY` by a full heap.
+
+### 7.3 Tests
+
+- Red first, in the form whose tables take their memory on use (`tables-on-use`): a copy of a
+  key declared whole reads its text at the row's address and allocates nothing. The two tests
+  that assert a copy of its own on use (`every_kind_of_loan_is_copied_through_one_body`,
+  `a_share_of_a_key_holds_its_block_and_its_declaration`) are turned to the row's text.
+- A key extended from a declared one, which its declaration covers in part, and a key of no
+  session keep a text of their own, copied as such: the control of the branch kept.
+- The invariant, in the threads form (`multi-thread`): a copy of a whole key reads its text
+  while another thread undeclares the key it was copied from and declares keys of the same
+  length into the place a removed row would give back; the copy's text never changes.
+- A copy made after the close holds no count and is a copy of its own, refused by a full heap
+  with `Z_ERR_SYSTEM_OUT_OF_MEMORY`.
+- A count past its bound refuses a copy with `Z_ERR_OVERFLOW`
+  (`a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration`, kept).
+
+### 7.4 Boundaries
+
+- preset-keyexpr owns `still_covered`, the judgement `kept_with` keeps a declaration by.
+  KH-2 keeps that judgement as it is and adds to it only the comparison of `prefix_len` with
+  the key's length, which picks the row's text; `still_covered` compares bytes, so a key it
+  admits whole is the row's key.
+- l3-decl owns the declaration's entry (`declare_keyexpr_on`, `acquire_keyexpr_on_links`):
+  KH-2 reads the text at the row the entry answers and changes no line of the entry.
+- The key arena (`KeySpace`, `KeysLocked`) and `KeyAsk::Hold` / `KeyAsk::Release` are
+  unchanged; every other object of the ABI keeps its text as it does.
+
+### 7.5 The first reading, and what was folded
+
+KH-2 at `dc801caf80` read against KH-1 at `aa57e20921`: +416 (nostd), +576 (pdef), +416 (api),
++528 (ship), RAM unchanged. Three bodies grew, each because a new door stood beside the old one
+instead of replacing it:
+
+| body | delta (nostd) | the door that stood beside the old one |
+|---|---:|---|
+| `DeclaredKeyexpr::kept_with` | +218 | a branch for a key covered whole (take, read at the row, keep) beside the branch for any other key (keep, then take) |
+| `z_declare_keyexpr` | +217 | `declare_up_to`'s branch for a whole key beside its branch for a key declared up to a prefix, which no door asks for |
+| `DeclaredKeyexpr::drop` | +128 | the row's text tested beside the hold's own give-back, the hold made of its parts at each |
+| the engine's `Session` bodies | -147 | the arena's `KeyAsk::Share` arms gone |
+
+`b6346ffdc2` folds the three into one: a key that can hold a declaration is given its text in one
+place (`DeclaredKeyexpr::keeping`), which a copy, an extension and a declaration all reach;
+`declare_up_to` and its prefix branch are gone; a hold is given back by one body
+(`Declaration::give_back`), which the drop and a refused text share. The proof type `RowHeld`,
+`KeyexprCount::held` and `KeyHold::row_held` are gone: `key_held` takes the count (section 7.2).
+The fold is not measured yet. It lands as KH-2 only if it reads 0 or less in every image; otherwise
+KH-2 is withdrawn and its one idea, a declared key's text read at its row, is taken by the one key
+form of `docs/c-abi-migration/doors-l4.md` section 12 (D1), which replaces the key's loan forms
+whole.

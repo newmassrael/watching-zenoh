@@ -38,17 +38,14 @@ use wz_runtime_tokio::locality::Locality;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{PublishOptions, SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
-};
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal_with_extra_deadline, new_session_actions, new_session_engine,
-    BoxedLinkDriver, ExtraDeadline, LoopStages, RecordIntake, SessionActionsBinding,
-    SessionLinkActions, SessionTimeouts,
+    BoxedLinkDriver, ExtraDeadline, LoopStages, RecordIntake, SessionLinkActions, SessionTimeouts,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
-    fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
+    drive_to_established, fixture_session_init_params, LifecycleRecordingDriver,
+    NoopOutboundDriver, QueueDriver,
 };
 use wz_session_core::driver_loop::Admission;
 use wz_session_core::judged::JudgedFacts;
@@ -91,14 +88,6 @@ fn ingress_deny_admin() -> InterceptorConfig {
             cert_common_names: Vec::new(),
         }],
     }))
-}
-
-fn established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 /// A REAL frame carrying a Put on `keyexpr`, captured from this tree's own
@@ -153,7 +142,7 @@ async fn arrivals_and_hits(wire: Vec<u8>, config: Option<InterceptorConfig>) -> 
             .expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
-    established(&mut engine);
+    drive_to_established(&mut engine);
 
     let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
         ApplicationLayerObserver::new(),

@@ -18,10 +18,10 @@ use wz_session_core::doc_out::{DocOut, JsonOut};
 use wz_session_core::passive::Direction;
 
 use crate::e2e_plane::E2eMemory;
-use crate::fields_json::{push_roles, RowCoordinates};
+use crate::fields_json::{push_at, push_begun, push_roles, RowCoordinates};
 use crate::moved_rows::MovedRows;
 use crate::payload::formats::FormatMap;
-use crate::transfer_ledger::{At, GivenUp, Made, Said, Transfer, TransferLedger};
+use crate::transfer_ledger::{At, Begun, GivenUp, Made, Said, Transfer, TransferLedger};
 use crate::Dissection;
 
 /// What one row is written with.
@@ -33,28 +33,8 @@ struct Reading<'r> {
 
 impl Reading<'_> {
     fn at<W: DocOut>(&self, at: &At, out: &mut W) {
-        out.key("at");
-        out.open_map();
-        out.key("packet");
-        match at.packet {
-            Some(packet) => out.uint(packet as u64),
-            None => out.null(),
-        }
-        out.key("record");
-        out.uint(u64::from(at.record));
-        out.key("time_ns");
-        match at.observed_at_ns {
-            Some(ns) => out.uint_exact(ns),
-            None => out.null(),
-        }
-        if let Some(ids) = self.ids {
-            out.key("seq");
-            match ids.row_seq(self.list, at.produced) {
-                Some(seq) => out.uint(seq),
-                None => out.null(),
-            }
-        }
-        out.close_map();
+        let seq = self.ids.map(|ids| ids.row_seq(self.list, at.produced));
+        push_at(at, seq, out);
     }
 
     fn said<W: DocOut>(&self, key: &str, said: Option<&Said>, out: &mut W) {
@@ -111,11 +91,13 @@ impl Reading<'_> {
     }
 }
 
-/// One row.
+/// One row. `begun_seq` is the number of the row the transfer began on, as
+/// [`push_at`] takes it.
 fn push_row<W: DocOut>(
     d: &Dissection,
     ids: Option<&dyn RowCoordinates>,
     transfer: &Transfer,
+    begun_seq: Option<Option<u64>>,
     now_ns: Option<u64>,
     out: &mut W,
 ) {
@@ -151,12 +133,15 @@ fn push_row<W: DocOut>(
         Some(id) => out.uint_exact(id),
         None => out.null(),
     }
+    out.key("transfer_row");
+    out.uint(transfer.number);
     out.key("state");
     out.text(transfer.state().word());
-    out.key("begun");
-    out.open_map();
-    reading.at(&transfer.begun, out);
-    out.close_map();
+    let begun = Begun {
+        at: Some(transfer.begun),
+        seq: begun_seq,
+    };
+    push_begun(Some(&begun), out);
     out.key("last");
     out.open_map();
     reading.at(&transfer.last, out);
@@ -260,7 +245,7 @@ pub fn transfers_json(dissection: &Dissection, map: &FormatMap<'_>) -> String {
                     out.push(',');
                 }
                 JsonOut::value_onto(&mut out, |w| {
-                    push_row(dissection, None, transfer, ledger.now_ns(), w);
+                    push_row(dissection, None, transfer, None, ledger.now_ns(), w);
                 });
             }
         }
@@ -326,9 +311,10 @@ pub fn transfers_since_json(
                 transfer.begun,
             );
             let now_ns = ledger.and_then(TransferLedger::now_ns);
+            let begun_seq = Some(judge.begun_seq(transfer.number));
             let mut row = String::new();
             JsonOut::value_onto(&mut row, |w| {
-                push_row(dissection, Some(ids), transfer, now_ns, w);
+                push_row(dissection, Some(ids), transfer, begun_seq, now_ns, w);
             });
             Some((name, row))
         })

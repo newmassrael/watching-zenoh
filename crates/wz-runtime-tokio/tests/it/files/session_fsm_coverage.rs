@@ -42,7 +42,9 @@ use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason, SessionActionsBinding,
     SessionLinkActions,
 };
-use wz_runtime_tokio_test_support::{fixture_session_init_params, LifecycleRecordingDriver};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, fixture_session_init_params, LifecycleRecordingDriver,
+};
 
 /// Build a driver + actions + Engine triple for one scenario. Each
 /// call yields an independent `LuaEngine` (R79 per-instance DI), so
@@ -58,14 +60,6 @@ fn fresh_engine() -> (
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine)
-}
-
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 // ── 1. Listener path: Init → AwaitingInitSyn → SentInitAck

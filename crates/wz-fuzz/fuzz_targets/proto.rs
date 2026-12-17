@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that read a `.proto` schema a person supplies:
-//! `wz_dissect_proto_messages`, `_describe`, `_encode` and
-//! `wz_dissect_declarations_from_proto`, all four over the same files.
+//! `wz_dissect_proto_messages`, `_describe`, `_encode`,
+//! `wz_dissect_declarations_from_proto` and `_many`, all five over the same
+//! files.
 //!
 //! Input: the root file's index (one byte; one past the last file is asked
 //! too), then texts each to a NUL: the root message, the values (JSON), the
@@ -58,5 +59,24 @@ fuzz_target!(|data: &[u8]| {
     });
     string_door("declarations_from_proto", |o| unsafe {
         wz_dissect_declarations_from_proto(key, root, f, count, root_file, o)
+    });
+    // The pair as asked, the pair again, and one whose two texts are the other's:
+    // a key declared twice and a name that is no message take paths of their own.
+    let pairs = [
+        WzDissectProtoBinding {
+            key_pattern: key,
+            root_message: root,
+        },
+        WzDissectProtoBinding {
+            key_pattern: key,
+            root_message: root,
+        },
+        WzDissectProtoBinding {
+            key_pattern: root,
+            root_message: key,
+        },
+    ];
+    string_door("declarations_from_proto_many", |o| unsafe {
+        wz_dissect_declarations_from_proto_many(pairs.as_ptr(), pairs.len(), f, count, root_file, o)
     });
 });

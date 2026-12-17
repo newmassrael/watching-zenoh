@@ -200,8 +200,6 @@ use wz_session_core::slot_observer::RequesterRows;
 
 #[cfg(wz_gossip_rows)]
 use crate::engine::gossip::held as gossip_rows;
-#[cfg(wz_face_spans)]
-use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
@@ -432,7 +430,6 @@ pub enum ArenaPart {
     HandedLegRecord,
     HandedLegPlaces,
     HandedLegs,
-    PeerTables,
     FaceRows,
     PeerAliasPool,
     PeerDeclarationPools,
@@ -520,7 +517,6 @@ impl ArenaPart {
             Self::HandedLegRecord => (c"handed leg record", c"HANDED_LEG_BYTES"),
             Self::HandedLegPlaces => (c"handed leg places", c"HANDED_LEG_BYTES"),
             Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
-            Self::PeerTables => (c"peer tables", c""),
             Self::FaceRows => (c"face rows", c"MAX_FACES + 1"),
             Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
@@ -594,14 +590,14 @@ const HANDED_ROWS: usize = 2 * cfg!(all(
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
 /// set's place of its room.
 const ROOM_ROWS: usize = 1;
-/// The peers' tables, and the pools their rows lie in where the faces share them with the one span
-/// naming where those rows lie, where faces come and go (`wz_face_spans`): the aliases' and the
-/// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
+/// The pools the peers' rows lie in where the faces share them, with the one span naming where those
+/// rows lie, where faces come and go (`wz_face_spans`): the aliases' and the declarations' pools,
+/// and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
-    cfg!(wz_face_spans) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+    cfg!(wz_face_spans) as usize * (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize;
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
-/// faces come and go each place lies in one block with its set's peer tables.
+/// faces come and go the places lie in one run.
 const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 /// The links' drivers' cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 1;
@@ -2722,13 +2718,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             pools,
             dial: shape.dial_role(),
         };
-        // Where faces come and go the arena lends each place's peer tables in one block with the
-        // place itself (`Self::lay_face_rows`, `engine::registry::Sets::face_table`).
-        #[cfg(wz_face_spans)]
-        {
-            let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
-            self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
-        }
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
         #[cfg(wz_face_spans)]
@@ -3221,9 +3210,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
     /// dial role's first (`engine::registry::FaceTable`): a place holds the face's row, its told
     /// column and the engine's record of the face, whose bytes the engine names, so the open lays
-    /// the places out with its holds. Where faces come and go the open lends the places and their
-    /// sets' peer tables (`ArenaPart::PeerTables`) as one run, each place beside its set's span.
-    /// Laid out once, at the open, the plan not settled.
+    /// the places out with its holds. Where faces come and go the open lends the places as one
+    /// run, a set holding no row of its own beside its place. Laid out once, at the open, the plan
+    /// not settled.
     #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
@@ -5274,7 +5263,7 @@ mod tests {
             plan.put(ArenaPart::EndpointTexts, 1, 8);
         }
         assert_eq!(plan.refused, None);
-        plan.put(ArenaPart::PeerTables, 1, 8);
+        plan.put(ArenaPart::FaceRows, 1, 8);
         assert_eq!(plan.rows().count(), ARENA_ROWS);
         assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
     }
@@ -5292,7 +5281,7 @@ mod tests {
         let mut plan = empty_plan();
         assert_eq!(plan.reserved_bytes(), Some(0));
         plan.put(ArenaPart::EndpointTexts, 3, 8);
-        plan.put(ArenaPart::PeerTables, 1, 1);
+        plan.put(ArenaPart::FaceRows, 1, 1);
         assert_eq!(plan.reserved_bytes(), summed(&plan));
         assert!(plan.reserved_bytes() > Some(24), "both rows are counted");
         // The rows the plan does not hold yet, none where the build's plan holds just these two.
@@ -5302,10 +5291,10 @@ mod tests {
         assert_eq!(plan.rows().count(), ARENA_ROWS, "the plan is full");
         let full = plan.reserved_bytes();
         assert_eq!(full, summed(&plan));
-        plan.put(ArenaPart::PeerTables, 1, 4096);
+        plan.put(ArenaPart::FaceRows, 1, 4096);
         assert_eq!(plan.reserved_bytes(), full, "a refused row adds nothing");
         let mut past = empty_plan();
-        past.put(ArenaPart::PeerTables, 2, usize::MAX);
+        past.put(ArenaPart::FaceRows, 2, usize::MAX);
         assert_eq!(past.reserved_bytes(), None);
         past.put(ArenaPart::EndpointTexts, 1, 8);
         assert_eq!(
@@ -5811,7 +5800,7 @@ mod tests {
         let mut plan = empty_plan();
         plan.put(ArenaPart::EndpointTexts, 1, u32::MAX as usize);
         assert_eq!(plan.settled(), Ok(()), "CONTROL: the largest size stated");
-        plan.put(ArenaPart::PeerTables, 1, u32::MAX as usize + 1);
+        plan.put(ArenaPart::FaceRows, 1, u32::MAX as usize + 1);
         assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
         assert_eq!(
             plan.rows().next().map(|row| row.entry_bytes),

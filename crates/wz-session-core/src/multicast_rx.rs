@@ -1225,9 +1225,9 @@ fn reassembling_tail<
     }
 }
 
-/// An out-of-order `Frame` of the member at `src` clears its channel's chain in progress (pico
-/// clears the dbuf and its state, multicast/rx.c): the dropped frame may have superseded the
-/// chain's continuation. R311y227 — the SAME (member, priority, reliable) chain the rejected frame's
+/// An out-of-order `Frame` of the member at `src` clears its channel's chain in progress where the
+/// group's `stale-sn-chain` is `end` (pico clears the dbuf and its state, multicast/rx.c): the
+/// dropped frame may have superseded the chain's continuation. R311y227 — the SAME (member, priority, reliable) chain the rejected frame's
 /// band would have continued is aborted, so a qos member's chains of other priorities are
 /// untouched; a non-qos frame names DEFAULT.
 #[cfg(feature = "reassembly")]
@@ -1245,6 +1245,9 @@ fn clear_member_channel<
     reliable: bool,
 ) {
     let table = dispatcher.exclusive(held);
+    if !table.stale_ends_chain() {
+        return;
+    }
     if let Some(idx) = table.peer_index_by_src(src) {
         if let Some(chains) = table.member_chains_mut(idx) {
             reasm.clear_channel(idx, chains, priority, reliable);
