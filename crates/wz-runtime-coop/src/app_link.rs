@@ -4958,7 +4958,7 @@ mod tests {
         #[test]
         fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
             check(|| {
-                use crate::session_drive::SessionDatagramLink;
+                use crate::session_drive::{OpenedLink, SessionDatagramLink};
 
                 /// The links a session over `transport` holds: two dialled, one accepted, one begun.
                 fn opened(
