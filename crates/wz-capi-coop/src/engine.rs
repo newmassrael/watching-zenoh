@@ -101,7 +101,10 @@ use wz_session_core::reassembly_dispatch::FacePeers;
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
-#[cfg(any(feature = "router", feature = "open-plan"))]
+#[cfg(any(
+    feature = "router",
+    all(feature = "open-plan", feature = "entity-change")
+))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Latched, Listener, RowCallback};
 // Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
