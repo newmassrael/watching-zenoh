@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the engine-lifetime defect for publishers, queriers and connectivity listeners: their blocks hold the session weakly and answer as pico does once it is gone.
+'''
+changes = '''
+- Publisher, querier and listener blocks hold EngineWeak; each door holds the engine only for its call; a gone session answers SESSION_CLOSED, GENERIC, null or OK as pico does.
+- Deleted old bodies: publisher_filter, querier_filter, eleven PublisherHandle engine methods, three unconditional retracts; a config-e2e import fixed.
+'''
+verification = '''
+- capi-pico forms F 59 (one red is query.rs:2970, owned by reds) and G 33 passed; matching-links 4; static gates rc0; RAM +0 (EngineWeak size = EngineHold).
+- Kind: defect fix.
+'''
+carry = '''
+- advanced pub/sub weak hold: the engine retires its place objects first.
+'''
