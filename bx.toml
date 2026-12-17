@@ -946,13 +946,15 @@ tools = ["kconfiglib", "cc"]
 # not give is the commit deploy/size-pair.commit holds. A size is no measurement of time: no quiet machine is asked
 # for. The images of the cost gate are built with the C compiler the driver pins (`cc`, given by scripts/lib/pinned_cc.py
 # with the driver's pin), so a base is built with the head's; the DLL is linked by its own toolchain and asks none.
+# The driver's .cargo/config.toml is an input: the image is built in the copy, so cargo reads it as the
+# configuration of a parent directory under the measured tree's own, on both sides alike.
 # A cargo build that links the host's C library is not byte-reproducible, so one traced run is kept; its crates
 # are pinned by Cargo.lock's checksums. The floor is above every peak recorded of one image's build, 0.60 to 1.71 GB
 # over thirteen builds on three machines (2026-12-09), and of the DLL's link, 2.2 to 2.8 GB over Layer C1pd's runs.
 [actions.size-nostd]
 run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
-inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-nostd"]
@@ -965,7 +967,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 [actions.size-pdef]
 run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
-inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-pdef"]
@@ -978,7 +980,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 [actions.size-api]
 run = "python3 scripts/lib/size_image.py build api products/size-api"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
-inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-api"]
@@ -991,7 +993,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 [actions.size-ship]
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }, { name = "peer", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-peer", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
-inputs = ["deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
+inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
 products = ["products/size-ship"]
 cache = true
