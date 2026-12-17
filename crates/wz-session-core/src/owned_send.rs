@@ -136,12 +136,22 @@ impl OwnedSend {
     pub fn written(
         message: &OutboundMessage<'_>,
     ) -> Result<Self, sce_forge_runtime::codec::CodecError> {
-        let mut body = alloc::vec::Vec::new();
+        // Written into room of its own: its measured length where the build measures one, and
+        // where it does not (a lend-only build, whose frames ask for a whole batch) the most one
+        // message of a batch holds, given back once it is written. Measured room is what a writer
+        // that lays a message out in one window needs (a reply's): a count of it alone is no
+        // window to lay into.
+        #[cfg(not(feature = "tx-lend-only"))]
+        let room = message.outbound.size;
+        #[cfg(feature = "tx-lend-only")]
+        let room = usize::from(u16::MAX);
+        let mut body = alloc::vec::Vec::with_capacity(room);
         crate::tx_buf::over_vec(&mut body, |buf| {
             message
                 .body
                 .write_body(&mut crate::tx_buf::TxSink::new(buf))
         })?;
+        body.shrink_to_fit();
         let crate::transport_tx::Conduit {
             priority, reliable, ..
         } = message.outbound.conduit;
