@@ -113,19 +113,13 @@ pub enum UnicastLinkState {
     // W3C SCXML 3.2: `<scxml initial>` state — the machine's `Default`.
     #[default]
     Idle = 0,
-    #[cfg(not(feature = "link-dial-walk"))] Up = 1,
-    #[cfg(not(feature = "link-dial-walk"))] Backoff = 2,
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Closed = 3,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Departing = 3,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Closed = 4,
     #[cfg(feature = "link-dial-walk")] Dialing = 1,
     #[cfg(feature = "link-dial-walk")] Handshaking = 2,
-    #[cfg(feature = "link-dial-walk")] Up = 3,
-    #[cfg(feature = "link-dial-walk")] Backoff = 4,
+    Up = 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 },
+    Backoff = 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 },
     #[cfg(feature = "link-dial-walk")] Held = 5,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Closed = 6,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Departing = 6,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Closed = 7,
+    #[cfg(feature = "face-departures")] Departing = 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 },
+    Closed = 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 },
 }
 
 /// Each state's number, as the document's tables and the policy's behaviour
@@ -139,9 +133,8 @@ impl UnicastLinkState {
     #[cfg(feature = "link-dial-walk")] pub const ID_Handshaking: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Handshaking as u16);
     pub const ID_Up: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Up as u16);
     pub const ID_Backoff: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Backoff as u16);
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] pub const ID_Departing: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Departing as u16);
     #[cfg(feature = "link-dial-walk")] pub const ID_Held: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Held as u16);
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] pub const ID_Departing: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Departing as u16);
+    #[cfg(feature = "face-departures")] pub const ID_Departing: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Departing as u16);
     pub const ID_Closed: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Closed as u16);
 }
 
@@ -157,157 +150,34 @@ impl UnicastLinkState {
 #[repr(u8)]
 pub enum UnicastLinkEvent {
     BackoffOver = 0,
-    #[cfg(not(feature = "face-departures"))] DialEnded = 1,
-    #[cfg(not(feature = "face-departures"))] DialExhausted = 2,
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] LinkClose = 3,
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] LinkEnded = 4,
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] LinkGone = 5,
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] LinkLost = 6,
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] LinkUp = 7,
-    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 8,
-    #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] LinkWaits = 8,
-    #[cfg(all(feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DepartureTold = 1,
-    #[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DialEnded = 2,
-    #[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DialExhausted = 3,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] LinkClose = 4,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] LinkEnded = 5,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] LinkGone = 6,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] LinkLost = 7,
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] LinkUp = 8,
-    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 9,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] DialGone = 3,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] DialMade = 4,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] DialNext = 5,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeBegun = 6,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeDone = 7,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeEnded = 8,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeExhausted = 9,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeGone = 10,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeHeld = 11,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HandshakeNext = 12,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] HeldOver = 13,
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] LinkClose = 14,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk"))))] LinkEnded = 15,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk"))))] LinkGone = 16,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkLost = 17,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkOpen = 18,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkTaken = 19,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkUp = 20,
-    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 21,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DepartureWaits = 2,
     #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DepartureHeld = 1,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DepartureTold = 2,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] DialEnded = 3,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] DialExhausted = 4,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] LinkClose = 5,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] LinkEnded = 6,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] LinkGone = 7,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] LinkLost = 8,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] LinkUp = 9,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] LinkWaits = 10,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 11,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkWaits = 21,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DialGone = 4,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DialMade = 5,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] DialNext = 6,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeBegun = 7,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeDone = 8,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeEnded = 9,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeExhausted = 10,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeGone = 11,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeHeld = 12,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HandshakeNext = 13,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] HeldOver = 14,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkClose = 15,
-    #[cfg(all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk"))))] LinkDropped = 15,
-    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")))))] LinkEnded = 16,
-    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")))))] LinkGone = 17,
-    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkHeld = 17,
-    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkLost = 18,
-    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkOpen = 19,
-    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkTaken = 20,
-    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkUp = 21,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 22,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] DialGone = 5,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] DialMade = 6,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] DialNext = 7,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeBegun = 8,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeDone = 9,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeEnded = 10,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeExhausted = 11,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeGone = 12,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeHeld = 13,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HandshakeNext = 14,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] HeldOver = 15,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkClose = 16,
-    #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkDropped = 16,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkEnded = 17,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkGone = 18,
-    #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkHeld = 18,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkLost = 19,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkOpen = 20,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkTaken = 21,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkUp = 22,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkWaits = 23,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 24,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] LinkWaits = 22,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 23,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkDropped = 17,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DepartureWaits = 3,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DialEnded = 4,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DialExhausted = 5,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DialGone = 6,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DialMade = 7,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DialNext = 8,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeBegun = 9,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeDone = 10,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeEnded = 11,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeExhausted = 12,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeGone = 13,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeHeld = 14,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HandshakeNext = 15,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] HeldOver = 16,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkClose = 17,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkEnded = 18,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkGone = 19,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] LinkHeld = 19,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkLost = 20,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkOpen = 21,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkTaken = 22,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkUp = 23,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] LinkWaits = 24,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 25,
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 24,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkHeld = 20,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkLost = 21,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkOpen = 22,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkTaken = 23,
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] LinkUp = 24,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] LinkWaits = 25,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 26,
-    #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 25,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkDropped = 18,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkEnded = 19,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkGone = 20,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkHeld = 21,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkLost = 22,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkOpen = 23,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkTaken = 24,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkUp = 25,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkWaits = 26,
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 27,
+    #[cfg(feature = "face-departures")] DepartureTold = 1 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] DepartureWaits = 2 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    DialEnded = 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    DialExhausted = 2 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] DialGone = 3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] DialMade = 4 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] DialNext = 5 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeBegun = 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeDone = 7 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeEnded = 8 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeExhausted = 9 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeGone = 10 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeHeld = 11 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HandshakeNext = 12 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] HeldOver = 13 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    LinkClose = 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "group-role")] LinkDropped = 15 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    LinkEnded = 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    LinkGone = 5 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkHeld = 17 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 },
+    LinkLost = 6 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] LinkOpen = 18 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "link-dial-walk")] LinkTaken = 19 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    LinkUp = 7 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "carries-reconnect-pace")] LinkWaits = 8 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
+    Null = 8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -418,469 +288,132 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Idle
+            // Idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Up
-            StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Backoff
-            StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Departing
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] StateRow::new(None, StateKind::Final, StateId(3), None),
-            #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] StateRow::new(None, StateKind::Atomic, StateId(3), None),
-            // 4: Backoff
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] StateRow::new(None, StateKind::Final, StateId(4), None),
-            #[cfg(feature = "link-dial-walk")] StateRow::new(None, StateKind::Atomic, StateId(4), None),
-            // 5: Held
+            // Dialing
+            #[cfg(feature = "link-dial-walk")] StateRow::new(None, StateKind::Atomic, StateId(1), None),
+            // Handshaking
+            #[cfg(feature = "link-dial-walk")] StateRow::new(None, StateKind::Atomic, StateId(2), None),
+            // Up
+            StateRow::new(None, StateKind::Atomic, StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), None),
+            // Backoff
+            StateRow::new(None, StateKind::Atomic, StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), None),
+            // Held
             #[cfg(feature = "link-dial-walk")] StateRow::new(None, StateKind::Atomic, StateId(5), None),
-            // 6: Departing
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] StateRow::new(None, StateKind::Final, StateId(6), None),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] StateRow::new(None, StateKind::Atomic, StateId(6), None),
-            // 7: Closed
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] StateRow::new(None, StateKind::Final, StateId(7), None),
+            // Departing
+            #[cfg(feature = "face-departures")] StateRow::new(None, StateKind::Atomic, StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), None),
+            // Closed
+            StateRow::new(None, StateKind::Final, StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Idle, transition 0
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Idle, transition 1
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(2)), false, false),
-            // 2: Idle, transition 2
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(3)), false, true),
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, true),
-            // 3: Idle, transition 3
-            #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(3)), false, false),
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, false),
-            // 3: Idle, transition 3
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, true),
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, false),
-            // 4: Idle, transition 4
-            #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, true),
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(7)), false, true),
-            // 5: Idle, transition 5
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")), all(not(feature = "face-departures"), not(feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, true),
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, false),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(7)), false, false),
-            // 6: Dialing, transition 0
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, true),
+            // Idle, transition at 139:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
+            // Idle, transition at 140:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(2)), false, false),
+            // Idle, transition at 143:5
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, false),
+            // Idle, transition at 144:5
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, false),
+            // Idle, transition at 146:5
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            // Idle, transition at 149:5
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, false),
+            // Dialing, transition at 157:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::NONE, false, true),
-            // 7: Dialing, transition 1
-            #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, true),
+            // Dialing, transition at 160:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 8: Dialing, transition 2
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, true),
+            // Dialing, transition at 162:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(1)), false, false),
-            // 6: Up, transition 2
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, true),
-            // 7: Up, transition 3
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, true),
-            // 8: Up, transition 4
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
+            // Dialing, transition at 163:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
-            // 10: Dialing, transition 4
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(7)), false, true),
-            // 11: Dialing, transition 5
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, false),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(7)), false, false),
-            // 12: Dialing, transition 6
-            #[cfg(not(feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(7)), false, true),
-            // 9: Backoff, transition 1
-            #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, false),
-            // 14: Handshaking, transition 1
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(0)), false, false),
+            // Dialing, transition at 164:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            // Dialing, transition at 167:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, false),
+            // Dialing, transition at 168:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            // Handshaking, transition at 174:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
+            // Handshaking, transition at 175:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(1)), false, true),
-            // 14: Departing, transition 1
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(2)), false, false),
-            // 15: Departing, transition 2
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
+            // Handshaking, transition at 178:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, true),
-            // 16: Handshaking, transition 3
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(7)), false, true),
-            // 17: Handshaking, transition 4
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(7)), false, true),
-            // 18: Handshaking, transition 5
+            // Handshaking, transition at 181:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            // Handshaking, transition at 185:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            // Handshaking, transition at 188:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(5)), false, true),
-            // 19: Handshaking, transition 6
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(7)), false, true),
-            // 20: Up, transition 0
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            // 21: Up, transition 1
+            // Handshaking, transition at 191:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            // Up, transition at 203:5
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            // Up, transition at 206:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, true),
-            // 21: Up, transition 1
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(0)), false, true),
-            // 23: Up, transition 3
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(5)), false, true),
-            // 24: Up, transition 4
-            #[cfg(any(feature = "group-role", all(feature = "carries-reconnect-pace", feature = "link-dial-walk")))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
-            // 25: Up, transition 5
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            // 26: Up, transition 6
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, true),
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(5)), false, true),
-            // 26: Up, transition 6
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            // 27: Up, transition 7
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(5)), false, true),
-            // 28: Up, transition 8
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
-            // 25: Up, transition 5
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
-            // 24: Up, transition 4
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
-            // 25: Backoff, transition 0
+            // Up, transition at 210:5
+            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(0)), false, true),
+            // Up, transition at 216:5
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            // Up, transition at 220:5
+            #[cfg(feature = "carries-reconnect-pace")] TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, true),
+            // Up, transition at 228:5
+            #[cfg(feature = "group-role")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, true),
+            // Up, transition at 236:5
+            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
+            // Up, transition at 243:5
+            #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(5)), false, true),
+            // Up, transition at 247:5
+            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            // Up, transition at 251:5
+            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            // Up, transition at 256:5
+            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            // Backoff, transition at 266:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(4)), Target::state(StateId(1)), false, false),
-            // 26: Backoff, transition 1
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(4)), Target::state(StateId(0)), false, false),
-            // 28: Backoff, transition 2
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(4)), Target::state(StateId(6)), false, false),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
-            // 28: Held, transition 0
+            // Backoff, transition at 267:5
+            TransitionRow::new(Some(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(0)), false, false),
+            // Backoff, transition at 268:5
+            TransitionRow::new(Some(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, false),
+            // Held, transition at 275:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(1)), false, false),
-            // 29: Held, transition 1
+            // Held, transition at 276:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(4)), false, false),
-            // 31: Held, transition 2
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, true),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, true),
-            // 32: Held, transition 3
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
-            // 33: Held, transition 4
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
-            // 34: Departing, transition 0
+            // Held, transition at 277:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            // Held, transition at 280:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, false),
+            // Held, transition at 281:5
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, false),
+            // Departing, transition at 287:5
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(1)), false, false),
-            // 35: Departing, transition 1
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(0)), false, false),
-            // 38: Departing, transition 2
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(4)), false, false),
+            // Departing, transition at 288:5
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), Target::state(StateId(0)), false, false),
+            // Departing, transition at 289:5
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(5)), false, false),
-            // 41: Departing, transition 3
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(4)), false, false),
-            // 42: Departing, transition 4
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // 37: the document's initial transition
+            // Departing, transition at 291:5
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] TransitionRow::new(Some(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), Target::state(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, false),
+            // Departing, transition at 292:5
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), Target::state(StateId(4 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, false),
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] initial: TransitionId(10),
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] initial: TransitionId(11),
-        #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] initial: TransitionId(13),
-        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] initial: TransitionId(33),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] initial: TransitionId(16),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] initial: TransitionId(34),
-        #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] initial: TransitionId(37),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] initial: TransitionId(40),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] initial: TransitionId(35),
-        #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] initial: TransitionId(38),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] initial: TransitionId(41),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] initial: TransitionId(43),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] initial: TransitionId(36),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] initial: TransitionId(44),
+        initial: TransitionId(10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 23 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 }),
         default_state: ::sce_rust_runtime::StateId(UnicastLinkState::Idle as u16),
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] null_event: ::sce_rust_runtime::EventId(8),
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] null_event: ::sce_rust_runtime::EventId(9),
-        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] null_event: ::sce_rust_runtime::EventId(21),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] null_event: ::sce_rust_runtime::EventId(11),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] null_event: ::sce_rust_runtime::EventId(22),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] null_event: ::sce_rust_runtime::EventId(24),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] null_event: ::sce_rust_runtime::EventId(23),
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] null_event: ::sce_rust_runtime::EventId(25),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] null_event: ::sce_rust_runtime::EventId(26),
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] null_event: ::sce_rust_runtime::EventId(27),
+        null_event: ::sce_rust_runtime::EventId(8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), #[cfg(not(feature = "link-dial-walk"))] EntryRow::at(4), EntryRow::at(6), #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] EntryRow::at(2),
-#[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] EntryRow::at(6), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] EntryRow::at(2), #[cfg(not(feature = "link-dial-walk"))] EntryRow::at(4), #[cfg(not(feature = "link-dial-walk"))] EntryRow::at(4), #[cfg(not(feature = "link-dial-walk"))] EntryRow::at(4), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] EntryRow::at(6),
-#[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::NONE, #[cfg(not(feature = "link-dial-walk"))] EntryRow::at(4),
-#[cfg(feature = "link-dial-walk")] EntryRow::at(2), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] EntryRow::at(6),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] EntryRow::at(2), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(4), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(6), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(10), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(12), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")))))] EntryRow::at(6),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0),
-#[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] EntryRow::at(10), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] EntryRow::at(10), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] EntryRow::at(12), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "carries-reconnect-pace", feature = "group-role"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk")))] EntryRow::at(6),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] EntryRow::at(10), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] EntryRow::at(6),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] EntryRow::at(12), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(12), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] EntryRow::at(10), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(12),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(6), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(12),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] EntryRow::at(6),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(6), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14),],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(3), false), #[cfg(feature = "link-dial-walk")] EntryStep::count(1), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::new(StateId(4), false), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::count(1), #[cfg(not(feature = "link-dial-walk"))] EntryStep::new(StateId(3), false),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryStep::new(StateId(6), false),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::new(StateId(7), false), EntryStep::count(1), #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(5), false), #[cfg(feature = "link-dial-walk")] EntryStep::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::new(StateId(6), false), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::count(1), EntryStep::new(StateId(0), false),],
+        entry_rows: &[/* Idle, transition at 139:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Idle, transition at 140:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(2), /* Idle, transition at 143:5 */ EntryRow::at(if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Idle, transition at 144:5 */ EntryRow::at(2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Idle, transition at 146:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Idle, transition at 149:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::NONE, /* Dialing, transition at 160:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(2), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Dialing, transition at 164:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Dialing, transition at 167:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Dialing, transition at 168:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 174:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(4), /* Handshaking, transition at 175:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Handshaking, transition at 178:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Handshaking, transition at 181:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 185:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 188:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(10), /* Handshaking, transition at 191:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Up, transition at 203:5 */ #[cfg(feature = "face-departures")] EntryRow::at(6 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Up, transition at 206:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Up, transition at 210:5 */ EntryRow::at(6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Up, transition at 216:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] EntryRow::at(6 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Up, transition at 220:5 */ #[cfg(feature = "carries-reconnect-pace")] EntryRow::at(2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Up, transition at 228:5 */ #[cfg(feature = "group-role")] EntryRow::at(6), /* Up, transition at 236:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(12), /* Up, transition at 243:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), /* Up, transition at 247:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Up, transition at 251:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Up, transition at 256:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Backoff, transition at 266:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Backoff, transition at 267:5 */ EntryRow::at(6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Backoff, transition at 268:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Held, transition at 275:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Held, transition at 276:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Held, transition at 277:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Held, transition at 280:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Held, transition at 281:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Departing, transition at 287:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0), /* Departing, transition at 288:5 */ #[cfg(feature = "face-departures")] EntryRow::at(8 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Departing, transition at 289:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), /* Departing, transition at 291:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] EntryRow::at(2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Departing, transition at 292:5 */ #[cfg(feature = "face-departures")] EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* the document's initial transition */ EntryRow::at(6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }),],
+        entry_paths: &[/* entering Dialing */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Dialing */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(1), false), /* entering Handshaking */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Handshaking */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(2), false), /* entering Up */ EntryStep::count(1), /* Up */ EntryStep::new(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), false), /* entering Backoff */ EntryStep::count(1), /* Backoff */ EntryStep::new(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), false), /* entering Closed */ EntryStep::count(1), /* Closed */ EntryStep::new(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), false), /* entering Held */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Held */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(5), false), /* entering Departing */ #[cfg(feature = "face-departures")] EntryStep::count(1), /* Departing */ #[cfg(feature = "face-departures")] EntryStep::new(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false),],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, #[cfg(not(feature = "link-dial-walk"))] 4, #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk")))] 8, #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk")))] 10, #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] 10, #[cfg(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")))] 9, #[cfg(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")))] 11, #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] 11, #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 12, #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 12, #[cfg(feature = "link-dial-walk")] 6, #[cfg(feature = "link-dial-walk")] 13, #[cfg(feature = "link-dial-walk")] 20, #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 24, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace")), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] 26, #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 31, #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 31, #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 14, #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 14, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] 25, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] 27, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] 32, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 32, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] 28, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] 33, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 33, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 35, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 35, #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 29, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] 34, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] 34, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 36, #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 36, #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] 37, #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] 37, #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 38, #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 38,],
-            cells: &[#[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(1), 0),
-#[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 0),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(3), 0),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 0), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(2), 2),
-#[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(3), 2),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(4), 2),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 2), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(3), 4),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(4), 4),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 4),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(5), 4),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 4),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 4),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 4), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(7), 6),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(8), 6),
-#[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(18), 6),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(9), 6),
-#[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(19), 6),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(20), 6),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(21), 6),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(22), 6),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(23), 6), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(3), 8),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(4), 8),
-#[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(19), 8),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(5), 8),
-#[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(20), 8),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(21), 8),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(22), 8),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(23), 8),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(24), 8), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(4), 10),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(5), 10),
-#[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(20), 10),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(6), 10),
-#[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(21), 10),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(22), 10),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(23), 10),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(24), 10),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(25), 10), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(5), 12),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(6), 12),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(1), 12),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(7), 12),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 12),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(3), 12),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 12), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(6), 14),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(7), 14),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(2), 14),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(8), 14),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(3), 14),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(4), 14),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 14), #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(0), 16),
-#[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(8), 16),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(0), 17),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(3), 16),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(10), 17),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(4), 16),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(5), 16),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 16), #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(3), 18),
-#[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(0), 18),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(4), 19),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(4), 18),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(0), 20),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(5), 18),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(6), 18),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 18), #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(3), 20),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(1), 21),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(5), 20),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(5), 22),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(6), 20),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(7), 20),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(8), 20), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(4), 23),
-#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(6), 22),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(1), 24),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(7), 22),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(8), 22),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 22), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 24),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(2), 26),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 24),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 24),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 24), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(7), 26),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] CandidateCell::new(EventId(5), 28),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(8), 26),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(9), 26),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 26), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(8), 28),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(9), 28),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(10), 28),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(11), 28), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(9), 30),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(10), 30),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(11), 30),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 30), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(10), 32),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(11), 32),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(12), 32),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(13), 32), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(11), 34),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(12), 34),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(13), 34),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(14), 34), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(12), 36),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(13), 36),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(14), 36),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(15), 36), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 38),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 38),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 38),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 38), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 40),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 40),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 40),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 40), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(15), 42),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(16), 42),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(17), 42),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(18), 42), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(16), 44),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(17), 44),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(18), 44),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(19), 44), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(17), 46),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(18), 46),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(19), 46),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(20), 46), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(0), 49),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(21), 49),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(0), 50),
-#[cfg(any(all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(18), 48),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(23), 50),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(19), 48),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(20), 48),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(20), 49),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(21), 48), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(22), 51),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(0), 52),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(24), 52),
-#[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(19), 50),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(25), 53),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(21), 51), #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(23), 53),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(26), 55), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(14), 52),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(0), 51),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 53),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(0), 53),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 55),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(0), 55),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(0), 56),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(0), 58), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(1), 54),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(14), 54),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 55),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 56),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(14), 56),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 57),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 58),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(17), 59),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(14), 58),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 61), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 56),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(1), 56),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(3), 57),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(1), 58),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(3), 59),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(1), 60),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 63), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(3), 58),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(2), 58),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(4), 59),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(2), 60),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(4), 61),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 62),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 65), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(13), 60),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(3), 60),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(14), 61),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(4), 60),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(3), 62),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(14), 63),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(5), 63),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(3), 64),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 67), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(14), 62),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(13), 62),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 63),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(5), 62),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(13), 64),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 65),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(4), 62),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(6), 65),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(13), 66),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(16), 69), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(14), 64),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(1), 65),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(15), 64),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] CandidateCell::new(EventId(14), 66),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(1), 67),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(5), 64),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(16), 67),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(14), 68),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 71), #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 68),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 66),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(15), 70),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(15), 66),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(17), 69),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 73), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(1), 68),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 68),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(1), 71),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 75), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] CandidateCell::new(EventId(2), 71),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(1), 70),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(2), 70),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(3), 78), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 73),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] CandidateCell::new(EventId(2), 73),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] CandidateCell::new(EventId(2), 72),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 80), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] CandidateCell::new(EventId(16), 75),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(3), 76), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] CandidateCell::new(EventId(17), 78),],
-            candidates: &[Candidate::count(1), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(2)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(4)), #[cfg(any(feature = "carries-reconnect-pace", feature = "group-role", all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", feature = "session-unicast-accept"), not(feature = "link-dial-walk")))] Candidate::count(1), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(1)), #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), not(feature = "link-dial-walk")))] Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(5)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(7)),
-#[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(8)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(1)), #[cfg(any(feature = "link-dial-walk", not(feature = "carries-reconnect-pace")))] Candidate::count(1), #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(5)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(2)), #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] Candidate::count(1), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] Candidate::new(TransitionId(10)), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(9)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(11)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(any(feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::new(TransitionId(6)), #[cfg(any(feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::count(1), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] Candidate::new(TransitionId(8)), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] Candidate::count(1), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", not(feature = "face-departures")), all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(7)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(9)), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", not(feature = "face-departures"))))] Candidate::count(1),
-#[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(2), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(4)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(12)), #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] Candidate::count(1), #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(8)),
-#[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"))))] Candidate::new(TransitionId(5)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(13)), #[cfg(any(feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::count(1),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(2), #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::new(TransitionId(9)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(16)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(6)), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", not(feature = "face-departures")), all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(10)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(15)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(7)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(11)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(17)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(12)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(18)), #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(14)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(13)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(19)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::new(TransitionId(24)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(25)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(27)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(26)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(28)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] Candidate::new(TransitionId(29)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(30)), #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"))))] Candidate::count(1), #[cfg(any(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(22)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(23)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(25)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] Candidate::new(TransitionId(27)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(24)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(26)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(28)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace")), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] Candidate::count(2), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(25)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(27)),
-#[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::new(TransitionId(22)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(29)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(2), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(23)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] Candidate::new(TransitionId(26)), #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(24)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(27)), #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::new(TransitionId(25)), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(2),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(3), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(20)), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(21)), #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk")))] Candidate::new(TransitionId(22)), #[cfg(feature = "link-dial-walk")] Candidate::count(2), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::new(TransitionId(25)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(23)), #[cfg(any(all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(26)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(24)), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(1),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(2), #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(27)), #[cfg(any(all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(30)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(28)), #[cfg(any(all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(29)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(30)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(31)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::new(TransitionId(28)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(14)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] Candidate::new(TransitionId(30)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(34)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role")), all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(32)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(15)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(33)), #[cfg(any(feature = "group-role", all(feature = "carries-reconnect-pace", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", feature = "session-unicast-accept")))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(29)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(32)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(35)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role")), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(33)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(2), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"))))] Candidate::new(TransitionId(34)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(35)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(31)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(32)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(36)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "carries-reconnect-pace", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(35)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(33)), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(2),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(36)), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(2), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(37)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role")), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] Candidate::count(1), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] Candidate::new(TransitionId(40)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(34)), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] Candidate::count(2),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] Candidate::new(TransitionId(38)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(30)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(39)),
-#[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::new(TransitionId(34)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(41)), #[cfg(any(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::count(2), #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::new(TransitionId(35)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(39)), #[cfg(any(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(36)), #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] Candidate::count(1), #[cfg(any(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] Candidate::new(TransitionId(37)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] Candidate::new(TransitionId(40)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] Candidate::new(TransitionId(41)), #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::new(TransitionId(38)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::new(TransitionId(39)),
-#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(42)),
-#[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] Candidate::new(TransitionId(40)), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(43)),],
+            first_cell: &[/* Idle */ 0, /* Dialing */ #[cfg(feature = "link-dial-walk")] 6, /* Handshaking */ #[cfg(feature = "link-dial-walk")] 13, /* Up */ (4 + if cfg!(feature = "link-dial-walk") { 16 } else { 0 }), /* Backoff */ (8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 16 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held */ #[cfg(feature = "link-dial-walk")] (26 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Departing */ #[cfg(feature = "face-departures")] (10 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Closed */ (10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* end */ (10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }),],
+            cells: &[/* Idle on dial.ended */ CandidateCell::new(EventId(1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 0), /* Idle on dial.exhausted */ CandidateCell::new(EventId(2 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 2), /* Idle on link.close */ CandidateCell::new(EventId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 4), /* Idle on link.open */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(18 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 6), /* Idle on link.taken */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(19 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 8), /* Idle on link.up */ CandidateCell::new(EventId(7 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 6 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Dialing on dial.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(1 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 12), /* Dialing on dial.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(2 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 14), /* Dialing on dial.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 16), /* Dialing on dial.made */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(4 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 18), /* Dialing on dial.next */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(5 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 20), /* Dialing on handshake.begun */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 22), /* Dialing on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 24), /* Handshaking on handshake.done */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(7 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 26), /* Handshaking on handshake.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(8 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 28), /* Handshaking on handshake.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(9 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 30), /* Handshaking on handshake.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(10 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 32), /* Handshaking on handshake.held */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(11 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 34), /* Handshaking on handshake.next */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(12 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 36), /* Handshaking on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 38), /* Up on link.close */ CandidateCell::new(EventId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 8 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 }), /* Up on link.dropped */ #[cfg(feature = "group-role")] CandidateCell::new(EventId(15 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 42), /* Up on link.ended */ CandidateCell::new(EventId(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 10 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 }), /* Up on link.gone */ CandidateCell::new(EventId(5 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 12 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 }), /* Up on link.held */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 }), 46 + if cfg!(feature = "group-role") { 2 } else { 0 }), /* Up on link.lost */ CandidateCell::new(EventId(6 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 14 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Up on link.waits */ #[cfg(feature = "carries-reconnect-pace")] CandidateCell::new(EventId(8 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 16 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 33 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Backoff on backoff.over */ CandidateCell::new(EventId(0), 16 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 33 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Backoff on link.close */ CandidateCell::new(EventId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 18 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 34 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on dial.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(1 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 54 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on dial.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(2 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 56 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on dial.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 58 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on held.over */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(13 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 60 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 62 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Departing on departure.held */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 68 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 }), /* Departing on departure.told */ #[cfg(feature = "face-departures")] CandidateCell::new(EventId(1 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 21 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 44 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 }), /* Departing on departure.waits */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] CandidateCell::new(EventId(2 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 26 + if cfg!(feature = "link-dial-walk") { 45 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 }), /* Departing on link.close */ #[cfg(feature = "face-departures")] CandidateCell::new(EventId(4 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 23 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 5 } else { 0 } + if cfg!(feature = "link-dial-walk") { 45 } else { 0 } + if cfg!(feature = "group-role") { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 }),],
+            candidates: &[/* Idle, transition at 146:5 */ Candidate::count(1), /* Idle, transition at 146:5 */ Candidate::new(TransitionId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Idle, transition at 144:5 */ Candidate::count(1), /* Idle, transition at 144:5 */ Candidate::new(TransitionId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Idle, transition at 149:5 */ Candidate::count(1), /* Idle, transition at 149:5 */ Candidate::new(TransitionId(3 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Idle, transition at 139:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Idle, transition at 139:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(0)), /* Idle, transition at 140:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Idle, transition at 140:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(1)), /* Idle, transition at 143:5 */ Candidate::count(1), /* Idle, transition at 143:5 */ Candidate::new(TransitionId(if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Dialing, transition at 164:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 164:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(10)), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(9)), /* Dialing, transition at 167:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 167:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(11)), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(6)), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(8)), /* Dialing, transition at 160:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 160:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(7)), /* Dialing, transition at 168:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 168:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(12)), /* Handshaking, transition at 174:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 174:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(13)), /* Handshaking, transition at 181:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 181:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(16)), /* Handshaking, transition at 178:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 178:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(15)), /* Handshaking, transition at 185:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 185:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(17)), /* Handshaking, transition at 188:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 188:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(18)), /* Handshaking, transition at 175:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 175:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(14)), /* Handshaking, transition at 191:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 191:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(19)), /* Up, transition at 256:5 */ Candidate::count(1), /* Up, transition at 256:5 */ Candidate::new(TransitionId(7 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Up, transition at 228:5 */ #[cfg(feature = "group-role")] Candidate::count(1), /* Up, transition at 228:5 */ #[cfg(feature = "group-role")] Candidate::new(TransitionId(22 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 })), /* Up, transition at 247:5 */ Candidate::count(1), /* Up, transition at 247:5 */ Candidate::new(TransitionId(5 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Up, transition at 251:5 */ Candidate::count(1), /* Up, transition at 251:5 */ Candidate::new(TransitionId(6 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Up, transition at 236:5; Up, transition at 243:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(2), /* Up, transition at 236:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(23 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 })), /* Up, transition at 243:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(1), /* Up, transition at 243:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(22 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 })), /* Up, transition at 203:5; Up, transition at 206:5; Up, transition at 210:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(3), /* Up, transition at 203:5; Up, transition at 210:5 */ #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(2), /* Up, transition at 203:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(4 + if cfg!(feature = "link-dial-walk") { 16 } else { 0 })), /* Up, transition at 206:5; Up, transition at 210:5 */ #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(2), /* Up, transition at 206:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(20 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), /* Up, transition at 210:5 */ #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::count(1), /* Up, transition at 210:5 */ Candidate::new(TransitionId(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 })), /* Up, transition at 216:5; Up, transition at 220:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::count(2), /* Up, transition at 216:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::new(TransitionId(6 + if cfg!(feature = "link-dial-walk") { 17 } else { 0 })), /* Up, transition at 220:5 */ #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))] Candidate::count(1), /* Up, transition at 220:5 */ #[cfg(feature = "carries-reconnect-pace")] Candidate::new(TransitionId(5 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 })), /* Backoff, transition at 266:5; Backoff, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(2), /* Backoff, transition at 266:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(25 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Backoff, transition at 267:5 */ #[cfg(not(feature = "link-dial-walk"))] Candidate::count(1), /* Backoff, transition at 267:5 */ Candidate::new(TransitionId(8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 18 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Backoff, transition at 268:5 */ Candidate::count(1), /* Backoff, transition at 268:5 */ Candidate::new(TransitionId(9 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 18 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 277:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 277:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(30 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 276:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 276:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(29 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 280:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 280:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(31 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 275:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 275:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(28 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 281:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 281:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(32 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Departing, transition at 289:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), /* Departing, transition at 289:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(38 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 })), /* Departing, transition at 287:5; Departing, transition at 288:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(2), /* Departing, transition at 287:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(34 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 })), /* Departing, transition at 288:5 */ #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(1), /* Departing, transition at 288:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(11 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 })), /* Departing, transition at 291:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::count(1), /* Departing, transition at 291:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::new(TransitionId(14 + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 3 } else { 0 })), /* Departing, transition at 292:5 */ #[cfg(feature = "face-departures")] Candidate::count(1), /* Departing, transition at 292:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(12 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 3 } else { 0 })),],
         }),
     }
 };
@@ -1241,9 +774,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         #[cfg(feature = "link-dial-walk")] UnicastLinkState::Handshaking,
         UnicastLinkState::Up,
         UnicastLinkState::Backoff,
-        #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] UnicastLinkState::Departing,
         #[cfg(feature = "link-dial-walk")] UnicastLinkState::Held,
-        #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] UnicastLinkState::Departing,
+        #[cfg(feature = "face-departures")] UnicastLinkState::Departing,
         UnicastLinkState::Closed,
     ];
     const HISTORIES: &'static [Self::History] = &[];
@@ -1295,23 +827,19 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => UnicastLinkState::Idle,
-            #[cfg(not(feature = "link-dial-walk"))] 1 => UnicastLinkState::Up,
-            #[cfg(not(feature = "link-dial-walk"))] 2 => UnicastLinkState::Backoff,
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 3 => UnicastLinkState::Closed,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] 3 => UnicastLinkState::Departing,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] 4 => UnicastLinkState::Closed,
-            #[cfg(feature = "link-dial-walk")] 1 => UnicastLinkState::Dialing,
-            #[cfg(feature = "link-dial-walk")] 2 => UnicastLinkState::Handshaking,
-            #[cfg(feature = "link-dial-walk")] 3 => UnicastLinkState::Up,
-            #[cfg(feature = "link-dial-walk")] 4 => UnicastLinkState::Backoff,
-            #[cfg(feature = "link-dial-walk")] 5 => UnicastLinkState::Held,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 6 => UnicastLinkState::Closed,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 6 => UnicastLinkState::Departing,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 7 => UnicastLinkState::Closed,
+        match id {
+            UnicastLinkState::ID_Idle => UnicastLinkState::Idle,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkState::ID_Dialing => UnicastLinkState::Dialing,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkState::ID_Handshaking => UnicastLinkState::Handshaking,
+            UnicastLinkState::ID_Up => UnicastLinkState::Up,
+            UnicastLinkState::ID_Backoff => UnicastLinkState::Backoff,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkState::ID_Held => UnicastLinkState::Held,
+            #[cfg(feature = "face-departures")] UnicastLinkState::ID_Departing => UnicastLinkState::Departing,
+            UnicastLinkState::ID_Closed => UnicastLinkState::Closed,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1323,147 +851,35 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => UnicastLinkEvent::BackoffOver,
-            #[cfg(not(feature = "face-departures"))] 1 => UnicastLinkEvent::DialEnded,
-            #[cfg(not(feature = "face-departures"))] 2 => UnicastLinkEvent::DialExhausted,
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 3 => UnicastLinkEvent::LinkClose,
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 4 => UnicastLinkEvent::LinkEnded,
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 5 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 6 => UnicastLinkEvent::LinkLost,
-            #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 7 => UnicastLinkEvent::LinkUp,
-            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] 8 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] 8 => UnicastLinkEvent::LinkWaits,
-            #[cfg(all(feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 1 => UnicastLinkEvent::DepartureTold,
-            #[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 2 => UnicastLinkEvent::DialEnded,
-            #[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 3 => UnicastLinkEvent::DialExhausted,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 4 => UnicastLinkEvent::LinkClose,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 5 => UnicastLinkEvent::LinkEnded,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 6 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 7 => UnicastLinkEvent::LinkLost,
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 8 => UnicastLinkEvent::LinkUp,
-            #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 9 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 3 => UnicastLinkEvent::DialGone,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 4 => UnicastLinkEvent::DialMade,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 5 => UnicastLinkEvent::DialNext,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 6 => UnicastLinkEvent::HandshakeBegun,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 7 => UnicastLinkEvent::HandshakeDone,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 8 => UnicastLinkEvent::HandshakeEnded,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 9 => UnicastLinkEvent::HandshakeExhausted,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 10 => UnicastLinkEvent::HandshakeGone,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 11 => UnicastLinkEvent::HandshakeHeld,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 12 => UnicastLinkEvent::HandshakeNext,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 13 => UnicastLinkEvent::HeldOver,
-            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 14 => UnicastLinkEvent::LinkClose,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk"))))] 15 => UnicastLinkEvent::LinkEnded,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk"))))] 16 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 17 => UnicastLinkEvent::LinkLost,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 18 => UnicastLinkEvent::LinkOpen,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 19 => UnicastLinkEvent::LinkTaken,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 20 => UnicastLinkEvent::LinkUp,
-            #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 21 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 2 => UnicastLinkEvent::DepartureWaits,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 1 => UnicastLinkEvent::DepartureHeld,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 2 => UnicastLinkEvent::DepartureTold,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 3 => UnicastLinkEvent::DialEnded,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 4 => UnicastLinkEvent::DialExhausted,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 5 => UnicastLinkEvent::LinkClose,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 6 => UnicastLinkEvent::LinkEnded,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 7 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 8 => UnicastLinkEvent::LinkLost,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 9 => UnicastLinkEvent::LinkUp,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 10 => UnicastLinkEvent::LinkWaits,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] 11 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 21 => UnicastLinkEvent::LinkWaits,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 4 => UnicastLinkEvent::DialGone,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 5 => UnicastLinkEvent::DialMade,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 6 => UnicastLinkEvent::DialNext,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 7 => UnicastLinkEvent::HandshakeBegun,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 8 => UnicastLinkEvent::HandshakeDone,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 9 => UnicastLinkEvent::HandshakeEnded,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 10 => UnicastLinkEvent::HandshakeExhausted,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 11 => UnicastLinkEvent::HandshakeGone,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 12 => UnicastLinkEvent::HandshakeHeld,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 13 => UnicastLinkEvent::HandshakeNext,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 14 => UnicastLinkEvent::HeldOver,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 15 => UnicastLinkEvent::LinkClose,
-            #[cfg(all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 15 => UnicastLinkEvent::LinkDropped,
-            #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")))))] 16 => UnicastLinkEvent::LinkEnded,
-            #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")))))] 17 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] 17 => UnicastLinkEvent::LinkHeld,
-            #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 18 => UnicastLinkEvent::LinkLost,
-            #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 19 => UnicastLinkEvent::LinkOpen,
-            #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 20 => UnicastLinkEvent::LinkTaken,
-            #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 21 => UnicastLinkEvent::LinkUp,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 22 => UnicastLinkEvent::Null,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 5 => UnicastLinkEvent::DialGone,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 6 => UnicastLinkEvent::DialMade,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 7 => UnicastLinkEvent::DialNext,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 8 => UnicastLinkEvent::HandshakeBegun,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 9 => UnicastLinkEvent::HandshakeDone,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 10 => UnicastLinkEvent::HandshakeEnded,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 11 => UnicastLinkEvent::HandshakeExhausted,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 12 => UnicastLinkEvent::HandshakeGone,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 13 => UnicastLinkEvent::HandshakeHeld,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 14 => UnicastLinkEvent::HandshakeNext,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 15 => UnicastLinkEvent::HeldOver,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 16 => UnicastLinkEvent::LinkClose,
-            #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 16 => UnicastLinkEvent::LinkDropped,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 17 => UnicastLinkEvent::LinkEnded,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 18 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] 18 => UnicastLinkEvent::LinkHeld,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 19 => UnicastLinkEvent::LinkLost,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 20 => UnicastLinkEvent::LinkOpen,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 21 => UnicastLinkEvent::LinkTaken,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 22 => UnicastLinkEvent::LinkUp,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 23 => UnicastLinkEvent::LinkWaits,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 24 => UnicastLinkEvent::Null,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 22 => UnicastLinkEvent::LinkWaits,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 23 => UnicastLinkEvent::Null,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 17 => UnicastLinkEvent::LinkDropped,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 3 => UnicastLinkEvent::DepartureWaits,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 4 => UnicastLinkEvent::DialEnded,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 5 => UnicastLinkEvent::DialExhausted,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 6 => UnicastLinkEvent::DialGone,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 7 => UnicastLinkEvent::DialMade,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 8 => UnicastLinkEvent::DialNext,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 9 => UnicastLinkEvent::HandshakeBegun,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 10 => UnicastLinkEvent::HandshakeDone,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 11 => UnicastLinkEvent::HandshakeEnded,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 12 => UnicastLinkEvent::HandshakeExhausted,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 13 => UnicastLinkEvent::HandshakeGone,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 14 => UnicastLinkEvent::HandshakeHeld,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 15 => UnicastLinkEvent::HandshakeNext,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 16 => UnicastLinkEvent::HeldOver,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] 17 => UnicastLinkEvent::LinkClose,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 18 => UnicastLinkEvent::LinkEnded,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 19 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 19 => UnicastLinkEvent::LinkHeld,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 20 => UnicastLinkEvent::LinkLost,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 21 => UnicastLinkEvent::LinkOpen,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 22 => UnicastLinkEvent::LinkTaken,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 23 => UnicastLinkEvent::LinkUp,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 24 => UnicastLinkEvent::LinkWaits,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 25 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 24 => UnicastLinkEvent::Null,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 20 => UnicastLinkEvent::LinkHeld,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 21 => UnicastLinkEvent::LinkLost,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 22 => UnicastLinkEvent::LinkOpen,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 23 => UnicastLinkEvent::LinkTaken,
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 24 => UnicastLinkEvent::LinkUp,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] 25 => UnicastLinkEvent::LinkWaits,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] 26 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] 25 => UnicastLinkEvent::Null,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 18 => UnicastLinkEvent::LinkDropped,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 19 => UnicastLinkEvent::LinkEnded,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 20 => UnicastLinkEvent::LinkGone,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 21 => UnicastLinkEvent::LinkHeld,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 22 => UnicastLinkEvent::LinkLost,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 23 => UnicastLinkEvent::LinkOpen,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 24 => UnicastLinkEvent::LinkTaken,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 25 => UnicastLinkEvent::LinkUp,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 26 => UnicastLinkEvent::LinkWaits,
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 27 => UnicastLinkEvent::Null,
+        match id {
+            UnicastLinkEvent::ID_BackoffOver => UnicastLinkEvent::BackoffOver,
+            #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkEvent::ID_DepartureHeld => UnicastLinkEvent::DepartureHeld,
+            #[cfg(feature = "face-departures")] UnicastLinkEvent::ID_DepartureTold => UnicastLinkEvent::DepartureTold,
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] UnicastLinkEvent::ID_DepartureWaits => UnicastLinkEvent::DepartureWaits,
+            UnicastLinkEvent::ID_DialEnded => UnicastLinkEvent::DialEnded,
+            UnicastLinkEvent::ID_DialExhausted => UnicastLinkEvent::DialExhausted,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_DialGone => UnicastLinkEvent::DialGone,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_DialMade => UnicastLinkEvent::DialMade,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_DialNext => UnicastLinkEvent::DialNext,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeBegun => UnicastLinkEvent::HandshakeBegun,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeDone => UnicastLinkEvent::HandshakeDone,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeEnded => UnicastLinkEvent::HandshakeEnded,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeExhausted => UnicastLinkEvent::HandshakeExhausted,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeGone => UnicastLinkEvent::HandshakeGone,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeHeld => UnicastLinkEvent::HandshakeHeld,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HandshakeNext => UnicastLinkEvent::HandshakeNext,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_HeldOver => UnicastLinkEvent::HeldOver,
+            UnicastLinkEvent::ID_LinkClose => UnicastLinkEvent::LinkClose,
+            #[cfg(feature = "group-role")] UnicastLinkEvent::ID_LinkDropped => UnicastLinkEvent::LinkDropped,
+            UnicastLinkEvent::ID_LinkEnded => UnicastLinkEvent::LinkEnded,
+            UnicastLinkEvent::ID_LinkGone => UnicastLinkEvent::LinkGone,
+            #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkEvent::ID_LinkHeld => UnicastLinkEvent::LinkHeld,
+            UnicastLinkEvent::ID_LinkLost => UnicastLinkEvent::LinkLost,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_LinkOpen => UnicastLinkEvent::LinkOpen,
+            #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::ID_LinkTaken => UnicastLinkEvent::LinkTaken,
+            UnicastLinkEvent::ID_LinkUp => UnicastLinkEvent::LinkUp,
+            #[cfg(feature = "carries-reconnect-pace")] UnicastLinkEvent::ID_LinkWaits => UnicastLinkEvent::LinkWaits,
+            UnicastLinkEvent::ID_Null => UnicastLinkEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1471,7 +887,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // W3C SCXML 3.4: what this document's state tree bounds, read by the
     // generator and written here so every buffer of the runtime's microstep is
     // this document's size and no larger, in both profiles. Every set of states
-    // the runtime keeps is a bit vector of this document's 4 state(s); a
+    // the runtime keeps is a bit vector of this document's 7 state(s); a
     // configuration holds 1 state(s) at most, the capacity of the
     // `Configuration` a host reads; a selection enables 1 transition(s) at most, one from each atomic state
     // of one configuration; a microstep owes 0 history default(s) at most;
@@ -1486,10 +902,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // of its tables, which builds no set of states and walks no stack, so the
     // workspace holds the enabled set alone.
     type Workspace = ::sce_rust_runtime::Workspace<0, 1, 0, 0>;
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(4) }, { ::sce_rust_runtime::record_words(4, 0) }, 0>;
-    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(5) }, { ::sce_rust_runtime::record_words(5, 0) }, 0>;
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(7) }, { ::sce_rust_runtime::record_words(7, 0) }, 0>;
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(8) }, { ::sce_rust_runtime::record_words(8, 0) }, 0>;
+    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }) }, { ::sce_rust_runtime::record_words(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }, 0) }, 0>;
     type Configuration = UnicastLinkConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -1712,19 +1125,19 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // Handshaking, transition 6
             #[cfg(feature = "link-dial-walk")] 19 => self.sce_transition_content_19(sce_event_data, engine),
             // Held, transition 2
-            #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 30 => self.sce_transition_content_30(sce_event_data, engine),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] 35 => self.sce_transition_content_35(sce_event_data, engine),
             // Held, transition 2
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 31 => self.sce_transition_content_31(sce_event_data, engine),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 36 => self.sce_transition_content_36(sce_event_data, engine),
+            // Held, transition 2
+            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 34 => self.sce_transition_content_34(sce_event_data, engine),
             // Held, transition 2
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 33 => self.sce_transition_content_33(sce_event_data, engine),
             // Held, transition 2
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 32 => self.sce_transition_content_32(sce_event_data, engine),
             // Held, transition 2
-            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] 34 => self.sce_transition_content_34(sce_event_data, engine),
+            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] 31 => self.sce_transition_content_31(sce_event_data, engine),
             // Held, transition 2
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] 35 => self.sce_transition_content_35(sce_event_data, engine),
-            // Held, transition 2
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] 36 => self.sce_transition_content_36(sce_event_data, engine),
+            #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] 30 => self.sce_transition_content_30(sce_event_data, engine),
             // Idle, transition 4
             #[cfg(feature = "link-dial-walk")] 4 => self.sce_transition_content_4(sce_event_data, engine),
             // Up, transition 0
@@ -1814,137 +1227,24 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
 
 
-    // Idle, transition 2: its content, a
+    // Dialing, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_2(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:146 :: Idle :: _transition_4
-                // W3C SCXML 3.13: Transition 2 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
-
-                }
-    }
-
-    // Up, transition 0: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:210 :: Up :: _transition_2
-                // W3C SCXML 3.13: Transition 0 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-                }
-    }
-
-    // Up, transition 1: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_5(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:220 :: Up :: _transition_4
-                // W3C SCXML 3.13: Transition 1 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] self.actions.end_session();
-
-                }
-    }
-
-    // Up, transition 2: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_6(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:157 :: Dialing :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.actions.end_session();
-
             // W3C SCXML G.7: <sce:action name="begin_handshake">
-            #[cfg(feature = "link-dial-walk")] self.actions.begin_handshake();
+            self.actions.begin_handshake();
 
                 }
     }
 
-    // Up, transition 3: its content, a
+    // Dialing, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
-                // W3C SCXML 3.13: Transition 3 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] self.actions.let_go();
-
-                }
-    }
-
-    // Up, transition 4: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_8(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
-                // W3C SCXML 3.13: Transition 4 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.actions.let_go();
-
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.actions.end_session();
-
-                }
-    }
-
-    // Up, transition 5: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_9(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
-                // W3C SCXML 3.13: Transition 5 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-                }
-    }
-
-    // Up, transition 6: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_10(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:164 :: Dialing :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
@@ -1952,14 +1252,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
                 'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(feature = "link-dial-walk")] self.actions.end_session();
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.let_go();
+            self.actions.end_session();
 
                 }
     }
@@ -2075,53 +1368,8 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_30(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
-                // W3C SCXML 3.13: Transition 2 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
-
-                }
-    }
-
-    // Held, transition 2: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_31(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
-                // W3C SCXML 3.13: Transition 2 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
-
-                }
-    }
-
-    // Held, transition 2: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_33(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
-                // W3C SCXML 3.13: Transition 2 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
-
-                }
-    }
-
-    // Held, transition 2: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_32(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_36(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2165,8 +1413,8 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_36(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_33(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2178,12 +1426,61 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
                 }
     }
 
-    // Idle, transition 4: its content, a
+    // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_32(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+                }
+    }
+
+    // Held, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_31(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+                }
+    }
+
+    // Held, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_30(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+                }
+    }
+
+
+
+
+
+    // Idle, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_2(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:146 :: Idle :: _transition_4
-                // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2195,9 +1492,27 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
     // Up, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:146 :: Idle :: _transition_4
+                // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(feature = "link-dial-walk")] self.actions.end_session();
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            #[cfg(not(feature = "link-dial-walk"))] self.actions.lose_link();
+
+                }
+    }
+
+    // Up, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_20(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:206 :: Up :: _transition_1
+                // SCE-MAP: unicast_link.scxml:203 :: Up :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2212,7 +1527,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_21(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:210 :: Up :: _transition_2
+                // SCE-MAP: unicast_link.scxml:206 :: Up :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2227,7 +1542,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_22(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:220 :: Up :: _transition_4
+                // SCE-MAP: unicast_link.scxml:210 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2246,7 +1561,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_23(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // SCE-MAP: unicast_link.scxml:216 :: Up :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2265,7 +1580,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_24(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // SCE-MAP: unicast_link.scxml:220 :: Up :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2274,12 +1589,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
 
                 }
     }
@@ -2288,7 +1603,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(feature = "group-role", all(feature = "carries-reconnect-pace", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_25(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // SCE-MAP: unicast_link.scxml:228 :: Up :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2297,12 +1612,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
 
                 }
     }
@@ -2311,7 +1626,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "carries-reconnect-pace", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_26(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // SCE-MAP: unicast_link.scxml:236 :: Up :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2320,12 +1635,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
 
                 }
     }
@@ -2334,7 +1649,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_27(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2343,12 +1658,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
 
                 }
     }
@@ -2366,12 +1681,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
 
                 }
     }
@@ -2380,7 +1695,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_29(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
                 // W3C SCXML 3.13: Transition 9 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2401,6 +1716,120 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     fn sce_transition_content_30(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
                 // W3C SCXML 3.13: Transition 10 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            self.actions.let_go();
+
+                }
+    }
+
+    // Up, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_5(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:220 :: Up :: _transition_4
+                // W3C SCXML 3.13: Transition 1 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] self.actions.end_session();
+
+                }
+    }
+
+    // Up, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_6(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:247 :: Up :: _transition_8
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures")), all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.actions.end_session();
+
+                }
+    }
+
+    // Up, transition 3: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // W3C SCXML 3.13: Transition 3 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] self.actions.let_go();
+
+                }
+    }
+
+    // Up, transition 4: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"))))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_8(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
+                // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.actions.let_go();
+
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.actions.end_session();
+
+                }
+    }
+
+    // Up, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_9(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
+                // W3C SCXML 3.13: Transition 5 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+                }
+    }
+
+    // Up, transition 6: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_10(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
+                // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2444,29 +1873,11 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     fn sce_enter_1(&mut self) {
         'action_block: {
 
-            // W3C SCXML G.7: <sce:action name="bring_up">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.bring_up();
-
             // W3C SCXML G.7: <sce:action name="dial_endpoint">
             #[cfg(feature = "link-dial-walk")] self.actions.dial_endpoint();
 
-        }
-    }
-
-    #[cfg(not(feature = "link-dial-walk"))] fn sce_enter_2(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="arm_backoff">
-            self.actions.arm_backoff();
-
-        }
-    }
-
-    #[cfg(not(feature = "link-dial-walk"))] fn sce_content_2(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
+            // W3C SCXML G.7: <sce:action name="bring_up">
+            #[cfg(not(feature = "link-dial-walk"))] self.actions.bring_up();
 
         }
     }
@@ -2489,14 +1900,32 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
         }
     }
 
+    #[cfg(not(feature = "link-dial-walk"))] fn sce_enter_2(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="arm_backoff">
+            self.actions.arm_backoff();
+
+        }
+    }
+
+    #[cfg(not(feature = "link-dial-walk"))] fn sce_content_2(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+        }
+    }
+
     fn sce_content_4(&mut self) {
         'action_block: {
 
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.lose_link();
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(feature = "link-dial-walk")] self.actions.end_session();
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            #[cfg(not(feature = "link-dial-walk"))] self.actions.lose_link();
 
         }
     }
@@ -2530,57 +1959,11 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
         }
     }
 
-    #[cfg(not(feature = "link-dial-walk"))] fn sce_content_7(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] self.actions.let_go();
-
-        }
-    }
-
-    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"))))] fn sce_content_8(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.actions.let_go();
-
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.actions.end_session();
-
-        }
-    }
-
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] fn sce_content_9(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-        }
-    }
-
-    #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] fn sce_content_10(&mut self) {
+    #[cfg(feature = "link-dial-walk")] fn sce_content_10(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(feature = "link-dial-walk")] self.actions.end_session();
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(not(feature = "link-dial-walk"))] self.actions.let_go();
+            self.actions.end_session();
 
         }
     }
@@ -2703,21 +2086,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.end_session();
 
-        }
-    }
 
-    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_content_30(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
 
         }
     }
@@ -2729,21 +2103,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.actions.end_session();
 
-        }
-    }
 
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] fn sce_content_31(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
 
         }
     }
@@ -2755,12 +2120,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
-
-
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
 
         }
     }
@@ -2772,12 +2137,85 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
 
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.actions.end_session();
+
+
             // W3C SCXML G.7: <sce:action name="let_go">
             #[cfg(any(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.actions.let_go();
 
+        }
+    }
+
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] fn sce_content_28(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
 
             // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.actions.end_session();
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.actions.end_session();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(any(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
+
+        }
+    }
+
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_content_29(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(not(feature = "group-role"))] self.actions.let_go();
+
+        }
+    }
+
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] fn sce_content_30(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] self.actions.let_go();
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))] self.actions.end_session();
+
+        }
+    }
+
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_content_36(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+        }
+    }
+
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] fn sce_content_34(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+        }
+    }
+
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] fn sce_content_35(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
 
         }
     }
@@ -2800,24 +2238,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
         }
     }
 
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] fn sce_content_28(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="lose_link">
-            self.actions.lose_link();
-
-
-            // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(any(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.actions.let_go();
-
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.actions.end_session();
-
-        }
-    }
-
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] fn sce_content_34(&mut self) {
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] fn sce_content_31(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_session">
@@ -2826,7 +2247,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_content_29(&mut self) {
+    #[cfg(not(feature = "link-dial-walk"))] fn sce_content_7(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
@@ -2834,21 +2255,38 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
 
             // W3C SCXML G.7: <sce:action name="let_go">
-            #[cfg(not(feature = "group-role"))] self.actions.let_go();
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] self.actions.let_go();
 
         }
     }
 
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] fn sce_content_35(&mut self) {
+    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"))))] fn sce_content_8(&mut self) {
         'action_block: {
 
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.actions.let_go();
+
+
             // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.actions.end_session();
 
         }
     }
 
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_content_30(&mut self) {
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] fn sce_content_9(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+
+        }
+    }
+
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] fn sce_content_10(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
@@ -2857,15 +2295,6 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
-
-        }
-    }
-
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_content_36(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
 
         }
     }
@@ -2932,13 +2361,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk")))] self.sce_effect_8();
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")))] self.sce_effect_9();
-        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_20();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_effect_21();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_effect_22();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_23();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_24();
+        self.sce_effect_8559222810956a7c();
         Ok(())
     }
 
@@ -2995,38 +2418,33 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
         match self.run.get_current_state() {
             UnicastLinkState::Idle => match event {
                 UnicastLinkEvent::DialEnded => {
-                    #[cfg(not(feature = "link-dial-walk"))] self.run.observe(UnicastLinkState::Idle, 2);
-                    #[cfg(feature = "link-dial-walk")] self.run.observe(UnicastLinkState::Idle, 4);
-                    self.sce_effect_0();
+                    self.run.observe(UnicastLinkState::Idle, 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
+                    self.sce_effect_de2667122f242de8();
                     return;
                 },
                 UnicastLinkEvent::DialExhausted => {
-                    #[cfg(not(feature = "link-dial-walk"))] self.run.observe(UnicastLinkState::Idle, 1);
-                    #[cfg(feature = "link-dial-walk")] self.run.observe(UnicastLinkState::Idle, 3);
-                    self.sce_effect_1();
+                    self.run.observe(UnicastLinkState::Idle, 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
+                    self.sce_effect_dec019100a6b6d1a();
                     return;
                 },
                 UnicastLinkEvent::LinkClose => {
-                    #[cfg(not(feature = "link-dial-walk"))] self.run.observe(UnicastLinkState::Idle, 3);
-                    #[cfg(feature = "link-dial-walk")] self.run.observe(UnicastLinkState::Idle, 5);
-                    self.sce_effect_2();
+                    self.run.observe(UnicastLinkState::Idle, 3 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
+                    self.sce_effect_11b36ec925897447();
                     return;
                 },
                 #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::LinkOpen => {
                     self.run.observe(UnicastLinkState::Idle, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_105b183ee5b34e99();
                     return;
                 },
                 #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::LinkTaken => {
                     self.run.observe(UnicastLinkState::Idle, 1);
-                    self.sce_effect_4();
+                    self.sce_effect_81af580ad0f0f28c();
                     return;
                 },
                 UnicastLinkEvent::LinkUp => {
-                    #[cfg(not(feature = "link-dial-walk"))] self.run.observe(UnicastLinkState::Idle, 0);
-                    #[cfg(feature = "link-dial-walk")] self.run.observe(UnicastLinkState::Idle, 2);
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_3();
-                    #[cfg(feature = "link-dial-walk")] self.sce_effect_5();
+                    self.run.observe(UnicastLinkState::Idle, if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
+                    self.sce_effect_a9aa1d9b83b6a0c1();
                     return;
                 },
                 _ => {},
@@ -3034,37 +2452,37 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::Dialing => match event {
                 UnicastLinkEvent::DialEnded => {
                     self.run.observe(UnicastLinkState::Dialing, 4);
-                    self.sce_effect_6();
+                    self.sce_effect_dbdb409e01fe9a30();
                     return;
                 }
                 UnicastLinkEvent::DialExhausted => {
                     self.run.observe(UnicastLinkState::Dialing, 3);
-                    self.sce_effect_1();
+                    self.sce_effect_dec019100a6b6d1a();
                     return;
                 }
                 UnicastLinkEvent::DialGone => {
                     self.run.observe(UnicastLinkState::Dialing, 5);
-                    self.sce_effect_2();
+                    self.sce_effect_11b36ec925897447();
                     return;
                 }
                 UnicastLinkEvent::DialMade => {
                     self.run.observe(UnicastLinkState::Dialing, 0);
-                    self.sce_effect_7();
+                    self.sce_effect_5ed2fd890d477c50();
                     return;
                 }
                 UnicastLinkEvent::DialNext => {
                     self.run.observe(UnicastLinkState::Dialing, 2);
-                    self.sce_effect_3();
+                    self.sce_effect_105b183ee5b34e99();
                     return;
                 }
                 UnicastLinkEvent::HandshakeBegun => {
                     self.run.observe(UnicastLinkState::Dialing, 1);
-                    self.sce_effect_4();
+                    self.sce_effect_81af580ad0f0f28c();
                     return;
                 }
                 UnicastLinkEvent::LinkClose => {
                     self.run.observe(UnicastLinkState::Dialing, 6);
-                    self.sce_effect_8();
+                    self.sce_effect_989a8206da31a30a();
                     return;
                 }
                 _ => {}
@@ -3072,116 +2490,79 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::Handshaking => match event {
                 UnicastLinkEvent::HandshakeDone => {
                     self.run.observe(UnicastLinkState::Handshaking, 0);
-                    self.sce_effect_5();
+                    self.sce_effect_a9aa1d9b83b6a0c1();
                     return;
                 }
                 UnicastLinkEvent::HandshakeEnded => {
                     self.run.observe(UnicastLinkState::Handshaking, 3);
-                    self.sce_effect_9();
+                    self.sce_effect_c48f69c6ab0292b7();
                     return;
                 }
                 UnicastLinkEvent::HandshakeExhausted => {
                     self.run.observe(UnicastLinkState::Handshaking, 2);
-                    self.sce_effect_10();
+                    self.sce_effect_24d5ddc9ba856d4a();
                     return;
                 }
                 UnicastLinkEvent::HandshakeGone => {
                     self.run.observe(UnicastLinkState::Handshaking, 4);
-                    self.sce_effect_11();
+                    self.sce_effect_cc334610ec1b03ed();
                     return;
                 }
                 UnicastLinkEvent::HandshakeHeld => {
                     self.run.observe(UnicastLinkState::Handshaking, 5);
-                    self.sce_effect_12();
+                    self.sce_effect_20368cb3897730aa();
                     return;
                 }
                 UnicastLinkEvent::HandshakeNext => {
                     self.run.observe(UnicastLinkState::Handshaking, 1);
-                    self.sce_effect_13();
+                    self.sce_effect_d9abcc010377d3e2();
                     return;
                 }
                 UnicastLinkEvent::LinkClose => {
                     self.run.observe(UnicastLinkState::Handshaking, 6);
-                    self.sce_effect_14();
+                    self.sce_effect_f95270173f0ed592();
                     return;
                 }
                 _ => {}
             },
             UnicastLinkState::Up => match event {
                 UnicastLinkEvent::LinkClose => {
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.run.observe(UnicastLinkState::Up, 3);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 4);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 6);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 5);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 7);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 8);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.run.observe(UnicastLinkState::Up, 9);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.observe(UnicastLinkState::Up, 10);
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_4();
-                    #[cfg(feature = "link-dial-walk")] self.sce_effect_15();
+                    self.run.observe(UnicastLinkState::Up, 3 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
+                    self.sce_effect_9372018bfe311f16();
                     return;
                 },
                 #[cfg(feature = "group-role")] UnicastLinkEvent::LinkDropped => {
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.run.observe(UnicastLinkState::Up, 2);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 3);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.run.observe(UnicastLinkState::Up, 5);
-                    self.sce_effect_16();
+                    self.run.observe(UnicastLinkState::Up, 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 });
+                    self.sce_effect_be792d5613d0e683();
                     return;
                 },
                 UnicastLinkEvent::LinkEnded => {
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.run.observe(UnicastLinkState::Up, 1);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 2);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 4);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 3);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 5);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 6);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.run.observe(UnicastLinkState::Up, 7);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.observe(UnicastLinkState::Up, 8);
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_5();
-                    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role")))] self.sce_effect_16();
-                    #[cfg(feature = "group-role")] self.sce_effect_17();
+                    self.run.observe(UnicastLinkState::Up, 1 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
+                    self.sce_effect_25b90658d646967f();
                     return;
                 },
                 UnicastLinkEvent::LinkGone => {
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.run.observe(UnicastLinkState::Up, 2);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 3);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 5);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 4);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 6);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 7);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.run.observe(UnicastLinkState::Up, 8);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.observe(UnicastLinkState::Up, 9);
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_6();
-                    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role")))] self.sce_effect_17();
-                    #[cfg(feature = "group-role")] self.sce_effect_18();
+                    self.run.observe(UnicastLinkState::Up, 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
+                    self.sce_effect_eafe296a80ce620c();
                     return;
                 },
                 #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkEvent::LinkHeld => {
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.observe(UnicastLinkState::Up, 2);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.observe(UnicastLinkState::Up, 3);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role")))] self.run.observe(UnicastLinkState::Up, 5);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Up, 4);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] self.run.observe(UnicastLinkState::Up, 6);
-                    #[cfg(not(feature = "group-role"))] self.sce_effect_18();
-                    #[cfg(feature = "group-role")] self.sce_effect_19();
+                    self.run.observe(UnicastLinkState::Up, 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(feature = "group-role") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 });
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_a74d3ffc930e9e63();
+                    #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] self.sce_effect_4fccf85cd890d7ed();
                     return;
                 },
                 UnicastLinkEvent::LinkLost => {
                     self.run.observe(UnicastLinkState::Up, 0);
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_7();
-                    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_18();
-                    #[cfg(any(all(feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] self.sce_effect_19();
-                    #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_20();
+                    #[cfg(feature = "face-departures")] self.sce_effect_c277494abc303b34();
+                    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_f007f0412cc92f01();
+                    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_6deeae0f24370e11();
                     return;
                 },
                 #[cfg(feature = "carries-reconnect-pace")] UnicastLinkEvent::LinkWaits => {
-                    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.run.observe(UnicastLinkState::Up, 1);
-                    #[cfg(any(all(feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")))))] self.run.observe(UnicastLinkState::Up, 2);
-                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.run.observe(UnicastLinkState::Up, 3);
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_8();
-                    #[cfg(all(feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_19();
-                    #[cfg(any(all(feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] self.sce_effect_20();
-                    #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_21();
+                    self.run.observe(UnicastLinkState::Up, 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 });
+                    #[cfg(feature = "face-departures")] self.sce_effect_0068bfa580c81405();
+                    #[cfg(not(feature = "face-departures"))] self.sce_effect_19ef80961e40eafd();
                     return;
                 },
                 _ => {},
@@ -3189,94 +2570,65 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
             UnicastLinkState::Backoff => match event {
                 UnicastLinkEvent::BackoffOver => {
                     self.run.observe(UnicastLinkState::Backoff, 0);
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk")))] self.sce_effect_8();
-                    #[cfg(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")))] self.sce_effect_9();
-                    #[cfg(feature = "link-dial-walk")] self.sce_effect_3();
-                    return;
-                },
-                UnicastLinkEvent::LinkClose => {
-                    #[cfg(not(feature = "link-dial-walk"))] self.run.observe(UnicastLinkState::Backoff, 1);
-                    #[cfg(feature = "link-dial-walk")] self.run.observe(UnicastLinkState::Backoff, 2);
-                    self.sce_effect_2();
-                    return;
-                },
-                _ => {},
-            },
-            #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] UnicastLinkState::Departing => match event {
-                UnicastLinkEvent::DepartureTold => {
-                    self.run.observe(UnicastLinkState::Departing, 0);
-                    #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.sce_effect_8();
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.sce_effect_9();
-                    return;
-                },
-                #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] UnicastLinkEvent::DepartureWaits => {
-                    self.run.observe(UnicastLinkState::Departing, 1);
-                    self.sce_effect_1();
-                    return;
-                },
-                UnicastLinkEvent::LinkClose => {
-                    #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.run.observe(UnicastLinkState::Departing, 1);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.run.observe(UnicastLinkState::Departing, 2);
-                    self.sce_effect_2();
-                    return;
-                },
-                _ => {},
-            },
-            #[cfg(feature = "link-dial-walk")] UnicastLinkState::Held => match event {
-                UnicastLinkEvent::DialEnded => {
-                    self.run.observe(UnicastLinkState::Held, 2);
-                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_19();
-                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] self.sce_effect_20();
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] self.sce_effect_21();
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_22();
-                    return;
-                }
-                UnicastLinkEvent::DialExhausted => {
-                    self.run.observe(UnicastLinkState::Held, 1);
-                    self.sce_effect_1();
-                    return;
-                }
-                UnicastLinkEvent::DialGone => {
-                    self.run.observe(UnicastLinkState::Held, 3);
-                    self.sce_effect_2();
-                    return;
-                }
-                UnicastLinkEvent::HeldOver => {
-                    self.run.observe(UnicastLinkState::Held, 0);
-                    self.sce_effect_3();
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_105b183ee5b34e99();
+                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_8559222810956a7c();
                     return;
                 }
                 UnicastLinkEvent::LinkClose => {
-                    self.run.observe(UnicastLinkState::Held, 4);
-                    self.sce_effect_2();
+                    self.run.observe(UnicastLinkState::Backoff, 1 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 });
+                    self.sce_effect_11b36ec925897447();
                     return;
                 }
                 _ => {}
             },
-            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] UnicastLinkState::Departing => match event {
+            #[cfg(feature = "link-dial-walk")] UnicastLinkState::Held => match event {
+                UnicastLinkEvent::DialEnded => {
+                    self.run.observe(UnicastLinkState::Held, 2);
+                    self.sce_effect_9e7b3f4b27c453a5();
+                    return;
+                }
+                UnicastLinkEvent::DialExhausted => {
+                    self.run.observe(UnicastLinkState::Held, 1);
+                    self.sce_effect_dec019100a6b6d1a();
+                    return;
+                }
+                UnicastLinkEvent::DialGone => {
+                    self.run.observe(UnicastLinkState::Held, 3);
+                    self.sce_effect_11b36ec925897447();
+                    return;
+                }
+                UnicastLinkEvent::HeldOver => {
+                    self.run.observe(UnicastLinkState::Held, 0);
+                    self.sce_effect_105b183ee5b34e99();
+                    return;
+                }
+                UnicastLinkEvent::LinkClose => {
+                    self.run.observe(UnicastLinkState::Held, 4);
+                    self.sce_effect_11b36ec925897447();
+                    return;
+                }
+                _ => {}
+            },
+            #[cfg(feature = "face-departures")] UnicastLinkState::Departing => match event {
                 #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkEvent::DepartureHeld => {
                     self.run.observe(UnicastLinkState::Departing, 2);
-                    #[cfg(all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_21();
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role")), all(feature = "group-role", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_22();
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] self.sce_effect_23();
+                    self.sce_effect_b900153d5aae2a77();
                     return;
                 },
                 UnicastLinkEvent::DepartureTold => {
                     self.run.observe(UnicastLinkState::Departing, 0);
-                    self.sce_effect_3();
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_105b183ee5b34e99();
+                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_8559222810956a7c();
                     return;
                 },
                 #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] UnicastLinkEvent::DepartureWaits => {
-                    #[cfg(not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))] self.run.observe(UnicastLinkState::Departing, 2);
-                    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.observe(UnicastLinkState::Departing, 3);
-                    self.sce_effect_1();
+                    self.run.observe(UnicastLinkState::Departing, 1 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
+                    self.sce_effect_dec019100a6b6d1a();
                     return;
                 },
                 UnicastLinkEvent::LinkClose => {
-                    #[cfg(all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.observe(UnicastLinkState::Departing, 2);
-                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.observe(UnicastLinkState::Departing, 3);
-                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.observe(UnicastLinkState::Departing, 4);
-                    self.sce_effect_2();
+                    self.run.observe(UnicastLinkState::Departing, 1 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
+                    self.sce_effect_11b36ec925897447();
                     return;
                 },
                 _ => {},
@@ -3298,261 +2650,259 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_2();
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_4();
+    // exits [], runs [Up, transition at 216:5], enters [], is in Departing
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] fn sce_effect_0068bfa580c81405(&mut self) {
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_23();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_6();
+        self.run.enter(UnicastLinkState::Departing);
+    }
+
+    // exits [], runs [], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_105b183ee5b34e99(&mut self) {
+        self.sce_entries_2b6a2c1862257411();
+        self.run.enter(UnicastLinkState::Dialing);
+    }
+
+    // exits [], runs [], enters [], is in Closed, ends, exits []
+    fn sce_effect_11b36ec925897447(&mut self) {
         self.run.enter(UnicastLinkState::Closed);
         self.run.end_in(UnicastLinkState::Closed);
         self.run.exit();
     }
 
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_0();
+    // exits [], runs [Up, transition at 220:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))] fn sce_effect_19ef80961e40eafd(&mut self) {
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_22();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_5();
+        self.sce_entries_b7d80009673a903f();
         self.run.enter(UnicastLinkState::Backoff);
     }
 
-    fn sce_effect_2(&mut self) {
+    // exits [], runs [Handshaking, transition at 188:5], enters [], is in Held
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_20368cb3897730aa(&mut self) {
+        self.policy.sce_content_18();
+        self.run.enter(UnicastLinkState::Held);
+    }
+
+    // exits [], runs [Handshaking, transition at 178:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_24d5ddc9ba856d4a(&mut self) {
+        self.policy.sce_content_15();
+        self.sce_entries_b7d80009673a903f();
+        self.run.enter(UnicastLinkState::Backoff);
+    }
+
+    // exits [], runs [Up, transition at 247:5], enters [], is in Closed, ends, exits []
+    fn sce_effect_25b90658d646967f(&mut self) {
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_24();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_25();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_23();
+        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_22();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_26();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_27();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_28();
+        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_5();
+        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_6();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_8();
         self.run.enter(UnicastLinkState::Closed);
         self.run.end_in(UnicastLinkState::Closed);
         self.run.exit();
     }
 
-    fn sce_effect_3(&mut self) {
-        self.sce_entries_1();
-        #[cfg(not(feature = "link-dial-walk"))] self.run.enter(UnicastLinkState::Up);
-        #[cfg(feature = "link-dial-walk")] self.run.enter(UnicastLinkState::Dialing);
+    // exits [], runs [Up, transition at 243:5], enters [], is in Held
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_effect_4fccf85cd890d7ed(&mut self) {
+        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role")), all(feature = "group-role", not(feature = "carries-reconnect-pace"))))] self.policy.sce_content_23();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role"))] self.policy.sce_content_24();
+        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role")))] self.policy.sce_content_22();
+        self.run.enter(UnicastLinkState::Held);
     }
 
-    fn sce_effect_4(&mut self) {
+    // exits [], runs [Dialing, transition at 157:5], enters [], is in Dialing
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_5ed2fd890d477c50(&mut self) {
+        self.policy.sce_content_6();
+        self.run.enter(UnicastLinkState::Dialing);
+    }
+
+    // exits [], runs [], enters [], is in Handshaking
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_81af580ad0f0f28c(&mut self) {
+        self.run.enter(UnicastLinkState::Handshaking);
+    }
+
+    // exits [], runs [Up, transition at 210:5], enters [], is in Idle
+    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] fn sce_effect_6deeae0f24370e11(&mut self) {
+        self.policy.sce_content_4();
+        self.run.enter(UnicastLinkState::Idle);
+    }
+
+    // exits [], runs [], enters [], is in Idle
+    fn sce_effect_8559222810956a7c(&mut self) {
+        self.run.enter(UnicastLinkState::Idle);
+    }
+
+    // exits [], runs [Up, transition at 256:5], enters [], is in Closed, ends, exits []
+    fn sce_effect_9372018bfe311f16(&mut self) {
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_26();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_27();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_25();
+        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_24();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_28();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_29();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_30();
         #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_7();
         #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_8();
         #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_10();
-        #[cfg(not(feature = "link-dial-walk"))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(feature = "link-dial-walk")] self.run.enter(UnicastLinkState::Handshaking);
-        #[cfg(not(feature = "link-dial-walk"))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(not(feature = "link-dial-walk"))] self.run.exit();
-    }
-
-    fn sce_effect_5(&mut self) {
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_5();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_6();
-        #[cfg(feature = "link-dial-walk")] self.sce_entries_2();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_8();
-        #[cfg(not(feature = "link-dial-walk"))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(feature = "link-dial-walk")] self.run.enter(UnicastLinkState::Up);
-        #[cfg(not(feature = "link-dial-walk"))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(not(feature = "link-dial-walk"))] self.run.exit();
-    }
-
-    fn sce_effect_6(&mut self) {
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_6();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_7();
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_10();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_9();
         self.run.enter(UnicastLinkState::Closed);
         self.run.end_in(UnicastLinkState::Closed);
         self.run.exit();
     }
 
-    fn sce_effect_7(&mut self) {
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_4();
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_6();
-        #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] self.run.enter(UnicastLinkState::Departing);
-        #[cfg(feature = "link-dial-walk")] self.run.enter(UnicastLinkState::Dialing);
+    // exits [], runs [Dialing, transition at 168:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_989a8206da31a30a(&mut self) {
+        self.policy.sce_content_12();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
     }
 
-    fn sce_effect_8(&mut self) {
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_5();
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_entries_0();
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_12();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_6();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk")))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.run.enter(UnicastLinkState::Backoff);
-        #[cfg(feature = "link-dial-walk")] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.run.enter(UnicastLinkState::Departing);
-        #[cfg(feature = "link-dial-walk")] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(feature = "link-dial-walk")] self.run.exit();
+    // exits [], runs [Held, transition at 277:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_9e7b3f4b27c453a5(&mut self) {
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_32();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_33();
+        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_31();
+        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_30();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_34();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_35();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_36();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
     }
 
-    #[cfg(any(feature = "carries-reconnect-pace", feature = "link-dial-walk"))] fn sce_effect_9(&mut self) {
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_16();
-        #[cfg(not(feature = "link-dial-walk"))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(feature = "link-dial-walk")] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(feature = "link-dial-walk")] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(feature = "link-dial-walk")] self.run.exit();
+    // exits [], runs [Up, transition at 236:5], enters [], is in Departing
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_a74d3ffc930e9e63(&mut self) {
+        #[cfg(all(feature = "group-role", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.policy.sce_content_24();
+        #[cfg(all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.policy.sce_content_23();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role")))] self.policy.sce_content_25();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] self.policy.sce_content_26();
+        self.run.enter(UnicastLinkState::Departing);
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_10(&mut self) {
-        self.policy.sce_content_15();
-        self.sce_entries_0();
+    // exits [], runs [], enters [Up (enter true, initial false, invokes false)], is in Up
+    fn sce_effect_a9aa1d9b83b6a0c1(&mut self) {
+        self.sce_entries_0cedfadf067d2e2d();
+        self.run.enter(UnicastLinkState::Up);
+    }
+
+    // exits [], runs [], enters [], is in Held
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_b900153d5aae2a77(&mut self) {
+        self.run.enter(UnicastLinkState::Held);
+    }
+
+    // exits [], runs [Up, transition at 228:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(feature = "group-role")] fn sce_effect_be792d5613d0e683(&mut self) {
+        #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_23();
+        #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.policy.sce_content_22();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.policy.sce_content_25();
+        self.sce_entries_b7d80009673a903f();
         self.run.enter(UnicastLinkState::Backoff);
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_11(&mut self) {
+    // exits [], runs [Up, transition at 203:5], enters [], is in Departing
+    #[cfg(feature = "face-departures")] fn sce_effect_c277494abc303b34(&mut self) {
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_20();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_4();
+        self.run.enter(UnicastLinkState::Departing);
+    }
+
+    // exits [], runs [Handshaking, transition at 181:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_c48f69c6ab0292b7(&mut self) {
+        self.policy.sce_content_16();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
+    }
+
+    // exits [], runs [Handshaking, transition at 185:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_cc334610ec1b03ed(&mut self) {
         self.policy.sce_content_17();
         self.run.enter(UnicastLinkState::Closed);
         self.run.end_in(UnicastLinkState::Closed);
         self.run.exit();
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_12(&mut self) {
-        self.policy.sce_content_18();
-        self.run.enter(UnicastLinkState::Held);
-    }
-
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_13(&mut self) {
+    // exits [], runs [Handshaking, transition at 175:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_d9abcc010377d3e2(&mut self) {
         self.policy.sce_content_14();
-        self.sce_entries_1();
+        self.sce_entries_2b6a2c1862257411();
         self.run.enter(UnicastLinkState::Dialing);
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_14(&mut self) {
+    // exits [], runs [Dialing, transition at 164:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_dbdb409e01fe9a30(&mut self) {
+        self.policy.sce_content_10();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
+    }
+
+    // exits [], runs [Idle, transition at 146:5], enters [], is in Closed, ends, exits []
+    fn sce_effect_de2667122f242de8(&mut self) {
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_4();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_2();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    fn sce_effect_dec019100a6b6d1a(&mut self) {
+        self.sce_entries_b7d80009673a903f();
+        self.run.enter(UnicastLinkState::Backoff);
+    }
+
+    // exits [], runs [Up, transition at 251:5], enters [], is in Closed, ends, exits []
+    fn sce_effect_eafe296a80ce620c(&mut self) {
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_25();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_26();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_24();
+        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_23();
+        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_27();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_28();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_29();
+        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_6();
+        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_7();
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_9();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
+    }
+
+    // exits [], runs [Up, transition at 206:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
+    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_effect_f007f0412cc92f01(&mut self) {
+        self.policy.sce_content_20();
+        self.sce_entries_2b6a2c1862257411();
+        self.run.enter(UnicastLinkState::Dialing);
+    }
+
+    // exits [], runs [Handshaking, transition at 191:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_f95270173f0ed592(&mut self) {
         self.policy.sce_content_19();
         self.run.enter(UnicastLinkState::Closed);
         self.run.end_in(UnicastLinkState::Closed);
         self.run.exit();
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_15(&mut self) {
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_24();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_25();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_27();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_26();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_28();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_29();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_30();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
+    fn sce_entries_0cedfadf067d2e2d(&mut self) {
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_enter_3();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_enter_1();
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_16(&mut self) {
-        #[cfg(any(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_22();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_23();
-        #[cfg(all(feature = "group-role", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_entries_0();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_25();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] self.sce_entries_0();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_24();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_27();
-        #[cfg(not(feature = "group-role"))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(feature = "group-role")] self.run.enter(UnicastLinkState::Backoff);
-        #[cfg(not(feature = "group-role"))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(not(feature = "group-role"))] self.run.exit();
-    }
-
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_17(&mut self) {
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_23();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_24();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_26();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_25();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_28();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_18(&mut self) {
-        #[cfg(all(not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_20();
-        #[cfg(all(not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_entries_1();
-        #[cfg(all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_24();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_25();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_27();
-        #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_22();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_23();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_26();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_29();
-        #[cfg(all(not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Dialing);
-        #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role")))] self.run.enter(UnicastLinkState::Departing);
-        #[cfg(feature = "group-role")] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Held);
-        #[cfg(feature = "group-role")] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(feature = "group-role")] self.run.exit();
-    }
-
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_19(&mut self) {
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_30();
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_22();
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_entries_0();
-        #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_31();
-        #[cfg(any(all(feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] self.policy.sce_content_20();
-        #[cfg(any(all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_entries_1();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_23();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_24();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_26();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Backoff);
-        #[cfg(any(all(feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.enter(UnicastLinkState::Dialing);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] self.run.enter(UnicastLinkState::Departing);
-        #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Held);
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.exit();
-    }
-
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_20(&mut self) {
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_31();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_33();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_22();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_entries_0();
-        #[cfg(all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_32();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"))))] self.policy.sce_content_23();
-        #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_20();
-        #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_entries_1();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.enter(UnicastLinkState::Backoff);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] self.run.enter(UnicastLinkState::Departing);
-        #[cfg(all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Dialing);
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"))))] self.run.exit();
-    }
-
-    #[cfg(any(feature = "group-role", all(feature = "carries-reconnect-pace", feature = "link-dial-walk"), all(feature = "link-dial-walk", feature = "session-unicast-accept")))] fn sce_effect_21(&mut self) {
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_32();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_34();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] self.policy.sce_content_35();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_22();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_entries_0();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_23();
-        #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "carries-reconnect-pace"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.run.enter(UnicastLinkState::Held);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Backoff);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.enter(UnicastLinkState::Departing);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"))))] self.run.exit();
-    }
-
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] fn sce_effect_22(&mut self) {
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_33();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_36();
-        #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "group-role")), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.run.enter(UnicastLinkState::Held);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.enter(UnicastLinkState::Closed);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.end_in(UnicastLinkState::Closed);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.run.exit();
-    }
-
-    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] fn sce_effect_23(&mut self) {
-        #[cfg(any(not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.run.enter(UnicastLinkState::Idle);
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"))] self.run.enter(UnicastLinkState::Held);
-    }
-
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_24(&mut self) {
-        self.run.enter(UnicastLinkState::Idle);
-    }
-
-    fn sce_entries_0(&mut self) {
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_enter_2();
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_enter_4();
-    }
-
-    fn sce_entries_1(&mut self) {
+    #[cfg(feature = "link-dial-walk")] fn sce_entries_2b6a2c1862257411(&mut self) {
         self.policy.sce_enter_1();
     }
 
-    #[cfg(feature = "link-dial-walk")] fn sce_entries_2(&mut self) {
-        self.policy.sce_enter_3();
+    fn sce_entries_b7d80009673a903f(&mut self) {
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_enter_4();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_enter_2();
     }
 }
 

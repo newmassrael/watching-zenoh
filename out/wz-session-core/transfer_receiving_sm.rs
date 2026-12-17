@@ -280,107 +280,107 @@ pub const TRANSFER_RECEIVING_TABLES: ::sce_rust_runtime::DocumentTables<'static>
     };
     DocumentTables {
         states: &[
-            // 0: Free
+            // Free
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Deciding
+            // Deciding
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Receiving
+            // Receiving
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Held
+            // Held
             StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(33))),
-            // 4: Kept
+            // Kept
             StateRow::new(Some(StateId(3)), StateKind::Atomic, StateId(4), None),
-            // 5: Judging
+            // Judging
             StateRow::new(Some(StateId(3)), StateKind::Compound, StateId(7), Some(TransitionId(34))),
-            // 6: Quiet
+            // Quiet
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(6), None),
-            // 7: EndAsked
+            // EndAsked
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(7), None),
-            // 8: Lingering
+            // Lingering
             StateRow::new(None, StateKind::Compound, StateId(10), Some(TransitionId(35))),
-            // 9: Returned
+            // Returned
             StateRow::new(Some(StateId(8)), StateKind::Atomic, StateId(9), None),
-            // 10: Lost
+            // Lost
             StateRow::new(Some(StateId(8)), StateKind::Atomic, StateId(10), None),
-            // 11: Failed
+            // Failed
             StateRow::new(None, StateKind::Atomic, StateId(11), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Free, transition 0
+            // Free, transition at 100:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(2)), false, true),
-            // 1: Free, transition 1
+            // Free, transition at 103:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 2: Deciding, transition 0
+            // Deciding, transition at 113:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, true),
-            // 3: Deciding, transition 1
+            // Deciding, transition at 116:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, true),
-            // 4: Deciding, transition 2
+            // Deciding, transition at 120:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, true),
-            // 5: Deciding, transition 3
+            // Deciding, transition at 123:5
             TransitionRow::new(Some(StateId(1)), Target::NONE, false, false),
-            // 6: Deciding, transition 4
+            // Deciding, transition at 124:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, true),
-            // 7: Receiving, transition 0
+            // Receiving, transition at 134:5
             TransitionRow::new(Some(StateId(2)), Target::NONE, false, true),
-            // 8: Receiving, transition 1
+            // Receiving, transition at 138:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(2)), false, false),
-            // 9: Receiving, transition 2
+            // Receiving, transition at 139:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 10: Receiving, transition 3
+            // Receiving, transition at 140:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(5)), false, false),
-            // 11: Receiving, transition 4
+            // Receiving, transition at 141:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
-            // 12: Receiving, transition 5
+            // Receiving, transition at 145:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
-            // 13: Receiving, transition 6
+            // Receiving, transition at 148:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
-            // 14: Receiving, transition 7
+            // Receiving, transition at 151:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
-            // 15: Receiving, transition 8
+            // Receiving, transition at 154:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
-            // 16: Held, transition 0
+            // Held, transition at 166:5
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // 17: Held, transition 1
+            // Held, transition at 169:5
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // 18: Held, transition 2
+            // Held, transition at 172:5
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // 19: Kept, transition 0
+            // Kept, transition at 177:7
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(8)), false, false),
-            // 20: Judging, transition 0
+            // Judging, transition at 188:7
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(11)), false, true),
-            // 21: Judging, transition 1
+            // Judging, transition at 191:7
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(11)), false, true),
-            // 22: Quiet, transition 0
+            // Quiet, transition at 196:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // 23: Quiet, transition 1
+            // Quiet, transition at 197:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(4)), false, false),
-            // 24: EndAsked, transition 0
+            // EndAsked, transition at 202:9
             TransitionRow::new(Some(StateId(7)), Target::NONE, false, false),
-            // 25: EndAsked, transition 1
+            // EndAsked, transition at 203:9
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(4)), false, true),
-            // 26: Lingering, transition 0
+            // Lingering, transition at 217:5
             TransitionRow::new(Some(StateId(8)), Target::NONE, false, true),
-            // 27: Lingering, transition 1
+            // Lingering, transition at 220:5
             TransitionRow::new(Some(StateId(8)), Target::NONE, false, true),
-            // 28: Lingering, transition 2
+            // Lingering, transition at 223:5
             TransitionRow::new(Some(StateId(8)), Target::state(StateId(0)), false, false),
-            // 29: Returned, transition 0
+            // Returned, transition at 226:7
             TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
-            // 30: Failed, transition 0
+            // Failed, transition at 240:5
             TransitionRow::new(Some(StateId(11)), Target::NONE, false, true),
-            // 31: Failed, transition 1
+            // Failed, transition at 243:5
             TransitionRow::new(Some(StateId(11)), Target::NONE, false, true),
-            // 32: Failed, transition 2
+            // Failed, transition at 246:5
             TransitionRow::new(Some(StateId(11)), Target::state(StateId(10)), false, false),
-            // 33: Held, initial
+            // Held, initial
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // 34: Judging, initial
+            // Judging, initial
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 35: Lingering, initial
+            // Lingering, initial
             TransitionRow::new(Some(StateId(8)), Target::state(StateId(9)), false, false),
-            // 36: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -389,15 +389,15 @@ pub const TRANSFER_RECEIVING_TABLES: ::sce_rust_runtime::DocumentTables<'static>
         null_event: ::sce_rust_runtime::EventId(19),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::at(0), EntryRow::at(6), EntryRow::at(9), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(15), EntryRow::at(13), EntryRow::at(13), EntryRow::at(18), EntryRow::at(20), EntryRow::NONE, EntryRow::at(20), EntryRow::NONE, EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(22), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(2), EntryStep::new(StateId(3), true), EntryStep::new(StateId(4), false), EntryStep::count(3), EntryStep::new(StateId(3), false), EntryStep::new(StateId(5), true), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(11), false), EntryStep::count(2), EntryStep::new(StateId(8), true), EntryStep::new(StateId(9), false), EntryStep::count(1), EntryStep::new(StateId(7), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(2), EntryStep::new(StateId(8), false), EntryStep::new(StateId(10), false)],
+        entry_rows: &[/* Free, transition at 100:5 */ EntryRow::at(0), /* Free, transition at 103:5 */ EntryRow::at(2), /* Deciding, transition at 113:5 */ EntryRow::at(0), /* Deciding, transition at 116:5 */ EntryRow::at(4), /* Deciding, transition at 120:5 */ EntryRow::at(4), /* Deciding, transition at 123:5 */ EntryRow::NONE, /* Deciding, transition at 124:5 */ EntryRow::at(4), /* Receiving, transition at 134:5 */ EntryRow::NONE, /* Receiving, transition at 138:5 */ EntryRow::at(0), /* Receiving, transition at 139:5 */ EntryRow::at(6), /* Receiving, transition at 140:5 */ EntryRow::at(9), /* Receiving, transition at 141:5 */ EntryRow::at(13), /* Receiving, transition at 145:5 */ EntryRow::at(13), /* Receiving, transition at 148:5 */ EntryRow::at(13), /* Receiving, transition at 151:5 */ EntryRow::at(13), /* Receiving, transition at 154:5 */ EntryRow::at(13), /* Held, transition at 166:5 */ EntryRow::NONE, /* Held, transition at 169:5 */ EntryRow::NONE, /* Held, transition at 172:5 */ EntryRow::NONE, /* Kept, transition at 177:7 */ EntryRow::at(15), /* Judging, transition at 188:7 */ EntryRow::at(13), /* Judging, transition at 191:7 */ EntryRow::at(13), /* Quiet, transition at 196:9 */ EntryRow::at(18), /* Quiet, transition at 197:9 */ EntryRow::at(20), /* EndAsked, transition at 202:9 */ EntryRow::NONE, /* EndAsked, transition at 203:9 */ EntryRow::at(20), /* Lingering, transition at 217:5 */ EntryRow::NONE, /* Lingering, transition at 220:5 */ EntryRow::NONE, /* Lingering, transition at 223:5 */ EntryRow::at(4), /* Returned, transition at 226:7 */ EntryRow::NONE, /* Failed, transition at 240:5 */ EntryRow::NONE, /* Failed, transition at 243:5 */ EntryRow::NONE, /* Failed, transition at 246:5 */ EntryRow::at(22), /* Held, initial */ EntryRow::NONE, /* Judging, initial */ EntryRow::NONE, /* Lingering, initial */ EntryRow::NONE, /* the document's initial transition */ EntryRow::at(4)],
+        entry_paths: &[/* entering Receiving */ EntryStep::count(1), /* Receiving */ EntryStep::new(StateId(2), false), /* entering Deciding */ EntryStep::count(1), /* Deciding */ EntryStep::new(StateId(1), false), /* entering Free */ EntryStep::count(1), /* Free */ EntryStep::new(StateId(0), false), /* entering Held, Kept */ EntryStep::count(2), /* Held */ EntryStep::new(StateId(3), true), /* Kept */ EntryStep::new(StateId(4), false), /* entering Held, Judging, Quiet */ EntryStep::count(3), /* Held */ EntryStep::new(StateId(3), false), /* Judging */ EntryStep::new(StateId(5), true), /* Quiet */ EntryStep::new(StateId(6), false), /* entering Failed */ EntryStep::count(1), /* Failed */ EntryStep::new(StateId(11), false), /* entering Lingering, Returned */ EntryStep::count(2), /* Lingering */ EntryStep::new(StateId(8), true), /* Returned */ EntryStep::new(StateId(9), false), /* entering EndAsked */ EntryStep::count(1), /* EndAsked */ EntryStep::new(StateId(7), false), /* entering Kept */ EntryStep::count(1), /* Kept */ EntryStep::new(StateId(4), false), /* entering Lingering, Lost */ EntryStep::count(2), /* Lingering */ EntryStep::new(StateId(8), false), /* Lost */ EntryStep::new(StateId(10), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 2, 7, 16, 16, 20, 20, 26, 32, 32, 36, 39, 42],
-            cells: &[CandidateCell::new(EventId(11), 0), CandidateCell::new(EventId(14), 2), CandidateCell::new(EventId(0), 4), CandidateCell::new(EventId(12), 6), CandidateCell::new(EventId(13), 8), CandidateCell::new(EventId(14), 10), CandidateCell::new(EventId(18), 12), CandidateCell::new(EventId(1), 14), CandidateCell::new(EventId(4), 16), CandidateCell::new(EventId(6), 18), CandidateCell::new(EventId(10), 20), CandidateCell::new(EventId(13), 22), CandidateCell::new(EventId(15), 24), CandidateCell::new(EventId(16), 26), CandidateCell::new(EventId(17), 28), CandidateCell::new(EventId(18), 30), CandidateCell::new(EventId(1), 32), CandidateCell::new(EventId(9), 34), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 40), CandidateCell::new(EventId(3), 43), CandidateCell::new(EventId(7), 45), CandidateCell::new(EventId(8), 47), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 49), CandidateCell::new(EventId(3), 43), CandidateCell::new(EventId(7), 52), CandidateCell::new(EventId(8), 47), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 54), CandidateCell::new(EventId(5), 56), CandidateCell::new(EventId(13), 58), CandidateCell::new(EventId(18), 60), CandidateCell::new(EventId(1), 54), CandidateCell::new(EventId(5), 56), CandidateCell::new(EventId(18), 60), CandidateCell::new(EventId(1), 62), CandidateCell::new(EventId(2), 64), CandidateCell::new(EventId(18), 66)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(2), Candidate::new(TransitionId(22)), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(2), Candidate::new(TransitionId(24)), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(28)), Candidate::count(1), Candidate::new(TransitionId(29)), Candidate::count(1), Candidate::new(TransitionId(27)), Candidate::count(1), Candidate::new(TransitionId(30)), Candidate::count(1), Candidate::new(TransitionId(32)), Candidate::count(1), Candidate::new(TransitionId(31))],
+            first_cell: &[/* Free */ 0, /* Deciding */ 2, /* Receiving */ 7, /* Held */ 16, /* Kept */ 16, /* Judging */ 20, /* Quiet */ 20, /* EndAsked */ 26, /* Lingering */ 32, /* Returned */ 32, /* Lost */ 36, /* Failed */ 39, /* end */ 42],
+            cells: &[/* Free on offer.asked */ CandidateCell::new(EventId(11), 0), /* Free on offer.taken */ CandidateCell::new(EventId(14), 2), /* Deciding on decision.over */ CandidateCell::new(EventId(0), 4), /* Deciding on offer.refused */ CandidateCell::new(EventId(12), 6), /* Deciding on offer.repeated */ CandidateCell::new(EventId(13), 8), /* Deciding on offer.taken */ CandidateCell::new(EventId(14), 10), /* Deciding on sender.aborted */ CandidateCell::new(EventId(18), 12), /* Receiving on end.asked */ CandidateCell::new(EventId(1), 14), /* Receiving on lease.over */ CandidateCell::new(EventId(4), 16), /* Receiving on message.asked */ CandidateCell::new(EventId(6), 18), /* Receiving on message.whole */ CandidateCell::new(EventId(10), 20), /* Receiving on offer.repeated */ CandidateCell::new(EventId(13), 22), /* Receiving on piece.taken */ CandidateCell::new(EventId(15), 24), /* Receiving on piece.wrong */ CandidateCell::new(EventId(16), 26), /* Receiving on receiver.cancelled */ CandidateCell::new(EventId(17), 28), /* Receiving on sender.aborted */ CandidateCell::new(EventId(18), 30), /* Kept on end.asked */ CandidateCell::new(EventId(1), 32), /* Kept on message.returned */ CandidateCell::new(EventId(9), 34), /* Kept on offer.repeated */ CandidateCell::new(EventId(13), 36), /* Kept on sender.aborted */ CandidateCell::new(EventId(18), 38), /* Quiet on end.asked */ CandidateCell::new(EventId(1), 40), /* Quiet on judge.over */ CandidateCell::new(EventId(3), 43), /* Quiet on message.judged */ CandidateCell::new(EventId(7), 45), /* Quiet on message.rejected */ CandidateCell::new(EventId(8), 47), /* Quiet on offer.repeated */ CandidateCell::new(EventId(13), 36), /* Quiet on sender.aborted */ CandidateCell::new(EventId(18), 38), /* EndAsked on end.asked */ CandidateCell::new(EventId(1), 49), /* EndAsked on judge.over */ CandidateCell::new(EventId(3), 43), /* EndAsked on message.judged */ CandidateCell::new(EventId(7), 52), /* EndAsked on message.rejected */ CandidateCell::new(EventId(8), 47), /* EndAsked on offer.repeated */ CandidateCell::new(EventId(13), 36), /* EndAsked on sender.aborted */ CandidateCell::new(EventId(18), 38), /* Returned on end.asked */ CandidateCell::new(EventId(1), 54), /* Returned on linger.over */ CandidateCell::new(EventId(5), 56), /* Returned on offer.repeated */ CandidateCell::new(EventId(13), 58), /* Returned on sender.aborted */ CandidateCell::new(EventId(18), 60), /* Lost on end.asked */ CandidateCell::new(EventId(1), 54), /* Lost on linger.over */ CandidateCell::new(EventId(5), 56), /* Lost on sender.aborted */ CandidateCell::new(EventId(18), 60), /* Failed on end.asked */ CandidateCell::new(EventId(1), 62), /* Failed on failure.told */ CandidateCell::new(EventId(2), 64), /* Failed on sender.aborted */ CandidateCell::new(EventId(18), 66)],
+            candidates: &[/* Free, transition at 103:5 */ Candidate::count(1), /* Free, transition at 103:5 */ Candidate::new(TransitionId(1)), /* Free, transition at 100:5 */ Candidate::count(1), /* Free, transition at 100:5 */ Candidate::new(TransitionId(0)), /* Deciding, transition at 120:5 */ Candidate::count(1), /* Deciding, transition at 120:5 */ Candidate::new(TransitionId(4)), /* Deciding, transition at 116:5 */ Candidate::count(1), /* Deciding, transition at 116:5 */ Candidate::new(TransitionId(3)), /* Deciding, transition at 123:5 */ Candidate::count(1), /* Deciding, transition at 123:5 */ Candidate::new(TransitionId(5)), /* Deciding, transition at 113:5 */ Candidate::count(1), /* Deciding, transition at 113:5 */ Candidate::new(TransitionId(2)), /* Deciding, transition at 124:5 */ Candidate::count(1), /* Deciding, transition at 124:5 */ Candidate::new(TransitionId(6)), /* Receiving, transition at 145:5 */ Candidate::count(1), /* Receiving, transition at 145:5 */ Candidate::new(TransitionId(12)), /* Receiving, transition at 151:5 */ Candidate::count(1), /* Receiving, transition at 151:5 */ Candidate::new(TransitionId(14)), /* Receiving, transition at 140:5 */ Candidate::count(1), /* Receiving, transition at 140:5 */ Candidate::new(TransitionId(10)), /* Receiving, transition at 139:5 */ Candidate::count(1), /* Receiving, transition at 139:5 */ Candidate::new(TransitionId(9)), /* Receiving, transition at 134:5 */ Candidate::count(1), /* Receiving, transition at 134:5 */ Candidate::new(TransitionId(7)), /* Receiving, transition at 138:5 */ Candidate::count(1), /* Receiving, transition at 138:5 */ Candidate::new(TransitionId(8)), /* Receiving, transition at 141:5 */ Candidate::count(1), /* Receiving, transition at 141:5 */ Candidate::new(TransitionId(11)), /* Receiving, transition at 154:5 */ Candidate::count(1), /* Receiving, transition at 154:5 */ Candidate::new(TransitionId(15)), /* Receiving, transition at 148:5 */ Candidate::count(1), /* Receiving, transition at 148:5 */ Candidate::new(TransitionId(13)), /* Held, transition at 169:5 */ Candidate::count(1), /* Held, transition at 169:5 */ Candidate::new(TransitionId(17)), /* Kept, transition at 177:7 */ Candidate::count(1), /* Kept, transition at 177:7 */ Candidate::new(TransitionId(19)), /* Held, transition at 166:5 */ Candidate::count(1), /* Held, transition at 166:5 */ Candidate::new(TransitionId(16)), /* Held, transition at 172:5 */ Candidate::count(1), /* Held, transition at 172:5 */ Candidate::new(TransitionId(18)), /* Quiet, transition at 196:9; Held, transition at 169:5 */ Candidate::count(2), /* Quiet, transition at 196:9 */ Candidate::new(TransitionId(22)), /* Held, transition at 169:5 */ Candidate::new(TransitionId(17)), /* Judging, transition at 191:7 */ Candidate::count(1), /* Judging, transition at 191:7 */ Candidate::new(TransitionId(21)), /* Quiet, transition at 197:9 */ Candidate::count(1), /* Quiet, transition at 197:9 */ Candidate::new(TransitionId(23)), /* Judging, transition at 188:7 */ Candidate::count(1), /* Judging, transition at 188:7 */ Candidate::new(TransitionId(20)), /* EndAsked, transition at 202:9; Held, transition at 169:5 */ Candidate::count(2), /* EndAsked, transition at 202:9 */ Candidate::new(TransitionId(24)), /* Held, transition at 169:5 */ Candidate::new(TransitionId(17)), /* EndAsked, transition at 203:9 */ Candidate::count(1), /* EndAsked, transition at 203:9 */ Candidate::new(TransitionId(25)), /* Lingering, transition at 217:5 */ Candidate::count(1), /* Lingering, transition at 217:5 */ Candidate::new(TransitionId(26)), /* Lingering, transition at 223:5 */ Candidate::count(1), /* Lingering, transition at 223:5 */ Candidate::new(TransitionId(28)), /* Returned, transition at 226:7 */ Candidate::count(1), /* Returned, transition at 226:7 */ Candidate::new(TransitionId(29)), /* Lingering, transition at 220:5 */ Candidate::count(1), /* Lingering, transition at 220:5 */ Candidate::new(TransitionId(27)), /* Failed, transition at 240:5 */ Candidate::count(1), /* Failed, transition at 240:5 */ Candidate::new(TransitionId(30)), /* Failed, transition at 246:5 */ Candidate::count(1), /* Failed, transition at 246:5 */ Candidate::new(TransitionId(32)), /* Failed, transition at 243:5 */ Candidate::count(1), /* Failed, transition at 243:5 */ Candidate::new(TransitionId(31))],
         }),
     }
 };
@@ -797,21 +797,23 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => TransferReceivingState::Free,
-            1 => TransferReceivingState::Deciding,
-            2 => TransferReceivingState::Receiving,
-            3 => TransferReceivingState::Held,
-            4 => TransferReceivingState::Kept,
-            5 => TransferReceivingState::Judging,
-            6 => TransferReceivingState::Quiet,
-            7 => TransferReceivingState::EndAsked,
-            8 => TransferReceivingState::Lingering,
-            9 => TransferReceivingState::Returned,
-            10 => TransferReceivingState::Lost,
-            11 => TransferReceivingState::Failed,
+        match id {
+            TransferReceivingState::ID_Free => TransferReceivingState::Free,
+            TransferReceivingState::ID_Deciding => TransferReceivingState::Deciding,
+            TransferReceivingState::ID_Receiving => TransferReceivingState::Receiving,
+            TransferReceivingState::ID_Held => TransferReceivingState::Held,
+            TransferReceivingState::ID_Kept => TransferReceivingState::Kept,
+            TransferReceivingState::ID_Judging => TransferReceivingState::Judging,
+            TransferReceivingState::ID_Quiet => TransferReceivingState::Quiet,
+            TransferReceivingState::ID_EndAsked => TransferReceivingState::EndAsked,
+            TransferReceivingState::ID_Lingering => TransferReceivingState::Lingering,
+            TransferReceivingState::ID_Returned => TransferReceivingState::Returned,
+            TransferReceivingState::ID_Lost => TransferReceivingState::Lost,
+            TransferReceivingState::ID_Failed => TransferReceivingState::Failed,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -823,27 +825,27 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => TransferReceivingEvent::DecisionOver,
-            1 => TransferReceivingEvent::EndAsked,
-            2 => TransferReceivingEvent::FailureTold,
-            3 => TransferReceivingEvent::JudgeOver,
-            4 => TransferReceivingEvent::LeaseOver,
-            5 => TransferReceivingEvent::LingerOver,
-            6 => TransferReceivingEvent::MessageAsked,
-            7 => TransferReceivingEvent::MessageJudged,
-            8 => TransferReceivingEvent::MessageRejected,
-            9 => TransferReceivingEvent::MessageReturned,
-            10 => TransferReceivingEvent::MessageWhole,
-            11 => TransferReceivingEvent::OfferAsked,
-            12 => TransferReceivingEvent::OfferRefused,
-            13 => TransferReceivingEvent::OfferRepeated,
-            14 => TransferReceivingEvent::OfferTaken,
-            15 => TransferReceivingEvent::PieceTaken,
-            16 => TransferReceivingEvent::PieceWrong,
-            17 => TransferReceivingEvent::ReceiverCancelled,
-            18 => TransferReceivingEvent::SenderAborted,
-            19 => TransferReceivingEvent::Null,
+        match id {
+            TransferReceivingEvent::ID_DecisionOver => TransferReceivingEvent::DecisionOver,
+            TransferReceivingEvent::ID_EndAsked => TransferReceivingEvent::EndAsked,
+            TransferReceivingEvent::ID_FailureTold => TransferReceivingEvent::FailureTold,
+            TransferReceivingEvent::ID_JudgeOver => TransferReceivingEvent::JudgeOver,
+            TransferReceivingEvent::ID_LeaseOver => TransferReceivingEvent::LeaseOver,
+            TransferReceivingEvent::ID_LingerOver => TransferReceivingEvent::LingerOver,
+            TransferReceivingEvent::ID_MessageAsked => TransferReceivingEvent::MessageAsked,
+            TransferReceivingEvent::ID_MessageJudged => TransferReceivingEvent::MessageJudged,
+            TransferReceivingEvent::ID_MessageRejected => TransferReceivingEvent::MessageRejected,
+            TransferReceivingEvent::ID_MessageReturned => TransferReceivingEvent::MessageReturned,
+            TransferReceivingEvent::ID_MessageWhole => TransferReceivingEvent::MessageWhole,
+            TransferReceivingEvent::ID_OfferAsked => TransferReceivingEvent::OfferAsked,
+            TransferReceivingEvent::ID_OfferRefused => TransferReceivingEvent::OfferRefused,
+            TransferReceivingEvent::ID_OfferRepeated => TransferReceivingEvent::OfferRepeated,
+            TransferReceivingEvent::ID_OfferTaken => TransferReceivingEvent::OfferTaken,
+            TransferReceivingEvent::ID_PieceTaken => TransferReceivingEvent::PieceTaken,
+            TransferReceivingEvent::ID_PieceWrong => TransferReceivingEvent::PieceWrong,
+            TransferReceivingEvent::ID_ReceiverCancelled => TransferReceivingEvent::ReceiverCancelled,
+            TransferReceivingEvent::ID_SenderAborted => TransferReceivingEvent::SenderAborted,
+            TransferReceivingEvent::ID_Null => TransferReceivingEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1883,7 +1885,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_30();
+        self.sce_effect_8d6837a55627ca3b();
         Ok(())
     }
 
@@ -1941,12 +1943,12 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Free => match event {
                 TransferReceivingEvent::OfferAsked => {
                     self.run.observe(TransferReceivingState::Free, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_cc1656f3dfff110f();
                     return;
                 }
                 TransferReceivingEvent::OfferTaken => {
                     self.run.observe(TransferReceivingState::Free, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c63ad62c327252e8();
                     return;
                 }
                 _ => {}
@@ -1954,27 +1956,27 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Deciding => match event {
                 TransferReceivingEvent::DecisionOver => {
                     self.run.observe(TransferReceivingState::Deciding, 2);
-                    self.sce_effect_2();
+                    self.sce_effect_1402e16e01e18dd0();
                     return;
                 }
                 TransferReceivingEvent::OfferRefused => {
                     self.run.observe(TransferReceivingState::Deciding, 1);
-                    self.sce_effect_3();
+                    self.sce_effect_272cdab58403a329();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
                     self.run.observe(TransferReceivingState::Deciding, 3);
-                    self.sce_effect_4();
+                    self.sce_effect_793d88a7e02d3acc();
                     return;
                 }
                 TransferReceivingEvent::OfferTaken => {
                     self.run.observe(TransferReceivingState::Deciding, 0);
-                    self.sce_effect_5();
+                    self.sce_effect_06fb1f5d66833a57();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Deciding, 4);
-                    self.sce_effect_6();
+                    self.sce_effect_11de0cfcc538af16();
                     return;
                 }
                 _ => {}
@@ -1982,47 +1984,47 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Receiving => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Receiving, 5);
-                    self.sce_effect_7();
+                    self.sce_effect_b1462b2770db8982();
                     return;
                 }
                 TransferReceivingEvent::LeaseOver => {
                     self.run.observe(TransferReceivingState::Receiving, 7);
-                    self.sce_effect_8();
+                    self.sce_effect_d3f97d36c6a633f6();
                     return;
                 }
                 TransferReceivingEvent::MessageAsked => {
                     self.run.observe(TransferReceivingState::Receiving, 3);
-                    self.sce_effect_9();
+                    self.sce_effect_3553c43016f846b2();
                     return;
                 }
                 TransferReceivingEvent::MessageWhole => {
                     self.run.observe(TransferReceivingState::Receiving, 2);
-                    self.sce_effect_10();
+                    self.sce_effect_5ecf15f9d5a6c02c();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
                     self.run.observe(TransferReceivingState::Receiving, 0);
-                    self.sce_effect_11();
+                    self.sce_effect_075a727be3c4ef87();
                     return;
                 }
                 TransferReceivingEvent::PieceTaken => {
                     self.run.observe(TransferReceivingState::Receiving, 1);
-                    self.sce_effect_12();
+                    self.sce_effect_f99ec52dca858b80();
                     return;
                 }
                 TransferReceivingEvent::PieceWrong => {
                     self.run.observe(TransferReceivingState::Receiving, 4);
-                    self.sce_effect_13();
+                    self.sce_effect_84f63348acbd7d44();
                     return;
                 }
                 TransferReceivingEvent::ReceiverCancelled => {
                     self.run.observe(TransferReceivingState::Receiving, 8);
-                    self.sce_effect_14();
+                    self.sce_effect_3db25a9628f19c4d();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Receiving, 6);
-                    self.sce_effect_15();
+                    self.sce_effect_8c7cd7fa34b7f201();
                     return;
                 }
                 _ => {}
@@ -2030,22 +2032,22 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Kept => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Held, 1);
-                    self.sce_effect_16();
+                    self.sce_effect_f08d54f8dbe05053();
                     return;
                 }
                 TransferReceivingEvent::MessageReturned => {
                     self.run.observe(TransferReceivingState::Kept, 0);
-                    self.sce_effect_17();
+                    self.sce_effect_c27b64961aee91c9();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
                     self.run.observe(TransferReceivingState::Held, 0);
-                    self.sce_effect_18();
+                    self.sce_effect_3d2e60e42abb0c27();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Held, 2);
-                    self.sce_effect_19();
+                    self.sce_effect_d5670d0d3958009e();
                     return;
                 }
                 _ => {}
@@ -2053,32 +2055,32 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Quiet => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Quiet, 0);
-                    self.sce_effect_20();
+                    self.sce_effect_83abf1601b24ccfd();
                     return;
                 }
                 TransferReceivingEvent::JudgeOver => {
                     self.run.observe(TransferReceivingState::Judging, 1);
-                    self.sce_effect_21();
+                    self.sce_effect_2d69128042846ffd();
                     return;
                 }
                 TransferReceivingEvent::MessageJudged => {
                     self.run.observe(TransferReceivingState::Quiet, 1);
-                    self.sce_effect_22();
+                    self.sce_effect_796a84f616b78b08();
                     return;
                 }
                 TransferReceivingEvent::MessageRejected => {
                     self.run.observe(TransferReceivingState::Judging, 0);
-                    self.sce_effect_23();
+                    self.sce_effect_63865ce7f045ec00();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
                     self.run.observe(TransferReceivingState::Held, 0);
-                    self.sce_effect_24();
+                    self.sce_effect_c3fb56e600f60527();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Held, 2);
-                    self.sce_effect_25();
+                    self.sce_effect_08d9640586aec26b();
                     return;
                 }
                 _ => {}
@@ -2086,32 +2088,32 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::EndAsked => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::EndAsked, 0);
-                    self.sce_effect_20();
+                    self.sce_effect_83abf1601b24ccfd();
                     return;
                 }
                 TransferReceivingEvent::JudgeOver => {
                     self.run.observe(TransferReceivingState::Judging, 1);
-                    self.sce_effect_21();
+                    self.sce_effect_2d69128042846ffd();
                     return;
                 }
                 TransferReceivingEvent::MessageJudged => {
                     self.run.observe(TransferReceivingState::EndAsked, 1);
-                    self.sce_effect_26();
+                    self.sce_effect_e587ac2e524e572a();
                     return;
                 }
                 TransferReceivingEvent::MessageRejected => {
                     self.run.observe(TransferReceivingState::Judging, 0);
-                    self.sce_effect_23();
+                    self.sce_effect_63865ce7f045ec00();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
                     self.run.observe(TransferReceivingState::Held, 0);
-                    self.sce_effect_27();
+                    self.sce_effect_b456203006b1b998();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Held, 2);
-                    self.sce_effect_28();
+                    self.sce_effect_ab198200b48984d3();
                     return;
                 }
                 _ => {}
@@ -2119,22 +2121,22 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Returned => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Lingering, 0);
-                    self.sce_effect_29();
+                    self.sce_effect_363b3e3fd8835365();
                     return;
                 }
                 TransferReceivingEvent::LingerOver => {
                     self.run.observe(TransferReceivingState::Lingering, 2);
-                    self.sce_effect_30();
+                    self.sce_effect_8d6837a55627ca3b();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
                     self.run.observe(TransferReceivingState::Returned, 0);
-                    self.sce_effect_31();
+                    self.sce_effect_0b93c2542f61f734();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Lingering, 1);
-                    self.sce_effect_32();
+                    self.sce_effect_68d34d392ff7bf5a();
                     return;
                 }
                 _ => {}
@@ -2142,17 +2144,17 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Lost => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Lingering, 0);
-                    self.sce_effect_33();
+                    self.sce_effect_7a90939cb8ed251f();
                     return;
                 }
                 TransferReceivingEvent::LingerOver => {
                     self.run.observe(TransferReceivingState::Lingering, 2);
-                    self.sce_effect_30();
+                    self.sce_effect_8d6837a55627ca3b();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Lingering, 1);
-                    self.sce_effect_34();
+                    self.sce_effect_1e8c002f7ffbfa44();
                     return;
                 }
                 _ => {}
@@ -2160,17 +2162,17 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Failed => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Failed, 0);
-                    self.sce_effect_35();
+                    self.sce_effect_8eb9b9439ec6ebf2();
                     return;
                 }
                 TransferReceivingEvent::FailureTold => {
                     self.run.observe(TransferReceivingState::Failed, 2);
-                    self.sce_effect_36();
+                    self.sce_effect_2c4d3238c2271f57();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Failed, 1);
-                    self.sce_effect_37();
+                    self.sce_effect_42af141515b9a449();
                     return;
                 }
                 _ => {}
@@ -2192,224 +2194,262 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(TransferReceivingState::Deciding);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.policy.sce_content_0();
-        self.sce_entries_1();
-        self.run.enter(TransferReceivingState::Receiving);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.policy.sce_content_4();
-        self.run.enter(TransferReceivingState::Free);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.policy.sce_content_3();
-        self.run.enter(TransferReceivingState::Free);
-    }
-
-    fn sce_effect_4(&mut self) {
-        self.run.enter(TransferReceivingState::Deciding);
-    }
-
-    fn sce_effect_5(&mut self) {
+    // exits [], runs [Deciding, transition at 113:5], enters [Receiving (enter true, initial false, invokes false)], is in Receiving
+    fn sce_effect_06fb1f5d66833a57(&mut self) {
         self.policy.sce_content_2();
-        self.sce_entries_1();
+        self.sce_entries_da6ecf576d9676bf();
         self.run.enter(TransferReceivingState::Receiving);
     }
 
-    fn sce_effect_6(&mut self) {
-        self.policy.sce_content_6();
-        self.run.enter(TransferReceivingState::Free);
-    }
-
-    fn sce_effect_7(&mut self) {
-        self.policy.sce_content_12();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_8(&mut self) {
-        self.policy.sce_content_14();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_9(&mut self) {
-        self.sce_entries_3();
-        self.run.enter(TransferReceivingState::Quiet);
-    }
-
-    fn sce_effect_10(&mut self) {
-        self.sce_entries_4();
-        self.run.enter(TransferReceivingState::Kept);
-    }
-
-    fn sce_effect_11(&mut self) {
+    // exits [], runs [Receiving, transition at 134:5], enters [], is in Receiving
+    fn sce_effect_075a727be3c4ef87(&mut self) {
         self.policy.sce_content_7();
         self.run.enter(TransferReceivingState::Receiving);
     }
 
-    fn sce_effect_12(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(TransferReceivingState::Receiving);
-    }
-
-    fn sce_effect_13(&mut self) {
-        self.policy.sce_content_11();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_14(&mut self) {
-        self.policy.sce_content_15();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_15(&mut self) {
-        self.policy.sce_content_13();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_16(&mut self) {
-        self.policy.sce_content_17();
-        self.run.enter(TransferReceivingState::Kept);
-    }
-
-    fn sce_effect_17(&mut self) {
-        self.sce_entries_5();
-        self.run.enter(TransferReceivingState::Returned);
-    }
-
-    fn sce_effect_18(&mut self) {
-        self.policy.sce_content_16();
-        self.run.enter(TransferReceivingState::Kept);
-    }
-
-    fn sce_effect_19(&mut self) {
-        self.policy.sce_content_18();
-        self.run.enter(TransferReceivingState::Kept);
-    }
-
-    fn sce_effect_20(&mut self) {
-        self.run.enter(TransferReceivingState::EndAsked);
-    }
-
-    fn sce_effect_21(&mut self) {
-        self.policy.sce_content_21();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_22(&mut self) {
-        self.run.enter(TransferReceivingState::Kept);
-    }
-
-    fn sce_effect_23(&mut self) {
-        self.policy.sce_content_20();
-        self.sce_entries_2();
-        self.run.enter(TransferReceivingState::Failed);
-    }
-
-    fn sce_effect_24(&mut self) {
-        self.policy.sce_content_16();
-        self.run.enter(TransferReceivingState::Quiet);
-    }
-
-    fn sce_effect_25(&mut self) {
+    // exits [], runs [Held, transition at 172:5], enters [], is in Quiet
+    fn sce_effect_08d9640586aec26b(&mut self) {
         self.policy.sce_content_18();
         self.run.enter(TransferReceivingState::Quiet);
     }
 
-    fn sce_effect_26(&mut self) {
-        self.policy.sce_content_25();
-        self.run.enter(TransferReceivingState::Kept);
-    }
-
-    fn sce_effect_27(&mut self) {
-        self.policy.sce_content_16();
-        self.run.enter(TransferReceivingState::EndAsked);
-    }
-
-    fn sce_effect_28(&mut self) {
-        self.policy.sce_content_18();
-        self.run.enter(TransferReceivingState::EndAsked);
-    }
-
-    fn sce_effect_29(&mut self) {
-        self.policy.sce_content_26();
-        self.run.enter(TransferReceivingState::Returned);
-    }
-
-    fn sce_effect_30(&mut self) {
-        self.run.enter(TransferReceivingState::Free);
-    }
-
-    fn sce_effect_31(&mut self) {
+    // exits [], runs [Returned, transition at 226:7], enters [], is in Returned
+    fn sce_effect_0b93c2542f61f734(&mut self) {
         self.policy.sce_content_29();
         self.run.enter(TransferReceivingState::Returned);
     }
 
-    fn sce_effect_32(&mut self) {
-        self.policy.sce_content_27();
-        self.run.enter(TransferReceivingState::Returned);
+    // exits [], runs [Deciding, transition at 124:5], enters [], is in Free
+    fn sce_effect_11de0cfcc538af16(&mut self) {
+        self.policy.sce_content_6();
+        self.run.enter(TransferReceivingState::Free);
     }
 
-    fn sce_effect_33(&mut self) {
-        self.policy.sce_content_26();
+    // exits [], runs [Deciding, transition at 120:5], enters [], is in Free
+    fn sce_effect_1402e16e01e18dd0(&mut self) {
+        self.policy.sce_content_4();
+        self.run.enter(TransferReceivingState::Free);
+    }
+
+    // exits [], runs [Lingering, transition at 220:5], enters [], is in Lost
+    fn sce_effect_1e8c002f7ffbfa44(&mut self) {
+        self.policy.sce_content_27();
         self.run.enter(TransferReceivingState::Lost);
     }
 
-    fn sce_effect_34(&mut self) {
-        self.policy.sce_content_27();
+    // exits [], runs [Deciding, transition at 116:5], enters [], is in Free
+    fn sce_effect_272cdab58403a329(&mut self) {
+        self.policy.sce_content_3();
+        self.run.enter(TransferReceivingState::Free);
+    }
+
+    // exits [], runs [], enters [Lingering (enter true, initial false, invokes false)], is in Lost
+    fn sce_effect_2c4d3238c2271f57(&mut self) {
+        self.sce_entries_a46ab4e9d9e000f3();
         self.run.enter(TransferReceivingState::Lost);
     }
 
-    fn sce_effect_35(&mut self) {
-        self.policy.sce_content_30();
+    // exits [], runs [Judging, transition at 191:7], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_2d69128042846ffd(&mut self) {
+        self.policy.sce_content_21();
+        self.sce_entries_f7d3344dd95c18ca();
         self.run.enter(TransferReceivingState::Failed);
     }
 
-    fn sce_effect_36(&mut self) {
-        self.sce_entries_5();
-        self.run.enter(TransferReceivingState::Lost);
+    // exits [], runs [], enters [Held (enter true, initial false, invokes false) Judging (enter true, initial false, invokes false)], is in Quiet
+    fn sce_effect_3553c43016f846b2(&mut self) {
+        self.sce_entries_8f75e150dfc63fb7();
+        self.run.enter(TransferReceivingState::Quiet);
     }
 
-    fn sce_effect_37(&mut self) {
+    // exits [], runs [Lingering, transition at 217:5], enters [], is in Returned
+    fn sce_effect_363b3e3fd8835365(&mut self) {
+        self.policy.sce_content_26();
+        self.run.enter(TransferReceivingState::Returned);
+    }
+
+    // exits [], runs [Held, transition at 166:5], enters [], is in Kept
+    fn sce_effect_3d2e60e42abb0c27(&mut self) {
+        self.policy.sce_content_16();
+        self.run.enter(TransferReceivingState::Kept);
+    }
+
+    // exits [], runs [Receiving, transition at 154:5], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_3db25a9628f19c4d(&mut self) {
+        self.policy.sce_content_15();
+        self.sce_entries_f7d3344dd95c18ca();
+        self.run.enter(TransferReceivingState::Failed);
+    }
+
+    // exits [], runs [Failed, transition at 243:5], enters [], is in Failed
+    fn sce_effect_42af141515b9a449(&mut self) {
         self.policy.sce_content_31();
         self.run.enter(TransferReceivingState::Failed);
     }
 
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_1();
+    // exits [], runs [], enters [Held (enter true, initial false, invokes false)], is in Kept
+    fn sce_effect_5ecf15f9d5a6c02c(&mut self) {
+        self.sce_entries_4b0a2af386b9bc09();
+        self.run.enter(TransferReceivingState::Kept);
     }
 
-    fn sce_entries_1(&mut self) {
-        self.policy.sce_enter_2();
+    // exits [], runs [Judging, transition at 188:7], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_63865ce7f045ec00(&mut self) {
+        self.policy.sce_content_20();
+        self.sce_entries_f7d3344dd95c18ca();
+        self.run.enter(TransferReceivingState::Failed);
     }
 
-    fn sce_entries_2(&mut self) {
-        self.policy.sce_enter_11();
+    // exits [], runs [Lingering, transition at 220:5], enters [], is in Returned
+    fn sce_effect_68d34d392ff7bf5a(&mut self) {
+        self.policy.sce_content_27();
+        self.run.enter(TransferReceivingState::Returned);
     }
 
-    fn sce_entries_3(&mut self) {
+    // exits [], runs [], enters [], is in Deciding
+    fn sce_effect_793d88a7e02d3acc(&mut self) {
+        self.run.enter(TransferReceivingState::Deciding);
+    }
+
+    // exits [], runs [], enters [], is in Kept
+    fn sce_effect_796a84f616b78b08(&mut self) {
+        self.run.enter(TransferReceivingState::Kept);
+    }
+
+    // exits [], runs [Lingering, transition at 217:5], enters [], is in Lost
+    fn sce_effect_7a90939cb8ed251f(&mut self) {
+        self.policy.sce_content_26();
+        self.run.enter(TransferReceivingState::Lost);
+    }
+
+    // exits [], runs [], enters [], is in EndAsked
+    fn sce_effect_83abf1601b24ccfd(&mut self) {
+        self.run.enter(TransferReceivingState::EndAsked);
+    }
+
+    // exits [], runs [Receiving, transition at 141:5], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_84f63348acbd7d44(&mut self) {
+        self.policy.sce_content_11();
+        self.sce_entries_f7d3344dd95c18ca();
+        self.run.enter(TransferReceivingState::Failed);
+    }
+
+    // exits [], runs [Receiving, transition at 148:5], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_8c7cd7fa34b7f201(&mut self) {
+        self.policy.sce_content_13();
+        self.sce_entries_f7d3344dd95c18ca();
+        self.run.enter(TransferReceivingState::Failed);
+    }
+
+    // exits [], runs [], enters [], is in Free
+    fn sce_effect_8d6837a55627ca3b(&mut self) {
+        self.run.enter(TransferReceivingState::Free);
+    }
+
+    // exits [], runs [Failed, transition at 240:5], enters [], is in Failed
+    fn sce_effect_8eb9b9439ec6ebf2(&mut self) {
+        self.policy.sce_content_30();
+        self.run.enter(TransferReceivingState::Failed);
+    }
+
+    // exits [], runs [Held, transition at 172:5], enters [], is in EndAsked
+    fn sce_effect_ab198200b48984d3(&mut self) {
+        self.policy.sce_content_18();
+        self.run.enter(TransferReceivingState::EndAsked);
+    }
+
+    // exits [], runs [Receiving, transition at 145:5], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_b1462b2770db8982(&mut self) {
+        self.policy.sce_content_12();
+        self.sce_entries_f7d3344dd95c18ca();
+        self.run.enter(TransferReceivingState::Failed);
+    }
+
+    // exits [], runs [Held, transition at 166:5], enters [], is in EndAsked
+    fn sce_effect_b456203006b1b998(&mut self) {
+        self.policy.sce_content_16();
+        self.run.enter(TransferReceivingState::EndAsked);
+    }
+
+    // exits [], runs [], enters [Lingering (enter true, initial false, invokes false)], is in Returned
+    fn sce_effect_c27b64961aee91c9(&mut self) {
+        self.sce_entries_a46ab4e9d9e000f3();
+        self.run.enter(TransferReceivingState::Returned);
+    }
+
+    // exits [], runs [Held, transition at 166:5], enters [], is in Quiet
+    fn sce_effect_c3fb56e600f60527(&mut self) {
+        self.policy.sce_content_16();
+        self.run.enter(TransferReceivingState::Quiet);
+    }
+
+    // exits [], runs [Free, transition at 100:5], enters [Receiving (enter true, initial false, invokes false)], is in Receiving
+    fn sce_effect_c63ad62c327252e8(&mut self) {
+        self.policy.sce_content_0();
+        self.sce_entries_da6ecf576d9676bf();
+        self.run.enter(TransferReceivingState::Receiving);
+    }
+
+    // exits [], runs [], enters [Deciding (enter true, initial false, invokes false)], is in Deciding
+    fn sce_effect_cc1656f3dfff110f(&mut self) {
+        self.sce_entries_ef504b08d1fa1e5f();
+        self.run.enter(TransferReceivingState::Deciding);
+    }
+
+    // exits [], runs [Receiving, transition at 151:5], enters [Failed (enter true, initial false, invokes false)], is in Failed
+    fn sce_effect_d3f97d36c6a633f6(&mut self) {
+        self.policy.sce_content_14();
+        self.sce_entries_f7d3344dd95c18ca();
+        self.run.enter(TransferReceivingState::Failed);
+    }
+
+    // exits [], runs [Held, transition at 172:5], enters [], is in Kept
+    fn sce_effect_d5670d0d3958009e(&mut self) {
+        self.policy.sce_content_18();
+        self.run.enter(TransferReceivingState::Kept);
+    }
+
+    // exits [], runs [EndAsked, transition at 203:9], enters [], is in Kept
+    fn sce_effect_e587ac2e524e572a(&mut self) {
+        self.policy.sce_content_25();
+        self.run.enter(TransferReceivingState::Kept);
+    }
+
+    // exits [], runs [Held, transition at 169:5], enters [], is in Kept
+    fn sce_effect_f08d54f8dbe05053(&mut self) {
+        self.policy.sce_content_17();
+        self.run.enter(TransferReceivingState::Kept);
+    }
+
+    // exits [], runs [], enters [Receiving (enter true, initial false, invokes false)], is in Receiving
+    fn sce_effect_f99ec52dca858b80(&mut self) {
+        self.sce_entries_da6ecf576d9676bf();
+        self.run.enter(TransferReceivingState::Receiving);
+    }
+
+    fn sce_entries_4b0a2af386b9bc09(&mut self) {
+        self.policy.sce_enter_3();
+    }
+
+    fn sce_entries_8f75e150dfc63fb7(&mut self) {
         self.policy.sce_enter_3();
         self.policy.sce_enter_5();
     }
 
-    fn sce_entries_4(&mut self) {
-        self.policy.sce_enter_3();
+    fn sce_entries_a46ab4e9d9e000f3(&mut self) {
+        self.policy.sce_enter_8();
     }
 
-    fn sce_entries_5(&mut self) {
-        self.policy.sce_enter_8();
+    fn sce_entries_da6ecf576d9676bf(&mut self) {
+        self.policy.sce_enter_2();
+    }
+
+    fn sce_entries_ef504b08d1fa1e5f(&mut self) {
+        self.policy.sce_enter_1();
+    }
+
+    fn sce_entries_f7d3344dd95c18ca(&mut self) {
+        self.policy.sce_enter_11();
     }
 }
 
