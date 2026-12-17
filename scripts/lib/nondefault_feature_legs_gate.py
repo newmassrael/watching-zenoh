@@ -126,6 +126,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "adds no door, the engine's leg with it runs the engine's tests over the agreement each "
         "link stamps, and the session core's legs with it run the table and its negotiation",
     ),
+    ("wz-capi-pico", "link-tls-psk-legacy-suite"): Exemption(
+        "forward",
+        "a `tls/` endpoint's pre-shared key on TLS 1.2 and its one suite, the cooperative engine's "
+        "feature of the same name: the keys are read as `link-tls-psk` reads them, and the "
+        "engine's leg with it carries puts over such a link",
+    ),
     ("wz-capi-pico", "interface-list-no-heap"): Exemption(
         "forward",
         "the host's interface list read from Linux's routing socket, the host runtime's feature of "

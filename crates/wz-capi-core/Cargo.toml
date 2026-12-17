@@ -904,6 +904,9 @@ tls-mbedtls = ["link-tls"]
 # default), over the cooperative engine's Mbed TLS channel alone: it turns nothing on here but
 # that channel.
 link-tls-psk = ["tls-mbedtls"]
+# A tls/ link's pre-shared key on TLS 1.2 and its one suite (`deploy/wz-config.toml`, off by
+# default): it turns nothing on here but the link of a key.
+link-tls-psk-legacy-suite = ["link-tls-psk"]
 # The dtls/ link, DTLS sessions of a pre-shared key over UDP (`deploy/wz-config.toml`, off by
 # default), over the cooperative engine's Mbed TLS alone: it turns nothing on here but that key and
 # the udp listener whose port a listen of it is.
