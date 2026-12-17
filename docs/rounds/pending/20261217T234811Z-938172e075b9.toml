@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OL-8d1 complete: a put is sent by one body, TxRoute::send, the write under the conduit lock compiled once inside it.
+'''
+changes = '''
+- TxConduits::take_conduit and SessionRuntime::take_own_lock take the lock in one place; write_under_lock deleted; the drain takes it the same way.
+- ABI pending record rest-puts-in-every-build; the ring-place form's tests compile again.
+'''
+verification = '''
+- clippy rc0 in ten forms; take_ 6, lent_push and put_ 68, transport_tx 48, group_tx 32, tx_pool 22 passed; static gates 19 rc0.
+- Kind: structural replacement complete; nostd -236, pdef -2080, api -1776, RAM 0.
+'''
+carry = '''
+- The DLL measure; tokio and router suites on the default take_own_lock.
+'''
