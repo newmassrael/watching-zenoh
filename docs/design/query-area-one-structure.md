@@ -248,3 +248,84 @@ Deleted: `SessionApi::answer_query`, the cooperative engine's `Replying` (its st
   met a seam of the door;
 - `end_answer`'s closures and `keyed_meta_run` stay: they are the Final's and the cache's, which
   Q5 and J8 reach.
+
+## 7. Q5: a query's Final as a count on its row
+
+Read at `5286bca835` (Q4 on main `8e39eed95e`). Bytes are **[measured]** from the explain report
+of `pico-api-coop-nostd` (zenoh-pico `6a881c21dad1`), by body and by the source a body's bytes
+came from, or **[estimate]**.
+
+### 7.1 zenoh-pico: one count, the Final at its last drop
+
+| body | B | what it does |
+|---|---:|---|
+| `_z_trigger_queryables` | 1,711 | `queryable.c` 676, `net/query.h` 500 (`_z_query_move_data`, inlined), the rest the inlined vector and cache reads: the queryables matched, one `_z_query_rc_t` made, each callback handed a clone of it, the last the query itself, then `_z_query_rc_drop(&query)` |
+| `_z_query_clear` | 95 | `if (!_Z_RC_IS_NULL(&q->_zn) && _z_query_send_reply_final(q) != _Z_RES_OK) {`: the Final leaves as the last reference goes, whoever held it |
+| `_z_query_free`, `z_query_drop`, `z_query_clone` | 51, 43, 17 | the count's three doors |
+| `z_query_take_from_loaned` | 296 | a callback's query taken whole |
+| `_z_parameters_has_anyke` | 131 | read once, into the query's `_anyke` (`dst->_anyke = implicit_anyke || _z_parameters_has_anyke(`); `z_query_accepts_replies` reads the field (`return _Z_RC_IN_VAL(query)->_anyke ?`) |
+
+A query with no queryable sends its Final at once (`_z_session_send_reply_final(zn, qid, is_local);`).
+There is no table of arrivals and no walk: the dispatch holds one reference like any callback's
+clone, and the Final is the count reaching zero.
+
+### 7.2 wz today
+
+| body | B | what it does |
+|---|---:|---|
+| `FinalHold` and its `Stage` (`query_rows.rs`) | 16 a row | the dispatch's hold is a stage (`Arriving`), not a count; `holds` counts calls and keeps |
+| `Kept`, `KeptRow`, `KeptAnswers` (`query_rows.rs`) | 2 a row, a second sequence | which of a row's holds are keeps, a column kept in step with the rows |
+| `FinalHolds::put_row`, `take_row` | 35, 47 | the two columns put and taken together |
+| `QueryPlane::end_arrivals`, `end_arrivals_unsent`, `end_next_arrival` | 210 + 118 + 15 | after a dispatch, a walk by generation finds each row still `Arriving` that owes its Final and lets its stage go |
+| `DirectFace::end_arrivals` (`direct.rs`) | in its caller | the walk's caller on each read |
+| `Arrival::owe_final`, `Arrival::close` | 61 + 17 + 13, 103 + 13 | a dispatch's two ends; `forget` and the debug defect for a third |
+| `RequestFinals` (`reply_stage.rs`) | its three implementers | `arrive`, `owe_final`, `close`, `forget`, `refused` over `Arrivals`, `LinkRows`, the engine's `Arriving` |
+| `z_query_accepts_replies` (pico) | 105 | the parameters read again on each call, though the row keeps `ANY_KEY` |
+| `lent_projection` | 169 + 40 + 8 + 36 | a lent query's projection beside the owned one's (`project_owned_query`) |
+
+### 7.3 The structure
+
+**Q5a, the dispatch's hold a count.** A Request's arrival puts its row with one hold, the
+dispatch's, and owes its Final of the Request's QoS from then on, as zenoh-pico's query owes it
+from its making. The dispatch's end lets go of that hold as a call or a keep does
+(`FinalHolds::release`), and the row goes, its Final handed to the place it came by, at the
+last release. A Request that owes none (dropped whole, or not answered by the session's rule for
+a key that resolves nowhere) withdraws its Final before its release. The dispatch releases its
+query once its callbacks returned and its replies were staged in the face's held frame, so the
+Final still follows them in that frame. Deleted: `Stage::Arriving`, `end_next_arrival`,
+`end_owed`, `end_arrival`, `end_owing`, `QueryPlane::end_arrivals` and `end_arrivals_unsent`,
+`DirectFace::end_arrivals`, `Arrival::owe_final`, `Arrival::hand_on`, `Arrival::untaken`,
+`RequestFinals::owe_final` and `forget`, and the count of forgotten Requests with the debug defect
+(an `Arrival` dropped is the dispatch's end, which owes the Final by construction).
+
+**Q5b, the keeps in the row.** The row's stage byte becomes its count of keeps: `Arriving` is gone
+(Q5a) and `Owed` is one more bit of the row's marks. The row stays 16 B and the second column
+goes, 2 B a row and one sequence's header less of the session's memory. A keep past 255 is
+refused, as one past the column's count is today. Deleted: `KeptAnswers`, `NoKeeps`, `Kept`,
+`KeptRow`, `KeptRows`, `FinalHolds::put_row`'s and `take_row`'s second store and
+`unput_row`.
+
+**Q5c, the parameters read once (register step F5-5).** The marshal a queryable is handed carries the reading
+the session made as the query arrived (`Session::accepts`, the row's `ANY_KEY`), and
+`z_query_accepts_replies` reads it, as zenoh-pico reads `_anyke`. Deleted: the door's second
+parse (`parameters_has_anyke` in `lent_query.rs`).
+
+**Q5d, one projection.** The lent query's projection and the owned one's are one body over the
+parts both read. Read line by line before its commit; its estimate stands until then.
+
+| step | target | estimate |
+|---|---|---:|
+| Q5a | J5's arrival and end: no walk, one end of a dispatch | -600 to -900 |
+| Q5b | the row's one store | -150 to -300, and RAM 2 B a row less |
+| Q5c | J5's `_anyke` read once | -100 to -150 |
+| Q5d | J5's one projection | -200 to -400 |
+
+**Tests, written first.** A query with no queryable is answered its Final at once; a query whose
+callback keeps it is answered its Final at the last drop of its copies and not at the dispatch's
+end; two Requests in one batch each end at their own dispatch's end, their Finals after their own
+replies; a Request the session drops whole sends no Final; a keep past the most a row counts is
+refused, the row unchanged; `z_query_accepts_replies` answers the arrival's reading after the
+parameters' bytes are let go of.
+
+**Commits.** This memo and the register's rows; then each of Q5a to Q5d, new body and deleted
+bodies in one commit, landed as it is ready.
