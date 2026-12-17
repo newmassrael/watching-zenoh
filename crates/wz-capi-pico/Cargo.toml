@@ -1537,7 +1537,7 @@ config-e2e = [
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. The
 # engine reports its faces through the port. Its doors are `core` and
 # `alloc` over the port's lock, so it selects no `std`.
-connectivity = ["unstable-api", "wz-capi-coop?/connectivity"]
+connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/face-listener-rows"]
 # `link-event-cause`: wz's link events listener (`zext_declare_link_events_listener`), handed wz's link
 # event, pico's event and why its link left beside it, with the doors that read, clone and drop it
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps

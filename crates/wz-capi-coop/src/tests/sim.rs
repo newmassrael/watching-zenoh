@@ -354,6 +354,9 @@ struct StreamEnd {
     inbox: VecDeque<u8>,
     ended: bool,
     end_read: bool,
+    /// Whether this end's own sending half was ended (`StreamSocket::shutdown`), which wakes a
+    /// wait for its room as a host's stack does: the wait then finds the end, not room.
+    shut: bool,
 }
 
 impl StreamEnd {
@@ -365,6 +368,7 @@ impl StreamEnd {
             inbox: VecDeque::new(),
             ended: false,
             end_read: false,
+            shut: false,
         }
     }
 
@@ -981,6 +985,25 @@ impl NetState {
         }
     }
 
+    /// End the stream at its end `id`'s own shutdown (`StreamSocket::shutdown`): ended as
+    /// [`Self::end_stream`] ends it, the end marked shut.
+    fn shut_stream(&mut self, id: usize) {
+        if let Some(end) = self.streams.get_mut(&id) {
+            end.shut = true;
+        }
+        self.end_stream(id);
+    }
+
+    /// Whether the end `id` was shut by its own side ([`Self::shut_stream`]).
+    fn shut(&self, id: usize) -> bool {
+        self.streams.get(&id).is_some_and(|end| end.shut)
+    }
+
+    /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
+    fn shut_end(&self, on: WaitOn) -> bool {
+        matches!(on, WaitOn::Socket(id) if self.shut(id))
+    }
+
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
         self.end_stream(id);
@@ -1333,7 +1356,7 @@ impl BoxedLinkDriver for SimEnd {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         let peer = self.binding.peer()?;
@@ -1658,6 +1681,9 @@ impl LinkWaits for SimWaits {
 
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
     // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
+    // A wait on an end its own side shut ends at once, as a host's stack wakes a wait for a
+    // socket's room at its shutdown, whether the shutdown came before the wait or inside it: the
+    // write after it fails.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         {
             let mut state = self.net.state();
@@ -1673,10 +1699,16 @@ impl LinkWaits for SimWaits {
                 return true;
             }
         }
-        let room = self.net.state().has_room(on);
+        let room = {
+            let state = self.net.state();
+            state.has_room(on) || state.shut_end(on)
+        };
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
+                if self.net.state().shut_end(on) {
+                    return true;
+                }
             }
             return self.net.spend_waiting(&[on], timeout_us);
         }
@@ -2434,12 +2466,21 @@ impl StreamSocket for SimStream {
         self.net.state().stream_waits += 1;
     }
 
+    // A wait on an end its own side shut ends at once, as a host's stack wakes it, whether the
+    // shutdown came before the wait or inside it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        if self.net.state().has_room(WaitOn::Socket(self.id)) {
+        let (room, shut) = {
+            let state = self.net.state();
+            (state.has_room(WaitOn::Socket(self.id)), state.shut(self.id))
+        };
+        if room || shut {
             return (true, 0);
         }
         if timeout_us > 0 {
             run_beside_withheld_room();
+            if self.net.state().shut(self.id) {
+                return (true, 0);
+            }
         }
         let clock = self.net.state().clock.clone();
         let from = clock.now_us();
@@ -2458,7 +2499,7 @@ impl StreamSocket for SimStream {
     }
 
     fn shutdown(&self) {
-        self.net.state().end_stream(self.id);
+        self.net.state().shut_stream(self.id);
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -6382,6 +6423,61 @@ fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound()
     assert!(waits.wait_room(on, 1_000), "CONTROL: room given back");
     assert_eq!(dialled.write(b"b"), Ok(1));
     assert_eq!(sim.clock().now_us(), given, "CONTROL: room found at once");
+}
+
+/// A wait for the room of a stream end its own side shut ends at once, the owner's and the
+/// sender's, whether the shutdown came before the wait or inside it, as a host's stack wakes a
+/// wait for a socket's room at its shutdown; the write after it fails. The CONTROL is the withheld
+/// stream before the shutdown: no room, and a wait spends its bound. Turned red by a shutdown
+/// that leaves a wait for room to spend its bound.
+#[test]
+fn a_wait_for_room_ends_at_once_at_its_own_ends_shutdown() {
+    let sim = Sim::new(0x5eed_57e8);
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    let listener = tcp.listen(at).expect("the port is free");
+    let dialled = tcp.dial(at).expect("something listens there");
+    let _accepted = listener
+        .accept()
+        .expect("a listener of the world takes what waits")
+        .expect("the dial waits at the listener");
+    let waits = SimWaits {
+        net: sim.net.clone(),
+    };
+    let on = dialled
+        .room_wait()
+        .expect("a stream names the wait for its room");
+    let WaitOn::Socket(id) = on else {
+        panic!("a stream's room is its socket's");
+    };
+    sim.withhold_room(at);
+    let from = sim.clock().now_us();
+    assert!(!waits.wait_room(on, 1_000), "CONTROL: no room");
+    assert_eq!(
+        sim.clock().now_us() - from,
+        1_000,
+        "CONTROL: the wait spent its bound"
+    );
+
+    let net = sim.net.clone();
+    sim.beside_withheld_room(move || net.state().shut_stream(id));
+    let inside = sim.clock().now_us();
+    assert!(
+        waits.wait_room(on, 1_000),
+        "a shutdown inside the owner's wait ends it"
+    );
+    assert_eq!(
+        sim.clock().now_us(),
+        inside,
+        "the owner's wait spent nothing past the shutdown"
+    );
+    assert!(
+        waits.wait_room(on, 1_000),
+        "a wait after the shutdown ends at once"
+    );
+    assert_eq!(dialled.wait_writable(2_000), (true, 0), "the sender's too");
+    assert_eq!(sim.clock().now_us(), inside, "and spends nothing");
+    assert!(dialled.write(b"a").is_err(), "the write after it fails");
 }
 
 /// A stream to a peer whose room is withheld and given for one write takes that one write whole,

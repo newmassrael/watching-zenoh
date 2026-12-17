@@ -1397,11 +1397,11 @@ impl BoxedLinkDriver for UdpWriteDriver {
         // The socket is already bound; open is a no-op on this shape.
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_session_core::link::CloseWait) {
         // The writer task exits when every sender clone drops (after the
         // owning scope releases the Arc). Letting the receiver-drop signal
         // terminate the task is the textbook channel idiom (mirrors
-        // TcpWriteDriver::close_blocking).
+        // TcpWriteDriver::close).
     }
 
     fn link_mtu(&self) -> usize {

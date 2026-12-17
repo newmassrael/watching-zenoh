@@ -66,7 +66,7 @@ impl BoxedLinkDriver for CountingLinkDriver {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// A client face whose remote is `peer`, and the count of what its link was given.

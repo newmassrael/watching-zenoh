@@ -2709,11 +2709,14 @@ pub trait LinkListener<
     }
 
     /// How long, in milliseconds, until the listener is to be asked for a connection whatever
-    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's timers of the
-    /// handshakes under way on its port), `None` for a listener with none. The node bounds its
+    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's or a DTLS port's
+    /// timers of the handshakes under way on its port), `None` for a listener with none. The node bounds its
     /// wait on the port ([`Self::input_wait`]) by it, and the ask that follows runs what came
     /// due.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -2830,7 +2833,10 @@ where
         }
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         match self {
             Self::Stack(port) => port.step_due_ms(),
@@ -2882,7 +2888,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
         (**self).wake_on_progress(waker);
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
     }
@@ -5004,7 +5013,7 @@ mod wake_budget_tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     struct Counting(u8);
@@ -6394,7 +6403,7 @@ mod wake_budget_tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
 
         /// Step a dialled session, brought to Established, once every `TICK_MS` of its clock up
@@ -6613,7 +6622,7 @@ mod slot_step_tests {
         fn open_blocking(&self) {
             OPENED.fetch_add(1, Ordering::SeqCst);
         }
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A link that notes how often the session had opened it when the session first asked it for

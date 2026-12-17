@@ -1,0 +1,10 @@
+title = "TEXT to its bound: the socket address and the endpoint's writer"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["text"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-text-scout"
+estimate = [1491, 1491]
+deletes = ["address_text::read_socket_addr", "endpoint::EndpointText::write"]
+after = ["WS-2"]

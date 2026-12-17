@@ -261,7 +261,7 @@ pub use wz_session_core::action_trace::ActionTrace;
 // seam for the tokio AP + lwIP MCU profiles). Re-exported so the
 // TokioLinkDriverAdapter / UdpWriteDriver / TcpWriteDriver impls + external
 // callers keep naming crate::session_glue::BoxedLinkDriver.
-pub use wz_session_core::link::BoxedLinkDriver;
+pub use wz_session_core::link::{BoxedLinkDriver, CloseWait};
 // R2371 — the driver-level drop hook. Re-exported alongside the trait because a
 // downstream that implements `BoxedLinkDriver` through this facade needs the
 // outcome type to name its return.
@@ -335,7 +335,7 @@ impl<D: LinkDriver + Send + 'static> BoxedLinkDriver for TokioLinkDriverAdapter<
         let _ = block_in_place_on(&self.handle, driver.open());
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_session_core::link::CloseWait) {
         let mut driver = self.driver.lock().unwrap();
         let _ = block_in_place_on(&self.handle, driver.close());
     }
@@ -2536,7 +2536,7 @@ mod tests {
             adapter.send_blocking(b"frame", Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
-        adapter.close_blocking();
+        adapter.close(wz_session_core::link::CloseWait::Room);
         assert_eq!(*sent.lock().unwrap(), vec![b"frame".to_vec()]);
     }
 
@@ -2553,7 +2553,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
             fn link_ends(&self) -> Option<wz_session_core::link::LinkEnds<'_>> {
                 Some(wz_session_core::link::LinkEnds::named(
                     LinkKind::Unixpipe,
@@ -6478,7 +6478,7 @@ mod batch_tx_tests {
             super::LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
         fn set_idle_flush(
             &self,
             hook: std::sync::Arc<dyn Fn() -> wz_session_core::link::IdleFlush + Send + Sync>,
@@ -6837,7 +6837,7 @@ mod link_priority_tests {
             super::LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// R2920 — a sender held on one priority conduit does not hold a sender on
@@ -7030,7 +7030,7 @@ mod link_congestion_tests {
                 .push(priority);
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// R2952 — wait (bounded) for the background push to give its slot back.
@@ -7688,7 +7688,7 @@ mod link_congestion_tests {
             }
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// What a droppable message did behind a blocking sender that holds its conduit, waiting for
@@ -9289,7 +9289,7 @@ mod init_advertisement_tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
             fn link_rx_capacity(&self) -> usize {
                 usize::from(RX_CAPACITY)
             }
