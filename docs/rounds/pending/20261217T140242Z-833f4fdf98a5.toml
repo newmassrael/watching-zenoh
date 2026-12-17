@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the root of the build reds that escaped landing: each shipped library is clippied alone, as its linker builds it, before landing.
+'''
+changes = '''
+- C1bf plans a library configuration (-p X --lib, default features, no dev-dependencies) for every member whose crate-type is cdylib or staticlib; form_coverage_gate fails ALONE for a shipped library no presubmit lane builds alone.
+- The Close's sink ends with its block, not a drop, so the heap build passes clippy.
+'''
+verification = '''
+- clippy --lib of the seven shipped libraries rc0 (four failed before); session-core two forms and wz-verify rc0; allfeat_clippy_plan 5 passed; form_coverage and preflight_shapes selftests ok; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- form_coverage IMAGE finding for size-verdict.sh's ACTION table.
+'''
