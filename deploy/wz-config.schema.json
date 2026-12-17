@@ -543,6 +543,30 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "declaration-sync-timeout": {
+              "description": "What a node does when the peer of a link has not ended its initial declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up.",
+              "enum": [
+                "give-up-interest",
+                "lose-link"
+              ],
+              "default": "give-up-interest",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "key-declaration-demand": {
+              "description": "Which links a key expression the node declares is told to.",
+              "enum": [
+                "every-link",
+                "south-on-interest"
+              ],
+              "default": "every-link",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "held-publish-drop": {
               "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in a session that holds every face under one lock.",
               "enum": [
@@ -1738,6 +1762,25 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
+            "MAX_INBOUND_KEY_INTERESTS": {
+              "description": "The Interests in key expressions that a link to a node this one stands north of keeps of its peer under the south-on-interest value of key-declaration-demand: one for each publisher, querier and liveliness subscriber the peer holds, as a zenoh session asks for key expressions with each.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "visible"
+            },
             "MAX_PEER_KEYEXPR_ALIASES": {
               "description": "The key expressions one peer may have declared to this session at a time, to name them by a short id.",
               "oneOf": [
@@ -2635,7 +2678,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
-              "default": 10,
+              "default": 1,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",

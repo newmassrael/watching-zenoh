@@ -2482,9 +2482,9 @@ pub enum GetEnd {
 const ENDED_LEFT: u64 = 1 << 32;
 
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
-/// held it to hand out once the tables are let go: no other walk of the ended gets picks them
-/// ([`SessionTables::get_end_step`]), so what a get held is handed by the thread that ended it, whatever gets
-/// another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
+/// held it to hand out once the tables are let go: no other take of the ended gets picks them
+/// ([`SessionTables::take_get`]), so what a get held is handed by the thread that ended it,
+/// whatever gets another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
 /// say whether it holds one get or more.
 #[must_use = "the gets named are handed out by no one else"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7559,7 +7559,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
-    /// the tables ([`Self::get_end_step`]): called by every hold that may have ended one, so a claim
+    /// the tables ([`Self::take_get`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
     // Out of line: every hold that may end a get takes its ends through this one body.
@@ -7609,29 +7609,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         any
     }
 
+    /// Give back the replies a get taken out of the table held, lent to its caller whole
+    /// ([`TakenGet::held`]), once it hands them no more: their rows are freed where they lie.
     #[cfg(feature = "storage-profile")]
-    /// Lend out the next reply the get `handle` names held back, for its caller to hand to the
-    /// get's callback from its row once the tables are let go: what a consolidating get delivers at
-    /// its end, before [`Self::cancel_get`] lets go of what is left. The row is the caller's until
-    /// it gives it back ([`Self::give_held_back`]), though the get is retired or lends another
-    /// meanwhile; it is read after the tables are let go only where the policy keeps rows apart
-    /// from the tables ([`Storage::ROWS_STAY_APART`]). `None` once none is left.
-    pub fn lend_held(
-        &mut self,
-        handle: PendingGetHandle,
-    ) -> Option<crate::reply_hold::HeldLent<P>> {
-        let (lend, held) = (self.pending_gets_lend(), self.held_lend());
-        let row =
-            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
-                .and_then(|gets| gets.get_mut_in(lend, handle))?;
-        self.held.lend(held).lend_next(&mut row.held)
-    }
-
-    /// Give back a row [`Self::lend_held`] lent out, once its caller reads it no more.
-    #[cfg(feature = "storage-profile")]
-    pub fn give_held_back(&mut self, lent: crate::reply_hold::HeldLent<P>) {
+    pub fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
         let held = self.held_lend();
-        self.held.lend(held).give_back(lent);
+        self.held.lend(held).give_chain_back(lent);
     }
 
     /// How many replies the consolidating gets could not hold back, for want of room.
@@ -9691,7 +9674,7 @@ pub mod own_key;
 mod plans;
 mod row_fact;
 
-pub use get_end::{EndsGets, GetEndStep, GetEndWalk, GetsPicked, RetiredGet};
+pub use get_end::{EndsGets, GetsPicked, TakenGet};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

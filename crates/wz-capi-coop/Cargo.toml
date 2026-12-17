@@ -1487,6 +1487,21 @@ key-wire-forms = [
 # before the first message that names a key by it, and a token's declaration, a get and an
 # Interest name their keys whole there. Without it a session opened with `on-use` is refused.
 keyexpr-declare-on-use = ["key-wire-forms", "wz-session-core/keyexpr-declare-on-use"]
+# The `south-on-interest` value of `key-declaration-demand`: a link to a node the session stands
+# north of keeps its peer's Interests in key expressions (`RecordActions::note_peer_key_interest`)
+# and is told a key expression as `on-use` tells one, once such an Interest matches it.
+keyexpr-declare-on-interest = [
+    "keyexpr-declare-on-use",
+    "wz-session-core/keyexpr-declare-on-interest",
+    "wz-session-core/carries-keyexpr-declare-on-interest",
+]
+# The `lose-link` value of `declaration-sync-timeout`: the lease's judgement of each link the
+# engine drives ends one whose peer's first declaration sync outlasts its time, which the session
+# core carries; a link it dialled is dialled again as `redial_ms` says.
+declaration-sync-lose-link = [
+    "wz-session-core/declaration-sync-lose-link",
+    "wz-session-core/carries-declaration-sync-lose-link",
+]
 # The key ids every node of a deployment shares (`Session::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a form that needs the

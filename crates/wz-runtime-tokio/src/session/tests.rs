@@ -20135,10 +20135,20 @@ async fn waiting_for_stable_declarations_ends_when_nothing_is_owed_and_fails_whe
 ))]
 #[tokio::test]
 async fn a_declaration_made_during_the_wait_restarts_it() {
-    let (session, _driver) = build_session();
-    let interval = std::time::Duration::from_millis(
-        wz_session_core::caps::DECLARATION_SYNC_INTERVAL_MS as u64,
-    );
+    // An interval of its own, long beside the timer's tick, so the declaration lands inside the
+    // wait's first interval whatever the build's default.
+    const INTERVAL_MS: usize = 100;
+    let mut params = fixture_session_init_params();
+    if params
+        .limits
+        .select_declaration_sync_interval_ms(INTERVAL_MS)
+        .is_err()
+    {
+        // A build of one value refuses another: there is no other snapshot to hand.
+        return;
+    }
+    let (session, _driver) = session_over(recording_actions_with_params(params));
+    let interval = std::time::Duration::from_millis(INTERVAL_MS as u64);
     let started = std::time::Instant::now();
     let declare_midway = async {
         tokio::time::sleep(interval / 2).await;

@@ -30,7 +30,7 @@ use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
-use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
@@ -964,40 +964,27 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         self.get(ask, token, callback)
     }
 
-    /// Answer the query `row` names with what `write` writes into a responder of it, built as
-    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
-    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
-    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
-    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
-    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
-    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
-    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
-    /// engine that answers no query by its row. A closed session, and a query whose link has since
-    /// been lost, send nothing and refuse nothing.
-    fn answer_query(
-        &self,
-        row: QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn ReplyOut),
-    ) -> Result<(), ReplyError> {
-        let _ = (row, query_key, write);
-        Err(ReplyError::NoQuery)
-    }
-
-    /// Answer the query `row` names with `answer`, written by its one body
-    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
-    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
-    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
-    /// engine answers a row through `answer_query` alone.
+    /// Answer the query `row` names with `answer`, naming what `from` names, as a responder of it
+    /// built as its callback's is would stage it (the replies its parameters accept, its QoS, and
+    /// `query_key`, the query's own key, which the caller holds), on the route it came in on:
+    /// inside the query's callback on the calling thread, or after a program kept it
+    /// ([`Self::keep_query`]), which one call serves alike. The engine's one way to a query's
+    /// responder; a handler that writes into a responder answers through it by
+    /// [`crate::answer_query`]. Refused as the responder refuses the answer (a reply keyed outside
+    /// the query's key, [`ReplyError::KeyExprNotMatch`], unless the query accepts any), and with
+    /// [`ReplyError::NoQuery`] when no callback of the query runs on the calling thread and no
+    /// keep of it is held, which is the provided answer, of an engine that answers no query by its
+    /// row. A closed session, and a query whose link has since been lost, send nothing and refuse
+    /// nothing.
     fn reply_query(
         &self,
         row: QueryRow,
         query_key: &str,
         answer: &QueryAnswer<'_>,
+        from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        let mut staged = Ok(());
-        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
-        staged
+        let _ = (row, query_key, answer, from);
+        Err(ReplyError::NoQuery)
     }
 
     /// Keep the query `row` names past its callback, which runs on the calling thread: one hold

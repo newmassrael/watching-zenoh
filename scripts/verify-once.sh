@@ -57,8 +57,9 @@
 # spare a run, and nothing that admits a candidate to main reads them.
 #
 # It refuses a dirty or untracked tree: bx ships the working state, and a receipt binds
-# to committed bytes. The one commit it makes is of the pending test records the lanes printed
-# (deploy/test-sets/pending, scripts/lib/test_sets.py), after the lanes ran.
+# to committed bytes. It makes two commits: before the lanes, what the landing's derives write on
+# this tree (derive_first, below), and after them, the pending test records the lanes printed
+# (deploy/test-sets/pending, scripts/lib/test_sets.py).
 #
 # A lane deploy/quarantine.json holds at its digest still runs and blocks nothing: its
 # failure is printed with the entry that holds it (scripts/lib/gate_ledger.py, "Quarantine").
@@ -203,6 +204,70 @@ if [[ -n "$(git status --porcelain)" ]]; then
     git status --short >&2
     exit 2
 fi
+
+bx_bin=""
+find_bx() {
+    bx_bin="$(command -v bx || true)"
+    if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
+        bx_bin="$HOME/.local/bin/bx"
+    fi
+    if [[ -z "$bx_bin" ]]; then
+        echo "verify-once: no bx on PATH or at ~/.local/bin/bx; the lanes run in the fleet through it" >&2
+        exit 2
+    fi
+}
+
+# The derives of the landing (bx.toml `[land] derive`) whose outputs a build or a gate reads from
+# the tree: the declaration's generated files and the code SCE writes under out/**. A tree that
+# merged two branches is judged as the landing will hold it, so these run on it first: two
+# branches' inputs can merge into inputs neither derived from (two feature lists into a feature
+# model that leaves out/** stale), and a lane that read the generated files as merged would judge
+# files no landing keeps (docs/design/generated-output-at-build.md, step 2). The filings of the
+# landing (a round, an ABI revision, a test record) are not run: a verification tree numbers its
+# pending ABI records as `abi_register.py generate` does, and files nothing.
+derive_actions=(wz-config-write regen-codegen)
+
+derive_first() {
+    local missing
+    missing="$(python3 -I -c 'import sys, tomllib
+with open("bx.toml", "rb") as f:
+    derive = tomllib.load(f).get("land", {}).get("derive", [])
+print(" ".join(a for a in sys.argv[1:] if a not in derive))' "${derive_actions[@]}")" || {
+        echo "verify-once: bx.toml's [land] derive could not be read (above)" >&2
+        exit 2
+    }
+    if [[ -n "$missing" ]]; then
+        echo "verify-once: $missing is no derive of the landing (bx.toml [land] derive); the tree" >&2
+        echo "             would be judged with a derive the landing does not make" >&2
+        exit 2
+    fi
+    find_bx
+    # Each action is served from its key where a run kept it, as the landing serves it.
+    BX_CLASS=land "$bx_bin" --actions -- "${derive_actions[@]}" || {
+        echo "verify-once: the landing's derives failed on this tree (above); no lane judges a" >&2
+        echo "             tree the landing could not derive" >&2
+        exit 1
+    }
+    python3 -I scripts/lib/abi_register.py generate || {
+        echo "verify-once: the pending ABI records could not be numbered on this tree (above)" >&2
+        exit 1
+    }
+    local derived=()
+    mapfile -d '' -t derived < <(git ls-files -z --modified --deleted --others --exclude-standard)
+    if [[ ${#derived[@]} -eq 0 ]]; then
+        echo "verify-once: the landing's derives write nothing new on this tree"
+        return
+    fi
+    git add -- "${derived[@]}"
+    printf '%s\n' "chore(ci): Derive what the landing derives before the lanes" \
+        | git commit -q -F - -- "${derived[@]}"
+    echo "verify-once: committed what the landing's derives wrote (${#derived[@]} file(s)) as" \
+        "$(git rev-parse --short HEAD); the lanes judge that commit"
+}
+# A plan or a check runs nothing in the fleet; a run derives first, and is planned at what it derived.
+if [[ $plan_only -eq 0 && $check_only -eq 0 ]]; then
+    derive_first
+fi
 head="$(git rev-parse HEAD)"
 lap "tree"
 # Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
@@ -276,13 +341,8 @@ fi
 # charged nothing.
 export BX_CLASS=land
 
-bx_bin="$(command -v bx || true)"
-if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
-    bx_bin="$HOME/.local/bin/bx"
-fi
 if [[ -z "$bx_bin" ]]; then
-    echo "verify-once: no bx on PATH or at ~/.local/bin/bx; the lanes run in the fleet through it" >&2
-    exit 2
+    find_bx
 fi
 
 if [[ ! -s "$work/ids" ]]; then

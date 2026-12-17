@@ -198,7 +198,7 @@ mod on_the_wire {
     /// burst no sooner than the gap after the last write: no fragment is on the wire after a burst
     /// before the gap. Turned red by a session that never hands its link the pacer
     /// (`SessionLinkActions::enter_established`'s `pace_fragments`), or a link that writes a fragment
-    /// whose wait is not spent (`DatagramFlow::keep_paced`).
+    /// whose wait is not spent (`StreamFlow::keep_paced`).
     #[test]
     fn a_paced_session_leaves_the_gap_after_each_burst_of_fragments() {
         let times = fragment_times(DatagramFragmentPacing::On);
