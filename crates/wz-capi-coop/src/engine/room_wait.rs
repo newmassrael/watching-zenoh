@@ -667,7 +667,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(owing) => *owing = links.first_owing(&core.0.faces),
             #[cfg(not(wz_behind_waiters))]
             Some(owing) => *owing = links.owing_waits(&core.0.faces),
-            None => links.write_owed_now(&core.0.faces),
+            // A link whose stack failed the write writes nothing more, and the next pass's send on it
+            // answers the failure.
+            None => {
+                let _ = links.write_owed_now(&core.0.faces);
+            }
         }
         let now_us = core.0.now_us();
         let config = &core.0.engine.config;

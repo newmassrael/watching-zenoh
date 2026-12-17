@@ -329,8 +329,9 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
 /// nobody, as nothing answers its key). Turned red by a write whose unicast link took nothing
 /// answered as one sent (`leg_outcome` reading a link that is down as one the publish skips, or
 /// `leg_sent` reading a send its link lost as taken), a get whose request its link lost answered
-/// as one that reached nobody (`face_took`), or a flush that answers `Z_OK` whatever its link's
-/// write came to (`SessionLinkActions::flushed`, `batch_door`).
+/// as one that reached nobody (`face_took`), a flush that answers `Z_OK` whatever its link's
+/// write came to (`SessionLinkActions::flushed`, `batch_door`), or a flush that waits on a link
+/// whose stack failed its write (`batch_written` reading `write_owed_now` as one that went).
 #[test]
 fn a_write_whose_link_fails_its_send_answers_the_failed_send() {
     for write in WRITES {

@@ -28,6 +28,7 @@ use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
+use wz_session_core::link::LostCause;
 #[cfg(feature = "link-takeover")]
 use wz_session_core::link_admission::{held_link, TakesOver};
 #[cfg(feature = "listen")]
@@ -472,8 +473,9 @@ pub trait FaceWire: FaceSession {
     }
 
     /// Have the link write what it owes its stack, as far as the stack takes it now, and then its
-    /// session offer the batches its conduits keep behind it ([`FaceSession::offer_kept`]).
-    fn write_owed_now(&self);
+    /// session offer the batches its conduits keep behind it ([`FaceSession::offer_kept`]): the
+    /// link's write's answer ([`SessionDatagramLink::write_owed_now`]).
+    fn write_owed_now(&self) -> Result<(), LostCause>;
 
     /// What a read's wait reads of the link ([`WireLook`]), in one look: a handle whose every
     /// read takes a hold of the link's place reads the three facts under one hold.
@@ -647,9 +649,10 @@ impl<S: FaceSession> LentLink<'_, S> {
 
     /// [`FaceWire::write_owed_now`]. The link writes what it owes first: the session's kept
     /// batches wait behind it.
-    fn write_owed_now(&self) {
-        self.facts.fact_write_owed_now();
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        let wrote = self.facts.fact_write_owed_now();
         self.session.offer_kept();
+        wrote
     }
 
     /// [`FaceWire::close_turn`].
@@ -2012,6 +2015,15 @@ impl<S: FaceSession> OnLink<S> for TurnOn {
     }
 }
 
+/// The link's write of what it owes, and its answer (`SiteWire`'s `FaceWire::write_owed_now`).
+struct WriteOn(Result<(), LostCause>);
+
+impl<S: FaceSession> OnLink<S> for WriteOn {
+    fn on(&mut self, link: LentLink<'_, S>) {
+        self.0 = link.write_owed_now();
+    }
+}
+
 impl<S, F: Fn(LentLink<'_, S>)> OnLink<S> for ActOn<F> {
     fn on(&mut self, link: LentLink<'_, S>) {
         (self.0)(link);
@@ -2139,8 +2151,11 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.row().site().close_or_next();
     }
 
-    fn write_owed_now(&self) {
-        self.act(|link| link.write_owed_now());
+    // Nothing is written while another holder has the place, and nothing is answered failed.
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        let mut on = WriteOn(Ok(()));
+        let _ = self.placed.lend_link(&mut on);
+        on.0
     }
 
     /// The establishment is read by the holder that tells it, as a close reads it.
@@ -4940,14 +4955,17 @@ impl<
 
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
     /// a link whose stack has room by now gives back the outbound slot its frame held, and its
-    /// session offer the batches it keeps behind that frame.
-    pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
+    /// session offer the batches it keeps behind that frame: the failure of the first link whose
+    /// stack failed its write ([`FaceWire::write_owed_now`]), every link written all the same.
+    pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) -> Result<(), LostCause> {
+        let mut wrote = Ok(());
         for wire in faces
             .placed()
             .filter_map(|(_, place)| place.face.link().wire())
         {
-            wire.write_owed_now();
+            wrote = wrote.and(wire.write_owed_now());
         }
+        wrote
     }
 
     /// What each face's link that owes its stack the rest of a frame names to wait on, the dial
@@ -5746,8 +5764,8 @@ mod tests {
             self.room
         }
 
-        fn write_owed_now(&self) {
-            self.lent().write_owed_now();
+        fn write_owed_now(&self) -> Result<(), LostCause> {
+            self.lent().write_owed_now()
         }
 
         fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -5904,8 +5922,8 @@ mod tests {
             (**self).step_due_ms()
         }
 
-        fn write_owed_now(&self) {
-            (**self).write_owed_now();
+        fn write_owed_now(&self) -> Result<(), LostCause> {
+            (**self).write_owed_now()
         }
 
         fn look(&self) -> WireLook {
@@ -6986,8 +7004,9 @@ mod tests {
                 false
             }
 
-            fn write_owed_now(&self) {
+            fn write_owed_now(&self) -> Result<(), LostCause> {
                 self.0.borrow_mut().push("the link's write");
+                Ok(())
             }
         }
 
@@ -6996,7 +7015,7 @@ mod tests {
             session: &Keeping(Rc::clone(&order)),
             facts: &Writing(Rc::clone(&order)),
         };
-        link.write_owed_now();
+        assert_eq!(link.write_owed_now(), Ok(()));
         assert_eq!(
             *order.borrow(),
             ["the link's write", "the session's batches"]
@@ -7713,7 +7732,9 @@ mod tests {
             None
         }
 
-        fn write_owed_now(&self) {}
+        fn write_owed_now(&self) -> Result<(), LostCause> {
+            Ok(())
+        }
 
         // Its parts owe nothing at its close.
         fn close_turn(&self, _now_us: u64) -> CloseTurn {
@@ -7727,7 +7748,9 @@ mod tests {
             Some(self.owes)
         }
 
-        fn fact_write_owed_now(&self) {}
+        fn fact_write_owed_now(&self) -> Result<(), LostCause> {
+            Ok(())
+        }
 
         fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
@@ -7962,7 +7985,9 @@ mod tests {
             self.room
         }
 
-        fn write_owed_now(&self) {}
+        fn write_owed_now(&self) -> Result<(), LostCause> {
+            Ok(())
+        }
 
         fn close_turn(&self, now_us: u64) -> CloseTurn {
             if now_us < self.held_until_us {

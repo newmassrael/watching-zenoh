@@ -24198,6 +24198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
+    /// A link whose stack failed the write is not waited on.
     #[cfg(wz_blocking_waits)]
     fn batch_written(&self) -> bool {
         let mut left_us = None;
@@ -24217,7 +24218,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ))
             });
             let links = &core.0.engine.transport.links;
-            links.write_owed_now(&core.0.faces);
+            // A link whose stack failed the write writes nothing more of the step: it is not
+            // written, at once, as zenoh-pico's flush answers its socket's write, though the link
+            // stands until the session's read ends it.
+            if links.write_owed_now(&core.0.faces).is_err() {
+                return false;
+            }
             // A client holds one face, so the first link that owes is the one.
             let owed = links.first_owed(&core.0.faces);
             drop(core);

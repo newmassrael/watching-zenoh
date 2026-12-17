@@ -3403,7 +3403,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return told.and(Ok(0));
             };
-            core.0.engine.transport.links.write_owed_now(&core.0.faces);
+            // A link whose stack failed the write writes nothing more, and the next pass's send on it
+            // answers the failure.
+            let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             drop(core);
             again = Some(no_room);
             ask.set(EgressAsk::Qos);
@@ -3468,7 +3470,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |delay_us| {
                 os::pause_us(delay_us);
                 if let Some(core) = self.live() {
-                    core.0.engine.transport.links.write_owed_now(&core.0.faces);
+                    // A link whose stack failed the write writes nothing more, and the next pass's send on it
+                    // answers the failure.
+                    let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
             },
         )?;
@@ -3857,7 +3861,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 drop(held.borrow_mut().take());
                 os::pause_us(delay_us);
                 if let Some(core) = self.live() {
-                    core.0.engine.transport.links.write_owed_now(&core.0.faces);
+                    // A link whose stack failed the write writes nothing more, and the next pass's send on it
+                    // answers the failure.
+                    let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
             },
         )?;
@@ -4358,7 +4364,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live_to_send() else {
                 return groups.and(told);
             };
-            core.0.engine.transport.links.write_owed_now(&core.0.faces);
+            // A link whose stack failed the write writes nothing more, and the next pass's send on it
+            // answers the failure.
+            let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             held = Some(core);
             again = Some(no_room);
             ask = EgressAsk::Qos;

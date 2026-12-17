@@ -588,7 +588,7 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.owes_write_if_free())
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
     }
 
