@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement query-area step Q5d is withdrawn: the owned projection is linked in no measured image, so one projection body deletes nothing.
+'''
+changes = '''
+- qa-Q5d.toml withdrawn citing receipt 34820610b5: lent_projection 403, 403, 419 B in api, pdef, ship and no project_owned_query in any image (pico sessions are rx-lent-only); the design note says so.
+'''
+verification = '''
+- size_register --check rc0; documents only.
+- Kind: structural replacement query-area, withdrawal record.
+'''
+carry = '''
+- The query-area judgement once measurement works again.
+'''
