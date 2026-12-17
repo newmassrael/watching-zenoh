@@ -1788,6 +1788,39 @@ outputs = [
 ]
 cache = true
 
+# THE FEATURE MODELS (scripts/lib/sce_feature_model.py, "Who writes it"): the feature model a crate's
+# state machines are gated by is generated from that crate's manifest, so a lane that adds a feature
+# and leaves the model as it was made main's model stale, and two lanes that each wrote it met in it.
+# The landing writes it on every candidate that changes what it reads, after the merge kept main's
+# copy (`merge=wz-derived`), and commits it with its other derived files.
+#
+# `cache = true`: its output meets the inputs of regen-codegen (`sources/**`), and bx serves an action
+# of a chain from its key alone (scripts/lib/derive_outputs_gate.py, `chain_findings`). So its run is
+# traced and refused for a read outside the inputs: they are what `cargo metadata --no-deps` reads of
+# the workspace (the root manifest and its toolchain pin and cargo configuration, each crate's manifest
+# and the target files cargo looks up) and the script with what its hold reads, measured under strace
+# on 2026-12-17 in a copy that held them alone and wrote the model main holds.
+[actions.sce-model-write]
+run = "python3 -I scripts/lib/sce_feature_model.py --write"
+inputs = [
+    ".cargo/**",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "crates/*/Cargo.toml",
+    "crates/*/build.rs",
+    "crates/*/src/lib.rs",
+    "crates/*/src/main.rs",
+    "crates/*/src/bin/**",
+    "crates/*/tests/*/main.rs",
+    "crates/*/benches/**",
+    "crates/*/examples/**",
+    "scripts/lib/sce_feature_model.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["sources/features/wz-session-core.scxml"]
+cache = true
+
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
 # tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
 # filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
@@ -1924,8 +1957,8 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "size-file", "size-view",
-                  "opcount-file", "regen-codegen", "crossimpl-links"]
+derive         = ["wz-config-write", "sce-model-write", "abi-file", "file-round", "test-sets", "size-file",
+                  "size-view", "opcount-file", "regen-codegen", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2259,6 +2292,7 @@ paths  = [
     "examples/pinned-library/Cargo.lock",
     "oracles/Cargo.lock",
     "scripts/lib/lane_forms_derived.toml",
+    "sources/features/wz-session-core.scxml",
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",
 ]
