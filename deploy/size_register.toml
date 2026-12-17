@@ -387,6 +387,10 @@ path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
 [[document]]
+path = "docs/size/steps/one-give-of-objects.md"
+about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
+
+[[document]]
 path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 
