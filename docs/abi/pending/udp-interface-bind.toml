@@ -1,0 +1,10 @@
+summary = '''
+z_open of a zenoh-c config whose udp/ endpoint to connect to or listen on names an interface
+(#iface=) opens it, the socket bound to that device by name where the system can, as zenoh's UDP
+link binds it, under the udp-interface-bind policy's device, zenoh-c's own value; it was refused
+as a key the engine does not carry. The same key beside bind is refused by bind, as zenoh refuses
+the two together.
+'''
+change = "meaning"
+reason = "a udp/ iface binds the socket to the device as zenoh's UDP link does, under udp-interface-bind device, zenoh-c's value"
+approved_by = "the owner's delegate, 2026-12-18"

@@ -31,6 +31,10 @@ enum Reads {
     SocketBuffers,
     /// Where a link's socket is bound and how its packets are marked.
     SocketPlace,
+    /// The interface a `udp/` link's socket is bound by, which the engine's locator reader reads
+    /// and its stack binds the socket by as the session's `udp-interface-bind` says
+    /// (`wz_runtime_coop::udp_link::dial_socket`, `wz_runtime_coop::udp_link::listen_socket`).
+    Interface,
     /// A secure link's certificate material and switches.
     Tls,
     /// The close of a secure link when its peer's chain expires.
@@ -41,15 +45,18 @@ enum Reads {
 
 impl Reads {
     /// Whether this engine's links act on the keys: the connection keys, read into the open's
-    /// phases (`crate::open_plan::PlannedOpen::of`), and a stream's socket buffers, which the
-    /// engine reads itself ([`Self::handed`]).
+    /// phases (`crate::open_plan::PlannedOpen::of`), and a stream's socket buffers and a `udp/`
+    /// socket's interface, which the engine reads itself ([`Self::handed`]).
     const fn acted_on(self) -> bool {
-        matches!(self, Self::Connection | Self::SocketBuffers)
+        matches!(
+            self,
+            Self::Connection | Self::SocketBuffers | Self::Interface
+        )
     }
 
     /// Whether the keys stay in the text the engine is handed, for its locator reader to read.
     const fn handed(self) -> bool {
-        matches!(self, Self::SocketBuffers)
+        matches!(self, Self::SocketBuffers | Self::Interface)
     }
 }
 
@@ -61,6 +68,9 @@ const STREAM: &[&str] = &["tcp", "tls"];
 /// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let iface = config.get(BIND_INTERFACE);`,
 /// `io/zenoh-link-commons/src/quic/socket.rs` @ `dscp: parse_dscp(epconf)?,`).
 const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
+/// The schemes of [`BOUND`] whose `iface` this engine does not bind a socket by: every one but
+/// `udp`.
+const BOUND_BUT_UDP: &[&str] = &["tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
 
@@ -76,7 +86,8 @@ const KEYS: &[(&str, Reads, &[&str])] = &[
     ("retry_period_increase_factor", Reads::Connection, IP),
     ("so_rcvbuf", Reads::SocketBuffers, STREAM),
     ("so_sndbuf", Reads::SocketBuffers, STREAM),
-    ("iface", Reads::SocketPlace, BOUND),
+    ("iface", Reads::Interface, &["udp"]),
+    ("iface", Reads::SocketPlace, BOUND_BUT_UDP),
     ("bind", Reads::SocketPlace, BOUND),
     ("dscp", Reads::SocketPlace, BOUND),
     ("root_ca_certificate_file", Reads::Tls, SECURE),
@@ -174,7 +185,8 @@ mod tests {
     use super::*;
 
     /// An IP endpoint is handed to the engine up to its `#` config, its `?` metadata kept, with
-    /// the stream buffers of a `tcp/` or `tls/` config alone after it; the CONTROL is one with no
+    /// the stream buffers of a `tcp/` or `tls/` config and the interface of a `udp/` one alone
+    /// after it; the CONTROL is one with no
     /// config, handed as written, as is an empty config, which no reader takes, and an endpoint of
     /// another scheme, whose link reads its own config. Turned red by a text cut elsewhere than at
     /// the first `#`, a pair the engine's reader refuses handed to it, a buffer cut away from a
@@ -205,6 +217,14 @@ mod tests {
             "udp/127.0.0.1:7447"
         );
         assert_eq!(
+            engine_text("udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo"),
+            "udp/127.0.0.1:7447#iface=lo"
+        );
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#iface=lo"),
+            "tcp/127.0.0.1:7447"
+        );
+        assert_eq!(
             engine_text("quic/127.0.0.1:7447?rel=0#initial_mtu=1300"),
             "quic/127.0.0.1:7447?rel=0"
         );
@@ -228,12 +248,15 @@ mod tests {
             "tls/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true",
             "udp/127.0.0.1:7447#retry_period_init_ms=250;retry_period_max_ms=4000",
             "ws/127.0.0.1:7447#retry_period_increase_factor=2",
+            "udp/127.0.0.1:7447#iface=lo",
         ] {
             assert_eq!(uncarried_key(carried), None, "CONTROL: {carried}");
         }
         for (endpoint, key) in [
             ("tcp/127.0.0.1:7447#iface=lo", "iface"),
+            ("quic/127.0.0.1:7447#iface=lo", "iface"),
             ("udp/127.0.0.1:7447#bind=127.0.0.1:0", "bind"),
+            ("udp/127.0.0.1:7447#iface=lo;bind=127.0.0.1:0", "bind"),
             ("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo", "dscp"),
             (
                 "tls/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
