@@ -3150,6 +3150,10 @@ path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
 [[document]]
+path = "docs/size/steps/link-slots-area.md"
+about = "the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy"
+
+[[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
