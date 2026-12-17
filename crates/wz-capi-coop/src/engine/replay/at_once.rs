@@ -411,7 +411,7 @@ pub(super) fn ahead<
             });
             if let Some(walk) = walk {
                 let rows = first..first.saturating_add(1);
-                let _ = tell_rows(core, at, legs, rows, usize::MAX, true, walk);
+                let _ = tell_rows(core, at, legs, rows, usize::MAX, walk);
             }
         }
     }
