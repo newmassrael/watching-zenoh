@@ -145,6 +145,10 @@ pub use wz_codecs::wire_const;
 // it for itself, since a build may reach this one and no other that does.
 const _: () = wz_package_face::accept::<wz_package_slot::Selected>();
 
+/// The face a package implements, as the crates that build on this one name it: a test of theirs
+/// states a package of its own through it.
+pub use wz_package_face as package_face;
+
 // The node role type owned by the codec layer, re-exported here because the
 // `SessionInitParams` / `MulticastParams` `whatami` fields are now this type —
 // callers of those param bundles name the role from this crate's surface.

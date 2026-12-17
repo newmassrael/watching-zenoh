@@ -23,6 +23,8 @@ use wz_capi_port::{
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
+#[cfg(feature = "link-takeover")]
+use wz_session_core::link_admission::{HeldLink, TakesOver};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
@@ -583,6 +585,187 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
     });
 }
 
+/// A package that answers as the value `retire-held` did: a link taken off a port takes the place of
+/// the held link to its node that was taken off a port too and is established.
+#[cfg(feature = "link-takeover")]
+struct RetiresHeld;
+
+#[cfg(feature = "link-takeover")]
+impl wz_session_core::package_face::Package for RetiresHeld {
+    const FACE_MAJOR: u16 = wz_session_core::package_face::MAJOR;
+    const FACE_REVISION: u32 = wz_session_core::package_face::REVISION;
+    const TAKES_OVER: Option<TakesOver> = Some(retire_held);
+}
+
+/// `open` under [`RetiresHeld`] where the build carries link-takeover, as though the session's
+/// `link-takeover` were `package`: a build without the capability asks no package.
+fn under_package<R>(open: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "link-takeover")]
+    {
+        super::under_takeover_package::<RetiresHeld, _>(open)
+    }
+    #[cfg(not(feature = "link-takeover"))]
+    {
+        open()
+    }
+}
+
+/// [`RetiresHeld`]'s answer.
+#[cfg(feature = "link-takeover")]
+fn retire_held(held: HeldLink) -> bool {
+    !held.dialled() && held.established()
+}
+
+/// What a liveliness subscriber of `session` on `keyexpr` hears: each sample as its kind and key.
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+type TokensHeard = Arc<
+    Mutex<
+        Vec<(
+            wz_session_core::declare::liveliness_sample::LivelinessSampleKind,
+            String,
+        )>,
+    >,
+>;
+
+/// A liveliness subscriber of `session` on `keyexpr` that asks for no history, and what it hears.
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    let heard = TokensHeard::default();
+    let into = heard.clone();
+    let sink = wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+        into.lock()
+            .unwrap()
+            .push((sample.kind, sample.keyexpr.to_owned()));
+    });
+    session
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+        )
+        .expect("the session declares the liveliness subscriber");
+    heard
+}
+
+/// `session` declares a token on `keyexpr`.
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+fn declare_token(session: &IpEngine, keyexpr: &str) {
+    session
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::token(),
+        )
+        .expect("the session declares the token");
+}
+
+/// A node whose end of its session went with no word that reached the listener, the listener's
+/// end of the link left open and silent, and that opens a new session from the same zid takes the
+/// held session's place at once where the listener's package answers so (`RetiresHeld`): the held
+/// link goes, its peer told nothing more, the token the held session declared goes with its face,
+/// and the new session's own token and the listener's put are carried over the new link, all with
+/// the clock standing still, long before the held link's lease could end it; with the link
+/// admission on as well. Under `keep-held`, the CONTROL, the listener keeps both links as zenoh-pico's peer
+/// keeps each link it takes (`vendor/zenoh-pico/src/transport/peer.c` @
+/// `z_result_t _z_transport_peer_unicast_add(`): two faces and the held token, at rest. The node
+/// dials as a client and as a peer alike. Turned red by a listener that judges a link taken off
+/// its port by no other it took from the same node (`LinkSupervisor::read_node`), a retired link
+/// whose face and declarations stay (`LinkSupervisor::take_over`), or an admission that refuses
+/// such a link (`LinkBook::reserve`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+#[test]
+fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover() {
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind::{Delete, Put};
+    use wz_session_core::policy::LinkAdmission;
+    let token = |kind| (kind, "demo/takeover/node".to_owned());
+    // Whether the listener opens under the package, and whether it admits its links.
+    let cases = [(false, false), (true, false), (true, true)];
+    let runs = cases
+        .iter()
+        .filter(|(_, admits)| !admits || cfg!(feature = "link-admission"))
+        .flat_map(|&case| [(case, WhatAmI::Client), (case, WhatAmI::Peer)]);
+    each_seed(|seed| {
+        for ((package, admits), whatami) in runs.clone() {
+            let sim = Sim::new(seed);
+            let open = || {
+                world_listener_under(
+                    &sim,
+                    SESSION_HOST,
+                    |_| {},
+                    |config| {
+                        let mut policy = crate::engine::resolve_policy(config);
+                        policy
+                            .select_link_admission(LinkAdmission::from(admits))
+                            .expect("on is asked only of a build that carries link-admission");
+                        policy
+                    },
+                )
+            };
+            let (listener, endpoint) = if package { under_package(open) } else { open() };
+            let listener = sim.hand(listener);
+            let tokens = tokens_heard(&listener, "demo/takeover/**");
+            let node = || CoopConfig {
+                whatami,
+                endpoints: vec![endpoint.clone()],
+                zid: config_zid(0xc1),
+                ..client_config()
+            };
+            let held = sim.open_ip_on(host(3), node());
+            let held_turned = sim.beside(&held);
+            declare_token(&held, "demo/takeover/node");
+            sim.turns_until("the held session's token", || {
+                *tokens.lock().unwrap() == [token(Put)]
+            });
+            // The node's end of the held session goes with no word that reaches the listener:
+            // the link stays open, and nothing of that session is stepped from here on.
+            drop(held_turned);
+            let again = sim.open_handed(host(4), node());
+            let heard = hearing(&again, "demo/takeover/data");
+            if !package {
+                sim.turns_until(
+                    "CONTROL: the new session's face beside the held one",
+                    || listener.faces_up() == 2,
+                );
+                sim.turns_to_rest();
+                assert_eq!(
+                    (listener.faces_up(), tokens.lock().unwrap().clone()),
+                    (2, vec![token(Put)]),
+                    "CONTROL, a {whatami:?} again: the held link and its token stand until its lease"
+                );
+                continue;
+            }
+            sim.turns_until("the held session to go as the new one comes up", || {
+                again.faces_up() == 1 && tokens.lock().unwrap().len() == 2
+            });
+            declare_token(&again, "demo/takeover/node");
+            sim.turns_until("the new session's token", || {
+                tokens.lock().unwrap().len() == 3
+            });
+            put(&listener, "demo/takeover/data", b"after");
+            sim.turns_until("the listener's put over the new link", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (
+                    listener.faces_up(),
+                    tokens.lock().unwrap().clone(),
+                    heard.lock().unwrap().clone()
+                ),
+                (
+                    1,
+                    vec![token(Put), token(Delete), token(Put)],
+                    vec![b"after".to_vec()]
+                ),
+                "a {whatami:?} again, admission {admits}: the held link ended, the new one carries"
+            );
+        }
+    });
+}
+
 /// What a peer whose establishment a listener refuses reads is the session's
 /// `establishment-failure` policy, here for an OpenSyn sent where an InitSyn is awaited: under
 /// upstream's `close-with-reason`, a Close of the link with the reason INVALID (the stream's two
@@ -642,16 +825,25 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
 /// the stream's end at both ends; its end at the dialler alone, read as an end or failing as a
 /// reset, the listener told nothing until its lease of the dialler ends the old link; and the
 /// dialler's sends lost with nothing told to either end, until that lease ends it. The dialler is
-/// a client and a peer, and the listener's `link-takeover` the build default, `keep-held`: the
-/// old link goes at the lease where the listener was told nothing.
+/// a client and a peer, and the listener opens as its build's `keep-held` and, in a build that
+/// carries link-takeover, under [`RetiresHeld`]: under the package the old link goes when the
+/// dialler's new one is up; under `keep-held`, at the lease.
 /// The CONTROLs are the same carry before the fault, and the faces the listener held while the old
-/// stream went: two, the old beside the new, only where the listener was told nothing of the fault;
-/// one wherever it was told; and the time the old stream took to go: half the lease or more only
-/// where the listener's lease of the dialler ends it. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link goes,
+/// stream went: two, the old beside the new, only where the listener was told nothing of the fault
+/// and takes no place over; one wherever it was told, or the link was taken over; and the time the
+/// old stream took to go: half the lease or more only where the listener's lease of the dialler
+/// ends it. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link goes,
 /// every session handed to the world.
 #[test]
 fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
     use super::sim::StreamFault;
+    // Whether the listener opens under the package, which a build that carries link-takeover
+    // alone asks.
+    const PACKAGES: &[bool] = if cfg!(feature = "link-takeover") {
+        &[false, true]
+    } else {
+        &[false]
+    };
     const LEASE_MS: u64 = 600;
     const TURN_MS: u64 = 10;
     let faults = [
@@ -672,81 +864,89 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
     each_seed(|seed| {
         for fault in faults {
             for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-                let run = format!("seed {seed:#x}, {fault:?}, a {whatami:?}");
-                let sim = Sim::new(seed);
-                let (listener, endpoint) =
-                    world_listener_on(&sim, SESSION_HOST, |config| config.lease_ms = LEASE_MS);
-                let listener = sim.hand(listener);
-                let to: SocketAddr = endpoint
-                    .trim_start_matches("tcp/")
-                    .parse()
-                    .expect("a stream endpoint");
-                let dialler = sim.open_handed(
-                    host(3),
-                    CoopConfig {
-                        whatami,
-                        endpoints: vec![endpoint.clone()],
-                        zid: config_zid(0xc1),
-                        lease_ms: LEASE_MS,
-                        redial_ms: core::num::NonZeroU64::new(50),
-                        ..client_config()
-                    },
-                );
-                let up = hearing(&listener, "demo/fault/up");
-                let down = hearing(&dialler, "demo/fault/down");
-                let carry = |what: &str, payload: &'static [u8]| {
-                    sim.turns_until(what, || {
-                        quiet(&dialler, "demo/fault/up", payload);
-                        quiet(&listener, "demo/fault/down", payload);
-                        let has = |heard: &Mutex<Vec<Vec<u8>>>| {
-                            heard.lock().unwrap().iter().any(|got| got == payload)
-                        };
-                        has(&up) && has(&down)
-                    });
-                };
-                carry("CONTROL: both ways before the fault", b"before");
-                sim.fault_stream_from(host(3), to, fault);
-                let mut most = 0;
-                let mut looks = 0u64;
-                sim.turns_with_time(
-                    TURN_MS,
-                    "the dialler to dial again and the old stream to go at both ends",
-                    || {
-                        looks += 1;
-                        most = most.max(listener.faces_up());
-                        sim.dialled(host(3), to).made >= 2
-                            && sim.open_stream_ends(host(3), to) == (1, 1)
-                    },
-                );
-                let dialler_end_alone =
-                    matches!(fault, StreamFault::DiallerEnd | StreamFault::DiallerReset);
-                let lease_bound = fault == StreamFault::DiallerSendsLost || dialler_end_alone;
-                let waited_ms = (looks - 1) * TURN_MS;
-                assert_eq!(
-                    waited_ms >= LEASE_MS / 2,
-                    lease_bound,
-                    "CONTROL: {run}: the old stream went {waited_ms} ms after the fault: at \
-                     the listener's lease of the dialler only where the listener was told \
-                     nothing"
-                );
-                assert_eq!(
-                    most,
-                    1 + usize::from(dialler_end_alone),
-                    "CONTROL: {run}: the listener holds the old link beside the new one where \
-                     the dialler's end alone went"
-                );
-                carry("both ways over the new stream", b"after");
-                sim.turns_to_rest();
-                assert_eq!(
-                    (
-                        listener.faces_up(),
-                        dialler.faces_up(),
-                        sim.open_stream_ends(host(3), to),
-                        sim.dialled(host(3), to).made
-                    ),
-                    (1, 1, (1, 1), 2),
-                    "{run}: one face each over the one stream dialled again"
-                );
+                for &package in PACKAGES {
+                    let run =
+                        format!("seed {seed:#x}, {fault:?}, a {whatami:?}, package {package}");
+                    let sim = Sim::new(seed);
+                    let open = || {
+                        world_listener_on(&sim, SESSION_HOST, |config| config.lease_ms = LEASE_MS)
+                    };
+                    let (listener, endpoint) = if package { under_package(open) } else { open() };
+                    let listener = sim.hand(listener);
+                    let to: SocketAddr = endpoint
+                        .trim_start_matches("tcp/")
+                        .parse()
+                        .expect("a stream endpoint");
+                    let dialler = sim.open_handed(
+                        host(3),
+                        CoopConfig {
+                            whatami,
+                            endpoints: vec![endpoint.clone()],
+                            zid: config_zid(0xc1),
+                            lease_ms: LEASE_MS,
+                            redial_ms: core::num::NonZeroU64::new(50),
+                            ..client_config()
+                        },
+                    );
+                    let up = hearing(&listener, "demo/fault/up");
+                    let down = hearing(&dialler, "demo/fault/down");
+                    let carry = |what: &str, payload: &'static [u8]| {
+                        sim.turns_until(what, || {
+                            quiet(&dialler, "demo/fault/up", payload);
+                            quiet(&listener, "demo/fault/down", payload);
+                            let has = |heard: &Mutex<Vec<Vec<u8>>>| {
+                                heard.lock().unwrap().iter().any(|got| got == payload)
+                            };
+                            has(&up) && has(&down)
+                        });
+                    };
+                    carry("CONTROL: both ways before the fault", b"before");
+                    sim.fault_stream_from(host(3), to, fault);
+                    let mut most = 0;
+                    let mut looks = 0u64;
+                    sim.turns_with_time(
+                        TURN_MS,
+                        "the dialler to dial again and the old stream to go at both ends",
+                        || {
+                            looks += 1;
+                            most = most.max(listener.faces_up());
+                            sim.dialled(host(3), to).made >= 2
+                                && sim.open_stream_ends(host(3), to) == (1, 1)
+                        },
+                    );
+                    let dialler_end_alone =
+                        matches!(fault, StreamFault::DiallerEnd | StreamFault::DiallerReset);
+                    let lease_bound =
+                        fault == StreamFault::DiallerSendsLost || (dialler_end_alone && !package);
+                    let waited_ms = (looks - 1) * TURN_MS;
+                    assert_eq!(
+                        waited_ms >= LEASE_MS / 2,
+                        lease_bound,
+                        "CONTROL: {run}: the old stream went {waited_ms} ms after the fault: at \
+                         the listener's lease of the dialler only where the listener was told \
+                         nothing and takes no place over"
+                    );
+                    if !package {
+                        assert_eq!(
+                            most,
+                            1 + usize::from(dialler_end_alone),
+                            "CONTROL: {run}: the listener holds the old link beside the new one \
+                             where the dialler's end alone went"
+                        );
+                    }
+                    carry("both ways over the new stream", b"after");
+                    sim.turns_to_rest();
+                    assert_eq!(
+                        (
+                            listener.faces_up(),
+                            dialler.faces_up(),
+                            sim.open_stream_ends(host(3), to),
+                            sim.dialled(host(3), to).made
+                        ),
+                        (1, 1, (1, 1), 2),
+                        "{run}: one face each over the one stream dialled again"
+                    );
+                }
             }
         }
     });
