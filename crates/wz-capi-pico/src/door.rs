@@ -89,6 +89,20 @@ pub(crate) struct EntityFacts {
 }
 
 impl EntityFacts {
+    /// The kind the closed key set declares an entity of the kind as, whose row names the set it
+    /// is declared on: `None` for a liveliness subscriber, whose key is an Interest's pattern and
+    /// no data key, as the session's key gate reads the kind of its order.
+    #[cfg(feature = "entity-link-table")]
+    pub(crate) const fn gated_kind(&self) -> Option<wz_session_core::key_gate::EntityKind> {
+        use wz_session_core::key_gate::EntityKind;
+        match self.keyed {
+            KeyedKind::Subscriber => Some(EntityKind::Subscriber),
+            KeyedKind::Queryable => Some(EntityKind::Queryable),
+            KeyedKind::Token => Some(EntityKind::LivelinessToken),
+            KeyedKind::LivelinessSubscriber => None,
+        }
+    }
+
     /// The rule an entity of the kind declares its key by on a session whose
     /// `entity-key-declaration` is `keys`, as the session carries it
     /// (`crate::session_ext::PicoSessionExt::entity_keys`): the build's rule for the kind, with no
@@ -383,11 +397,28 @@ unsafe fn declare_entity(
     links: DoorLinks,
 ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
     let prologue = match links.admitted_links() {
-        // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-        Ok(links) => unsafe {
-            crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)
+        Ok(links) => {
+            // A door that stated no set takes the one the entity's own row of the closed key set
+            // names, found by the kind the key set declares the entity as, read by the rule the
+            // door stated.
+            #[cfg(feature = "entity-link-table")]
+            let mut set = links.set();
+            // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
+            unsafe {
+                crate::session::declaration_prologue(
+                    zs,
+                    keyexpr,
+                    crate::session::OnClosed::Refuse,
+                    #[cfg(feature = "entity-link-table")]
+                    (facts.gated_kind(), &mut set),
+                )
+            }
+            .map(|found| {
+                #[cfg(feature = "entity-link-table")]
+                let links = links.with_set(set);
+                (found, links)
+            })
         }
-        .map(|found| (found, links)),
         Err(code) => Err(code),
     };
     let ((handle, ke), links) = match prologue {
@@ -399,10 +430,6 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
-    // A door that stated no set takes the one its session's config gives the key, if any, read by
-    // the rule the door stated.
-    #[cfg(feature = "entity-link-table")]
-    let links = links.with_set(handle.ext.entity_links.entity_set(ke, links.set()));
     let engine = crate::session::engine_held(handle);
     // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
     let then = background.then(|| unsafe { crate::session::session_let_go(zs) });

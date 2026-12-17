@@ -7529,8 +7529,8 @@ mod member_keyexprs {
 }
 
 /// A session that joins two groups, each entity limited to a set of slots: the group in row `k`
-/// of the session's list of groups is slot `32 + k`, so a set that names slot 32 reaches the first
-/// group and not the second. The program's stack keeps what the session sends on each group, by the
+/// of the session's list of groups is the `k`-th group slot, so a set that names the first
+/// reaches the first group and not the second. The program's stack keeps what the session sends on each group, by the
 /// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
 /// subject of `tests::link_sets`.
 #[cfg(all(feature = "link-sets", feature = "multicast-beside-unicast"))]
@@ -7549,11 +7549,14 @@ mod link_slots {
     use wz_session_core::sink::SampleRef;
 
     use super::super::link_sets::{sets_policy, slots};
+
+    /// The slot of the first group the session joins, row 0 of its list.
+    const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
     use super::{eventually, member_config, Engine, Table, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
-    /// The second group the session joins, row 1 of its list: slot 33.
+    /// The second group the session joins, row 1 of its list: the next group slot.
     const SECOND: &str = "udp/239.7.7.8:7448#iface=lan7";
 
     /// What the session sent on its groups.
@@ -7613,7 +7616,7 @@ mod link_slots {
         fn close(&self, _link: LinkHandle) {}
     }
 
-    /// A member that joins [`GROUP`] (row 0, slot 32) and [`SECOND`] (row 1, slot 33) and dials
+    /// A member that joins [`GROUP`] (row 0, the first group slot) and [`SECOND`] (row 1, the next) and dials
     /// nothing, under a policy that admits a set, its read task started, and what it sends on each
     /// group.
     fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
@@ -7635,17 +7638,17 @@ mod link_slots {
         (engine, sent)
     }
 
-    /// A publish limited to slot 32 is sent on the first group alone, not on the second, slot 33.
+    /// A publish limited to the first group slot is sent on the first group alone, not on the second, the next.
     /// The CONTROL is the publish on every link, sent after it, which both groups are sent: the
     /// limited one would have been sent on each before it. Turned red by a fan-out that tests a
-    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than 32
+    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than its row's
     /// and its row (`link_sets::group`).
     #[test]
-    fn a_publish_on_slot_32_is_sent_on_the_first_group_alone() {
+    fn a_publish_on_the_first_group_slot_is_sent_on_that_group_alone() {
         let (engine, sent) = open_on_two_groups();
         let remote = || PublishOptions::put().with_locality(Locality::Remote);
         for (links, payload) in [
-            (slots([32]), &b"first-group-only"[..]),
+            (slots([FIRST]), &b"first-group-only"[..]),
             (LinkRestriction::Any, &b"every-link"[..]),
         ] {
             engine
@@ -7663,21 +7666,21 @@ mod link_slots {
         );
         assert!(
             sent.on(GROUP, b"first-group-only"),
-            "slot 32 is the first group"
+            "the first group slot is the first group"
         );
         assert!(
             !sent.on(SECOND, b"first-group-only"),
-            "the second group is slot 33"
+            "the second group is the next slot"
         );
         SessionDrive::close(&*engine);
     }
 
-    /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
+    /// A subscriber limited to the first group slot is announced on the first group alone, not on the second.
     /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
     /// Turned red by a declaration told to every group whatever its set (`Replays::announce`), or
     /// to none of them.
     #[test]
-    fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {
+    fn a_subscriber_on_the_first_group_slot_is_announced_on_that_group_alone() {
         let (engine, sent) = open_on_two_groups();
         let subscriber_on = |key: &str, links: LinkRestriction| {
             engine
@@ -7693,7 +7696,7 @@ mod link_slots {
                 )
                 .expect("the session declares the subscriber on its set");
         };
-        subscriber_on("demo/slots/limited", slots([32]));
+        subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
         eventually(
             "the subscriber on every link to be announced on both groups",
@@ -7701,11 +7704,11 @@ mod link_slots {
         );
         assert!(
             sent.on(GROUP, b"demo/slots/limited"),
-            "slot 32 is the first group"
+            "the first group slot is the first group"
         );
         assert!(
             !sent.on(SECOND, b"demo/slots/limited"),
-            "the second group is slot 33"
+            "the second group is the next slot"
         );
         SessionDrive::close(&*engine);
     }

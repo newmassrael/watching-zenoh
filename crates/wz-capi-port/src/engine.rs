@@ -43,8 +43,8 @@ use crate::declare_request::{
 };
 use crate::peers::PeerIdentity;
 use crate::{
-    BatchStep, Declared, EntityRow, FilterId, FilterPlane, HoldRefused, KeyHold, LinksNotHonoured,
-    MatchId, QueryRow, Refusal, Tick, TickerId, WireKey,
+    BatchStep, Declared, EntityRow, FilterId, FilterPlane, KeyHold, LinksNotHonoured, MatchId,
+    QueryRow, Refusal, Tick, TickerId, WireKey,
 };
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
 use wz_session_core::held_key::SessionKeys;
@@ -142,14 +142,6 @@ pub trait KeyHolds: Send + Sync {
     /// went, whatever row took its slot since, is let go of by nothing.
     fn release_keyexpr(&self, row: KeyexprHandle);
 
-    /// Take one more hold on the declaration in row `row`, which a holder already holds, so it
-    /// stays declared until this hold is let go too ([`Self::release_keyexpr`]); nothing goes on
-    /// the wire. The engine's count is the one count of a declaration's holders. Refused, taking
-    /// none, when the count holds as many as it can ([`HoldRefused::Full`]), or when the row went
-    /// or the session is closed ([`HoldRefused::Gone`]). Every engine states it: one that held a
-    /// declaration and did not count this would retract it before its last holder let go.
-    fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused>;
-
     /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
     /// bytes of `key` it covers, read in the session's tables
     /// ([`SessionTables::declared_prefix`](wz_session_core::session_tables::SessionTables::declared_prefix)).
@@ -163,7 +155,7 @@ pub trait KeyHolds: Send + Sync {
     ) -> Option<(wz_session_core::wire_id::ExprId, usize)>;
 
     /// Told of a hold taken (`1`) or given back (`-1`) at its row's address
-    /// ([`KeyHold::placed_at`](crate::KeyHold::placed_at)), or handed to the session's record of
+    /// ([`KeyHold::taken`](crate::KeyHold::taken)), or handed to the session's record of
     /// an entity ([`KeyHold::handed_over`](crate::KeyHold::handed_over), `-1`), which reaches
     /// the session no other way: for an engine that keeps a tally of the holds it handed out.
     /// Nothing, the provided answer, for one that keeps none.

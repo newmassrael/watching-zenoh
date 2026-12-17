@@ -542,7 +542,7 @@ mod tests {
         let reported = ReportedLegs::new(&two);
         let node = SessionZid::from_array([0xc1]);
         #[cfg(feature = "link-sets")]
-        let (link, slot) = (FaceLink::of(LinkSlot::new(1)), LinkSlot::new(1));
+        let (link, slot) = (FaceLink::of(LinkSlot::listener(0)), LinkSlot::listener(0));
         #[cfg(not(feature = "link-sets"))]
         let (link, slot) = (FaceLink::UNNAMED, None);
         reported.note_face(1, link, Some(&node), LinkOutcome::Sent);
