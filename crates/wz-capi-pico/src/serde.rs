@@ -58,7 +58,10 @@ use crate::ffi::{guard_val, guarded};
 use crate::object_slot::{Kind, Slot};
 #[cfg(feature = "serialize-quota")]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
+use crate::result::{
+    ZResult, Z_EDESERIALIZE, Z_ERR_DID_NOT_READ, Z_ERR_GENERIC,
+    Z_ERR_MESSAGE_DESERIALIZATION_FAILED, Z_ERR_NULL, Z_OK,
+};
 use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
 /// Behind a `z_owned_bytes_writer_t` / `ze_owned_serializer_t`: the accumulating
@@ -611,6 +614,11 @@ pub unsafe extern "C" fn z_bytes_reader_remaining(reader: *const z_bytes_reader_
 
 /// Reposition the reader (pico `z_bytes_reader_seek`). `origin` follows C's
 /// `SEEK_SET` / `SEEK_CUR` / `SEEK_END`.
+///
+/// As pico's: a seek walks from the origin toward its target and stops at the first or the last
+/// byte it reaches, so a target outside the bytes leaves the reader at the start or at the end and
+/// answers `Z_ERR_DID_NOT_READ`; an origin that is none of the three answers `Z_ERR_GENERIC` and
+/// leaves the reader where it was.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_reader_seek(
     reader: *mut z_bytes_reader_t,
@@ -621,22 +629,26 @@ pub unsafe extern "C" fn z_bytes_reader_seek(
         if reader.is_null() {
             return Z_ERR_NULL;
         }
+        let len = (*reader).len;
         let base = match origin {
-            0 => 0i64,                 // SEEK_SET
-            1 => (*reader).pos as i64, // SEEK_CUR
-            2 => (*reader).len as i64, // SEEK_END
-            _ => return crate::result::Z_EINVAL,
+            0 => 0,                      // SEEK_SET
+            1 => (*reader).pos.min(len), // SEEK_CUR
+            2 => len,                    // SEEK_END
+            _ => return Z_ERR_GENERIC,
         };
-        let target = base.saturating_add(offset);
-        // Out of range is an ERROR rather than a clamp: a program that seeks
-        // past the end has lost track of the format, and silently landing at the
-        // end would make the next read return 0 as if the data were merely
-        // exhausted.
-        if target < 0 || target > (*reader).len as i64 {
-            return Z_ERR_GENERIC;
+        let step = usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX);
+        let (pos, whole) = if offset >= 0 {
+            let room = len.saturating_sub(base);
+            (base.saturating_add(step.min(room)), step <= room)
+        } else {
+            (base.saturating_sub(step), step <= base)
+        };
+        (*reader).pos = pos;
+        if whole {
+            Z_OK
+        } else {
+            Z_ERR_DID_NOT_READ
         }
-        (*reader).pos = target as usize;
-        Z_OK
     })
 }
 
@@ -694,22 +706,22 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
             return Z_ERR_NULL;
         }
         let reader = &mut (*deserializer)._reader;
-        match decode_zint(reader.remaining()) {
-            Some((value, used)) => {
-                // A count past this host's `size_t` is refused, as pico's zsize decode refuses
-                // it (`> SIZE_MAX`): on a 32-bit host a cast would hand back its low bits, a
-                // plausible small count the payload does not hold.
-                let Ok(value) = usize::try_from(value) else {
-                    return Z_ERR_GENERIC;
-                };
-                reader.advance(used);
-                *len = value;
-                Z_OK
-            }
-            // Truncated input: reported rather than guessed, so a malformed
-            // payload cannot be read as a plausible count.
-            None => Z_ERR_GENERIC,
-        }
+        let remaining = reader.remaining();
+        // pico reads the length a byte at a time, so a cut one leaves its reader at the end.
+        let Some((value, used)) = decode_zint(remaining) else {
+            let there = remaining.len();
+            reader.advance(there);
+            return Z_ERR_MESSAGE_DESERIALIZATION_FAILED;
+        };
+        reader.advance(used);
+        // A count past this host's `size_t` is refused, as pico's zsize decode refuses it
+        // (`> SIZE_MAX`): on a 32-bit host a cast would hand back its low bits, a plausible small
+        // count the payload does not hold.
+        let Ok(value) = usize::try_from(value) else {
+            return Z_ERR_MESSAGE_DESERIALIZATION_FAILED;
+        };
+        *len = value;
+        Z_OK
     })
 }
 
@@ -746,52 +758,39 @@ enum RecordInto {
 }
 
 /// The body both record deserializers share, out of line so neither export holds a copy of it:
-/// the record at the reader's position ([`length_prefixed`]) kept in `into`, and the reader moved
-/// past it only once it is kept. `Z_ERR_GENERIC` for a record that is not whole there, the code
-/// of the store for one there was no room to keep, the reader left where it was on either.
+/// the `<vle len><len bytes>` record at the reader's position kept in `into`, read as pico's
+/// `ze_deserializer_deserialize_slice` reads it. A length that does not decode answers as
+/// [`ze_deserializer_deserialize_sequence_length`]; a body shorter than its length is
+/// `Z_ERR_DID_NOT_READ`, the reader moved past what was there, as pico's read of it moves; a body
+/// there was no room to keep answers the store's code, the reader past the length alone, as pico
+/// makes the slice before it reads the body.
 ///
 /// # Safety
 /// `deserializer` must be null or valid; `into`'s destination is valid and writable.
 #[inline(never)]
 unsafe fn deserialize_record(deserializer: *mut ze_deserializer_t, into: RecordInto) -> ZResult {
     guarded(|| {
-        let Some((body, end)) = length_prefixed(deserializer) else {
-            return Z_ERR_GENERIC;
+        let mut len = 0usize;
+        let rc = ze_deserializer_deserialize_sequence_length(deserializer, &mut len);
+        if rc != Z_OK {
+            return rc;
+        }
+        let reader = &mut (*deserializer)._reader;
+        let remaining = reader.remaining();
+        let Some(body) = remaining.get(..len) else {
+            let there = remaining.len();
+            reader.advance(there);
+            return Z_ERR_DID_NOT_READ;
         };
         let rc = match into {
             RecordInto::Slice(val) => store_owned_slice(val, ByteBuf::copy_of(body)),
             RecordInto::String(val) => store_owned_string(val, body),
         };
         if rc == Z_OK {
-            (*deserializer)._reader.advance(end);
+            reader.advance(len);
         }
         rc
     })
-}
-
-/// One `<vle len><len bytes>` record at the reader's position: its bytes, and the bytes of the
-/// whole record, which the caller advances the reader by only once it has kept them, so the
-/// reader moves only when the WHOLE record is present and taken.
-///
-/// The all-or-nothing advance matters: pico's deserializer reports
-/// `_Z_ERR_DID_NOT_READ` and leaves the position alone, so a program that
-/// retries after a short read sees the same record rather than a shifted one.
-///
-/// A length past this host's `size_t`, or one whose end past the prefix does not fit it, is a
-/// record that is not there: on a 32-bit host a cast would keep the length's low bits and read a
-/// short record the writer never wrote, and an unchecked sum would wrap on any host.
-///
-/// # Safety
-/// `deserializer` must be null or valid.
-unsafe fn length_prefixed<'a>(deserializer: *mut ze_deserializer_t) -> Option<(&'a [u8], usize)> {
-    if deserializer.is_null() {
-        return None;
-    }
-    let remaining = (*deserializer)._reader.remaining();
-    let (len, used) = decode_zint(remaining)?;
-    let end = used.checked_add(usize::try_from(len).ok()?)?;
-    let body = remaining.get(used..end)?;
-    Some((body, end))
 }
 
 // --- arithmetic ------------------------------------------------------------
@@ -855,8 +854,9 @@ unsafe fn one_value_past_the_quota(bytes: *mut z_owned_bytes_t, n: usize) -> Opt
 
 /// The body every `ze_deserialize_<t>` of a fixed-width type shares: the payload's
 /// little-endian bytes written straight into the value at `out`, `width` bytes, in the host's
-/// order. Exactly that many: a longer or a shorter payload is an error, as pico's is-done check
-/// makes it, not a prefix read, and the value is left as it was. A null `out` is refused before
+/// order, answered as pico's read and is-done check answer: a shorter payload is
+/// `Z_ERR_DID_NOT_READ`, the value left as it was; a longer one is `Z_EDESERIALIZE`, the value
+/// read from its first `width` bytes, as pico reads it before it finds bytes left. A null `out` is refused before
 /// the payload is read. The export is the type's width and a jump: its value is not read through
 /// a temporary of its own.
 ///
@@ -873,14 +873,18 @@ unsafe fn deserialize_fixed(bytes: *const z_loaned_bytes_t, out: *mut u8, width:
             return Z_ERR_NULL;
         };
         let read = buf.as_slice();
-        if read.len() != width {
-            return Z_ERR_GENERIC;
-        }
+        let Some(first) = read.get(..width) else {
+            return Z_ERR_DID_NOT_READ;
+        };
         let value = core::slice::from_raw_parts_mut(out, width);
-        value.copy_from_slice(read);
+        value.copy_from_slice(first);
         #[cfg(target_endian = "big")]
         value.reverse();
-        Z_OK
+        if read.len() == width {
+            Z_OK
+        } else {
+            Z_EDESERIALIZE
+        }
     })
 }
 
@@ -1112,10 +1116,9 @@ pub unsafe extern "C" fn ze_deserialize_string(
 
 /// Read a boolean out of a whole payload (pico `ze_deserialize_bool`).
 ///
-/// The mirror of [`ze_serialize_bool`]: one octet, and any non-zero value reads
-/// as `true`. A payload of a different length is REJECTED rather than
-/// truncated — a caller asking for a bool and being handed a 4-byte value has
-/// a type mismatch, not a bool.
+/// The mirror of [`ze_serialize_bool`]: one octet, 0 or 1, answered as pico's is: an empty
+/// payload is `Z_ERR_DID_NOT_READ`, an octet above 1 `Z_EDESERIALIZE` with `dst` false, and
+/// a payload longer than one octet `Z_EDESERIALIZE` with `dst` read from its first.
 ///
 /// # Safety
 /// `bytes` must be null or a live loaned payload; `dst` must be valid and
@@ -1133,12 +1136,17 @@ pub unsafe extern "C" fn ze_deserialize_bool(
         let Some(buf) = crate::bytes::bytes_ref(bytes) else {
             return Z_ERR_NULL;
         };
-        match buf.as_slice() {
-            [octet] => {
-                *dst = *octet != 0;
-                Z_OK
-            }
-            _ => crate::result::Z_EINVAL,
+        let [octet, rest @ ..] = buf.as_slice() else {
+            return Z_ERR_DID_NOT_READ;
+        };
+        if *octet > 1 {
+            return Z_EDESERIALIZE;
+        }
+        *dst = *octet == 1;
+        if rest.is_empty() {
+            Z_OK
+        } else {
+            Z_EDESERIALIZE
         }
     })
 }
@@ -1511,29 +1519,51 @@ mod tests {
         }
     }
 
-    /// A truncated record does NOT advance the reader — pico reports the error
-    /// and leaves the position, so a retry sees the same record.
+    /// A record whose body is shorter than its length is `Z_ERR_DID_NOT_READ` with the reader
+    /// past what was there, as pico's read of the body moves it; a length cut short is
+    /// `Z_ERR_MESSAGE_DESERIALIZATION_FAILED` with the reader at the end, as pico reads it a byte at
+    /// a time. Turned red by a short body answered with another code, or by a reader left before
+    /// the bytes pico's read consumed.
     #[test]
-    fn a_truncated_record_leaves_the_reader_where_it_was() {
+    fn a_truncated_record_is_answered_as_picos_read_answers_it() {
         unsafe {
             // `<len=9>` followed by only 2 bytes.
             let mut bytes = core::mem::zeroed();
             store_owned_bytes(&mut bytes, ByteBuf::copy_of(&[9u8, 0xAA, 0xBB]));
             let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
-            let before = d._reader.pos;
             let mut s = core::mem::zeroed();
-            assert_ne!(
+            assert_eq!(
                 ze_deserializer_deserialize_string(&mut d, &mut s),
-                Z_OK,
-                "a short record must be an error"
+                Z_ERR_DID_NOT_READ
             );
-            assert_eq!(d._reader.pos, before, "the reader must not have advanced");
+            assert_eq!(
+                d._reader.pos, 3,
+                "the reader is past the bytes that were there"
+            );
+
+            // A length whose continuation bit promises a byte the payload does not hold.
+            let mut bytes = core::mem::zeroed();
+            store_owned_bytes(&mut bytes, ByteBuf::copy_of(&[0x80u8, 0x80]));
+            let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
+            let mut slice = core::mem::zeroed();
+            assert_eq!(
+                ze_deserializer_deserialize_slice(&mut d, &mut slice),
+                Z_ERR_MESSAGE_DESERIALIZATION_FAILED
+            );
+            assert_eq!(d._reader.pos, 2, "a cut length is read to the end");
+            let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
+            let mut count = 7usize;
+            assert_eq!(
+                ze_deserializer_deserialize_sequence_length(&mut d, &mut count),
+                Z_ERR_MESSAGE_DESERIALIZATION_FAILED
+            );
+            assert_eq!(count, 7, "a refused count is not written");
         }
     }
 
     /// The record deserializers read one record through one body: a slice and a string read the
     /// same bytes and move the reader past them alike, a null destination is `Z_ERR_NULL` with the
-    /// reader left, and so is a null deserializer's `Z_ERR_GENERIC`. Turned red by a reader moved
+    /// reader left, and so is a null deserializer. Turned red by a reader moved
     /// before the record is kept, or by a destination the record is not kept in.
     #[test]
     fn a_slice_and_a_string_read_a_record_alike() {
@@ -1575,16 +1605,17 @@ mod tests {
             assert!(ze_deserializer_is_done(&d));
             assert_eq!(
                 ze_deserializer_deserialize_slice(core::ptr::null_mut(), &mut slice),
-                Z_ERR_GENERIC
+                Z_ERR_NULL
             );
         }
     }
 
     /// A length prefix past what this host's `size_t` holds is never read as its low bits.
     /// 2^32 + 1 is the count a 32-bit host would read as 1, and it is followed here by exactly
-    /// one byte: a short record the writer never wrote. Every host refuses the record and leaves
-    /// the reader where it was; the bare count is read on a host whose `size_t` holds it and
-    /// refused, without advancing, on one whose `size_t` does not.
+    /// one byte: a short record the writer never wrote. A host whose `size_t` holds the count
+    /// reads it and finds the body short (`Z_ERR_DID_NOT_READ`, the reader at the end); one whose
+    /// `size_t` does not refuses the count (`Z_ERR_MESSAGE_DESERIALIZATION_FAILED`, the reader
+    /// past the length), as pico's zsize decode refuses it.
     #[test]
     fn a_length_past_the_hosts_size_t_is_not_read_as_its_low_bits() {
         let big: u64 = (1 << 32) + 1;
@@ -1597,13 +1628,19 @@ mod tests {
             store_owned_bytes(&mut bytes, ByteBuf::copy_of(&payload));
             let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
             let mut s = core::mem::zeroed();
-            assert_ne!(
-                ze_deserializer_deserialize_slice(&mut d, &mut s),
-                Z_OK,
-                "a record longer than the payload is not there"
-            );
-            assert_eq!(d._reader.pos, 0, "the refused record leaves the reader");
+            let rc = ze_deserializer_deserialize_slice(&mut d, &mut s);
+            match usize::try_from(big) {
+                Ok(_) => {
+                    assert_eq!(rc, Z_ERR_DID_NOT_READ, "a record longer than the payload");
+                    assert_eq!(d._reader.pos, payload.len());
+                }
+                Err(_) => {
+                    assert_eq!(rc, Z_ERR_MESSAGE_DESERIALIZATION_FAILED);
+                    assert_eq!(d._reader.pos, used);
+                }
+            }
 
+            let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
             let mut count = 0usize;
             let rc = ze_deserializer_deserialize_sequence_length(&mut d, &mut count);
             match usize::try_from(big) {
@@ -1612,10 +1649,11 @@ mod tests {
                     assert_eq!(count, fits);
                 }
                 Err(_) => {
-                    assert_ne!(rc, Z_OK, "a count this size_t cannot hold is refused");
-                    assert_eq!(d._reader.pos, 0, "the refused count leaves the reader");
+                    assert_eq!(rc, Z_ERR_MESSAGE_DESERIALIZATION_FAILED);
+                    assert_eq!(count, 0, "a count this size_t cannot hold is not written");
                 }
             }
+            assert_eq!(d._reader.pos, used, "the length is read either way");
         }
     }
 
@@ -1642,18 +1680,19 @@ mod tests {
 
             let mut longer = core::mem::zeroed();
             store_owned_bytes(&mut longer, ByteBuf::copy_of(&[1u8, 2, 3, 4, 5]));
-            assert_ne!(
+            assert_eq!(
                 ze_deserialize_uint32(crate::bytes::z_bytes_loan(&longer), &mut out),
-                Z_OK,
+                Z_EDESERIALIZE,
                 "a payload longer than the type must be rejected, not truncated"
             );
         }
     }
 
     /// Every fixed-width type goes through the one serialize body and the one deserialize body:
-    /// each width round-trips as its little-endian bytes, and a payload one byte short or one
-    /// byte long, a null payload and a null destination are refused with the value left as it
-    /// was.
+    /// each width round-trips as its little-endian bytes; a payload one byte short is
+    /// `Z_ERR_DID_NOT_READ` with the value left, one byte long `Z_EDESERIALIZE` with the value read
+    /// from its first bytes, as pico's is-done check answers after its read; a null payload and a
+    /// null destination are refused with the value left as it was.
     #[test]
     fn every_width_shares_one_body_and_its_refusals() {
         unsafe fn payload(raw: &[u8]) -> z_owned_bytes_t {
@@ -1718,7 +1757,7 @@ mod tests {
             let mut kept = 7u32;
             assert_eq!(
                 ze_deserialize_uint32(crate::bytes::z_bytes_loan(&short), &mut kept),
-                Z_ERR_GENERIC,
+                Z_ERR_DID_NOT_READ,
                 "a payload shorter than the type is refused"
             );
             assert_eq!(kept, 7, "a refused read leaves the value");
@@ -1726,9 +1765,13 @@ mod tests {
             let long = payload(&[1, 2, 3, 4, 5]);
             assert_eq!(
                 ze_deserialize_uint32(crate::bytes::z_bytes_loan(&long), &mut kept),
-                Z_ERR_GENERIC
+                Z_EDESERIALIZE
             );
-            assert_eq!(kept, 7);
+            assert_eq!(
+                kept, 0x0403_0201,
+                "the value is read before the bytes left are found"
+            );
+            kept = 7;
             assert_eq!(
                 ze_deserialize_uint32(core::ptr::null(), &mut kept),
                 Z_ERR_NULL,
@@ -1747,6 +1790,93 @@ mod tests {
                 "no payload to write is refused"
             );
         }
+    }
+
+    /// A bool is one octet, 0 or 1, answered as pico's is: an empty payload is
+    /// `Z_ERR_DID_NOT_READ`, an octet above 1 `Z_EDESERIALIZE` with `dst` false, a longer payload
+    /// `Z_EDESERIALIZE` with `dst` read from its first octet. Turned red by an octet above 1 read
+    /// as true, or by a length refused with another code.
+    #[test]
+    fn a_bool_is_read_as_picos_is() {
+        unsafe fn read(raw: &[u8]) -> (ZResult, bool) {
+            let mut bytes = core::mem::zeroed();
+            store_owned_bytes(&mut bytes, ByteBuf::copy_of(raw));
+            let mut dst = true;
+            let rc = ze_deserialize_bool(crate::bytes::z_bytes_loan(&bytes), &mut dst);
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
+            (rc, dst)
+        }
+        unsafe {
+            assert_eq!(read(&[1]), (Z_OK, true));
+            assert_eq!(read(&[0]), (Z_OK, false));
+            assert_eq!(read(&[]), (Z_ERR_DID_NOT_READ, false));
+            assert_eq!(read(&[2]), (Z_EDESERIALIZE, false));
+            assert_eq!(read(&[1, 0]), (Z_EDESERIALIZE, true));
+            assert_eq!(read(&[3, 0]), (Z_EDESERIALIZE, false));
+            let mut dst = true;
+            assert_eq!(ze_deserialize_bool(core::ptr::null(), &mut dst), Z_ERR_NULL);
+        }
+    }
+
+    /// A seek walks from its origin toward its target and stops at the first or the last byte, as
+    /// pico's does: a target outside the bytes answers `Z_ERR_DID_NOT_READ` with the reader at the
+    /// start or the end, and an origin none of `SEEK_SET`, `SEEK_CUR` and `SEEK_END` answers
+    /// `Z_ERR_GENERIC` with the reader where it was. Turned red by a seek out of range that leaves
+    /// the reader where it was, or by another code for either refusal.
+    #[test]
+    fn a_seek_stops_where_picos_walk_stops() {
+        let held = *b"abcd";
+        let mut reader = z_bytes_reader_t {
+            data: held.as_ptr(),
+            len: held.len(),
+            pos: 0,
+            _reserved: 0,
+        };
+        let mut seek = |offset: i64, origin: core::ffi::c_int| {
+            // SAFETY: `reader` is valid and its bytes live in `held`.
+            let rc = unsafe { z_bytes_reader_seek(&mut reader, offset, origin) };
+            (rc, reader.pos)
+        };
+        assert_eq!(seek(2, 0), (Z_OK, 2));
+        assert_eq!(seek(1, 1), (Z_OK, 3));
+        assert_eq!(seek(-3, 1), (Z_OK, 0));
+        assert_eq!(seek(-1, 2), (Z_OK, 3));
+        assert_eq!(seek(0, 2), (Z_OK, 4));
+        assert_eq!(
+            seek(5, 0),
+            (Z_ERR_DID_NOT_READ, 4),
+            "past the end stops at the end"
+        );
+        assert_eq!(
+            seek(-5, 1),
+            (Z_ERR_DID_NOT_READ, 0),
+            "before the start stops at it"
+        );
+        assert_eq!(seek(2, 1), (Z_OK, 2));
+        assert_eq!(
+            seek(-1, 0),
+            (Z_ERR_DID_NOT_READ, 0),
+            "a negative SEEK_SET is at 0"
+        );
+        assert_eq!(seek(3, 1), (Z_OK, 3));
+        assert_eq!(
+            seek(1, 2),
+            (Z_ERR_DID_NOT_READ, 4),
+            "past SEEK_END is at the end"
+        );
+        assert_eq!(seek(-9, 2), (Z_ERR_DID_NOT_READ, 0));
+        assert_eq!(seek(i64::MIN, 1), (Z_ERR_DID_NOT_READ, 0));
+        assert_eq!(seek(i64::MAX, 1), (Z_ERR_DID_NOT_READ, 4));
+        assert_eq!(
+            seek(1, 7),
+            (Z_ERR_GENERIC, 4),
+            "an unknown origin moves nothing"
+        );
+        // SAFETY: a null reader is refused before it is read.
+        assert_eq!(
+            unsafe { z_bytes_reader_seek(core::ptr::null_mut(), 0, 0) },
+            Z_ERR_NULL
+        );
     }
 
     /// Every length-prefixed one-shot form writes the run its serializer form writes, through the
