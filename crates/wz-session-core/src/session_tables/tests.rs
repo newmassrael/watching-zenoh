@@ -9234,9 +9234,8 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 count_peers: true,
-                ask: Some(InterestName::whole(key)),
-                routed: false,
-                named: InterestName::whole("demo/f"),
+                name: InterestName::whole(key),
+                asks: own_key::Asking::Always,
                 schema: None,
             }),
         )
@@ -14520,9 +14519,8 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         plane: Plane::Subscribers,
         count_local: false,
         count_peers: true,
-        ask: None,
-        routed: false,
-        named: InterestName::whole("demo/f"),
+        name: InterestName::whole("demo/f"),
+        asks: own_key::Asking::Never,
         schema: None,
     })
 }
@@ -14533,7 +14531,17 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
-) -> Result<own_key::Made, StepRefused<F>> {
+) -> Result<own_key::Made<'k>, StepRefused<F>> {
+    declare_routed(tables, ask, entity, || false)
+}
+
+/// [`declare_in`], whether some peer of the session is a router read by `router_peer`.
+fn declare_routed<'k, F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: Asked<'k>,
+    entity: Entity<'k, '_, F>,
+    router_peer: impl FnOnce() -> bool,
+) -> Result<own_key::Made<'k>, StepRefused<F>> {
     let mut back = None;
     let entity = match entity {
         Entity::Listener(order) => {
@@ -14549,7 +14557,7 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
             .expect("a kind the tables keep")
     };
     tables
-        .declare(&ask.ask(), entity, make, |_| true)
+        .declare(&ask.ask(), entity, make, |_| true, router_peer)
         .map_err(|refused| StepRefused {
             at: refused.at,
             gone: refused.gone,
@@ -14764,9 +14772,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            ask: None,
-            routed: false,
-            named: InterestName::whole("demo/f"),
+            name: InterestName::whole("demo/f"),
+            asks: own_key::Asking::Never,
             schema: None,
         }
         .retract(),
@@ -14794,6 +14801,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             RowAsk::<OrderOf<Calls>>::Listener(&mut None),
             |_| unreachable!("no row is made of no order"),
             |_| true,
+            || false,
         )
         .map(|_| ())
         .expect_err("a kind with no row");
@@ -15117,14 +15125,13 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{KeyStated, OwnPrefix};
     let mut tables = of_build::<Calls>();
-    let filter = |ask| {
+    let filter = |name| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            ask,
-            routed: false,
-            named: InterestName::whole("demo/f"),
+            name,
+            asks: own_key::Asking::Always,
             schema: None,
         })
     };
@@ -15145,7 +15152,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     let made = declare_in(
         &mut tables,
         ask("demo/f/**", own, KeyexprRef::default()),
-        filter(Some(asked)),
+        filter(asked),
     )
     .expect("a filter with room");
     let mine = made.own.expect("its own declaration");
@@ -15164,7 +15171,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     let made = declare_in(
         &mut tables,
         ask("demo/f/b", KeyStated::Given { retraction: None }, given),
-        filter(Some(InterestName::whole("demo/f/b"))),
+        filter(InterestName::whole("demo/f/b")),
     )
     .expect("a second filter with room");
     assert_eq!(made.own, None, "a key the caller named");
@@ -15195,9 +15202,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             plane: Plane::Subscribers,
             count_local,
             count_peers: true,
-            ask: Some(InterestName::whole("demo/f/c")),
-            routed: false,
-            named: InterestName::whole("demo/f"),
+            name: InterestName::whole("demo/f/c"),
+            asks: own_key::Asking::Always,
             schema: None,
         })
     };
@@ -15217,6 +15223,99 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
         "an entity that does not send to its own session counts none of it"
+    );
+}
+
+/// A write filter whose rule asks while some peer is a router asks the faces its Interest only
+/// where one is, the router read for that rule alone; whatever its rule, each group is asked by
+/// the name the declaration answers, which an entity of another kind is not answered, nor any
+/// filter under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
+/// are, the router read for a rule that does not ask it, or a name answered where none is asked
+/// (`Asking::asks`, `SessionTables::declare`).
+#[test]
+fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{Asking, KeyStated};
+    use crate::wire_key::KeyText;
+    let mut tables = of_build::<Calls>();
+    let given = |key| Asked {
+        key,
+        stated: KeyStated::Given { retraction: None },
+        given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        links: RowLinks::ANY,
+        restricted: false,
+    };
+    // `router` `None` for a rule that must not read whether a router is a peer.
+    let declared =
+        |tables: &mut SessionTables<_, _>, key: &'static str, asks, router: Option<bool>| {
+            let filter = Entity::Filter(own_key::RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                count_peers: true,
+                name: InterestName::whole(key),
+                asks,
+                schema: None,
+            });
+            let made = declare_routed(tables, given(key), filter, move || {
+                router.expect("the router is read for the rule that asks it alone")
+            })
+            .expect("a filter with room");
+            let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+            let faces = tables
+                .write_filters()
+                .get(handle)
+                .unwrap()
+                .interest()
+                .is_some();
+            let groups = made
+                .interest
+                .map(|name| (name.mapping_id, name.suffix.map(KeyText::as_str)));
+            (faces, groups)
+        };
+    let whole = |key| Some((0, Some(key)));
+    assert_eq!(
+        declared(&mut tables, "demo/r/a", Asking::Always, None),
+        (true, whole("demo/r/a"))
+    );
+    assert_eq!(
+        declared(&mut tables, "demo/r/n", Asking::Never, None),
+        (false, whole("demo/r/n")),
+        "its groups are asked all the same"
+    );
+    assert_eq!(
+        declared(
+            &mut tables,
+            "demo/r/w",
+            Asking::WhileRouterPeer,
+            Some(false)
+        ),
+        (false, whole("demo/r/w")),
+        "no router is a peer"
+    );
+    assert_eq!(
+        declared(&mut tables, "demo/r/x", Asking::WhileRouterPeer, Some(true)),
+        (true, whole("demo/r/x")),
+        "a router is a peer"
+    );
+    let made = declare_in(
+        &mut tables,
+        given("demo/r/s"),
+        Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1)),
+    )
+    .expect("a subscriber with room");
+    assert_eq!(made.interest, None, "a subscriber asks no group");
+
+    let mut policy = upstream_policy();
+    policy
+        .select_write_filter_scope(crate::policy::WriteFilterScope::Off)
+        .expect("the test build's domain holds every value");
+    tables.rule(&policy);
+    assert_eq!(
+        declared(&mut tables, "demo/r/o", Asking::WhileRouterPeer, None),
+        (false, None),
+        "write-filter-scope off asks no one"
     );
 }
 

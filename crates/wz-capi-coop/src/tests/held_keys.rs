@@ -1573,8 +1573,8 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
 /// A filter whose rule asks while some peer is a router asks its Interest only where the session's
 /// peer is one, read as the filter is declared; one that always asks asks of a peer that is not a
 /// router too, which is the CONTROL that such a peer is asked at all. Turned red by a filter that
-/// asks whatever its peers are, or by one that asks nothing of a router (`RowAsk::WriteFilter`'s
-/// `routed` in `Session::declare_row`).
+/// asks whatever its peers are, or by one that asks nothing of a router (`Asking::asks` in
+/// `SessionTables::declare`, `router_among`).
 #[test]
 fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
     use super::sim::STAND_IN_AT;

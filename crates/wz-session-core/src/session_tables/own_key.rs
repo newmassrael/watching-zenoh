@@ -469,22 +469,41 @@ pub enum RowAsk<'k, 's, C> {
     /// row's write. The order leaves the place only for the write; a refusal leaves it there.
     Listener(&'s mut Option<ListenerAsk<C>>),
     /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
-    /// session's own entities and the peers' declarations count, how its Interest is named
-    /// (`None` for none), and the schema of its entity's encoding. Beside the row, read by the
-    /// caller, which holds the faces and the groups: whether the Interest is asked only while
-    /// some peer of the session is a router (`routed`, as zenoh-pico's peer asks it), which the
-    /// caller reads under the declaration's take and leaves `ask` `None` where none is; and how
-    /// the key the caller handed names the key (`named`), which each group is asked by where
-    /// the filter's own declaration does not name it ([`DeclareOrder::interest_name`]).
+    /// session's own entities and the peers' declarations count, how its Interest names its key
+    /// where the filter's own declaration does not ([`DeclareOrder::interest_name`]), when the
+    /// session's faces are asked it, and the schema of its entity's encoding.
     WriteFilter {
         plane: Plane,
         count_local: bool,
         count_peers: bool,
-        ask: Option<InterestName<'k>>,
-        routed: bool,
-        named: InterestName<'k>,
+        name: InterestName<'k>,
+        asks: Asking,
         schema: Option<&'k [u8]>,
     },
+}
+
+/// When a write filter asks the session's faces its Interest ([`RowAsk::WriteFilter`]), where
+/// the session's `write-filter-scope` asks any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    /// Never: the filter's entity sends to its own session alone.
+    Never,
+    /// Always, as zenoh-pico's client asks it.
+    Always,
+    /// Only while some peer of the session is a router, as zenoh-pico's peer asks it, read as the
+    /// filter is declared.
+    WhileRouterPeer,
+}
+
+impl Asking {
+    /// Whether the Interest is asked, `router_peer` read only where the rule asks it.
+    pub fn asks(self, router_peer: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::WhileRouterPeer => router_peer(),
+        }
+    }
 }
 
 impl<C> RowAsk<'_, '_, C> {
@@ -542,7 +561,7 @@ struct Step {
 /// A declaration made ([`SessionTables::declare`]), answered by value: the entity's row, and what
 /// its key step took that the caller reads, the rows the peers are told among it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Made {
+pub struct Made<'k> {
     /// The entity's row.
     pub entity: DeclaredEntity,
     /// The entity's own declaration, `None` for a key the caller named.
@@ -553,6 +572,10 @@ pub struct Made {
     pub id: EntityId,
     /// What the peers are told of the declaration, in order, before the entity.
     pub told: KeyTold,
+    /// How a write filter's Interest names its key, which each group is asked by whether the
+    /// session's faces are asked it or not; `None` for an entity of another kind, and for every
+    /// filter under `write-filter-scope = off`, which asks no one.
+    pub interest: Option<InterestName<'k>>,
 }
 
 /// A declaration refused ([`SessionTables::declare`]): the step that refused, and the key
@@ -680,7 +703,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// back here, each hold let go of as its holder's going does, and the declarations that went
     /// with it are answered for the caller to tell their retractions, the one a full table evicted
     /// on the way first; an entity's order stays in the caller's place as the door made it, for
-    /// the caller to let go of where it holds no lock.
+    /// the caller to let go of where it holds no lock. A write filter asks the faces its Interest
+    /// as its rule says ([`Asking`]), `router_peer` read only where the rule asks it, and is
+    /// answered with the name each group is asked by ([`Made::interest`]).
     // Out of line, every kind's declaration this one body: what it takes is written where it
     // keeps it, and what it answers is by value.
     #[inline(never)]
@@ -690,7 +715,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         entity: RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
-    ) -> Result<Made, NotDeclared> {
+        router_peer: impl FnOnce() -> bool,
+    ) -> Result<Made<'k>, NotDeclared> {
         let retract = entity.retract().map_err(|why| NotDeclared {
             at: order.refused(why),
             gone: [None, None, None, None],
@@ -704,6 +730,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let form = self
             .key_form_at(declared, order.retraction(retract, step.own))
             .owning(self.own_at(own, handed));
+        let mut interest = None;
         let written = match entity {
             // Taken out of the caller's place once the table admits the row, and left there when
             // the table refuses it.
@@ -716,9 +743,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 plane,
                 count_local,
                 count_peers,
-                ask: name,
+                name,
+                asks,
                 schema,
-                ..
             } => {
                 let rules = self.declare_rules;
                 let filter = FilterAsk {
@@ -728,10 +755,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     count_peers,
                     schema,
                 };
-                let name = name
-                    .filter(|_| !rules.filters_ask_none())
-                    .map(|name| order.interest_name(step.own, name));
-                self.put_entity_filter(filter, name, form, order.links)
+                interest = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
+                let asked = interest.filter(|_| asks.asks(router_peer));
+                self.put_entity_filter(filter, asked, form, order.links)
                     .map_err(|why| (why, (None, None)))
             }
         };
@@ -745,6 +771,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     made: step.made,
                     id: step.entity,
                     told: step.told,
+                    interest,
                 })
             }
             Err((why, kept)) => {
@@ -757,7 +784,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`KeyTold::rows`]), which no peer was told as a client's one link refused one: held
     /// `Local` again, so the entity's going, which takes the declaration back whole
     /// ([`Self::undeclare`]), takes them with nothing to retract.
-    pub fn untell(&mut self, made: &Made, told: usize) {
+    pub fn untell(&mut self, made: &Made<'_>, told: usize) {
         for row in made.told.rows.iter().skip(told).flatten() {
             self.untell_keyexpr(*row);
         }
