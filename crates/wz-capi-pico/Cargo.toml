@@ -1367,6 +1367,12 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
+# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
+# own legs, the last ending the get, and a reply or a Final is taken only of a face that owes one
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing, as zenoh-pico's
+# pending query counts the Finals it is owed (`_remaining_finals`) and nothing of a lost peer
+# reaches it: a get whose peer went before its Final ends at its deadline.
+get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -2002,6 +2008,7 @@ pinning-lock = [
     "config-drive",
     "redeclare",
     "get-to-peer",
+    "get-legs-by-face",
     "callbacks-refused",
     "get-options",
     "link-report",
