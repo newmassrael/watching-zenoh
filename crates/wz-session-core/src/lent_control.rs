@@ -3501,8 +3501,8 @@ mod tests {
             id: 1,
             mapping_id: 5,
             suffix: Some(&at_bound),
-        }
-        .written_as(DeclareQosExt::Stamped);
+        };
+        let aliased = aliased.written_as(DeclareQosExt::Stamped);
         assert_eq!(
             aliased.under_namespace(Some("ns")).to_vec(),
             aliased.to_vec(),
