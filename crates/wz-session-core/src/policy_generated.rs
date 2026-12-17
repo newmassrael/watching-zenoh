@@ -3321,6 +3321,125 @@ impl SessionPolicy {
         }
     }
 
+    /// Selects each policy an original's own build gives a value of its own (`ORIGINAL_DEFAULTS`),
+    /// the policies [`Self::of_original`] opens at that value, at the value `pick` gives it: a
+    /// test's road to the snapshot of an original other than `of_original`'s, over the same
+    /// rows of the declaration. `Err` names the first policy whose value the build's domain
+    /// does not hold.
+    #[cfg(test)]
+    pub(crate) fn select_original_values(
+        &mut self,
+        pick: &mut impl super::OriginalPick,
+    ) -> Result<(), &'static str> {
+        pick.select(self, Self::select_tcp_keepalive, TcpKeepalive::STATED)?;
+        pick.select(
+            self,
+            Self::select_tx_expiry_keeps_session,
+            TxExpiryKeepsSession::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_multicast_link_requires_iface,
+            MulticastLinkRequiresIface::STATED,
+        )?;
+        pick.select(self, Self::select_crossing_links, CrossingLinks::STATED)?;
+        pick.select(self, Self::select_handshake_cookie, HandshakeCookie::STATED)?;
+        pick.select(
+            self,
+            Self::select_held_publish_drop,
+            HeldPublishDrop::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_querier_matching_includes,
+            QuerierMatchingIncludes::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_aggregate_filter_match,
+            AggregateFilterMatch::STATED,
+        )?;
+        pick.select(self, Self::select_local_subscriber, LocalSubscriber::STATED)?;
+        pick.select(self, Self::select_local_queryable, LocalQueryable::STATED)?;
+        pick.select(
+            self,
+            Self::select_scout_wildcard_ask,
+            ScoutWildcardAsk::STATED,
+        )?;
+        pick.select(self, Self::select_handshake_sieve, HandshakeSieve::STATED)?;
+        pick.select(self, Self::select_interest_future, InterestFuture::STATED)?;
+        pick.select(self, Self::select_interest_answer, InterestAnswer::STATED)?;
+        pick.select(
+            self,
+            Self::select_lookup_after_loss,
+            LookupAfterLoss::STATED,
+        )?;
+        pick.select(self, Self::select_reconnect, Reconnect::STATED)?;
+        pick.select(self, Self::select_loss_close, LossClose::STATED)?;
+        pick.select(
+            self,
+            Self::select_listen_in_background,
+            ListenInBackground::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_accept_pending_close,
+            AcceptPendingClose::STATED,
+        )?;
+        pick.select(self, Self::select_concurrent_reads, ConcurrentReads::STATED)?;
+        pick.select(
+            self,
+            Self::select_group_tx_coalesce,
+            GroupTxCoalesce::STATED,
+        )?;
+        pick.select(self, Self::select_link_admission, LinkAdmission::STATED)?;
+        pick.select(
+            self,
+            Self::select_tls_material_at_link,
+            TlsMaterialAtLink::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_tls_empty_roots_refused,
+            TlsEmptyRootsRefused::STATED,
+        )?;
+        pick.select(self, Self::select_declare_qos_ext, DeclareQosExt::STATED)?;
+        pick.select(
+            self,
+            Self::select_held_replies_at_deadline,
+            HeldRepliesAtDeadline::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_redeclared_key_announce,
+            RedeclaredKeyAnnounce::STATED,
+        )?;
+        pick.select(self, Self::select_reply_err_key, ReplyErrKey::STATED)?;
+        pick.select(
+            self,
+            Self::select_retraction_naming,
+            RetractionNaming::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_entity_key_declaration,
+            EntityKeyDeclaration::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_initial_push_interest_id,
+            InitialPushInterestId::STATED,
+        )?;
+        pick.select(self, Self::select_link_refusal, LinkRefusal::STATED)?;
+        pick.select(
+            self,
+            Self::select_establishment_failure,
+            EstablishmentFailure::STATED,
+        )?;
+        pick.select(self, Self::select_lease_expiry, LeaseExpiry::STATED)?;
+        Ok(())
+    }
+
     /// `multicast-loopback` as this snapshot holds it.
     pub const fn multicast_loopback(&self) -> MulticastLoopback {
         self.multicast_loopback.get()

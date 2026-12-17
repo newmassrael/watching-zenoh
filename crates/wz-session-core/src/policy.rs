@@ -353,6 +353,32 @@ const fn same(a: &str, b: &str) -> bool {
     true
 }
 
+/// A select of the generated walk [`SessionPolicy::select_original_values`]: where it lands a policy.
+#[cfg(test)]
+pub(crate) type Select<P> =
+    fn(&mut SessionPolicy, P) -> Result<(), crate::policy_binding::OutsideDomain<P>>;
+
+/// What [`SessionPolicy::select_original_values`] asks of each policy it walks: the value to
+/// select of it.
+#[cfg(test)]
+pub(crate) trait OriginalPick {
+    /// The value of `P` to select, where `stated` is whether the build's environment states the
+    /// policy (its `STATED`).
+    fn pick<P: crate::policy_binding::PolicyValue>(&mut self, stated: bool) -> P;
+
+    /// Selects in `policy`, through `select`, the value [`Self::pick`] gives `P`; `Err` names the
+    /// policy where the build's domain does not hold it.
+    fn select<P: crate::policy_binding::PolicyValue>(
+        &mut self,
+        policy: &mut SessionPolicy,
+        select: Select<P>,
+        stated: bool,
+    ) -> Result<(), &'static str> {
+        let value = self.pick::<P>(stated);
+        select(policy, value).map_err(|_| P::POLICY)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1221,9 +1247,14 @@ mod tests {
                 "{}: an expiry keeps the session as the original's does",
                 original.id()
             );
-            // The rest of the table's policies, each at the original's value where the build
-            // states none and its domain holds it: a leg with `policy-selection` opens zenoh's
-            // and zenoh-c's sessions with their local and interest values on.
+            // Every policy the table gives an original's own value, each at that value where the
+            // build states none and its domain holds it, walked from the declaration's rows: a leg
+            // with `policy-selection` opens zenoh's and zenoh-c's sessions with their local and
+            // interest values on.
+            let mut pick = OwnOrBuild {
+                original,
+                walked: std::vec::Vec::new(),
+            };
             let mut build = SessionPolicy::defaults();
             build
                 .select_handshake_cookie(value)
@@ -1381,6 +1412,15 @@ mod tests {
                 "{}: every other policy is the build's",
                 original.id()
             );
+            // A policy the table gives an original's own value that the walk does not select
+            // would read as `of_original` dropping it.
+            for (policy, of, _) in ORIGINAL_DEFAULTS {
+                assert!(
+                    pick.walked.contains(policy),
+                    "{policy} of {}: an original's value the walk does not select",
+                    of.id()
+                );
+            }
         }
         // A policy the table gives an original's own value that the snapshot above does not
         // select would read as `of_original` dropping it.

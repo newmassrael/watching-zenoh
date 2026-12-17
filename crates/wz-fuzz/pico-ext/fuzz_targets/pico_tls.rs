@@ -169,6 +169,7 @@ fn client(bytes: &[u8]) {
         declared_links_lost: u32::MAX,
         loss_detail_result: i8::MAX,
         reserved: [u8::MAX; 3],
+        dispatch_lost: u64::MAX,
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.
     let rc = unsafe { zext_session_get_links(z_session_loan(&session), &mut links) };

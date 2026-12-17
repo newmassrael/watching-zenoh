@@ -961,8 +961,8 @@ mod tests {
     /// honours; a scheme that only opens with a link's name, or a text whose locator names none,
     /// refused as no link here; a missing port refused as no address; an address and a host name
     /// each read as before, the dial's reading of a name the same with and without the reader of
-    /// addresses. Turned red by a reader that keeps a tail in the address, takes an empty tail, or
-    /// reads a scheme past the locator.
+    /// addresses, and with zenoh-pico's link timeout taken off as without it. Turned red by a reader
+    /// that keeps a tail in the address, takes an empty tail, or reads a scheme past the locator.
     #[test]
     fn the_readers_of_an_ip_text_answer_through_the_one_grammar() {
         for (text, why) in [
@@ -972,7 +972,6 @@ mod tests {
                 "udp/127.0.0.1:7447?rel=1#iface=lo;tout=",
                 DialRefused::Unsupported,
             ),
-            ("tcp/host.example:7447#tout=5", DialRefused::Unsupported),
             ("tcpx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tcp127.0.0.1:7447", DialRefused::Unsupported),
             ("tcp?/127.0.0.1:7447", DialRefused::Unsupported),
@@ -991,18 +990,24 @@ mod tests {
         );
         let loopback = SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 7447));
         std::assert_eq!(parse_locator("tls/[::1]:7447"), Ok(Locator::tls(loopback)));
-        std::assert_eq!(
-            parse_locator("tcp/host.example:7447"),
-            Err(DialRefused::BadAddress)
-        );
-        let Ok(DialTarget::Named(name)) = read_dial_target("tcp/host.example:7447", true) else {
-            panic!("a dial reads a host name");
-        };
-        std::assert_eq!((name.host(), name.port()), ("host.example", 7447));
-        std::assert_eq!(
-            read_dial_target("tcp/host.example:7447", false),
-            Err(DialRefused::NoResolver)
-        );
+        // A host name with zenoh-pico's link timeout taken off reads as the text without it.
+        for text in ["tcp/host.example:7447", "tcp/host.example:7447#tout=5"] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::BadAddress), "{text}");
+            std::assert_eq!(
+                parse_listen_locator(text),
+                Err(DialRefused::BadAddress),
+                "{text}"
+            );
+            let Ok(DialTarget::Named(name)) = read_dial_target(text, true) else {
+                panic!("a dial reads a host name: {text}");
+            };
+            std::assert_eq!((name.host(), name.port()), ("host.example", 7447), "{text}");
+            std::assert_eq!(
+                read_dial_target(text, false),
+                Err(DialRefused::NoResolver),
+                "{text}"
+            );
+        }
     }
 
     /// A dial's text is an address where the address reader reads one, and a host name and port

@@ -1414,9 +1414,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// Request's reader left them (`crate::network_message::Publication`). Its Final is the
     /// queryables' side's to owe. `None` for a record that is no such Request, in a build whose
     /// decoder reads no publication in a Request (`request-put-del`, which refuses such a body as
-    /// it reads it), and in a build that reads no Push off the wire, whose subscribers are handed
-    /// none. Built in every form, so that an engine hands what the decoder read whichever crate of
-    /// the build turned the reading on.
+    /// it reads it), and in a build that reads no Push off the wire or delivers neither a Put nor a
+    /// Del (`pubsub-put`, `pubsub-delete`), whose subscribers are handed none. Built in every
+    /// form, so that an engine hands what the decoder read whichever crate of the build turned the
+    /// reading on.
     pub fn lend_publication<R>(&self, lend: impl FnOnce(&InPlaceRecord<'_, 'f>) -> R) -> Option<R> {
         #[cfg(wz_request_publication)]
         {
@@ -4361,8 +4362,9 @@ mod rejoined_frame_tests {
         );
         let message = two_requests();
         let mut sink = Lets(true, 0);
+        let chain: ChainBytes<'_> = ChainBytes::Borrowed(&message);
         let failed = walk_rejoined(
-            ChainBytes::Borrowed(&message),
+            chain,
             (true, 0, crate::qos::Priority::DEFAULT),
             face,
             &mut sink,

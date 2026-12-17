@@ -7566,11 +7566,48 @@ def session_of_original_rust(pols: list[dict]) -> list[str]:
            "    pub const fn of_original(original: Original) -> Self {"]
     owned = [pol for pol in pols if own_defaults(pol)]
     if not owned:
-        return out + ["        let _ = original;", "        Self::from_build()", "    }"]
-    inits = [line for pol in owned
-             for line in rust_of_original_init(snake(pol["id"]), camel(pol["id"]))]
-    return (out + ["        Self {"] + inits
-            + ["            ..Self::from_build()", "        }", "    }"])
+        out += ["        let _ = original;", "        Self::from_build()", "    }"]
+    else:
+        inits = [line for pol in owned
+                 for line in rust_of_original_init(snake(pol["id"]), camel(pol["id"]))]
+        out += ["        Self {"] + inits + ["            ..Self::from_build()", "        }", "    }"]
+    return out + session_original_values_rust(owned)
+
+
+def session_original_values_rust(owned: list[dict]) -> list[str]:
+    """`SessionPolicy::select_original_values`, a test's walk of the policies `owned` (each one an
+    original's own build gives a value of its own, the fields `SessionPolicy::of_original` reads
+    an original's value of), selecting each at the value its pick gives it; preceded by a blank
+    line. Generated from the rows `of_original` is, so a row that gains an original's value is
+    walked with no list of a test's to extend."""
+    out = ["",
+           "    /// Selects each policy an original's own build gives a value of its own (`ORIGINAL_DEFAULTS`),",
+           "    /// the policies [`Self::of_original`] opens at that value, at the value `pick` gives it: a",
+           "    /// test's road to the snapshot of an original other than `of_original`'s, over the same",
+           "    /// rows of the declaration. `Err` names the first policy whose value the build's domain",
+           "    /// does not hold.",
+           "    #[cfg(test)]",
+           "    pub(crate) fn select_original_values(",
+           "        &mut self,",
+           "        pick: &mut impl super::OriginalPick,",
+           "    ) -> Result<(), &'static str> {"]
+    if not owned:
+        out.append("        let _ = pick;")
+    for pol in owned:
+        out += rust_original_value_select(snake(pol["id"]), camel(pol["id"]))
+    return out + ["        Ok(())", "    }"]
+
+
+def rust_original_value_select(field: str, name: str) -> list[str]:
+    """`pick.select(self, Self::select_<field>, <name>::STATED)?;`, a step of
+    `SessionPolicy::select_original_values`, as rustfmt lays it out: on one line when its
+    arguments fit the call width and the line fits; else each argument on a line of its own."""
+    indent = "        "
+    args = ["self", f"Self::select_{field}", f"{name}::STATED"]
+    one = f"{indent}pick.select({', '.join(args)})?;"
+    if len(", ".join(args)) <= RUST_FN_CALL_WIDTH and len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    return [f"{indent}pick.select("] + [f"{indent}    {arg}," for arg in args] + [f"{indent})?;"]
 
 
 def policy_of_original_rust(pol: dict) -> list[str]:
@@ -12769,10 +12806,13 @@ Close early.
            and "            Original::ZenohC => Self::On,\n" in brust
            and "of_original(original: Original) -> Self {\n        let own" not in emit_rust_policies(pdecl))
     expect("a session of an original starts each policy with an own value from it, and every other "
-           "from the build",
+           "from the build; a test's walk selects the same policies, and none where none has one",
            "            wire_mode: Bound::inside(WireMode::of_original(original)),\n" in orust
            and "            ..Self::from_build()\n        }\n" in orust
            and "eager_flush: Bound::inside" not in orust
+           and "        pick.select(self, Self::select_wire_mode, WireMode::STATED)?;\n" in orust
+           and "Self::select_eager_flush" not in orust
+           and "        let _ = pick;\n        Ok(())\n" in emit_rust_policies(pdecl)
            and "    pub const fn of_original(original: Original) -> Self {\n"
                "        let _ = original;\n        Self::from_build()\n" in emit_rust_policies(pdecl))
     expect("a field of an original's session is laid out as rustfmt lays it out: one line, the "

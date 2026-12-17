@@ -165,14 +165,17 @@ fn main() {
 
     // Whether a Request whose body is a Put or a Del is handed to the subscribers
     // (`network_message::Publication::Request`): a build that reads such a body and reads a Push
-    // off the wire, whose delivery the publication goes through.
+    // off the wire, whose delivery the publication goes through, and that hands its subscribers a
+    // Put or a Del (`pubsub-put`, `pubsub-delete`), the condition of that delivery's
+    // `Publication`: a build that hands neither has nothing to lend such a body to.
     println!("cargo:rustc-check-cfg=cfg(wz_request_publication)");
     let request_publication = on("CARGO_FEATURE_CODEC_REQUEST")
         && on("CARGO_FEATURE_RX_REQUEST")
         && on("CARGO_FEATURE_REQUEST_PUT_DEL")
         && on("CARGO_FEATURE_CODEC_PUSH")
         && on("CARGO_FEATURE_RX_PUSH")
-        && on("CARGO_FEATURE_STORAGE_PROFILE");
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && (on("CARGO_FEATURE_PUBSUB_PUT") || on("CARGO_FEATURE_PUBSUB_DELETE"));
     if request_publication {
         println!("cargo:rustc-cfg=wz_request_publication");
     }

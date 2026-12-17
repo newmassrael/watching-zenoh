@@ -12874,6 +12874,96 @@
       "carry_forward_bullets": [
         "Size and opprofile measurements of lane tips that carry pending ABI records (the put lane's S0 line) can now build their profile packages."
       ]
+    },
+    "Round 5984": {
+      "decision_summary": "Seven red fixes from the reds lane land together: a Request's publication is lent only to subscribers, an original's values are walked from the declaration, the fuzz targets state the dispatch loss and fill the close deadline, a host name with a link timeout reads as without it, the group fixture's helpers are gated as their tests, and CI clippies the router's tests and a group fan's test build.",
+      "changes_bullets": [
+        "session-core (Request lend, original walk, group fixture gating), fuzz TLS target and close options, runtime-coop host name read, scripts CI clippy forms. Merge of origin/main on top."
+      ],
+      "verification_bullets": [
+        "Size verdict against its base on four images (nostd, pdef, api, ship): flash and RAM delta +0 on each. Lane tests and per-crate clippy run by the reds lane through bx on its tip; prose and facade gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5985": {
+      "decision_summary": "The confidential-vocabulary gate reads the union of the repository's and the home term lists, so a stale list inside a clone can no longer hide the home list; a range git cannot read and a pre-push with no base now fail closed. Its verdict line names each list only by its kind and word count. The feature gate diagnostic places four carries features with no public path.",
+      "changes_bullets": [
+        "scripts/lib/nda-scan.sh and its selftest; scripts/lib/feature_gate_diagnostic.py rows."
+      ],
+      "verification_bullets": [
+        "nda-scan selftest: six new cases fail before the fix and pass after, including the absence of paths and digests in the verdict line; feature_gate_diagnostic --check rc 0 and --selftest OK; prose and facade gates rc 0; bash -n and shellcheck rc 0. No crate source changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "History is kept as it is (owner ruling 2026-12-16)."
+      ]
+    },
+    "Round 5986": {
+      "decision_summary": "A test walking a borrowed chain names the chain's type, so the flag parameter that walk_rejoined gained when it was generalized over CellFlag is inferred again; main compiled no test target of wz-session-core since that generalization.",
+      "changes_bullets": [
+        "wz-session-core driver_loop.rs test: the borrowed chain is bound as ChainBytes<'_> before the walk, the same shape as the neighbouring lying_at test."
+      ],
+      "verification_bullets": [
+        "bx cargo test of wz-session-core reproduced E0283 at the test call before the fix (exit 101); the fix is a test-only type annotation with no product code change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Hosted C1 workspace test and C2 clippy-workspace are to be read on the run of this landing."
+      ]
+    },
+    "Round 5987": {
+      "decision_summary": "The codec area is won by one form: a writer with no parts tree, one hand for a record's lend, and a reply written as a publication with its request id; three steps (AX-5, AX-6, AX-7) are registered and the codec steps' owners named.",
+      "changes_bullets": [
+        "docs/size/steps/codec-one-form.md; deploy/size_register.toml gains AX-5, AX-6, AX-7 and names owners."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-5 needs an SCE writer form (asked); transport read and unread have no design yet."
+      ]
+    },
+    "Round 5988": {
+      "decision_summary": "A package supplies values to a wz build through one extension face: one crate with one version pair and one compatibility rule, a slot the build patches, and a policy value per point that a session's named profile selects; no profile is the preset. Headers are generated from the tables, never owned by hand.",
+      "changes_bullets": [
+        "docs/design/package-extension-points.md only."
+      ],
+      "verification_bullets": [
+        "Documentation only; fourteen static gates pass on the lane tip, prose and facade gates run on the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The face crate, the slot and the seven points follow in the ext-points and neutral-move lanes."
+      ]
+    },
+    "Round 5989": {
+      "decision_summary": "The sessions area is won by structure: every job is paired with zenoh-pico's same job and bounded by it, and six steps (WS-1 a face's change told where it is made, WS-2 one locator reader in the driver, WS-3 the scout as one stepped body, WS-4 advanced rows of the session's tables, WS-F the engine as no layer, WS-R one relation of the session's rows) are registered with the bytes each takes.",
+      "changes_bullets": [
+        "docs/size/win-design/win-sessions.md; deploy/size_register.toml gains six steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; WS-F is read after the lanes."
+      ]
     }
   },
   "inventory_entries": {
