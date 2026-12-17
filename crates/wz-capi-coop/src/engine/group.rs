@@ -3579,13 +3579,13 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        let begun = step.reading(
-            run.params,
+        step.reading(
             clock.ms_at(now_us),
+            most,
             &*parts.link,
             run.cells.stop.get(),
         );
-        let mut reads = step.reads(begun, most, &mut parts, stats);
+        let mut reads = step.reads(run.params, &mut parts, stats);
         reads.run(reader, now_us, deadline_us);
         reads.settle(reader.hand());
         let Some(outcome) = reads.ended() else {
