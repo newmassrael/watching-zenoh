@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each snapshot field's held row is read from one static table, not from a match arm per policy that the select and read were specialized into.
+'''
+changes = '''
+wz-session-core SnapshotField::held_at reads one table; each_field_reads_the_row_its_own_policy_makes holds its order.
+'''
+verification = '''
+Size verdict 2f7f587144 against 7ae8f21e7a: nostd 0, pdef 0, api 0, ship -744, RAM 0.
+'''
+carry = '''
+None.
+'''
