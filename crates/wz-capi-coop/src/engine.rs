@@ -6261,11 +6261,10 @@ fn lend_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     f: impl FnOnce(&LinkActions<C, D>) -> U,
 ) -> Option<U> {
-    let f = OnThisThread(f);
-    let lent = wire.try_session(move |session| OnThisThread(f.get()(&session.actions)));
+    let lent = wire.try_session(|session| f(&session.actions));
     found_held(&lent);
     match lent {
-        Lend::Lent(answer) => Some(answer.get()),
+        Lend::Lent(answer) => Some(answer),
         Lend::Held | Lend::Empty => None,
     }
 }
@@ -6279,25 +6278,6 @@ fn lend_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
 // (`HeldKey`, `SessionKeys`) is shared and let go of only under this lock, and read outside it
 // only for its text, which nothing writes while the key is held.
 unsafe impl<T> Send for Confined<T> {}
-
-/// What a lend of a link's session takes in from the thread that lends it: the engine and the
-/// session's own values, which no lend lets out. Made only to be moved into the closure of such a
-/// lend, which runs on the lending thread and returns before the lend does.
-struct OnThisThread<T>(T);
-
-// SAFETY: a carrier is moved only into a closure run by a lend of a link's session
-// (`LendsSession::try_session`, the lend of `lend_on` among them), which runs its closure on the
-// calling thread and returns before it returns: what is carried in or out never reaches another
-// thread. What is carried in keeps none of the session's handles it is lent: what leaves a lend
-// in a carrier is the session's own values and the link's waits.
-unsafe impl<T> Send for OnThisThread<T> {}
-
-impl<T> OnThisThread<T> {
-    /// The value carried, taken whole, so a lend's closure captures the carrier and not a part.
-    fn get(self) -> T {
-        self.0
-    }
-}
 
 /// The network stacks an engine opens its links over: those that serve sessions whose handles are
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
@@ -9154,11 +9134,9 @@ fn found_held<U>(lent: &Lend<U>) {
 /// Send `send` over the link `wire` views: the link's session is lent to it by a try of the place
 /// that holds the link, under the session's lock with the caller
 /// ([`LendsSession::try_session`]). `send` reads the session's state it was made under, its
-/// tables among them, on the calling thread the lend runs it on, and keeps no handle on a cell of
-/// the link or of the session, so it is carried into the lend as that thread's own
-/// (`OnThisThread`). `Some` with whether the link took it; `None` while the link holds no
-/// session. A step of the link that answers yes or no (a batch's, or how the link names a key) is
-/// lent through it too.
+/// tables among them, on the calling thread the lend runs it on. `Some` with whether the link
+/// took it; `None` while the link holds no session. A step of the link that answers yes or no (a
+/// batch's, or how the link names a key) is lent through it too.
 #[inline(always)]
 fn send_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
@@ -9186,8 +9164,7 @@ fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     send: &dyn SendTo<C, D>,
 ) -> Lend<bool> {
-    let send = OnThisThread(send);
-    wire.try_session(move |session| send.get().send_to(&session.actions))
+    wire.try_session(|session| send.send_to(&session.actions))
 }
 
 /// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
