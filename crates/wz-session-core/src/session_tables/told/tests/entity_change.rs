@@ -117,14 +117,17 @@ fn a_queryable_told_another_completeness_is_owed_its_declaration_again() {
 
 /// A completeness is refused of a subscriber and any change of a row that went, nothing changed;
 /// a change that is made moves the epochs the answers read off the rows are cached under. Turned
-/// red by a completeness written into a subscriber's row, by a change of an undeclared row, or by
-/// a change that leaves an epoch where it was.
+/// red by a completeness written into a subscriber's row, by a change of an undeclared row, by a
+/// change that leaves the subscribers' epoch where it was, or one that owes its filter no verdict.
 #[test]
 fn a_change_of_a_fact_the_kind_lacks_or_of_a_row_that_went_is_refused() {
     let mut tables = faces_up();
     let sub = subscribe(&mut tables, "demo/refused");
     let row = sub_row(&sub);
-    let (epoch, declared) = (tables.subscriber_epoch, tables.declared_epoch());
+    let filter = declare_filter(&mut tables, "demo/refused").handle;
+    let owed = |tables: &Tables| tables.take_owed_verdicts();
+    let _ = owed(&tables);
+    let epoch = tables.subscriber_epoch;
     let complete = EntityChange::NONE.with_complete(Some(true));
     assert_eq!(
         tables
@@ -133,10 +136,13 @@ fn a_change_of_a_fact_the_kind_lacks_or_of_a_row_that_went_is_refused() {
         Err(ChangeRefused::NotOfKind)
     );
     assert!(!tables.subscriber(sub.handle).expect("stands").complete());
-    assert_eq!(tables.declared_epoch(), declared, "a refusal moves nothing");
+    assert!(owed(&tables).is_none(), "a refusal owes no verdict");
     let _ = change_origin(&mut tables, row, Locality::Remote);
     assert_ne!(tables.subscriber_epoch, epoch);
-    assert_ne!(tables.declared_epoch(), declared);
+    assert!(
+        owed(&tables).places().eq([filter.place()]),
+        "a change owes the verdict of the filter its key meets"
+    );
     retract(&mut tables, &sub);
     assert_eq!(
         tables

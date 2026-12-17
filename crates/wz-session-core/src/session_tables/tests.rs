@@ -2424,56 +2424,94 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
     );
 }
 
-/// Every row of any kind of the one table of entities and every write filter, declared or
-/// undeclared, moves the declared epoch once: a filter that counts the session's own entities
-/// reads them anew after any of them. A refusal and an undeclaration of a row already gone move
-/// nothing. Turned red by a kind whose declaration or undeclaration leaves the count where it was
-/// (a queryable's put, `SubscriberPlace::put_listener` moving it for a subscriber alone), or by a
-/// filter declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
+/// Every declaration and undeclaration of the session's own owes the verdicts of the write filters
+/// it moves alone, once each, and a refusal owes none: a write filter its own, a subscriber every
+/// filter whose key it meets, a queryable the queriers' filters it meets. Turned red by a kind
+/// whose declaration or undeclaration owes nothing (`SubscriberPlace::write_listener`,
+/// `end_entity`, `put_filter`, `end_filter`), or by one that owes a filter its key does not meet
+/// (`VerdictsOwing::meeting`).
 #[test]
-fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
+fn every_declaration_and_undeclaration_owes_the_verdicts_it_moves() {
     let mut tables = of_build::<Calls>();
     let mut filters = tables.filter_moves();
     tables.limit_to(&TableRows {
-        subscribers: 1,
+        subscribers: 2,
         ..rows()
     });
-    let mut at = tables.declared_epoch();
-    let mut moved = |tables: &Tables, what: &str, by: u64| {
-        assert_eq!(tables.declared_epoch(), at.wrapping_add(by), "{what}");
-        at = tables.declared_epoch();
-    };
-    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
-    moved(&tables, "a subscriber declared", 1);
-    assert!(tables
-        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
-        .is_err());
-    moved(&tables, "a refusal moves nothing", 0);
-    let queryable = tables
-        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
-        .unwrap();
-    moved(&tables, "a queryable declared", 1);
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "m", true)
+    let owed = |tables: &Tables| tables.take_owed_verdicts();
+    let publisher = tables
+        .declare_write_filter(Plane::Subscribers, "m/*", true)
         .unwrap()
         .handle;
-    moved(&tables, "a write filter declared", 1);
+    assert!(
+        owed(&tables).places().eq([publisher.place()]),
+        "a write filter declared"
+    );
     filters.moved();
     assert_eq!(
         tables.filter_moves(),
         filters,
         "and moves the filters' count"
     );
-    assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
-    moved(&tables, "a subscriber undeclared", 1);
-    assert!(tables.undeclare_queryable(queryable.handle).is_some());
-    moved(&tables, "a queryable undeclared", 1);
-    assert!(tables.undeclare_filter_alone(filter).is_some());
-    moved(&tables, "a write filter undeclared", 1);
+    let querier = tables
+        .declare_write_filter(
+            Plane::Queryables {
+                complete_required: false,
+            },
+            "m/q",
+            true,
+        )
+        .unwrap()
+        .handle;
+    assert!(
+        owed(&tables).places().eq([querier.place()]),
+        "a querier's filter declared"
+    );
     filters.moved();
-    assert!(tables.undeclare_subscriber(subscriber.handle).is_none());
-    assert!(tables.undeclare_filter_alone(filter).is_none());
-    moved(&tables, "a row already gone moves nothing", 0);
+    let mut both = [publisher.place(), querier.place()];
+    both.sort_unstable();
+    let apart = subscribe(&mut tables, "a", Locality::Any, 1);
+    assert!(
+        owed(&tables).is_none(),
+        "a subscriber no filter's key meets"
+    );
+    let met = subscribe(&mut tables, "m/q", Locality::Any, 2);
+    assert!(
+        owed(&tables).places().eq(both),
+        "a subscriber both filters' keys meet"
+    );
+    assert!(tables
+        .declare_subscriber("m/q", Locality::Any, KeyForm::default(), 3)
+        .is_err());
+    assert!(owed(&tables).is_none(), "a refusal owes none");
+    let queryable = tables
+        .declare_queryable("m/q", Locality::Any, false, KeyForm::default(), 4)
+        .unwrap();
+    assert!(
+        owed(&tables).places().eq([querier.place()]),
+        "a queryable owes the querier's filter alone"
+    );
+    assert!(tables.undeclare_subscriber(met.handle).is_some());
+    assert!(owed(&tables).places().eq(both), "a subscriber undeclared");
+    assert!(tables.undeclare_subscriber(apart.handle).is_some());
+    assert!(
+        owed(&tables).is_none(),
+        "a subscriber no filter's key meets, undeclared"
+    );
+    assert!(tables.undeclare_queryable(queryable.handle).is_some());
+    assert!(
+        owed(&tables).places().eq([querier.place()]),
+        "a queryable undeclared"
+    );
+    assert!(tables.undeclare_filter_alone(publisher).is_some());
+    assert!(
+        owed(&tables).places().eq([publisher.place()]),
+        "a write filter undeclared"
+    );
+    filters.moved();
+    assert!(tables.undeclare_subscriber(met.handle).is_none());
+    assert!(tables.undeclare_filter_alone(publisher).is_none());
+    assert!(owed(&tables).is_none(), "a row already gone owes none");
     assert_eq!(
         tables.filter_moves(),
         filters,

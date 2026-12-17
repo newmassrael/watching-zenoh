@@ -4827,8 +4827,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The tests' check that a let-go that found its inputs unmoved left what one that wrote would
     /// have: the verdicts published at them, and the due's word as a hold that lets the session go
-    /// now writes it. Turned red by a write that asks the next let-go to publish
-    /// (`EngineHalf::republish`) and leaves `let_go_at` as it was.
+    /// now writes it, and no filter's verdict owed. Turned red by a write that forgets the verdicts'
+    /// memo and leaves `let_go_at` as it was.
     #[cfg(all(test, feature = "std"))]
     fn check_let_go_skipped(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
         // A panic's unwinding lets its holds go too: the check fails a test once.
@@ -4836,7 +4836,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         }
         assert!(
-            core.engine.verdicts_at.get() == Some(core.verdict_inputs()),
+            core.engine.verdicts_at.get() == Some(core.verdict_inputs())
+                && !tables(&core.app).verdicts_owed(),
             "a let-go that read its inputs unmoved left verdicts unpublished"
         );
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -6475,7 +6476,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// way and goes the general way.
     pub fn withdraw_plain(&self) {
         tables(&self.core.app).keep_write_filter_plain(self.handle, None);
-        self.core.engine.republish();
         self.core.publish_verdicts(self.session.published());
     }
 }
@@ -7797,31 +7797,31 @@ impl BlockedOwner {
     }
 }
 
-/// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
-/// what their plans stand on ([`PlanInputs`]); the count of the session's own declarations, which
-/// moves at every entity and every filter declared or undeclared; whether the session holds a
-/// group the filters do not ask; and whether the session speaks for itself on its faces, where a
-/// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
-/// holds, the verdicts published at the first are the verdicts at the second.
+/// What every write filter's verdict is read off, as one hold leaves it
+/// (`Declarations::publish_verdicts`): what their plans stand on ([`PlanInputs`]); whether the
+/// session holds a group the filters do not ask; and whether the session speaks for itself on its
+/// faces, where a router may come to speak for it. The policy that scopes them is fixed at the
+/// open. Equal at two holds, and no filter's verdict owed by a write of the session's own between
+/// them (`SessionTables::verdicts_owed`), the verdicts published at the first are the verdicts at
+/// the second.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerdictInputs {
     plans: PlanInputs,
-    declared: u64,
     unasked: bool,
     #[cfg(feature = "router")]
     speaks: bool,
 }
 
-/// What a write filter's plan stands on (`WriteFilterRow::keep_plan`), as one hold leaves it: the
-/// count of the links' changes, which moves as a link comes up or goes and as one names a key its
-/// own way; the count of the faces' writes, which moves at every change of what a peer declared;
-/// and the session's own subscribers' epoch. Each moves by one at a time and never back, so a hold
-/// that leaves them equal moved none, and every plan kept at them stands.
+/// What every write filter's plan stands on (`WriteFilterRow::keep_plan`), as one hold leaves it:
+/// the count of the links' changes, which moves as a link comes up or goes and as one names a key
+/// its own way; and the count of the faces' writes, which moves at every change of what a peer
+/// declared. Each moves by one at a time and never back, so a hold that leaves them equal moved
+/// none. A plan of a filter a subscriber of the session's own moved is owed with its verdict
+/// (`SessionTables::verdicts_owed`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlanInputs {
     links: u64,
     written: u64,
-    subscribers: u64,
 }
 
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
@@ -7853,8 +7853,9 @@ pub(crate) enum BetweenLetGoes {
     Nothing,
     /// A write of the faces' peer tables, which moves what the verdicts and the due are read off.
     FacesWritten,
-    /// What a write of a filter's row asks: the next let-go publishes (`EngineHalf::republish`).
-    Republished,
+    /// What a write of the filter's row this names owes: its verdict, which the next let-go
+    /// publishes (`SessionTables::owe_verdict`).
+    VerdictOwed(FilterId),
     /// The verdicts' memo forgotten and the let-go's left as it was: the write the tests' check of
     /// a let-go that writes nothing is there to catch.
     VerdictsForgotten,
@@ -7890,8 +7891,6 @@ impl LetGoInputs {
     const PARTS: &'static [fn(&mut Self)] = &[
         |at| at.verdicts.plans.links ^= 1,
         |at| at.verdicts.plans.written ^= 1,
-        |at| at.verdicts.plans.subscribers ^= 1,
-        |at| at.verdicts.declared ^= 1,
         |at| at.verdicts.unasked ^= true,
         #[cfg(feature = "router")]
         |at| at.verdicts.speaks ^= true,
@@ -8013,17 +8012,16 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// the write filters' that names each by its filter.
     #[cfg(feature = "link-history-gate")]
     history_gates: history_gates::PublisherGates,
-    /// What the write filters' verdicts were last published at ([`Self::publish_verdicts`]),
-    /// `None` before the first and after a filter's plain way or node was kept: a hold that
-    /// moved none of it publishes nothing.
+    /// What every write filter's verdict was last published at ([`Self::publish_verdicts`]),
+    /// `None` before the first: a hold that moved none of it publishes the verdicts a write of the
+    /// session's own owed alone (`SessionTables::take_owed_verdicts`).
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
     /// What the write filters' plans stand on as the last hold left it
     /// ([`Self::publish_verdicts`]): a hold that moved it forgets every plan.
     plans_at: core::cell::Cell<Option<PlanInputs>>,
     /// What the verdicts and the session's own due were read off as the last let-go that wrote
     /// them left the session ([`LetGoInputs`]): a let-go that reads them equal writes neither.
-    /// `None` before the first, and from a publish under a hold or a write that asks the next
-    /// let-go to publish ([`Self::republish`]) until the let-go that writes.
+    /// `None` before the first, and from a publish under a hold until the let-go that writes.
     let_go_at: core::cell::Cell<Option<LetGoInputs>>,
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
@@ -11221,13 +11219,6 @@ fn dial_refusal(why: OpenError, partial: bool) -> OpenError {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
-    /// Have the next let-go publish the verdicts whatever it reads their inputs at: what a write of
-    /// a filter's row that its word or a prepared put reads (its plain way, its set, its node) asks.
-    fn republish(&self) {
-        self.verdicts_at.set(None);
-        self.let_go_at.set(None);
-    }
-
     /// The row an entity's statement `links` makes: its set, read by its rule against the slots
     /// the session's table of peers gives (`link_sets::of_entity`), as the table stands from the
     /// open.
@@ -12669,9 +12660,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     /// Write each write filter's word where a put reads it with nothing taken (`published`,
     /// `FilterVerdicts::way`), and where a dropped put is handed on each one's plain way, when what
-    /// they are read off moved since they were last written (`VerdictInputs`): by every hold as it
-    /// lets the session go, so the one walk is the one writer of every way a put reads, and every
-    /// plan forgotten where what it stands on moved (`PlanInputs`). A filter holds a write back on
+    /// they are read off moved since they were last written (`VerdictInputs`), and otherwise the
+    /// word of each one a write of the session's own owed alone (`SessionTables::take_owed_verdicts`):
+    /// by every hold as it lets the session go, so the let-go is the one writer of every way a put
+    /// reads, and every plan forgotten where what it stands on moved (`PlanInputs`). A filter holds a write back on
     /// this session when its own answer does (`SessionTables::write_filter_row_open`), read off
     /// each face's node (`Declarations::peers`), unless the session holds a group it does not ask, which
     /// is sent whatever the filter says (a filter addressed to one node excepted, whose node no
@@ -12844,14 +12836,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(always)]
     fn verdict_inputs(&self) -> VerdictInputs {
-        let tables = tables(&self.app);
         VerdictInputs {
             plans: PlanInputs {
                 links: self.engine.transport.links.generation(),
                 written: self.matching.written(),
-                subscribers: wz_session_core::pubsub::LocalSubscribers::epoch(tables),
             },
-            declared: tables.declared_epoch(),
             unasked: self.filters_left_unasked(),
             #[cfg(feature = "router")]
             speaks: self.engine.speaks_on_faces(),
@@ -12863,22 +12852,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Taken apart whole: a part added to the inputs is compared here, or is left unused,
         // which the build refuses.
         let VerdictInputs {
-            plans:
-                PlanInputs {
-                    links,
-                    written,
-                    subscribers,
-                },
-            declared,
+            plans: PlanInputs { links, written },
             unasked,
             #[cfg(feature = "router")]
             speaks,
         } = *at;
-        let tables = tables(&self.app);
         let unmoved = links == self.engine.transport.links.generation()
             && written == self.matching.written()
-            && subscribers == wz_session_core::pubsub::LocalSubscribers::epoch(tables)
-            && declared == tables.declared_epoch();
+            && !tables(&self.app).verdicts_owed();
         #[cfg(feature = "router")]
         let unmoved = unmoved && speaks == self.engine.speaks_on_faces();
         // Last: with groups it walks them, where every other part is one load.
@@ -12886,22 +12867,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     }
 
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
-        if self.engine.verdicts_at.get() == Some(inputs) {
+        let tables = tables(&self.app);
+        // Taken whatever is published: a walk of every row publishes the rows owed too.
+        let owed = tables.take_owed_verdicts();
+        let every = self.engine.verdicts_at.get() != Some(inputs);
+        if !every && owed.is_none() {
             return;
         }
         self.engine.verdicts_at.set(Some(inputs));
         // Published under a hold, the verdicts stand at what this reads, which the let-go after it
         // may read otherwise: it reads its inputs anew and publishes again where they differ.
         self.engine.let_go_at.set(None);
-        let tables = tables(&self.app);
-        // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
-        // which a hold that moved one of them writes through here too: every one is forgotten, and
-        // the next take of each plan's put prepares it again (`Session::prepared_of`).
-        #[cfg(wz_prepared_puts)]
-        published.prepared.forget_all();
-        // A plan made under a hold that moved what it stands on is forgotten as that hold lets go,
-        // before any put of a later hold reads it: a put decides at the start of its take, where
-        // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
+        // A plan made under a hold that moved what every plan stands on is forgotten as that hold
+        // lets go, before any put of a later hold reads it: a put decides at the start of its take,
+        // where the session is as the last hold left it, which the take's type holds
+        // (`deciding::Fresh`). A filter owed alone forgets its own plan below.
         #[cfg(feature = "push")]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
         // What the faces' peers declare reaches the router and not the session once the router
@@ -12913,8 +12893,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let judged = true;
         let judged = judged && self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
         let peers = self.peers();
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        published.ways.publish(tables.kept_write_filter_rows());
         // A group is no one node's link, so one the filters do not ask lets no write of a filter
         // addressed to a node through. A put that states its reach is judged by its halves, so
         // one made before a change of its publisher's reach goes as that reach would
@@ -12930,6 +12908,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 &self.engine.policy,
             ),
         };
+        let judge = |row: &wz_session_core::session_tables::WriteFilterRow<_>| {
+            #[cfg(all(test, feature = "std"))]
+            self.engine
+                .rows_judged
+                .set(self.engine.rows_judged.get() + 1);
+            tables.judge_filter(row, judging, &peers)
+        };
+        if !every {
+            // A write of the session's own moved these filters' verdicts alone: each is judged
+            // again, its plan and the put prepared of it forgotten, and every other row's word
+            // stands.
+            for place in owed.places() {
+                let row = tables.write_filter_at(place);
+                #[cfg(wz_prepared_puts)]
+                published.prepared.forget(place);
+                #[cfg(feature = "push")]
+                if let Some((_, row)) = row {
+                    row.forget_plan();
+                }
+                #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+                published.ways.publish_at(place, row);
+                published.verdicts.publish_at(place, row, judge);
+            }
+            return;
+        }
+        // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
+        // which a hold that moved one of them writes through here too: every one is forgotten, and
+        // the next take of each plan's put prepares it again (`Session::prepared_of`).
+        #[cfg(wz_prepared_puts)]
+        published.prepared.forget_all();
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        published.ways.publish(tables.kept_write_filter_rows());
         published
             .verdicts
             .publish(tables.kept_write_filter_rows(), |row| {
@@ -12937,11 +12947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 if forget {
                     row.forget_plan();
                 }
-                #[cfg(all(test, feature = "std"))]
-                self.engine
-                    .rows_judged
-                    .set(self.engine.rows_judged.get() + 1);
-                tables.judge_filter(row, judging, &peers)
+                judge(row)
             });
     }
 
@@ -17216,16 +17222,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&core.0.app).tokens().iter().count()
     }
 
-    /// The three counts a write filter's plan stands on (`PlanInputs`): the links' changes, the
-    /// writes of what the peers declared and the session's subscribers' epoch, apart, for a test
-    /// that tells which one moved. Read under the lock, uncounted as a take.
+    /// The two counts every write filter's plan stands on (`PlanInputs`): the links' changes and
+    /// the writes of what the peers declared, apart, for a test that tells which one moved. Read
+    /// under the lock, uncounted as a take.
     #[cfg(all(feature = "push", all(test, feature = "std")))]
-    pub(crate) fn epoch_parts(&self) -> (u64, u64, u64) {
+    pub(crate) fn epoch_parts(&self) -> (u64, u64) {
         let core = self.lock();
         (
             core.0.engine.transport.links.generation(),
             core.0.matching.written(),
-            wz_session_core::pubsub::LocalSubscribers::epoch(tables(&core.0.app)),
         )
     }
 
@@ -17277,7 +17282,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match between {
             BetweenLetGoes::Nothing => {}
             BetweenLetGoes::FacesWritten => core.0.matching.wrote(),
-            BetweenLetGoes::Republished => core.0.engine.republish(),
+            BetweenLetGoes::VerdictOwed(filter) => {
+                if let Some(handle) = row_of(filter) {
+                    tables(&core.0.app).owe_verdict(handle);
+                }
+            }
             BetweenLetGoes::VerdictsForgotten => core.0.engine.verdicts_at.set(None),
             BetweenLetGoes::PartMoved(part) => {
                 let moved = core.0.engine.let_go_at.get().map(|mut at| {
@@ -23418,9 +23427,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         if let Some(handle) = row_of(filter) {
+            // The way is written where a dropped put reads it as this hold lets the session go,
+            // owed by the tables' write of it.
             tables(&core.0.app).keep_write_filter_plain(handle, plain);
-            // The way is written where a dropped put reads it as this hold lets the session go.
-            core.0.engine.republish();
         }
     }
 
@@ -23429,13 +23438,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(core) = self.live() else {
             return false;
         };
-        let lifted =
-            row_of(filter).is_some_and(|handle| tables(&core.0.app).lift_write_filter(handle));
-        if lifted {
-            // The filter's word says it holds nothing back as this hold lets the session go.
-            core.0.engine.republish();
-        }
-        lifted
+        // The filter's word says it holds nothing back as this hold lets the session go, owed by
+        // the tables' write of it.
+        row_of(filter).is_some_and(|handle| tables(&core.0.app).lift_write_filter(handle))
     }
 
     /// Whether every write of write filter `filter`'s entity is addressed to one node
@@ -23522,7 +23527,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             delivers_own(plane, &core.engine.policy) && destination.allows_local(),
             destination.allows_remote(),
         );
-        core.engine.republish();
         self.read_matching(core)
     }
 
@@ -23543,14 +23547,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
         }
         let core = self.live().ok_or(Declined::Closed)?;
+        // A prepared put goes where its take found the row's put reached, which the set moves:
+        // forgotten as this hold lets the session go (`Declarations::publish_verdicts`), owed by
+        // the tables' write of the set.
         let kept = row_of(filter).is_some_and(|handle| {
             tables(&core.0.app).limit_write_filter_links(handle, link_sets::of_set(links))
         });
         if kept {
-            // A prepared put goes where its take found the row's put reached, which the set moves:
-            // forgotten as this hold lets the session go (`Declarations::publish_verdicts`).
-            #[cfg(wz_prepared_puts)]
-            core.0.engine.republish();
             Ok(())
         } else {
             Err(Declined::Closed)
@@ -24759,8 +24762,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let kept = row_of(filter)
             .is_some_and(|handle| tables(&core.0.app).address_write_filter(handle, node));
         if kept {
-            // The filter's word keeps its node, written as this hold lets the session go.
-            core.0.engine.republish();
+            // The filter's word keeps its node, written as this hold lets the session go, owed by
+            // the tables' write of it.
             Ok(())
         } else {
             Err(Declined::Closed)

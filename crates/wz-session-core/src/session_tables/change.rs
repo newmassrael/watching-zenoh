@@ -106,8 +106,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Change the facts `change` states of the subscriber or queryable `row` names, in place: its
     /// id, its key, its links and its callback stay. A sample or a query matched from here on, by
     /// the tables' holder or by a reader of the published rows, reads the new facts; the answers
-    /// cached off the rows are of the epochs before (`subscriber_epoch`, `declared_epoch`), which
-    /// move. What a peer told of it is owed comes back ([`ToldChange`]), for the caller to tell as
+    /// cached off the rows are of the epoch before (`subscriber_epoch`), which moves, and the
+    /// verdicts of the write filters its key meets are owed. What a peer told of it is owed comes back ([`ToldChange`]), for the caller to tell as
     /// its form of telling says: a retraction it names is one of the session's keys, let go of
     /// where the tables are held. Refused, nothing changed, for a row where no subscriber or
     /// queryable stands and for a fact its kind does not have ([`ChangeRefused`]).
@@ -157,10 +157,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "declaration-aggregation")]
         found.untold.set(now_untold);
         let (id, links) = (found.id, found.links);
+        self.verdicts_owing()
+            .meeting(kind, super::text(&found.key.key));
         if kind == ListenerKind::Samples {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         }
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
         Ok(EntityChanged {
             id,
             kind,

@@ -87,8 +87,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.gated_once.store(true, Ordering::Release);
         // A prepared put goes where the take that prepared it found the row's put reached, with no
         // gate read: forgotten as this hold lets the session go.
-        #[cfg(wz_prepared_puts)]
-        core.engine.republish();
+        tables(&core.app).owe_verdict(handle);
         Ok(())
     }
 

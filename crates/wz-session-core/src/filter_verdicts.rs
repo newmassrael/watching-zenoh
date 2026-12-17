@@ -123,6 +123,16 @@ impl Places {
     const fn new() -> Self {
         Self([const { AtomicU32::new(0) }; PLACE_WORDS])
     }
+
+    /// Put place `at` in the set or take it out, as `member` says, its word stored with `order`.
+    /// By the set's one writer.
+    fn set(&self, at: usize, member: bool, order: Ordering) {
+        let (word, bit) = place_bit(at);
+        if let Some(word) = self.0.get(word) {
+            let was = word.load(Ordering::Relaxed);
+            word.store(if member { was | bit } else { was & !bit }, order);
+        }
+    }
 }
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
@@ -133,16 +143,6 @@ impl Places {
         self.0
             .get(word)
             .is_some_and(|word| word.load(order) & bit != 0)
-    }
-
-    /// Put place `at` in the set or take it out, as `member` says, its word stored with `order`.
-    /// By the set's one writer.
-    fn set(&self, at: usize, member: bool, order: Ordering) {
-        let (word, bit) = place_bit(at);
-        if let Some(word) = self.0.get(word) {
-            let was = word.load(Ordering::Relaxed);
-            word.store(if member { was | bit } else { was & !bit }, order);
-        }
     }
 
     /// No place left in the set. By the set's one writer.
@@ -228,6 +228,17 @@ fn lay_words<R>(
     }
 }
 
+/// The word of the place `at` alone, `word` (`0` where no row stands there now), stored with
+/// release as [`lay_words`] stores each, and `written` left naming the place where it is not `0`:
+/// the other places' words left as they were.
+fn lay_word(words: &[AtomicU32; FILTER_ROWS], written: &Places, at: usize, word: u32) {
+    let Some(slot) = words.get(at) else {
+        return;
+    };
+    slot.store(word, Ordering::Release);
+    written.set(at, word != 0, Ordering::Relaxed);
+}
+
 /// The word `words` keeps for `filter`, when it was written for that row.
 fn word_of(words: &[AtomicU32; FILTER_ROWS], filter: WriteFilterHandle, kept: u32) -> Option<u32> {
     let word = words.get(filter.place())?.load(Ordering::Acquire);
@@ -267,25 +278,21 @@ impl FilterVerdicts {
         mut read: impl FnMut(&WriteFilterRow<Key>) -> RowVerdict,
     ) {
         publish_rows(&self.words, &self.written, rows, |filter, row| {
-            let verdict = read(row);
-            let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
-            if verdict.holds_back {
-                word |= HOLDS_BACK;
-            }
-            if verdict.wanted_here {
-                word |= WANTED_HERE;
-            }
-            if verdict.shut_own {
-                word |= SHUT_OWN;
-            }
-            if verdict.shut_peers {
-                word |= SHUT_PEERS;
-            }
-            if row.node().is_some() {
-                word |= NODE;
-            }
-            word
+            verdict_word(filter, row, read(row))
         });
+    }
+
+    /// Write the word of the row at place `at` alone, `row` the one that stands there now, as
+    /// [`Self::publish`] writes each, and no word where none stands: what a write that moved that
+    /// row's verdict alone publishes, the other rows' words left as they were.
+    pub fn publish_at<'r, Key: KeyBacking + 'r>(
+        &self,
+        at: usize,
+        row: Option<FilterRow<'r, Key>>,
+        read: impl FnOnce(&WriteFilterRow<Key>) -> RowVerdict,
+    ) {
+        let word = row.map_or(0, |(filter, row)| verdict_word(filter, row, read(row)));
+        lay_word(&self.words, &self.written, at, word);
     }
 
     /// Whether the write filter `filter` holds what it filters back, as last written: `None`
@@ -327,6 +334,32 @@ impl FilterVerdicts {
             PutWay::NotPlain
         })
     }
+}
+
+/// The word of write filter `filter`'s row `row` as `verdict` judges it: the one shape of the word
+/// a put reads ([`FilterVerdicts::way`]).
+fn verdict_word<Key: KeyBacking>(
+    filter: WriteFilterHandle,
+    row: &WriteFilterRow<Key>,
+    verdict: RowVerdict,
+) -> u32 {
+    let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
+    if verdict.holds_back {
+        word |= HOLDS_BACK;
+    }
+    if verdict.wanted_here {
+        word |= WANTED_HERE;
+    }
+    if verdict.shut_own {
+        word |= SHUT_OWN;
+    }
+    if verdict.shut_peers {
+        word |= SHUT_PEERS;
+    }
+    if row.node().is_some() {
+        word |= NODE;
+    }
+    word
 }
 
 /// Whether the filter whose word is `word` holds back a write that may go where `destination`
@@ -426,6 +459,13 @@ mod ways {
         written: Places,
     }
 
+    /// The word of the plain way write filter `filter`'s row `row` keeps: `0` for none.
+    fn plain_word<Key: KeyBacking>(filter: WriteFilterHandle, row: &WriteFilterRow<Key>) -> u32 {
+        row.plain()
+            .and_then(|way| way_word(&way.params))
+            .map_or(0, |word| generation_of(filter) | word)
+    }
+
     impl Default for FilterWays {
         fn default() -> Self {
             Self::new()
@@ -448,10 +488,19 @@ mod ways {
             rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         ) {
             publish_rows(&self.words, &self.written, rows, |filter, row| {
-                row.plain()
-                    .and_then(|way| way_word(&way.params))
-                    .map_or(0, |word| generation_of(filter) | word)
+                plain_word(filter, row)
             });
+        }
+
+        /// Write the plain way of the row at place `at` alone, `row` the one that stands there
+        /// now, as [`FilterVerdicts::publish_at`] writes its verdict.
+        pub fn publish_at<'r, Key: KeyBacking + 'r>(
+            &self,
+            at: usize,
+            row: Option<FilterRow<'r, Key>>,
+        ) {
+            let word = row.map_or(0, |(filter, row)| plain_word(filter, row));
+            lay_word(&self.words, &self.written, at, word);
         }
 
         /// The plain way the write filter `filter` keeps, as last written: `None` where it keeps
@@ -812,6 +861,18 @@ mod prepared {
                     slot.write(|slot| slot.filter.store(0, Ordering::Relaxed));
                 }
             });
+        }
+
+        /// Forget the put kept at place `at`, where one is: what a write that moved that row's
+        /// verdict, way or node alone forgets, under the session's lock as [`Self::forget_all`].
+        pub fn forget(&self, at: usize) {
+            if !self.kept.contains(at, Ordering::Relaxed) {
+                return;
+            }
+            self.kept.set(at, false, Ordering::Relaxed);
+            if let Some(slot) = self.made(at) {
+                slot.write(|slot| slot.filter.store(0, Ordering::Relaxed));
+            }
         }
 
         /// The put kept for the row `filter` names, read with nothing of the session taken:
@@ -1336,6 +1397,58 @@ mod tests {
                 words[unwritten].load(Ordering::Acquire),
                 7,
                 "a place neither walk wrote is untouched"
+            );
+        }
+    }
+
+    /// A row's word laid alone is stored at its place and named written, so the next walk clears
+    /// it where no row stands there; a word of `0` clears its place and names it written no more,
+    /// so the next walk leaves it to whoever writes it; a place past the table is written nowhere,
+    /// and every other place stands. Turned red by `lay_word` leaving `written` as it was, or
+    /// writing a place beside its own.
+    #[test]
+    fn a_rows_word_laid_alone_touches_its_own_place_alone() {
+        let words: [AtomicU32; FILTER_ROWS] = [const { AtomicU32::new(0) }; FILTER_ROWS];
+        let written = Places::new();
+        let last = FILTER_ROWS - 1;
+        let walk = |rows: &[(usize, u32)]| {
+            lay_words(
+                &words,
+                &written,
+                rows.iter().copied(),
+                |&(place, _)| place,
+                |(_, value)| value,
+            );
+        };
+        lay_word(&words, &written, 0, 10);
+        lay_word(&words, &written, FILTER_ROWS, 50);
+        assert_eq!(words[0].load(Ordering::Acquire), 10, "the row's own place");
+        for (at, word) in words.iter().enumerate().skip(1) {
+            assert_eq!(word.load(Ordering::Acquire), 0, "the place {at} stands");
+        }
+        if last > 0 {
+            walk(&[(0, 11), (last, 30)]);
+            lay_word(&words, &written, last, 0);
+            assert_eq!(words[last].load(Ordering::Acquire), 0, "a word of 0 clears");
+            assert_eq!(
+                words[0].load(Ordering::Acquire),
+                11,
+                "another row's word stands"
+            );
+            // Not named written any more, so not the next walk's to clear.
+            words[last].store(7, Ordering::Relaxed);
+        }
+        walk(&[]);
+        assert_eq!(
+            words[0].load(Ordering::Acquire),
+            0,
+            "a walk clears a place laid alone where no row stands"
+        );
+        if last > 0 {
+            assert_eq!(
+                words[last].load(Ordering::Acquire),
+                7,
+                "a place cleared alone"
             );
         }
     }

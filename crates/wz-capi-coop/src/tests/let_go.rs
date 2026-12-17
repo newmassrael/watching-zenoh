@@ -27,7 +27,7 @@ fn a_let_go_writes_again_where_any_one_part_moved() {
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let parts = BetweenLetGoes::parts();
-    assert!(parts >= 5, "the verdicts' five parts at least: {parts}");
+    assert!(parts >= 3, "the verdicts' three parts at least: {parts}");
     for part in 0..parts {
         assert_eq!(
             engine.let_goes_written(BetweenLetGoes::PartMoved(part)),
@@ -59,15 +59,31 @@ fn a_let_go_after_the_faces_were_written_writes_again() {
     assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
 }
 
-/// A write of a filter's row asks the next let-go to publish whatever it reads
-/// (`EngineHalf::republish`), and it does. Turned red by a `republish` that forgets the verdicts'
-/// memo and leaves the let-go's.
+/// A write of a filter's row owes its verdict, which the next let-go publishes whatever else it
+/// reads unmoved. Turned red by a let-go that reads its inputs alone and leaves an owed verdict
+/// unpublished (`Declarations::verdicts_unmoved` not asking `SessionTables::verdicts_owed`).
 #[test]
-fn a_let_go_asked_to_publish_writes_again() {
+fn a_let_go_after_a_verdict_was_owed_writes_again() {
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
-    assert_eq!(engine.let_goes_written(BetweenLetGoes::Republished), 1);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/let-go/owed",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    assert_eq!(
+        engine.let_goes_written(BetweenLetGoes::VerdictOwed(filter)),
+        1
+    );
+    // CONTROL: the owed verdict published, the same two let-goes write nothing.
+    assert_eq!(engine.let_goes_written(BetweenLetGoes::Nothing), 0);
 }
 
 /// The verdicts' memo forgotten with the let-go's left as it was: the let-go reads its inputs

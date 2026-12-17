@@ -688,10 +688,10 @@ pub(super) fn way_with(
     (hold, filter)
 }
 
-/// A publisher's bare put moves no count its plan stands on (`PlanInputs`): the links, what the
-/// peers declared and the session's subscribers are as they were, so the plan its first put made
-/// stands for the next. Turned red by a put that counts a change of any of the three, or a hold
-/// that forgets a plan when none moved (`Declarations::publish_verdicts`).
+/// A publisher's bare put moves no count its plan stands on (`PlanInputs`): the links and what the
+/// peers declared are as they were, so the plan its first put made stands for the next. Turned red
+/// by a put that counts a change of either, or a hold that forgets a plan when none moved
+/// (`Declarations::publish_verdicts`).
 #[test]
 fn a_bare_put_moves_nothing_its_plan_stands_on() {
     each_seed(|seed| {
@@ -718,7 +718,7 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         assert_eq!(
             engine.epoch_parts(),
             before,
-            "(links' changes, peers' declarations written, subscribers' epoch)"
+            "(links' changes, peers' declarations written)"
         );
         assert_eq!(
             engine.plan_state(filter),
@@ -1039,7 +1039,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
                 engine.undeclare_entity(row);
             }),
             ("a peer declared a subscriber", &|| {
-                let (_, written, _) = engine.epoch_parts();
+                let (_, written) = engine.epoch_parts();
                 router.send(Command::DeclareSubscriber(7, "demo/**"));
                 sim.reads_until(&engine, "the peer's declaration to be read", || {
                     engine.epoch_parts().1 != written

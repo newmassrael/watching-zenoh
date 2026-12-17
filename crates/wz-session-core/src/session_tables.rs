@@ -378,6 +378,88 @@ pub type FilterSlots<T> = SlotRows<
 /// The build's bound of the write filters, the rows of their table ([`FilterSlots`]).
 pub const FILTER_ROWS: usize = FilterSlots::<()>::ROWS;
 
+/// The words of [`OwedVerdicts`], a bit a write filter's place.
+const OWED_WORDS: usize = FILTER_ROWS.div_ceil(32);
+
+/// The write filters whose verdicts a write of the session's own moved since they were last
+/// published, each at its place: what a let-go judges again where nothing else its verdicts are
+/// read off moved ([`SessionTables::take_owed_verdicts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwedVerdicts([u32; OWED_WORDS]);
+
+impl OwedVerdicts {
+    /// No filter's verdict owed.
+    pub const NONE: Self = Self([0; OWED_WORDS]);
+    /// Every filter's verdict owed.
+    const EVERY: Self = Self([u32::MAX; OWED_WORDS]);
+
+    /// Owe the verdict of the filter at `place`.
+    fn owe(&mut self, place: usize) {
+        if let Some(word) = self.0.get_mut(place / 32) {
+            *word |= 1 << (place % 32);
+        }
+    }
+
+    /// Whether no filter's verdict is owed.
+    pub fn is_none(&self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
+
+    /// Each place owed, in order, none past the table's rows.
+    pub fn places(self) -> impl Iterator<Item = usize> {
+        self.0
+            .into_iter()
+            .enumerate()
+            .flat_map(|(at, word)| {
+                let mut left = word;
+                core::iter::from_fn(move || {
+                    (left != 0).then(|| {
+                        let bit = left.trailing_zeros() as usize;
+                        // The lowest bit set, cleared.
+                        left &= left.wrapping_sub(1);
+                        at.wrapping_mul(32).wrapping_add(bit)
+                    })
+                })
+            })
+            .filter(|place| *place < FILTER_ROWS)
+    }
+}
+
+/// What a change of one of the session's own entities owes the write filters' verdicts through
+/// ([`Self::meeting`]): the filters, where the tables keep them, and the set they are owed in.
+struct VerdictsOwing<'a, P: Storage> {
+    filters: Option<&'a WriteFilters<P>>,
+    lend: SlotsLend<WriteFilterRow<P::Key>, FILTER_ROWS, P>,
+    owed: &'a Cell<OwedVerdicts>,
+}
+
+impl<P: Storage> VerdictsOwing<'_, P> {
+    /// Owe the verdict of each filter an entity of `kind` on `key` moves: a subscriber every
+    /// filter whose key it meets, whose word reads whether one of the session's own subscribers
+    /// wants what it carries; a queryable a querier's filter whose key it meets, whose answer
+    /// counts the session's own queryables. No other kind is read by a verdict.
+    fn meeting(&self, kind: ListenerKind, key: &str) {
+        let queries = match kind {
+            ListenerKind::Samples => false,
+            ListenerKind::Queries => true,
+            _ => return,
+        };
+        let Some(table) = self.filters else {
+            return;
+        };
+        let mut owed = self.owed.get();
+        let mut cursor = 0;
+        while let Some((filter, row)) = table.next_from_in(self.lend, &mut cursor) {
+            if (!queries || matches!(row.plane, Plane::Queryables { .. }))
+                && crate::keyexpr_match::keyexpr_intersects(text(&row.key), key)
+            {
+                owed.owe(filter.place());
+            }
+        }
+        self.owed.set(owed);
+    }
+}
+
 /// The rows of the one table of entities at the build's bound of it: a subscriber's rows each
 /// and, where the build keeps them, a liveliness subscriber's each (`liveliness-subscriber`), a
 /// token's each (`liveliness-token`), a queryable's each (`query-queryable`) and a matching
@@ -4051,9 +4133,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
     subscriber_epoch: u64,
-    /// Moves after every row of the one table of entities or of the write filters declared or
-    /// undeclared ([`Self::declared_epoch`]).
-    declared_epoch: u64,
+    /// The write filters whose verdicts a write of the session's own moved since a let-go took
+    /// them ([`Self::take_owed_verdicts`]).
+    owed_verdicts: Cell<OwedVerdicts>,
     /// Moves after every write filter declared or undeclared ([`Self::filter_moves`]).
     filter_moves: crate::declare::remote::FilterMoves,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
@@ -4629,8 +4711,9 @@ pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     /// where the build keeps plans: no byte where it keeps none.
     plan_epoch: HeldPlanCount<'a, P>,
     epoch: &'a mut u64,
-    declared: &'a mut u64,
     published: &'a mut F::Published<Subscriber<F, P>>,
+    /// Where the row's declaration owes the write filters' verdicts it moves.
+    owing: VerdictsOwing<'a, P>,
 }
 
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
@@ -4680,8 +4763,8 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             facts,
             plan_epoch,
             epoch,
-            declared,
             published,
+            owing,
         } = self;
         let RowFacts {
             kind,
@@ -4713,7 +4796,8 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
                 published.written(written.handle.place(), row);
             }
         }
-        *declared = declared.wrapping_add(1);
+        // SAFETY: the row was written just now and stands.
+        owing.meeting(kind, unsafe { written.key.text() });
         written
     }
 
@@ -4767,7 +4851,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             subscriber_epoch: 0,
-            declared_epoch: 0,
+            owed_verdicts: Cell::new(OwedVerdicts::NONE),
             filter_moves: crate::declare::remote::FilterMoves::default(),
             key_gate: KeyGate::of_build(),
             published: Default::default(),
@@ -4800,6 +4884,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.key_gate = gate;
         // An answer a peer's side keeps for a key holds what the gate it replaces admitted.
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        self.owed_verdicts.set(OwedVerdicts::EVERY);
     }
 
     // ---- delivery plans --------------------------------------------------------------------
@@ -5612,6 +5697,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
         let room = self.entity_room(facts.kind, facts.history);
         let (keyexprs, entities) = (self.keyexprs_lend(), self.subscribers_lend());
+        let filters = self.write_filters_lend();
         let place = Declaring {
             keys: &self.keys,
             keyexprs: self.keyexprs.lend_ref(keyexprs),
@@ -5625,8 +5711,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plan_epoch: <P::PlanPresence as Presence>::get_mut(&mut self.plan_epoch)
                 .and_then(<P::PlanPresence as Presence>::record),
             epoch: &mut self.subscriber_epoch,
-            declared: &mut self.declared_epoch,
             published: &mut self.published,
+            owing: VerdictsOwing {
+                filters: <F::FilterPresence as Presence>::get::<WriteFilters<P>>(
+                    &self.write_filters,
+                ),
+                lend: filters,
+                owed: &self.owed_verdicts,
+            },
         })
     }
 
@@ -6046,6 +6138,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let quota = Quota::of_entity(kind, found.history);
         let holds = found.key.holds();
         let listens = listener_of::<F, P>(found).map(|on| (on.filter, on.owns_filter()));
+        // Owed as the row is read, before it goes: a refusal after it owes a judging alone.
+        self.verdicts_owing().meeting(kind, text(&found.key.key));
         // Read while the row's holds stand: a declaration it holds last still names the key now.
         let (wire, names) = retraction_names::<P>(self.keyexprs(), &found.key);
         // A reader apart from the tables reads a subscriber's row until it is told the row goes,
@@ -6090,7 +6184,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // lets go of after.
         self.owe_retraction(row, id, quota);
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -6141,8 +6234,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(interest) = ended.interest {
             self.owe_retraction(DeclaredRow::of(filter), interest, quota);
         }
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
         self.filter_moves.moved();
+        self.owe_verdict(filter);
         Some(ended)
     }
 
@@ -6404,8 +6497,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             debug_assert_eq!(refused.kept, (None, None), "a filter holds one declaration");
             refused.why
         })?;
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
         self.filter_moves.moved();
+        self.owe_verdict(declared.handle);
         Ok(declared)
     }
 
@@ -6558,12 +6651,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map(|(handle, _)| handle)
     }
 
-    /// A count that moves after every row of the one table of entities or of the write filters is
-    /// declared or undeclared: an answer read off the session's own entities, or off which filters
-    /// it holds, holds for as long as this reads what it read when the answer was taken, as one
-    /// read off the peers holds for [`PeerDeclarations::written`].
-    pub fn declared_epoch(&self) -> u64 {
-        self.declared_epoch
+    /// The write filters whose verdicts a write of the session's own moved since this was last
+    /// taken ([`OwedVerdicts`]), none left owed: what a let-go judges again where nothing else
+    /// their verdicts are read off moved.
+    pub fn take_owed_verdicts(&self) -> OwedVerdicts {
+        self.owed_verdicts.replace(OwedVerdicts::NONE)
+    }
+
+    /// Whether a write of the session's own owes a filter's verdict
+    /// ([`Self::take_owed_verdicts`]).
+    pub fn verdicts_owed(&self) -> bool {
+        !self.owed_verdicts.get().is_none()
+    }
+
+    /// Owe the verdict of write filter `filter`: a write of its row that its verdict, its word or
+    /// a put prepared of it reads.
+    pub fn owe_verdict(&self, filter: WriteFilterHandle) {
+        let mut owed = self.owed_verdicts.get();
+        owed.owe(filter.place());
+        self.owed_verdicts.set(owed);
+    }
+
+    /// What a change of one of the session's own entities owes the write filters' verdicts
+    /// through ([`VerdictsOwing::meeting`]).
+    fn verdicts_owing(&self) -> VerdictsOwing<'_, P> {
+        VerdictsOwing {
+            filters: self.write_filters_table(),
+            lend: self.write_filters_lend(),
+            owed: &self.owed_verdicts,
+        }
+    }
+
+    /// The write filter that stands at place `at` of its table, where one does.
+    pub fn write_filter_at(
+        &self,
+        at: usize,
+    ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
+        let mut cursor = at;
+        self.next_kept_write_filter(&mut cursor)
+            .filter(|(filter, _)| filter.place() == at)
     }
 
     /// Whether the session's own entities of `plane` that hear what the session itself sends
@@ -6807,6 +6933,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.plain.set(None);
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
         row.planned.set(false);
+        self.owe_verdict(filter);
         true
     }
 
@@ -6821,6 +6948,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         };
         row.links.set(links);
+        self.owe_verdict(filter);
         true
     }
 
@@ -6845,6 +6973,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.plain.set(None);
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
         row.planned.set(false);
+        self.owe_verdict(filter);
         true
     }
 
@@ -6941,6 +7070,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .and_then(|filters| filters.get(filter));
         if let Some(row) = row {
             row.lifted.set(true);
+            self.owe_verdict(filter);
         }
         row.is_some()
     }
@@ -6996,6 +7126,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 ),
             }
         }));
+        self.owe_verdict(filter);
     }
 
     /// The next write filter at or after `cursor` that has a listener and whose status changed,
