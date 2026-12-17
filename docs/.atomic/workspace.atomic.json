@@ -6762,6 +6762,22 @@
       "carry_forward_bullets": [
         "B3 (tokio), B5 (delete the builder and lent free functions), then DW-N."
       ]
+    },
+    "Round 6130": {
+      "decision_summary": "Build fix: the transport model action is keyed on the pinned SCE alone, the one submodule its generator reads.",
+      "changes_bullets": [
+        "bx.toml formal-transport-models inputs name vendor/sce/** instead of vendor/**."
+      ],
+      "verification_bullets": [
+        "regen-transport-models.sh and the oracle it sources read vendor/sce only; bx refused the vendor/** key on a nested submodule no clone initialises.",
+        "Kind: defect fix (build tooling)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Regenerate the transport models for the clock lease (E1)."
+      ]
     }
   },
   "inventory_entries": {
