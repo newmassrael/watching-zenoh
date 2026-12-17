@@ -1821,9 +1821,9 @@ impl PlaceState {
     }
 
     /// The one body of the pushes: `message` written as `ride` says, its frames numbered from
-    /// `sns`. A message that joins the frame open for its lane waits for no room and makes no
-    /// deadline: the place holds nothing behind an open frame, which a kept datagram closes. One
-    /// that opens a frame makes the deadline its sender asked for (`ask`), here, once.
+    /// `sns`, within the deadline its sender asked for (`ask`), made here, once, for every sender.
+    /// A message that joins the frame open for its lane waits for no room: the place holds nothing
+    /// behind an open frame, which a kept datagram closes.
     #[cfg_attr(wz_place_one_body, inline(never))]
     fn push_within<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
@@ -1842,45 +1842,20 @@ impl PlaceState {
         {
             self.loss.writes(&message);
         }
+        // Made once, where every way of the push reads it: a kept chain's, a joined frame's that
+        // leaves and a frame's that opens.
+        let deadline = ask.made();
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-        if let Some(answer) = self.resume_chain(io, sns, lane, (ask, ride.reserved), body) {
+        if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body) {
             return answer;
         }
         // The message joins the frame open for its lane or opens one, and either way is written by
-        // the one write below, a frame opened writing its header in the same write. Its deadline is
-        // made in one place, where a frame opens or a joined frame leaves.
-        let mut joins = self.joins(lane, ride.in_window) && self.claim_holds(io);
-        let mut joined = false;
-        let mut opening: Option<Opening> = None;
-        loop {
-            if joined || (!joins && opening.is_none()) {
-                let deadline = ask.made();
-                // An express message leaves with the frame it joined, within the wait its sender
-                // asked for.
-                if joined {
-                    self.send_batch(io, deadline.left_us() > 0);
-                    return Ok(PushOutcome::Pushed);
-                }
-                match self.open_frame(io, sns, lane, body, ride, deadline) {
-                    core::ops::ControlFlow::Break(answer) => return answer,
-                    core::ops::ControlFlow::Continue(opened) => opening = Some(opened),
-                }
-            }
-            let at = if opening.is_some() { 0 } else { self.len };
-            let head = opening.as_ref().map(|opened| opened.sn);
-            let written = self.write_at(io, at, |mut buf| {
-                if let Some(sn) = head {
-                    begin_frame(
-                        handle_of(&mut buf),
-                        crate::sn::to_wire(sn),
-                        frame_flags(lane.reliable),
-                        ext_qos(lane.priority),
-                    )?;
-                }
-                body.write_body(&mut TxSink::new(buf))
-            });
-            match (written, opening) {
-                (Ok(((), written)), None) => {
+        // the one body of a message's write (`Self::write_message`), a frame opened writing its
+        // header in the same write.
+        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
+            let at = self.len;
+            match self.write_message(io, at, None, body) {
+                Ok(written) => {
                     self.len = at.saturating_add(written);
                     #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
                     {
@@ -1888,49 +1863,80 @@ impl PlaceState {
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
-                    // In its window the joined frame stays open but for an express message.
-                    if !self.leaves(io, message.express, ride.in_window) {
-                        return Ok(PushOutcome::Pushed);
-                    }
-                    joined = true;
-                }
-                (Ok(((), written)), Some(opened)) => {
-                    let _ = sns.mint(lane.priority, lane.reliable);
-                    self.len = written;
-                    self.head = Some(FrameHead {
-                        lane,
-                        sn: opened.sn,
-                    });
-                    self.open = true;
-                    self.opened();
-                    io.began();
+                    // In its window the joined frame stays open but for an express message, whose
+                    // batch leaves within the wait its sender asked for.
                     if self.leaves(io, message.express, ride.in_window) {
-                        self.send_batch(io, opened.may_wait);
+                        self.send_batch(io, deadline.left_us() > 0);
                     }
                     return Ok(PushOutcome::Pushed);
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
-                (Err(CodecError::BufferOverflow), None) => joins = false,
-                // The chain's first fragment is written in the bytes the frame was claimed, where
-                // they hold a whole batch, so it asks its link for none of its own. Bytes that end
-                // before the batch does say nothing of whether the message fits one, so it is not
-                // cut there.
-                (Err(CodecError::BufferOverflow), Some(opened)) => {
-                    if !self.spans_batch(io) {
-                        self.release(io);
-                        return io.fell_short();
-                    }
-                    return self.chain(io, sns, lane, opened.deadline, body);
-                }
-                (Err(error), opening) => {
-                    if opening.is_some() {
-                        self.release(io);
-                    }
-                    return Ok(PushOutcome::Refused(error));
-                }
+                Err(CodecError::BufferOverflow) => {}
+                Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
+        let opened = match self.open_frame(io, sns, lane, body, ride, deadline) {
+            core::ops::ControlFlow::Break(answer) => return answer,
+            core::ops::ControlFlow::Continue(opened) => opened,
+        };
+        match self.write_message(io, 0, Some((opened.sn, lane)), body) {
+            Ok(written) => {
+                let _ = sns.mint(lane.priority, lane.reliable);
+                self.len = written;
+                self.head = Some(FrameHead {
+                    lane,
+                    sn: opened.sn,
+                });
+                self.open = true;
+                self.opened();
+                io.began();
+                if self.leaves(io, message.express, ride.in_window) {
+                    self.send_batch(io, opened.may_wait);
+                }
+                Ok(PushOutcome::Pushed)
+            }
+            // The chain's first fragment is written in the bytes the frame was claimed, where they
+            // hold a whole batch, so it asks its link for none of its own. Bytes that end before
+            // the batch does say nothing of whether the message fits one, so it is not cut there.
+            Err(CodecError::BufferOverflow) => {
+                if !self.spans_batch(io) {
+                    self.release(io);
+                    return io.fell_short();
+                }
+                self.chain(io, sns, lane, opened.deadline, body)
+            }
+            Err(error) => {
+                self.release(io);
+                Ok(PushOutcome::Refused(error))
+            }
+        }
+    }
+
+    /// The one write of a pushed message: `body` at `at` of the batch, behind the header of the
+    /// frame numbered `opens` on its lane where the message opens one; the bytes written.
+    // Out of line: the message that joins a frame and the one that opens one are written by this
+    // one body, which the push would otherwise copy into each of its ways.
+    #[inline(never)]
+    fn write_message<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        at: usize,
+        opens: Option<(Sn, Lane)>,
+        body: &dyn WireWrite,
+    ) -> Result<usize, CodecError> {
+        self.write_at(io, at, |mut buf| {
+            if let Some((sn, lane)) = opens {
+                begin_frame(
+                    handle_of(&mut buf),
+                    crate::sn::to_wire(sn),
+                    frame_flags(lane.reliable),
+                    ext_qos(lane.priority),
+                )?;
+            }
+            body.write_body(&mut TxSink::new(buf))
+        })
+        .map(|((), written)| written)
     }
 
     /// The frame a message that joins none opens on `lane`, within `deadline`: the link asked
@@ -2407,12 +2413,11 @@ impl PlaceState {
         io: &mut I,
         sns: &mut S,
         lane: Lane,
-        (ask, reserved): (DeadlineAsk<'_>, bool),
+        (deadline, reserved): (PushDeadline, bool),
         body: &dyn WireWrite,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
         // A kept chain is a frame its sender opens again, or one in front of another's.
-        let deadline = ask.made();
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
