@@ -1218,13 +1218,13 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 ///
 /// A holder names the row by its address, so the count's word carries only what tells the row's
 /// declarations apart: the generation of the row's slot, which moves each time a row leaves it.
-/// A hold kept past a retraction that took the declaration whatever held it is then told from the
-/// declaration that took the row next, up to the bound the generation has: a stale hold given back
-/// after the slot was taken again a multiple of 65536 times reads as the new one's. The generation
-/// is not held at its last value to close that: a slot that stopped being taken would leave a
-/// bounded table one row short for good, a refusal every later declaration would meet, against a
-/// stale holder outliving that many declarations of one row, which only a program that retracts a
-/// key it still holds can make.
+/// A hold kept past a retraction that took the declaration whatever held it is then told from
+/// every declaration that takes the row after it: the slot is spent before the 16 bits the word
+/// keeps name one of its generations again (`slot_map`'s `Core::next_generation`), so a stale
+/// hold never reads as a later declaration's. A slot spent leaves a bounded table one row short
+/// for the rest of its session, and a table all of whose slots are spent refuses every later
+/// declaration as full; the slots wear evenly (its free list is first in, first out), so that
+/// takes as many declarations as the table has rows, each taken 65536 times.
 #[derive(Debug)]
 #[repr(C)]
 pub struct KeyexprHead<Len = caps::KeyLen> {

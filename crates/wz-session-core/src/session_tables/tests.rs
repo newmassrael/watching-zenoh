@@ -11038,17 +11038,18 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
 
 /// A row a declaration was retracted from whatever held it, taken again by the next declaration,
 /// counts the new declaration's holders only: a hold of the first given back at the address lets
-/// go of nothing, and none is taken there for it, as long as the slot was taken again fewer than
-/// 65536 times since. At 65536 the generation in the count's word has come round, and the stale
-/// hold reads as the new declaration's: the bound [`KeyexprHead`] states, pinned here.
+/// go of nothing, and none is taken there for it. The slot serves 65536 declarations and is spent
+/// before the generation in the count's word comes round, so the next declaration takes another
+/// row and the stale hold never reads as a later declaration's: the bound [`KeyexprHead`]
+/// states, pinned here.
 ///
 /// # Control
 ///
 /// A word that does not carry the slot's generation reds the assertions on the first
-/// declaration's hold after the second declaration took its row; a generation wider or narrower
-/// than the handle's reds the last assertion.
+/// declaration's hold after the second declaration took its row; a slot taken again past its
+/// 65536th declaration reds the last assertions.
 #[test]
-fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_reuses() {
+fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/row/first").unwrap();
     let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
@@ -11076,7 +11077,7 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
     );
     assert_eq!(head.holds(), 2);
     assert_eq!(tables.retract_keyexpr(second.handle), Some(second.id));
-    // The slot taken again until its generation is the first declaration's once more.
+    // The slot taken again through every generation it serves.
     let mut last = second.handle;
     for _ in 2..=u32::from(u16::MAX) {
         let taken = tables.declare_keyexpr("demo/row/again").unwrap();
@@ -11088,14 +11089,14 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
         "65535 reuses: the generation has not come round"
     );
     let round = tables.declare_keyexpr("demo/row/round").unwrap();
-    assert_eq!(
-        round.handle, first.handle,
-        "the 65536th takes the first's generation"
+    assert_ne!(
+        round.handle.place(),
+        first.handle.place(),
+        "the row's slot is spent: the next declaration takes another"
     );
-    assert_eq!(head.retain(round.handle), Ok(()));
     assert!(
-        head.release_shared(first.handle),
-        "past the bound the stale hold reads as the new declaration's"
+        !head.release_shared(first.handle),
+        "the stale hold still lets go of nothing"
     );
 }
 

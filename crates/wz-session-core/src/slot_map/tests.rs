@@ -1082,37 +1082,77 @@ fn the_core_takes_again_the_slot_freed_longest_ago() {
     );
 }
 
-/// A slot freed into its last generation is spent: off the free list for good, counted as holding
-/// no row, and a table that adds slots adds another for the next row. The slot two generations
-/// short of the last is freed as any other (the CONTROL). Turned red by a free that wraps the
-/// generation or links the slot at its last one (`LAST_GENERATION` in `Core::free`).
+/// A slot freed at the last generation its handle's half names apart from its floor's is spent:
+/// off the free list for good, counted as holding no row, and a table that adds slots adds another,
+/// at the floor, for the next row. The slot one generation short of it is freed as any other (the
+/// CONTROL). The floor's half sits near its own wrap, so the half wrapping on its way is no end of
+/// the slot's. Turned red by a free that measures the slot's generations from zero, or from
+/// anything but its table's floor (`Core::next_generation`), or one that wraps them.
 #[test]
-fn a_slot_freed_into_its_last_generation_is_spent() {
-    let mut meta = BoundedVec::<Meta, 4, Static>::default();
-    let mut slots = Core::new(4);
-    assert!(meta.push(Meta::FREED).is_ok());
-    slots.adopt(&mut meta, 0);
-    assert_eq!(slots.take_free(&mut meta), Some((0, 0)));
-    if let Some(slot) = meta.get_mut(0) {
-        slot.generation = LAST_GENERATION - 2;
+fn a_slot_freed_past_the_generations_its_handle_names_apart_is_spent() {
+    for floor in [0xFFF0, u32::MAX - 0x1_0000, u32::MAX - 1] {
+        let mut meta = BoundedVec::<Meta, 4, Static>::default();
+        let mut slots = Core::new(4);
+        slots.floor = floor;
+        assert!(meta.push(Meta::FREED).is_ok());
+        slots.adopt(&mut meta, 0);
+        assert_eq!(slots.take_free(&mut meta), Some((0, floor as u16)));
+        // The 32 bits end before the handle's half does from the last floor.
+        let last = floor.saturating_add(u32::from(u16::MAX));
+        if let Some(slot) = meta.get_mut(0) {
+            slot.generation = last - 1;
+        }
+        slots.free(&mut meta, 0);
+        assert_eq!(
+            slots.take_free(&mut meta),
+            Some((0, last as u16)),
+            "CONTROL: {floor:#x}"
+        );
+        slots.free(&mut meta, 0);
+        assert_eq!(slots.held, 0, "a spent slot holds no row");
+        assert!(
+            slots.take_free(&mut meta).is_none(),
+            "nor is it taken again"
+        );
+        assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
+        assert_eq!(meta.first().map(|slot| slot.generation), Some(last));
+        assert!(slots.high >= last, "the next session's floor reads past it");
+        assert!(meta.push(Meta::FREED).is_ok());
+        slots.adopt(&mut meta, 1);
+        assert_eq!(
+            slots.take_free(&mut meta),
+            Some((1, floor as u16)),
+            "an added slot, at the floor"
+        );
     }
-    slots.free(&mut meta, 0);
-    let named = (LAST_GENERATION - 1) as u16;
-    assert_eq!(slots.take_free(&mut meta), Some((0, named)), "CONTROL");
-    slots.free(&mut meta, 0);
-    assert_eq!(slots.held, 0, "a spent slot holds no row");
-    assert!(
-        slots.take_free(&mut meta).is_none(),
-        "nor is it taken again"
-    );
-    assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
+}
+
+/// A slot that served every generation its handle's half names apart within its table's session
+/// is spent before the half wraps: a handle of its first row, kept by its 16 bits alone, names no
+/// later row, and the table of that one slot answers the next insert as full. The CONTROL is the
+/// slot's last row, which its handle names. Turned red by a free that wraps the handle's half
+/// (`Core::next_generation`), so the first row's handle would name a later one.
+#[test]
+fn a_slot_is_spent_before_its_handles_half_names_a_generation_again() {
+    let mut map = Map::<1>::new();
+    assert!(map.seed_generations(0xABCD_0007));
+    let first = map.insert(0).expect("a slot");
+    let first_word = first.to_word();
+    let mut last = first;
+    for value in 1..=u32::from(u16::MAX) {
+        assert!(map.remove(last).is_some());
+        last = map.insert(value).expect("the slot serves it");
+    }
+    assert_eq!(map.get(last), Some(&u32::from(u16::MAX)), "CONTROL");
+    assert!(map.remove(last).is_some());
+    assert!(map.insert(7).is_err(), "the table's one slot is spent");
+    assert_eq!(map.len(), 0);
+    let reread = NonZeroU32::new(first_word as u32).and_then(Handle::<Test>::from_bits);
     assert_eq!(
-        meta.first().map(|slot| slot.generation),
-        Some(LAST_GENERATION)
+        reread.and_then(|handle| map.get(handle)),
+        None,
+        "the first row's word names no row"
     );
-    assert!(meta.push(Meta::FREED).is_ok());
-    slots.adopt(&mut meta, 1);
-    assert_eq!(slots.take_free(&mut meta), Some((1, 0)), "an added slot");
 }
 
 /// A table at its bound adds no slot to its columns: the refused insert leaves both as they were.
