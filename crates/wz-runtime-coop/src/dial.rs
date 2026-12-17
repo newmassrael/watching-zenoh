@@ -316,6 +316,11 @@ pub enum DialStart<D, M> {
 /// ([`begin_in`]), with the addresses of its host it passes to.
 pub type BegunDial<L, M, N = OneTask> = Begun<DialStart<<L as SessionLinks<N>>::Dial, M>>;
 
+/// A dial begun over the links `L` by a holder that keeps each link in a cell of its own
+/// ([`begin_held`]).
+#[cfg(test)]
+pub(crate) type HeldBegun<L, N> = BegunDial<L, OpenedLink<<L as SessionLinks<N>>::Pump, N>, N>;
+
 /// [`begin`] for a holder that keeps each link in a cell of its own: a link made in the call is
 /// held in a cell of `links`' ([`SessionLinks::link_cells`]), claimed when the stack asks for its
 /// place.
@@ -323,7 +328,7 @@ pub type BegunDial<L, M, N = OneTask> = Begun<DialStart<<L as SessionLinks<N>>::
 pub(crate) fn begin_held<N: CountKind, L: SessionLinks<N>>(
     peer: DialPeer<'_>,
     links: &L,
-) -> Result<BegunDial<L, OpenedLink<L::Pump, N>, N>, Refusal> {
+) -> Result<HeldBegun<L, N>, Refusal> {
     begin_in::<N, L, _>(peer, links, &mut InCell)
 }
 
