@@ -503,7 +503,7 @@ mod tests {
             .is_none());
         let (faces, _) = stepped.faces_turned();
         assert_eq!(
-            faces.collect::<Vec<_>>(),
+            faces.collect::<alloc::vec::Vec<_>>(),
             [(FACE, 0)],
             "the face by its row, and no other entry"
         );
