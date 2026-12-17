@@ -374,7 +374,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .transport
                     .links
                     .put_dial(&mut self.faces, at, dial);
-                LinkInput::DialPending
+                // A dial that wakes the session itself is looked at then, not at a dial's pace.
+                #[cfg(feature = "link-dtls")]
+                let under_way = {
+                    let links = &self.engine.transport.links;
+                    links.under_way(links.face_dial(&self.faces, at))
+                };
+                #[cfg(not(feature = "link-dtls"))]
+                let under_way = LinkInput::DialPending;
+                under_way
             }
             None => LinkInput::DialRefused,
         };

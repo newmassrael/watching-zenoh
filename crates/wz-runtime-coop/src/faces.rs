@@ -4347,6 +4347,24 @@ impl<
             .is_some_and(|dial| dial.pending.answered_between_steps())
     }
 
+    /// The input a face's life takes for `dial`, its dial, while it is under way: a dial that
+    /// wakes its owner itself (`PendingDial::input_wait`) is looked at then and at its deadline
+    /// (`LinkInput::DialAwaiting`), any other at the pace of a dial under way, as is a face
+    /// that holds no dial.
+    #[inline(always)]
+    pub fn under_way(&self, dial: Option<&Dial<L::Dial>>) -> LinkInput {
+        #[cfg(all(
+            feature = "dtls",
+            feature = "udp-listen",
+            not(feature = "session-slot")
+        ))]
+        if dial.is_some_and(|dial| dial.pending.input_wait().is_some()) {
+            return LinkInput::DialAwaiting;
+        }
+        let _ = dial;
+        LinkInput::DialPending
+    }
+
     /// Let go of the dial of the face at `at`, which is over: the endpoint it dialled, the
     /// session's own in `row`, the row the face's life dialled it to, unless the dial names one
     /// apart, which the refusal names. `None` for a face that held no dial, whose link is left as
@@ -4388,8 +4406,8 @@ impl<
             return LinkInput::DialPending;
         };
         *place.dials = Some(Dial::begun(begun));
-        self.answer_dial(place.face, place.row, place.up, place.dials, texts)
-            .unwrap_or(LinkInput::DialPending)
+        let answered = self.answer_dial(place.face, place.row, place.up, place.dials, texts);
+        answered.unwrap_or_else(|| self.under_way(place.dials.as_ref()))
     }
 
     /// A face the caller holds, whose handshake completed, holds its link up: the link it holds is
@@ -6261,6 +6279,142 @@ mod tests {
         fn from(opened: OpenedLink<OwnedHeapLink>) -> Self {
             Answer(Some(Ok(opened)), None)
         }
+    }
+
+    /// A dial under way that wakes its owner itself, by the input it names on `.0` and the
+    /// timer `.1` says is next due, as a DTLS dial's handshake does; one that names no input
+    /// is under way at the dial's pace. It never answers.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    struct Waking(Option<WaitOn>, Rc<Cell<Option<u64>>>);
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    impl PendingDial<OwnedHeapLink> for Waking {
+        fn poll(&mut self) -> Option<Result<OpenedLink<OwnedHeapLink>, LinkOpenError>> {
+            None
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            self.0
+        }
+
+        fn step_due_ms(&self) -> Option<u64> {
+            self.1.get()
+        }
+
+        const NAMES_ANSWER: bool = true;
+    }
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    impl From<OpenedLink<OwnedHeapLink>> for Waking {
+        fn from(_: OpenedLink<OwnedHeapLink>) -> Self {
+            Waking(None, Rc::default())
+        }
+    }
+
+    /// A network whose dials are made by hand, each a [`Waking`] one.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    struct WakingDials;
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    impl SessionLinks for WakingDials {
+        type Pump = OwnedHeapLink;
+        type Dial = Waking;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Busy;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<Busy, LinkOpenError> {
+            Ok(Busy(Cell::new(0)))
+        }
+    }
+
+    /// A face of [`WakingDials`]: [`TestFace`] over a [`Waking`] dial.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    struct WakingFace {
+        link: Link<TestWire, Waking>,
+        life: UnicastLink,
+    }
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    impl TestLife for WakingFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    impl FaceRecord for WakingFace {
+        type Placed = TestWire;
+        type Pump = OwnedHeapLink;
+        type Dial = Waking;
+        type Row = ();
+        type Told = ();
+
+        fn id(&self, _: &()) -> Option<FaceId> {
+            Some(100)
+        }
+
+        fn link(&self) -> &Link<TestWire, Waking> {
+            &self.link
+        }
+
+        fn link_mut(&mut self) -> &mut Link<TestWire, Waking> {
+            &mut self.link
+        }
+
+        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
+            Some(&self.life)
+        }
+
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
+        }
+
+        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
     /// What a dial of one address of [`Hosts`] comes to.
@@ -10470,6 +10624,65 @@ mod tests {
 
         assert_eq!(faces.end_dial(5, 0), None, "past the table");
         assert!(matches!(dial(&faces).link, Link::Idle));
+    }
+
+    /// A dial that wakes its owner itself is under way as one its face's life looks at only by
+    /// its word (`LinkInput::DialAwaiting`); a read waits on the input it names, bounded at its
+    /// timer, and the reader looks at its face once the wait found that input or the timer fell
+    /// due, and not before. The CONTROL is a dial that names no input, under way at the dial's
+    /// pace. Turned red by a dial under way taken as a pending one (`LinkSupervisor::under_way`),
+    /// a wait that leaves its input or its timer out (`LinkSupervisor::idle_wait`), or a reader
+    /// that looks at it never, or at every wait (`LinkSupervisor::dials_answered`).
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_dial_that_wakes_its_owner_is_waited_on_and_looked_at_by_its_own_word() {
+        let face = || WakingFace {
+            link: Link::Idle,
+            life: idle_life(),
+        };
+        let mut control =
+            Supervised::<_, _, 8>::new(WakingDials, face(), 1, 2).expect("the heap holds waits");
+        assert_eq!(
+            control.ask_dial(0, Begun::alone(Waking(None, Rc::default()))),
+            LinkInput::DialPending,
+            "CONTROL: a dial that names no input is looked at at its pace"
+        );
+
+        let due = Rc::new(Cell::new(Some(40)));
+        let mut faces =
+            Supervised::<_, _, 8>::new(WakingDials, face(), 1, 2).expect("the heap holds waits");
+        let input = faces.ask_dial(
+            0,
+            Begun::alone(Waking(Some(WaitOn::Socket(5)), due.clone())),
+        );
+        assert_eq!(input, LinkInput::DialAwaiting);
+        let wait = faces.idle_wait(&(), 1_000_000, [], None);
+        assert!(
+            matches!(&wait, IdleWait::Input { on, us: 40_000, .. }
+                if *on == [LinkWait::input(WaitOn::Socket(5))]),
+            "the dial's input, bounded at its timer"
+        );
+        let looked: Vec<usize> = faces.links.dials_answered(&faces.table, &wait).collect();
+        assert_eq!(looked, [0], "a wait that found the dial's input");
+        faces.room.put_back(wait);
+
+        let quiet = IdleWait::Input {
+            on: alloc::vec![LinkWait::input(WaitOn::Socket(5))],
+            us: 40_000,
+            found: 0,
+        };
+        assert_eq!(
+            faces.links.dials_answered(&faces.table, &quiet).count(),
+            0,
+            "no input and a timer not due: not looked at"
+        );
+        due.set(Some(0));
+        let looked: Vec<usize> = faces.links.dials_answered(&faces.table, &quiet).collect();
+        assert_eq!(looked, [0], "the timer fell due");
     }
 
     /// A dial is put in its face and asked there once: one under way stays there and reads as under
