@@ -171,27 +171,34 @@ impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {
 }
 
 /// The place of a stack's sockets: its datagram socket `U`, the plain stream `S` its `tcp/` links
-/// run over and the secure channel `T` its `tls/` links run over, laid out as their union is
-/// ([`OneOf`]). Its datagram flow holds `U` alone, and its stream flow the one stream the stack
-/// carries ([`StreamSocket::Carried`]), or either where it carries both, read through their tables.
+/// run over, the secure channel `T` its `tls/` links run over and the sealed datagram socket `Q`
+/// its `dtls/` links run over (none by default), laid out as their union is ([`OneOf`]). Each flow
+/// holds the one socket of it the stack carries ([`DatagramSocket::Carried`],
+/// [`StreamSocket::Carried`]), or either of two where it carries both, read through their tables.
 /// Never made: [`ErasedSocket`] reads only its layout and these facts.
-pub struct StackSockets<U, S, T> {
-    _sockets: OneOf<U, OneOf<S, T>>,
+pub struct StackSockets<U, S, T, Q = NoDatagram> {
+    _sockets: OneOf<OneOf<U, Q>, OneOf<S, T>>,
 }
 
-impl<U, S, T> PlacedSockets for StackSockets<U, S, T>
+impl<U, S, T, Q> PlacedSockets for StackSockets<U, S, T, Q>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
+    Q: DatagramSocket + 'static,
 {
-    const DATAGRAM: Option<OneSocket> = Some(OneSocket::datagram::<U>());
+    const DATAGRAM: Option<OneSocket> = match (<U::Carried as Carry>::IS, <Q::Carried as Carry>::IS)
+    {
+        (_, false) => Some(OneSocket::datagram::<U>()),
+        (false, true) => Some(OneSocket::datagram::<Q>()),
+        (true, true) => None,
+    };
     const STREAM: Option<OneSocket> = match (<S::Carried as Carry>::IS, <T::Carried as Carry>::IS) {
         (_, false) => Some(OneSocket::stream::<S>()),
         (false, true) => Some(OneSocket::stream::<T>()),
         (true, true) => None,
     };
-    type Datagrams = U::Carried;
+    type Datagrams = <U::Carried as Carry>::Or<Q::Carried>;
     type Streams = <S::Carried as Carry>::Or<T::Carried>;
 }
 

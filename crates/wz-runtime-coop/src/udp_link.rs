@@ -4423,15 +4423,15 @@ mod tests {
 
     /// The test's socket, whose datagrams a layer of its own seals: a `dtls/` link's records of
     /// at most [`SEALED_MTU`] bytes of frame each.
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     #[derive(Default)]
     struct Sealing(Loop);
 
     /// The longest frame one of the sealing socket's datagrams carries.
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     const SEALED_MTU: usize = 987;
 
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     impl DatagramSocket for Sealing {
         type Error = Refused;
 
@@ -4485,7 +4485,7 @@ mod tests {
     /// at most, a shorter slot staying the bound; a `udp/` link beside it stays `udp/` (the
     /// control). Turned red by `StreamFlow::datagram_kind` or `link_subject` reading `LinkProto::Udp`
     /// whatever the socket, or by `link_mtu` held to `UDP_LINK_MTU` alone.
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_link_over_a_sealing_socket_is_its_kind_and_sends_what_a_record_carries() {
         use wz_session_core::link::LinkKind;

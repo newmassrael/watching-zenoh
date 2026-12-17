@@ -117,7 +117,7 @@ these targets.
 | 5c-1 | `DatagramSocket::sealed`; `step_due_ms` and `forget_peer` built for both forms | a `DtlsSocket` is unsealed until its handshake is done, and sealed after it |
 | 5c-2 | the drive raises `link.opened` on `sealed`, in both forms | an initiator over an unsealed link stays in `LinkOpening` and sends no InitSyn; it opens when the link seals; `link_open_ms` ends it; a `udp/` link opens at once as before |
 | 5c-3 | the heap engine moves onto it: the deletions of section 2 | `tests::host_dtls`, `tests::dtls_keys`, `files::dtls_coop_roundtrip` green as they are |
-| 5c-4 | the slot dial: `Bind` of a `dtls/` locator to a `DtlsSocket` in the slot | a slot session dials a `DtlsPort` and carries a put each way |
+| 5c-4 | the slot dial: `Bind` of a `dtls/` locator to a `DtlsSocket` in the slot (`dtls_slot::DtlsStack`, the slot's place holding the sealed socket beside the stack's own, `StackSockets`' fourth type); the host's seam `DtlsOpen` shared by both forms (`dtls_open`) | the slot form's `dtls_slot` tests: a `dtls/` dial made at once and sealed by its handshake, a `udp/` dial of the same stack, the refusals; a put each way over a `DtlsPort` once the slot port lands (5c-5) |
 | 5c-5 | the slot port: `DtlsPort::lend_recv`, `LaneHold` -> `forget_peer` | a slot listener admits a DTLS peer, and frees its place when the session ends |
 | 5b | Zephyr `CONFIG_WZ_DTLS`, `wz_secure_channel` naming the DTLS calls, an image that dials a host `dtls/` listener | the qemu image's dial (a lane of the main session) |
 

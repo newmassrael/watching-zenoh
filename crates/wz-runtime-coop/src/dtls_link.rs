@@ -15,7 +15,7 @@
 //! the wrapped stack listens with over the host's socket ([`ListensOver`]), its peers told apart
 //! as a `udp/` port's are. What a link over such a socket
 //! reports and the frame one record carries are the socket's to state
-//! ([`DatagramSocket::LINK`]).
+//! ([`DatagramSocket::LINK`](crate::udp_link::DatagramSocket::LINK)).
 
 use core::net::SocketAddr;
 
@@ -28,29 +28,9 @@ use crate::ip_stack::HoldsDatagram;
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{ListenerBeside, Locator, OpenedLink, SessionLinks};
 use crate::stream_link::{DialPeer, StreamFlow};
-use crate::udp_link::{DatagramSocket, UdpPort};
+use crate::udp_link::UdpPort;
 
-/// How a stack opens the DTLS sessions its `dtls/` links run over: a value the stack holds.
-pub trait DtlsOpen {
-    /// The socket of a dial: datagrams to and from one peer, each a record of one session with it,
-    /// whose handshake its reads step until it says it is sealed (`DatagramSocket::sealed`).
-    type Session: DatagramSocket + 'static;
-
-    /// The socket a port listens on: the datagrams of every peer it holds a session with, each
-    /// handed up opened, from the address it came from, and each sent sealed by the session of the
-    /// address it goes to. A datagram of a handshake never reaches its reader.
-    type Port: DatagramSocket + 'static;
-
-    /// Begin a session with the peer at `at` under the keys of the endpoint `peer` names: the
-    /// session, its handshake begun. [`LinkOpenError::Unsupported`] when the endpoint has no
-    /// keys; [`LinkOpenError::Exhausted`] when the host had no socket or memory.
-    fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError>;
-
-    /// Bind the socket of a port at `at`, whose sessions prove the keys of the endpoint listened
-    /// on there. [`LinkOpenError::AddressInUse`] when another socket holds the address;
-    /// [`LinkOpenError::Unsupported`] when the endpoint has no keys.
-    fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError>;
-}
+pub use crate::dtls_open::DtlsOpen;
 
 impl<S, O, N> DtlsLinks<S, O, N>
 where
@@ -144,8 +124,8 @@ where
     // A `dtls/` link is a datagram link over the host's sockets, beside the wrapped stack's own.
     #[cfg(feature = "fragment-pacing")]
     const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD
-        && <O::Session as DatagramSocket>::HOLDS
-        && <O::Port as DatagramSocket>::HOLDS;
+        && <O::Session as crate::udp_link::DatagramSocket>::HOLDS
+        && <O::Port as crate::udp_link::DatagramSocket>::HOLDS;
 
     // The groups are the wrapped stack's.
     #[cfg(feature = "fragment-pacing")]

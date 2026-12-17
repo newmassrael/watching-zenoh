@@ -183,6 +183,48 @@ impl DatagramSocket for Port {
     }
 }
 
+/// A second datagram socket type, which a stack's place holds beside [`Port`] as its sealed one:
+/// only its type is read.
+enum SealedPort {}
+
+impl DatagramSocket for SealedPort {
+    type Error = Broken;
+    type Carried = crate::erased_socket::Present;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Waits = crate::session_drive::NoWaits;
+
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
+        Err(Broken)
+    }
+
+    fn local(&self) -> SocketAddr {
+        match *self {}
+    }
+
+    fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Broken> {
+        match *self {}
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        match *self {}
+    }
+
+    fn times_out(&self) -> bool {
+        match *self {}
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        match *self {}
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        match *self {}
+    }
+}
+
 fn port(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) -> Port {
     Port {
         name,
@@ -607,9 +649,10 @@ impl StreamSocket for Other {
 type Fixed = StackSockets<Port, Probe, NoStream>;
 
 /// A stack's place names the one socket type of each flow it holds, its secure channel's where it
-/// holds no plain stream, and none for streams where it holds both; a union names none, and a
-/// holder of either flow reads no type off any place. Turned red by a stack's place that names a
-/// stream where it holds two, by a union that names one, or by a side read off the other flow.
+/// holds no plain stream, its sealed datagram socket's where it holds no plain one, and none for a
+/// flow where it holds two; a union names none, and a holder of either flow reads no type off any
+/// place. Turned red by a stack's place that names a socket of a flow where it holds two, by a
+/// union that names one, or by a side read off the other flow.
 #[test]
 fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
     type Sealed = StackSockets<Port, NoStream, Probe>;
@@ -618,6 +661,7 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         match one {
             Some(one) if one.is::<Probe>() => "probe",
             Some(one) if one.is::<Port>() => "port",
+            Some(one) if one.is::<SealedPort>() => "sealed",
             Some(_) => "another",
             None => "none",
         }
@@ -637,6 +681,17 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         ),
         ("port", "none"),
         "two streams are read through their tables"
+    );
+    type Paired = StackSockets<Port, Probe, NoStream, SealedPort>;
+    type SealedAlone = StackSockets<NoDatagram, Probe, NoStream, SealedPort>;
+    assert_eq!(
+        (
+            names(<Paired as PlacedSockets>::DATAGRAM),
+            names(<SealedAlone as PlacedSockets>::DATAGRAM),
+            names(<Paired as PlacedSockets>::STREAM)
+        ),
+        ("none", "sealed", "probe"),
+        "two datagram sockets are read through their tables"
     );
     assert_eq!(
         (

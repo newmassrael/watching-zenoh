@@ -20,7 +20,7 @@ use crate::ip_stack::{IpLinks, IpSockets};
 use crate::link_cells::OneTask;
 use crate::session_drive::{LinkListener, NoWaits, PendingDial, SessionDatagramLink, WaitOn};
 use crate::stream_link::NoDial;
-use crate::udp_link::{DatagramLink, LinkSocket, NoDatagram, Received};
+use crate::udp_link::{DatagramLink, DatagramSocket, LinkSocket, NoDatagram, Received};
 
 /// The longest frame one record of the test's sessions carries.
 const MTU: usize = 987;
