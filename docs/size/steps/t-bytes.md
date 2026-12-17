@@ -439,14 +439,19 @@ The session's own subscribers are handed the run as the links are (coordinator, 
 zenoh-pico hands its local subscribers the list, so no body joins a put's pieces anywhere. A join
 needs a buffer the payload's size; the run's word is a value of the stack.
 
-Steps, each landing as it is ready, each correct alone:
+Steps, each landing as it is ready, each correct alone: a run past its first slice is let in at
+the put's entry only once every reader of the put's payload reads a run, so no step has a reader
+that could be handed one it reads as its first slice.
 
 - **TB-PUT-a1**: `RunRef`'s walked form, its rest held in a slot the build's constants size.
-- **TB-PUT-a2**: `SampleRef`'s payload is a `RunRef`; its readers read the run, and the C
+- **TB-PUT-a2**: every writer of a Put in `wz-session-core` writes from a run (`PushParts`,
+  `write_plain_put`, `write_publication`, `PutHead`, the one-step and at-rest sends), and a
+  reply's and a put's runs become the codec's fields through one body (`byte_run::frame_run`);
+  the coop engine hands `RunRef::of` its slice.
+- **TB-PUT-a3**: `SampleRef`'s payload is a `RunRef`; its readers read the run, and the C
   marshal lends one past its first slice as a chain.
-- **TB-PUT-a3**: the put's record and writers in `wz-session-core` and `wz-capi-coop` take
-  `RunRef` where they take `&[u8]`, the local leg hands it on as it is; every caller still hands
-  one slice (`RunRef::of`).
+- **TB-PUT-a4**: the coop engine's put record, its own leg, the router's leg of its own put
+  (`wz-router-core`) and the hand-off's keep (`copy_into`) take the run; the entry takes a run.
 - **TB-PUT-b**: `write_family` hands a chain as its walker; `joined_for_send` goes.
 
 ### 6.4 The run's words, and what is still open
@@ -460,7 +465,7 @@ Steps, each landing as it is ready, each correct alone:
   held behind `Rest` (one word in the run), not as a `&dyn` in it (two). Held by
   `byte_run::tests::a_run_holds_its_rest_in_one_word_or_in_none`, run at 16 pieces and at one.
 - **The stack.** A build of more than one piece and no cache holds one word more in each run: a
-  `SampleRef` (a2) and a put's record (a3) one, a get's `ReplyRef` three (payload, schema,
+  `SampleRef` (a3) and a put's record (a4) one, a get's `ReplyRef` three (payload, schema,
   attachment), 4 bytes a word on the MCU targets; a cache's build holds none more. Against it the
   join's block, a pool block of the payload's size, goes (b). `stack_bound_gate.py` reads the bounds, the get's
   among them, at each step's merge.

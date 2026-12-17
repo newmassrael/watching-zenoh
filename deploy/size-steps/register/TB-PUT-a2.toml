@@ -1,9 +1,11 @@
-title = "a sample the session hands its subscribers carries its payload as a run"
+title = "every writer of a put writes its payload from its run"
 design = "docs/size/steps/t-bytes.md"
 section = "6.3"
-status = "not-started"
+status = "branch"
+branch = "tbputa-1218"
+change = "Ia8749305fa3890f9f984b4fa813ba473e808f633"
 families = ["publish-tx"]
 cases = ["*"]
 owner = "e2e-core-c-1215"
-estimate = [-600, 0]
+estimate = [-300, 0]
 after = ["TB-PUT-a1"]
