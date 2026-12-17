@@ -1,0 +1,8 @@
+title = "one byte chain for the doors: zenoh-pico's z_bytes, its writer and its readers"
+design = "docs/size/steps/t-bytes.md"
+section = "3"
+status = "folded"
+into = ["TB-1", "TB-2a", "TB-2b", "TB-3a", "TB-3b", "TB-4", "TB-PUT"]
+families = ["doors"]
+cases = ["*"]
+owner = "e2e-core-c-1215"

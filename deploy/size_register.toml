@@ -503,6 +503,10 @@ path = "docs/size/steps/stream-read.md"
 about = "the stream carriage's read, read by line, and its steps"
 
 [[document]]
+path = "docs/size/steps/t-bytes.md"
+about = "T-BYTES, TB-1 to TB-4: zenoh-pico's z_bytes job by job, one byte chain for the doors"
+
+[[document]]
 path = "docs/size/steps/ww-e-chart.md"
 about = "WW-E: one transport chart, the link and its session one machine, against zenoh-pico's by bytes"
 

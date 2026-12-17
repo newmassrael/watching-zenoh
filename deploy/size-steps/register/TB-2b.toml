@@ -1,0 +1,10 @@
+title = "a part lent across chunks is a lent chain, laid whole as the policy says"
+design = "docs/size/steps/t-bytes.md"
+section = "5.2b"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [400, 1000]
+deletes = ["Block::kept_parts", "get::lend_whole", "get::lend_copied", "get::whole_parts"]
+after = ["TB-2a"]

@@ -5852,6 +5852,34 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Twenty blocks of the default's 4,112 bytes (PICO_FRAG_MAX_BYTES's 4,096 and the head) are about 80 KiB, which with the two smaller pools makes the 128 KiB the default held for its payloads before the pools of blocks, a whole message for each of HELD_SAMPLES's eighteen samples and two more."
 
 [[limit]]
+id = "PAYLOAD_CHAIN_PIECES"
+kconfig = "WZ_LIMIT_PAYLOAD_CHAIN_PIECES"
+kind = "parameter"
+range = [1, 4096]
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The pieces a payload of a program of the pico C ABI is made of at most, as
+zenoh-pico's payload is a vector of slices: a writer's append moves the pieces
+of the payload it is given in, and a write after an append opens a piece of its
+own. The table of a payload of more than one piece takes a block of the payload
+pools. An append or a write that would make one more is refused with
+_Z_ERR_SYSTEM_OUT_OF_MEMORY, the payload left as it was.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a payload's slices in a vector on its heap, which grows with no constant."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the slices of a payload, and zenoh-pico grows its vector of them on the heap. Sixteen pieces hold the longest chain zenoh-pico's own tests of the writer build, ten payloads appended, with room to spare, and a table of sixteen takes one block of the middle pool."
+
+[[limit]]
 id = "HELD_ENCODINGS"
 kconfig = "WZ_LIMIT_HELD_ENCODINGS"
 kind = "bound"
@@ -12216,6 +12244,36 @@ The library is built with one value, which no session or document chooses.
 zenoh-pico = "discard"
 zenoh-c = "deliver"
 zenoh = "deliver"
+
+[[policy]]
+id = "held-payload-pieces"
+kind = "choice"
+kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"
+choices = ["whole", "fragments"]
+default = "whole"
+upstream = "Keeps no payload in several pieces of a store of its own: a payload a program is handed lies in the one slice it was decoded into (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: what a program reads of a payload changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+How a payload the session lends out of several chunks of its own store (a
+reply its own cache answers a get of the session with) is handed to the
+program. `whole` lays it into one block held for the call, so it is one
+piece and the contiguous view answers for it, as zenoh-pico's payload is one
+slice. `fragments` lends it where it lies, a chain of its pieces read by the
+slice iterator and the reader, with no copy, and the contiguous view refuses
+it. An attachment and an encoding's schema lent in several pieces are laid
+whole under either value. The library is built with one value, which no
+session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico decodes a payload into one slice of the buffer it read (`vendor/zenoh-pico/src/protocol/codec.c` @
+# `_z_bytes_alias_arc_slice(bs, arcs);`), and keeps no store that lends one in several.
+zenoh-pico = "whole"
 
 [[policy]]
 id = "keyexpr-canonical-only"

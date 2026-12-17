@@ -333,6 +333,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS",
         20,
     ),
+    ("PAYLOAD_CHAIN_PIECES", "WZ_LIMIT_PAYLOAD_CHAIN_PIECES", 16),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
     ("HELD_WRITERS", "WZ_LIMIT_HELD_WRITERS", 16),
     (
@@ -1255,6 +1256,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
         &["deliver", "discard"],
         "discard",
+    ),
+    (
+        "held-payload-pieces",
+        "WZ_POLICY_HELD_PAYLOAD_PIECES",
+        &["whole", "fragments"],
+        "whole",
     ),
     (
         "keyexpr-canonical-only",

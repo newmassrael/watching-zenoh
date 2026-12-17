@@ -118,6 +118,8 @@ pub(super) const HELD_MEDIUM_PAYLOAD_BLOCKS: usize =
     limit(option_env!("WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS"), 32);
 pub(super) const HELD_LARGE_PAYLOAD_BLOCKS: usize =
     limit(option_env!("WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS"), 20);
+pub(super) const PAYLOAD_CHAIN_PIECES: usize =
+    limit(option_env!("WZ_LIMIT_PAYLOAD_CHAIN_PIECES"), 16);
 pub(super) const HELD_ENCODINGS: usize = limit(option_env!("WZ_LIMIT_HELD_ENCODINGS"), 16);
 pub(super) const HELD_WRITERS: usize = limit(option_env!("WZ_LIMIT_HELD_WRITERS"), 16);
 pub(super) const MAX_ENCODING_SCHEMA_BYTES: usize =

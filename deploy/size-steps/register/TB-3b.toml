@@ -1,0 +1,10 @@
+title = "a writer's state lies in its handle, with no pool of its own"
+design = "docs/size/steps/t-bytes.md"
+section = "5.3b"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [300, 900]
+deletes = ["serde::placed_state", "serde::free_writer"]
+after = ["TB-3a"]
