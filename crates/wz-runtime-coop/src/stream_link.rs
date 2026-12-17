@@ -5062,11 +5062,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
-    pub(crate) fn write_owed_now(&self) {
+    // A stream that failed a write, at this one or before, answers its failure: what the link
+    // owes leaves no more, though the link stands until its receive ends it
+    // (`Self::owes_its_end`).
+    pub(crate) fn write_owed_now(&self) -> Result<(), LostCause> {
         if let Some(tx) = self.tx.try_hold() {
             if self.owes_held(&tx) {
                 self.write_owed(&tx);
             }
+        }
+        match self.error.get() {
+            Some(first) if self.owes_its_end() => Err(first.cause()),
+            _ => Ok(()),
         }
     }
 
@@ -8516,6 +8523,31 @@ mod tests {
             link.owes_write_if_free(),
             Some(false),
             "a link that is gone owes nothing"
+        );
+    }
+
+    /// A link whose stream failed a write answers the write of what it owes with that failure
+    /// while it stands, until its receive ends it: a caller that waits for what it owes (a
+    /// flush's) waits for nothing. The CONTROL is the same link before the failure, whose write
+    /// answers none. Turned red by a `write_owed_now` that answers a failed stream's write as one
+    /// that went.
+    #[test]
+    fn a_link_whose_stream_failed_a_write_answers_its_owed_write_with_the_failure() {
+        let link = trying();
+        assert_eq!(
+            link.write_owed_now(),
+            Ok(()),
+            "CONTROL: a stream that writes"
+        );
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(link.lost(), None, "the link stands");
+        assert_eq!(
+            link.write_owed_now(),
+            Err(LostCause::OsError(BROKEN_NUMBER))
         );
     }
 

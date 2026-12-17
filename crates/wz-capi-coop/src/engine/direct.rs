@@ -7149,7 +7149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the session's lock, which the window's step reads the faces that are up under after
             // writing it (`Session::batching`).
             if self.engine.batching.load(Ordering::SeqCst) {
-                super::batch_link(&*records.actions, BatchStep::Start);
+                // A start opens the window and sends nothing, so it has no loss to answer.
+                let _ = records.actions.batch_start();
             }
             // The window the session's senders pace is the link's from its first send, its replay
             // among them (`Session::pace_batches`).
@@ -15375,46 +15376,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `leg` on the one face `reached` names, under a try of its send place and before any pass is
-    /// made of the put's faces: whether it sent the leg. `false`, with nothing sent, for a put to
+    /// made of the put's faces: what the leg answers. `None`, with nothing sent, for a put to
     /// more faces or none, while a send stands in line for a face's room or the session's reader
     /// owes the face's link answers, which a put may not pass, and where the face's place is
     /// another's, holds no link or holds one the take that read `reached` did not find up: the
     /// passes answer each (`Self::walk_lent_legs`).
     #[cfg(wz_rest_puts)]
     #[inline(always)]
-    pub(super) fn on_one_face(
+    pub(super) fn on_one_face<T>(
         &self,
         reached: &DroppedOn,
-        leg: impl FnOnce(&LinkSessionOf<C, L>) -> bool,
-    ) -> bool {
+        leg: impl FnOnce(&LinkSessionOf<C, L>) -> Option<T>,
+    ) -> Option<T> {
         #[cfg(wz_behind_waiters)]
         if self.rooms.any_lined() {
-            return false;
+            return None;
         }
-        let Some((at, face)) = reached
-            .only()
-            .and_then(|at| self.direct.get(at).map(|face| (at, face)))
-        else {
-            return false;
-        };
+        let at = reached.only()?;
+        let face = self.direct.get(at)?;
         // What the reader owes the link goes first, as `Self::passes_over` says.
         #[cfg(all(wz_behind_waiters, wz_owes_answers))]
         if face.owes.owes() {
-            return false;
+            return None;
         }
         // SAFETY: as `Self::face_leg`'s: `leg` reaches the send part by a shared borrow alone,
         // which ends before the hold does.
         let Lend::Lent(mut send) = (unsafe { face.site.try_hold_send() }) else {
-            return false;
+            return None;
         };
         // Read with the place held, as `Self::face_leg` reads it.
         if !face.reached_by(reached, at) {
-            return false;
+            return None;
         }
         // Let go of before the send, so the mark is cleared under the hold.
         #[cfg(wz_put_marks)]
         let _put = PutOnRow::enter(&face.put_holds);
-        send.tx().and_then(|tx| tx.wire()).is_some_and(leg)
+        send.tx().and_then(|tx| tx.wire()).and_then(leg)
     }
 
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a

@@ -637,8 +637,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
-        self.0.write_owed_now();
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        self.0.write_owed_now()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

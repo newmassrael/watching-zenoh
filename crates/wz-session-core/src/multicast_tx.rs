@@ -70,6 +70,7 @@ pub fn multicast_tx_interest<R>(
         // An interest written from its parts carries no `ext_qos` (`lent_control::interest_exact`).
         crate::sample::QosLevel::DEFAULT,
         true,
+        crate::interest_build::asked_once(interest.header),
         crate::transport_tx::size_hint(|| size),
         &body,
     )))

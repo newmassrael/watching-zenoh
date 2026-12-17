@@ -144,7 +144,7 @@ pub trait LinkReadiness {
     fn fact_owes_write_if_free(&self) -> Option<bool>;
 
     /// [`SessionDatagramLink::write_owed_now`].
-    fn fact_write_owed_now(&self);
+    fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
     /// nothing.
@@ -169,8 +169,8 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.owes_write_if_free()
     }
 
-    fn fact_write_owed_now(&self) {
-        self.write_owed_now();
+    fn fact_write_owed_now(&self) -> Result<(), LostCause> {
+        self.write_owed_now()
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -336,7 +336,13 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
-    fn write_owed_now(&self) {}
+    ///
+    /// The write's answer: the cause its stack failed it with, now or at a write before, as a
+    /// socket's write answers; such a link writes nothing more of what it owes, and stands until
+    /// its receive ends it, so a caller that waits for what it owes waits for nothing.
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        Ok(())
+    }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
@@ -857,7 +863,7 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -963,7 +969,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -1069,7 +1075,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -4585,7 +4591,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }
 
