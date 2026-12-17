@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI, step OI-3: the close lets go of the periodic jobs in the rows' walk; no second job table on the close stack.
+'''
+changes = '''
+- PeriodicJobs::close stops every row and moves nothing; take_closed hands out one waiting job; let_go_of_rows drops each outside the lock.
+- Deleted old bodies: Tickers::take_all (PeriodicJobs::take_all) and the close stack's second job table (16 rows).
+'''
+verification = '''
+- periodic_jobs 12 and capi-coop ticker tests (1 and 12 in two forms) passed; clippy across forms rc0; static gates rc0.
+- Kind: structural replacement OI, step OI-3.
+'''
+carry = '''
+- OI-4 (zid once).
+'''
