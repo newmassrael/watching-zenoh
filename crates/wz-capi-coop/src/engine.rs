@@ -8425,6 +8425,10 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
 /// What a face's record keeps of the endpoint of a link made for the face and not placed yet
 /// (`Face::opened`), and so which role its session is placed in (`Session::begin_handshake`).
 /// A build without `listen` takes no link off a port, and keeps nothing.
+// The record keeps the room of the dial's variant whichever it holds, so the taken variant costs
+// no room of its own (the assert below), and boxing the dial's would take the heap the engine never
+// takes: clippy weighs the variants apart all the same.
+#[allow(clippy::large_enum_variant)]
 enum MadeLink {
     /// Made by the face's dial: what the dial named of the endpoint it reached beside its life's
     /// row.
