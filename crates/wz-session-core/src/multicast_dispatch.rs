@@ -203,8 +203,7 @@ pub struct MulticastConfig {
     /// this ([`MulticastDispatcher::member_lease_cap`]): [`MulticastDispatcher::sweep`] evicts a
     /// peer whose `last_seen + min(advertised, lease_ms)` has elapsed, the deadline-model
     /// equivalent of zenoh-pico's group-min sweep cadence (lease.c
-    /// `_z_get_minimum_lease(peers, local_lease)`). Under `once-a-lease` it is also the longest the
-    /// group waits between two judgments of its members.
+    /// `_z_get_minimum_lease(peers, local_lease)`).
     pub lease_ms: u64,
     /// `transport/multicast/max_sessions`: how many members the group's table may hold at once,
     /// or `None` when the host states no cap, as zenoh-pico states none. zenoh ignores the Join of
@@ -230,13 +229,6 @@ pub struct MulticastConfig {
     /// group's `reply-ext-chain` policy says, where the config is a group session's
     /// (`Self::of_group`); the build's for one built of the lease alone.
     pub chain_rules: crate::ext_admit::ChainRules,
-    /// How a member's lease runs out (`lease-expiry`, [`MulticastDispatcher::sweep_one`]): the group's
-    /// session's where the config is a group session's ([`Self::of_group`]), the build's for one
-    /// built of the lease alone. Held in no byte where the build's domain is one value.
-    pub lease_expiry: crate::policy_binding::Bound<
-        crate::policy::LeaseExpiry,
-        { <crate::policy::LeaseExpiry as crate::policy_binding::PolicyValue>::HELD },
-    >,
     /// What a member's JOIN of terms it can no longer be read by does (`known-peer-mismatch`,
     /// [`MulticastDispatcher::meet_join`]): the group's session's where the config is a group
     /// session's ([`Self::of_group`]), the build's for one built of the lease alone. Held in no
@@ -298,7 +290,6 @@ impl MulticastConfig {
             max_sessions: None,
             scope_members: false,
             chain_rules: crate::ext_admit::ChainRules::BUILD,
-            lease_expiry: crate::policy_binding::Bound::build_default(),
             known_peer_mismatch: crate::policy_binding::Bound::build_default(),
             link_lease: crate::policy_binding::Bound::build_default(),
             stale_sn_chain: crate::policy_binding::Bound::build_default(),
@@ -370,7 +361,6 @@ impl MulticastConfig {
                 .link_rx
                 .chain_rules
                 .reading_replies_by(params.policy.reply_ext_chain()),
-            lease_expiry: crate::policy_binding::Bound::inside(params.policy.lease_expiry()),
             known_peer_mismatch: crate::policy_binding::Bound::inside(
                 params.policy.known_peer_mismatch(),
             ),
@@ -1101,8 +1091,7 @@ pub struct MulticastDispatcher<
     /// No member lapses before this ([`Self::first_lapse_ms`]): the one due the members share,
     /// raised by the walk that reads them ([`Self::sweep_one`]) and brought down by a member
     /// admitted or restating its lease (`Self::hold_lapse`). A receipt only moves a lapse later and
-    /// writes nothing here: the walk made when this comes finds it. Under `once-a-lease` it is the
-    /// group's next judgment. 0 until a session's first walk.
+    /// writes nothing here: the walk made when this comes finds it. 0 until a session's first walk.
     first_lapse_ms: u64,
     /// The least lease a member that stood at the last whole walk of the leases stated
     /// ([`Self::sweep_one`]), or one admitted or restating its lease since (`Self::hold_lapse`);
@@ -2422,28 +2411,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
-    /// first lapse comes down to its own where that is earlier, and the group's least lease is at
-    /// most its from now on, as the next walk of the members may be a lease away. Under
-    /// `once-a-lease` no judgment moves for it: the judgments fall when they were due whoever
-    /// joins.
+    /// first lapse comes down to its own where that is earlier, whatever the session's
+    /// `lease-expiry`, so a member is let go its own lease after it was last heard and no later,
+    /// however long the group's own lease or the wait for the walk due before it. The group's
+    /// least lease is at most its from now on, as the next walk of the members may be a lease away.
     // The JOIN's own words and not its row's, read back: each of the two that call it holds them.
     fn hold_lapse(&mut self, lease_ms: u64, now_ms: u64) {
         #[cfg(feature = "transport-keepalive")]
         {
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
-        let rule = self.config.lease_expiry.get();
-        if matches!(rule, crate::policy::LeaseExpiry::AfterLastReceipt) {
-            let held_to_ms = lease_ms.min(self.member_lease_cap());
-            self.first_lapse_ms = self.first_lapse_ms.min(rule.lost_at(0, now_ms, held_to_ms));
-        }
+        let held_to_ms = lease_ms.min(self.member_lease_cap());
+        let lapse_ms = now_ms.saturating_add(held_to_ms).saturating_add(1);
+        self.first_lapse_ms = self.first_lapse_ms.min(lapse_ms);
     }
 
     /// The instant no member lapses before, `u64::MAX` where none will: the one due a host holds
     /// for its members' leases, at which it walks them ([`Self::sweep_one`]). The walk answers the
     /// first lapse of the members it leaves, a member admitted or restating its lease since brings
     /// it down to its own, and one heard since lapses later than it, which the next walk finds.
-    /// Under `once-a-lease` it is the group's next judgment. 0 before a session's first walk.
+    /// 0 before a session's first walk.
     pub const fn first_lapse_ms(&self) -> u64 {
         self.first_lapse_ms
     }
@@ -2830,27 +2817,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         expired
     }
 
-    /// [`Self::sweep_with`] as a host that wakes at each due up to `now_ms` makes it: at each
-    /// judgment of `once-a-lease` that falls before it, then at `now_ms`.
-    #[cfg(test)]
-    pub(crate) fn walk_to(
-        &mut self,
-        now_ms: u64,
-        mut on_evict: impl FnMut(usize),
-        mut on_lost: impl FnMut(MulticastPeerLost),
-    ) -> usize {
-        let mut expired = 0usize;
-        let judged_together = matches!(
-            self.config.lease_expiry.get(),
-            crate::policy::LeaseExpiry::OnceALease
-        );
-        while judged_together && self.first_lapse_ms < now_ms && self.active_peers() != 0 {
-            let due_ms = self.first_lapse_ms;
-            expired += self.sweep_with(due_ms, &mut on_evict, &mut on_lost);
-        }
-        expired + self.sweep_with(now_ms, on_evict, on_lost)
-    }
-
     /// The next member past the rows `walk` read whose lease lapsed at `now_ms`, let go of as
     /// [`Self::sweep_with`] lets each go, its row and what the row keeps of its messages handed to
     /// `on_evict` first: `Some` of the departure it answers (`None` inside for a machine that owes none), and `None` once no row past them
@@ -2861,25 +2827,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// (`PeerRx::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
     /// departure while the table is not held lets each go apart.
     ///
-    /// Under the session's `lease-expiry` of `once-a-lease` the members are judged together, as
-    /// zenoh-pico's multicast lease task judges every member at each of its turns: a walk at or past
-    /// the judgment due is that judgment and lets go of each member not heard since the one before
-    /// (`PeerRx::take_heard`), its admission being a receipt, and once it has passed every row the
-    /// next is due the least lease of the group later, its own and that of the members left, as that
-    /// task turns again (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-    /// `return _z_fut_fn_result_wake_up_after(min_lease);`), whether or not a member is left. One
-    /// before the judgment due reads no member: one that joins with a shorter lease moves no
-    /// judgment already due, which the group's other members could not have spoken in time for.
+    /// Each member is judged at its own lapse whatever the session's `lease-expiry`: a group holds
+    /// no judgment of its own, so a member quiet for its lease is let go then, never later than
+    /// zenoh-pico's lease task, which judges every member at once each least lease of the group
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `return _z_fut_fn_result_wake_up_after(min_lease);`), lets one go after up to two of its own.
     pub fn sweep_one(
         &mut self,
         now_ms: u64,
         walk: &mut LapseWalk,
         on_evict: &mut impl FnMut(usize, &mut W::Chains),
     ) -> Option<Option<MulticastPeerLost>> {
-        use crate::policy::LeaseExpiry;
         // A session that is not running holds no member for the walk to find.
         let cap = self.member_lease_cap();
-        let rule = self.config.lease_expiry.get();
         // It moves on only once a walk has passed every row, so each call of one walk reads the same.
         if now_ms < self.first_lapse_ms {
             return None;
@@ -2888,16 +2848,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let at = walk.at;
             walk.at = at.wrapping_add(1);
             // A free row holds no member, and so no lease to judge.
-            let Some(lease_ms) = slot.rx.lease_ms().filter(|_| slot.stands()) else {
+            let Some(due_ms) = slot.rx.lapse_due_ms(cap).filter(|_| slot.stands()) else {
                 continue;
-            };
-            let due_ms = match rule {
-                LeaseExpiry::AfterLastReceipt => slot.rx.lapse_due_ms(cap).unwrap_or(u64::MAX),
-                // A lease of nothing is judged again a millisecond later, not at this judgment.
-                LeaseExpiry::OnceALease if slot.rx.take_heard() => {
-                    now_ms.saturating_add(lease_ms.min(cap).max(1))
-                }
-                LeaseExpiry::OnceALease => now_ms,
             };
             if now_ms >= due_ms {
                 on_evict(at, &mut slot.chains);
@@ -2905,7 +2857,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             walk.first_lapse_ms = walk.first_lapse_ms.min(due_ms);
             #[cfg(feature = "transport-keepalive")]
-            {
+            if let Some(lease_ms) = slot.rx.lease_ms() {
                 walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
             }
         }
@@ -2913,12 +2865,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         {
             self.least_lease_ms = walk.least_lease_ms;
         }
-        self.first_lapse_ms = match rule {
-            LeaseExpiry::AfterLastReceipt => walk.first_lapse_ms,
-            LeaseExpiry::OnceALease => walk
-                .first_lapse_ms
-                .min(now_ms.saturating_add(self.config.lease_ms)),
-        };
+        self.first_lapse_ms = walk.first_lapse_ms;
         None
     }
 
@@ -2996,17 +2943,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return Some(last);
         }
         let found = match self.by_src.lookup(&src) {
-            Some(found) => {
-                if let Some(idx) = found {
-                    debug_assert!(
-                        self.peers
-                            .get(idx)
-                            .is_some_and(|peer| peer.matches_src(src)),
-                        "the index names row {idx} for a member that row does not hold"
-                    );
-                }
-                found
-            }
+            // A row the index names is the member's only where that row holds the address: one
+            // that holds another's is read as no member's, so no datagram moves another member's
+            // gates or lease, and a JOIN from the address is admitted afresh, which writes the
+            // index anew.
+            Some(found) => found.filter(|&idx| {
+                self.peers
+                    .get(idx)
+                    .is_some_and(|peer| peer.matches_src(src))
+            }),
             None => self.scan_by_src(src),
         };
         if let Some(idx) = found {
@@ -3779,6 +3724,39 @@ mod tests {
         );
         // SAFETY: the place was made in `slot` above and is dropped once.
         unsafe { slot.assume_init_drop() };
+    }
+
+    /// A row the index names for an address is read as the member's only where the row holds
+    /// that address: a datagram from an address the index names another member's row for is read
+    /// from no member, and the member in that row keeps its gate. The CONTROL is that member's own
+    /// frame, read on its row. Turned red by a lookup that takes the index's row unchecked
+    /// (`MulticastDispatcher::find_by_src`), under which the datagram moved A's gate.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn an_index_that_names_another_members_row_reads_the_datagram_from_no_member() {
+        use crate::table_growth::RowIndex;
+        let mut d = running_growing::<2>(MulticastConfig::new(5_000));
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let a_row = d.peer_index_by_src(SRC_A).expect("A's row");
+        d.by_src.admitted(SRC_C, a_row);
+        assert!(
+            matches!(
+                d.admit_member_head(SRC_C, frame_head(true, 40), 10),
+                HeadIngest::UnknownPeer
+            ),
+            "C's datagram is read from no member"
+        );
+        assert!(
+            matches!(
+                d.admit_member_head(SRC_A, frame_head(true, 0), 20),
+                HeadIngest::Judged {
+                    peer_idx,
+                    verdict: RxAdmit::Accept,
+                    ..
+                } if peer_idx == a_row
+            ),
+            "CONTROL: A's frame, on A's row, its gate where A left it"
+        );
     }
 
     /// A fresh announcer's JOIN baseline (`next_sn` 0 on both channels at
@@ -4724,186 +4702,134 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
     }
 
-    /// Under `once-a-lease` the members' lease is judged a lease after the judgment before, as
-    /// zenoh-pico's lease task judges its members once a lease: a member heard since a judgment is
-    /// kept by the next and let go by the one after. A and B, admitted at 1 s with a 5 s lease, and B
-    /// heard at 3 s: the walk of the admissions at 1 s is the group's first judgment, the one at 6 s
-    /// lets A go and keeps B, and the one at 11 s lets B go. Under `after-last-receipt` each is let
-    /// go a lease after it was last heard: A at 6.001 s, B at 8.001 s. Each rule the build's domain
-    /// holds is read (a build that serves zenoh-pico alone holds its rule alone); where it holds
-    /// both, one is the CONTROL of the other. Turned red by a member let go off a lease after the
-    /// judgment before, or by one a receipt before the judgment before keeps.
+    /// Each member is let go a lease after it was last heard, whatever the session's
+    /// `lease-expiry`: A and B, admitted at 1 s with a 5 s lease, and B heard at 3 s, A at 6.001 s
+    /// and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
+    /// go. Turned red by a member let go a lease after a judgment of the group's, or kept by a
+    /// receipt before it.
     #[test]
-    fn a_member_heard_since_the_last_judgment_is_kept_and_one_not_is_let_go() {
-        use crate::policy::LeaseExpiry;
-        use crate::policy_binding::{Bound, PolicyValue};
-        let mut read = 0;
-        // The rule, A's due and B's.
-        for (rule, first_due, b_due) in [
-            (LeaseExpiry::AfterLastReceipt, 6_001, 8_001),
-            (LeaseExpiry::OnceALease, 6_000, 11_000),
-        ] {
-            if !LeaseExpiry::DOMAIN.contains(rule) {
-                continue;
-            }
-            read += 1;
-            let mut d = running_with::<4>(MulticastConfig {
-                lease_expiry: Bound::select(rule).expect("inside the domain"),
-                ..MulticastConfig::new(5_000)
-            });
-            assert_eq!(
-                d.ingest_join(ZID_A, SRC_A, sn0(), 1_000),
-                JoinOutcome::Admitted
-            );
-            assert_eq!(
-                d.ingest_join(ZID_B, SRC_B, sn0(), 1_000),
-                JoinOutcome::Admitted
-            );
-            assert!(
-                d.sweep_one(1_000, &mut LapseWalk::new(), &mut |_, _| {})
-                    .is_none(),
-                "{rule:?}: the admissions' walk lets no member go"
-            );
-            assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
-            let mut walk = LapseWalk::new();
-            assert!(
-                d.sweep_one(first_due - 1, &mut walk, &mut |_, _| {})
-                    .is_none(),
-                "{rule:?}: no member is let go before the first due"
-            );
-            assert_eq!(d.first_lapse_ms(), first_due, "{rule:?}: the first due");
-            let mut walk = LapseWalk::new();
-            let lost = d.sweep_one(first_due, &mut walk, &mut |_, _| {});
-            assert!(
-                matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()),
-                "{rule:?}: A, heard nothing since it was admitted, is let go"
-            );
-            assert!(
-                d.sweep_one(first_due, &mut walk, &mut |_, _| {}).is_none(),
-                "{rule:?}: B, heard since, is kept"
-            );
-            assert_eq!(d.first_lapse_ms(), b_due, "{rule:?}: B's due");
-            let mut walk = LapseWalk::new();
-            assert!(
-                d.sweep_one(b_due, &mut walk, &mut |_, _| {}).is_some(),
-                "{rule:?}: B, heard nothing since, is let go"
-            );
-            assert_eq!(d.active_peers(), 0);
-        }
-        assert!(read >= 1, "a build holds its default rule");
+    fn each_member_is_let_go_a_lease_after_it_was_last_heard() {
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, sn0(), 1_000),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_B, sn0(), 1_000),
+            JoinOutcome::Admitted
+        );
+        assert!(
+            d.sweep_one(1_000, &mut LapseWalk::new(), &mut |_, _| {})
+                .is_none(),
+            "the admissions' walk lets no member go"
+        );
+        assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
+        assert!(
+            d.sweep_one(6_000, &mut LapseWalk::new(), &mut |_, _| {})
+                .is_none(),
+            "CONTROL: no member is let go before the first due"
+        );
+        assert_eq!(d.first_lapse_ms(), 6_001, "A's due");
+        let mut walk = LapseWalk::new();
+        let lost = d.sweep_one(6_001, &mut walk, &mut |_, _| {});
+        assert!(
+            matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()),
+            "A, heard nothing since it was admitted, is let go"
+        );
+        assert!(
+            d.sweep_one(6_001, &mut walk, &mut |_, _| {}).is_none(),
+            "B, heard since, is kept"
+        );
+        assert_eq!(d.first_lapse_ms(), 8_001, "B's due");
+        assert!(
+            d.sweep_one(8_001, &mut LapseWalk::new(), &mut |_, _| {})
+                .is_some(),
+            "B, heard nothing since, is let go"
+        );
+        assert_eq!(d.active_peers(), 0);
     }
 
-    /// Under `once-a-lease` the group judges every member at once, the least lease of those it
-    /// keeps apart, as zenoh-pico's multicast lease task turns again the least lease later: of A,
-    /// held to 2 s, and B, to 8 s, admitted at 0 with A heard at 1 s, the judgment at 2 s lets B go
-    /// and keeps A, and the one at 4 s lets A go. The walk that admits C at 20 s is the next,
-    /// made late, and the one after is due C's lease after it. Under
-    /// `after-last-receipt` each is let go its own lease after it was last heard, A at 3.001 s and B
-    /// at 8.001 s, and C is due at 25.001 s. Each rule the build's domain holds is read; where it
-    /// holds both, one is the CONTROL of the other. Turned red by judgments a member's own lease
-    /// apart, or by a group that catches up on the judgments it was late for.
+    /// Members of different leases are each let go their own lease after they were last heard,
+    /// and not together: of A, held to 2 s, and B, to 8 s, admitted at 0 with A heard at 1 s, A is
+    /// let go at 3.001 s and B at 8.001 s, and C, admitted alone at 20 s, is due 5 s later. Turned
+    /// red by judgments of the group's own made the least lease apart.
     #[test]
-    fn under_once_a_lease_the_members_are_judged_together_the_least_lease_apart() {
-        use crate::policy::LeaseExpiry;
-        use crate::policy_binding::{Bound, PolicyValue};
-        let mut read = 0;
-        // The rule, when A and B are let go, and C's due once admitted alone.
-        for (rule, a_lost, b_lost, c_due) in [
-            (LeaseExpiry::AfterLastReceipt, 3_001, 8_001, 25_001),
-            (LeaseExpiry::OnceALease, 4_000, 2_000, 25_000),
-        ] {
-            if !LeaseExpiry::DOMAIN.contains(rule) {
-                continue;
-            }
-            read += 1;
-            let mut d = running_with::<4>(MulticastConfig {
-                lease_expiry: Bound::select(rule).expect("inside the domain"),
-                ..MulticastConfig::new(10_000)
-            });
-            for (zid, src, lease_ms) in [(ZID_A, SRC_A, 2_000), (ZID_B, SRC_B, 8_000)] {
-                let baseline = JoinBaseline { lease_ms, ..sn0() };
-                assert_eq!(d.ingest_join(zid, src, baseline, 0), JoinOutcome::Admitted);
-            }
-            let (mut a_gone, mut b_gone) = (None, None);
-            for now_ms in 0..=9_000 {
-                if now_ms == 1_000 {
-                    assert!(d.refresh_by_src(SRC_A, now_ms), "A heard later");
-                }
-                d.sweep_with(
-                    now_ms,
-                    |_| {},
-                    |lost| {
-                        if lost.peer.as_slice() == ZID_A.as_slice() {
-                            a_gone = Some(now_ms);
-                        } else {
-                            b_gone = Some(now_ms);
-                        }
-                    },
-                );
-            }
-            assert_eq!((a_gone, b_gone), (Some(a_lost), Some(b_lost)), "{rule:?}");
-            assert_eq!(d.active_peers(), 0);
-            assert_eq!(
-                d.ingest_join(ZID_C, SRC_C, sn0(), 20_000),
-                JoinOutcome::Admitted
-            );
-            let mut walk = LapseWalk::new();
-            assert!(d.sweep_one(20_000, &mut walk, &mut |_, _| {}).is_none());
-            assert_eq!(d.first_lapse_ms(), c_due, "{rule:?}: C's due");
+    fn members_of_different_leases_are_each_let_go_at_their_own() {
+        let mut d = running_dispatcher::<4>(10_000);
+        for (zid, src, lease_ms) in [(ZID_A, SRC_A, 2_000), (ZID_B, SRC_B, 8_000)] {
+            let baseline = JoinBaseline { lease_ms, ..sn0() };
+            assert_eq!(d.ingest_join(zid, src, baseline, 0), JoinOutcome::Admitted);
         }
-        assert!(read >= 1, "a build holds its default rule");
+        let (mut a_gone, mut b_gone) = (None, None);
+        for now_ms in 0..=9_000 {
+            if now_ms == 1_000 {
+                assert!(d.refresh_by_src(SRC_A, now_ms), "A heard later");
+            }
+            d.sweep_with(
+                now_ms,
+                |_| {},
+                |lost| {
+                    if lost.peer.as_slice() == ZID_A.as_slice() {
+                        a_gone = Some(now_ms);
+                    } else {
+                        b_gone = Some(now_ms);
+                    }
+                },
+            );
+        }
+        assert_eq!((a_gone, b_gone), (Some(3_001), Some(8_001)));
+        assert_eq!(d.active_peers(), 0);
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 20_000),
+            JoinOutcome::Admitted
+        );
+        let mut walk = LapseWalk::new();
+        assert!(d.sweep_one(20_000, &mut walk, &mut |_, _| {}).is_none());
+        assert_eq!(d.first_lapse_ms(), 25_001, "C's due");
     }
 
-    /// Under `once-a-lease` a member with a shorter lease that joins moves no judgment already due
-    /// and the ones after it are its lease apart, as zenoh-pico's lease task reads the least lease
-    /// when it next turns: A, held to 8 s and heard at 7 s, and B, to 2 s, admitted at 5 s, are both
-    /// kept by the judgment at 8 s, and both let go at 10 s. A walk before that judgment judges
-    /// nobody, so A is not let go for the lease B brought. Turned red by a judgment moved as a
-    /// member joins, or by members judged as they are walked.
+    /// A member that joins after the group's walk with a lease shorter than the time to the next
+    /// due brings the due down to its own lapse, and is let go a lease after it was last heard,
+    /// whatever the session's `lease-expiry`: B, held to 3 s and admitted at 5 s beside A, held
+    /// to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
+    /// CONTROL is A, heard at 7 s, which stands. Turned red by an admission that leaves the due
+    /// where the walk before it put it (`MulticastDispatcher::hold_lapse`), under which B stood
+    /// and its frame was read until a judgment of the group's.
     #[test]
-    fn a_shorter_lease_that_joins_moves_no_judgment_already_due() {
-        use crate::policy::LeaseExpiry;
-        use crate::policy_binding::{Bound, PolicyValue};
-        let rule = LeaseExpiry::OnceALease;
-        if !LeaseExpiry::DOMAIN.contains(rule) {
-            return;
-        }
-        let mut d = running_with::<4>(MulticastConfig {
-            lease_expiry: Bound::select(rule).expect("inside the domain"),
-            ..MulticastConfig::new(10_000)
-        });
+    fn a_member_that_joins_after_a_walk_is_let_go_at_its_own_lease() {
+        let mut d = running_dispatcher::<4>(10_000);
         let held_to = |lease_ms| JoinBaseline { lease_ms, ..sn0() };
         assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, held_to(8_000), 0),
+            d.ingest_join(ZID_A, SRC_A, held_to(9_000), 0),
             JoinOutcome::Admitted
         );
         assert_eq!(d.sweep(0), 0, "the admission's walk");
         assert_eq!(
-            d.ingest_join(ZID_B, SRC_B, held_to(2_000), 5_000),
+            d.ingest_join(ZID_B, SRC_B, held_to(3_000), 5_000),
             JoinOutcome::Admitted
         );
+        assert_eq!(d.first_lapse_ms(), 8_001, "B's lapse");
         assert!(d.refresh_by_src(SRC_A, 7_000), "A heard later");
-        for (now_ms, lost, next) in [
-            (5_000, 0, 8_000),
-            (7_999, 0, 8_000),
-            (8_000, 0, 10_000),
-            (9_999, 0, 10_000),
-            (10_000, 2, 20_000),
-        ] {
-            let mut walk = LapseWalk::new();
-            let mut gone = 0;
-            while d.sweep_one(now_ms, &mut walk, &mut |_, _| {}).is_some() {
-                gone += 1;
-            }
-            assert_eq!((gone, d.first_lapse_ms()), (lost, next), "at {now_ms}");
-        }
+        assert_eq!(d.sweep(8_000), 0, "B was heard within its lease");
+        assert_eq!(d.sweep(8_001), 1, "B");
+        assert_eq!(
+            d.peer_state(&ZID_A),
+            Some(MulticastPeerState::Active),
+            "CONTROL"
+        );
+        assert_eq!(d.first_lapse_ms(), 16_001, "A's lapse");
+        assert!(
+            matches!(
+                d.admit_member_head(SRC_B, frame_head(true, 0), 8_002),
+                HeadIngest::UnknownPeer
+            ),
+            "a frame of B after its lapse is read from no member"
+        );
     }
 
     /// One walk at the members' lease due lets go of the member whose lease lapsed and reads the
     /// first lapse of those left, as a link's lease is judged at the instant its peer was last heard
-    /// plus the lease: a member heard since lapses later, and the walk's due is its. Where the build
-    /// judges once a lease the due is the group's next judgment, a lease after the walk of the
-    /// admissions and again after the walk made here. The CONTROL is the walk before any lapse,
+    /// plus the lease: a member heard since lapses later, and the walk's due is its. The CONTROL is the walk before any lapse,
     /// which lets no member go and reads the first lapse of all. Turned red by a walk that keeps no
     /// due of the members it passes, or judges a member before its own lapse
     /// (`MulticastDispatcher::sweep_one`).
@@ -4915,8 +4841,7 @@ mod tests {
         assert_eq!(d.sweep(0), 0, "the admissions' walk");
         assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
         // The first due, and the due the walk at 5_001 reads.
-        let (first_due, next_due) =
-            crate::policy::LeaseExpiry::of_the_build((5_001, 8_001), (5_000, 10_001));
+        let (first_due, next_due) = (5_001, 8_001);
         let mut walk = LapseWalk::new();
         assert!(
             d.sweep_one(4_000, &mut walk, &mut |_, _| {}).is_none(),
@@ -4943,16 +4868,7 @@ mod tests {
     /// that raises it, or by a walk that leaves it where it came (`MulticastDispatcher::sweep_one`).
     #[test]
     fn the_table_holds_the_first_lapse_of_its_members() {
-        use crate::policy::LeaseExpiry;
-        use crate::policy_binding::{Bound, PolicyValue};
-        let rule = LeaseExpiry::AfterLastReceipt;
-        if !LeaseExpiry::DOMAIN.contains(rule) {
-            return;
-        }
-        let config = || MulticastConfig {
-            lease_expiry: Bound::select(rule).expect("inside the domain"),
-            ..MulticastConfig::new(10_000)
-        };
+        let config = || MulticastConfig::new(10_000);
         let held_to = |lease_ms| JoinBaseline { lease_ms, ..sn0() };
         let mut d = running_with::<4>(config());
         assert_eq!(d.first_lapse_ms(), 0, "to be read by the first walk");
@@ -4979,22 +4895,12 @@ mod tests {
         assert_eq!(d.first_lapse_ms(), 0, "the next session's to read");
     }
 
-    /// Under `once-a-lease` a member that states no lease is kept by the judgment that finds it
-    /// heard, and judged again a millisecond later. The CONTROL is that later judgment, which lets
-    /// it go. Turned red by a judgment that takes a lease of nothing for one that lapsed
-    /// (`MulticastDispatcher::sweep_one`).
+    /// A member that states no lease is let go the millisecond after it was last heard, and not in
+    /// the one it was heard in. The CONTROL is that later walk, which lets it go. Turned red by a
+    /// walk that takes a lease of nothing for one that lapsed (`MulticastDispatcher::sweep_one`).
     #[test]
-    fn a_member_that_states_no_lease_is_kept_by_the_judgment_that_hears_it() {
-        use crate::policy::LeaseExpiry;
-        use crate::policy_binding::{Bound, PolicyValue};
-        let rule = LeaseExpiry::OnceALease;
-        if !LeaseExpiry::DOMAIN.contains(rule) {
-            return;
-        }
-        let mut d = running_with::<4>(MulticastConfig {
-            lease_expiry: Bound::select(rule).expect("inside the domain"),
-            ..MulticastConfig::new(10_000)
-        });
+    fn a_member_that_states_no_lease_is_kept_by_the_millisecond_it_was_heard_in() {
+        let mut d = running_dispatcher::<4>(10_000);
         let none = JoinBaseline {
             lease_ms: 0,
             ..sn0()
@@ -5363,19 +5269,11 @@ mod tests {
     /// R311ks — each peer is held for the lease ITS OWN JOIN advertised
     /// (zenoh-pico `entry->_lease`, multicast/rx.c:393; evicted against
     /// it, lease.c:124): two peers admitted at the same instant expire at
-    /// different deadlines. A build of `once-a-lease` alone judges them together
-    /// (`under_once_a_lease_the_members_are_judged_together_the_least_lease_apart`).
+    /// different deadlines.
     #[test]
     fn sweep_holds_each_peer_per_its_advertised_lease() {
-        use crate::policy_binding::{Bound, PolicyValue};
-        let rule = crate::policy::LeaseExpiry::AfterLastReceipt;
-        if !crate::policy::LeaseExpiry::DOMAIN.contains(rule) {
-            return;
-        }
-        let mut d = running_with::<4>(MulticastConfig {
-            lease_expiry: Bound::select(rule).expect("inside the domain"),
-            ..MulticastConfig::new(10_000) // cap above both
-        });
+        // The cap above both.
+        let mut d = running_dispatcher::<4>(10_000);
         d.ingest_join(
             ZID_A,
             SRC_A,
@@ -5421,9 +5319,9 @@ mod tests {
             0,
         );
         assert_eq!(d.sweep(0), 0, "the admissions' walk");
-        let (held, lost) = crate::policy::LeaseExpiry::of_the_build((5_000, 5_001), (4_999, 5_000));
-        assert_eq!(d.walk_to(held, |_| {}, |_| {}), 0, "inside the cap");
-        assert_eq!(d.walk_to(lost, |_| {}, |_| {}), 1, "cap bounds the hold");
+        let (held, lost) = (5_000, 5_001);
+        assert_eq!(d.sweep_with(held, |_| {}, |_| {}), 0, "inside the cap");
+        assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1, "cap bounds the hold");
     }
 
     /// Under `link-lease` = `peers` a member is held for the lease its Join advertised past the
@@ -5431,11 +5329,8 @@ mod tests {
     /// `member_lease_cap` that bounds a member by the group's lease under `peers`.
     #[test]
     fn a_member_is_held_for_the_lease_its_link_lease_says() {
-        use crate::policy::{LeaseExpiry, LinkLease};
-        use crate::policy_binding::{Bound, PolicyValue};
-        if !LeaseExpiry::DOMAIN.contains(LeaseExpiry::AfterLastReceipt) {
-            return;
-        }
+        use crate::policy::LinkLease;
+        use crate::policy_binding::Bound;
         let mut read = 0;
         for (value, held, lost) in [
             (LinkLease::Peers, 8_000, 8_001),
@@ -5446,8 +5341,6 @@ mod tests {
             };
             read += 1;
             let mut d = running_with::<4>(MulticastConfig {
-                lease_expiry: Bound::select(LeaseExpiry::AfterLastReceipt)
-                    .expect("inside the domain"),
                 link_lease,
                 ..MulticastConfig::new(5_000)
             });
@@ -5496,20 +5389,17 @@ mod tests {
             ),
             JoinOutcome::Refreshed
         );
-        // Old window would have expired at 3_001; the new one holds through 9_000. Judged once a
-        // lease, the old one would have at 4_000, and the new one, from the judgment already due
-        // at 2_000, at 10_000.
-        let (held, lost) =
-            crate::policy::LeaseExpiry::of_the_build((9_000, 9_001), (9_999, 10_000));
-        assert_eq!(d.walk_to(4_000, |_| {}, |_| {}), 0);
-        assert_eq!(d.walk_to(held, |_| {}, |_| {}), 0);
-        assert_eq!(d.walk_to(lost, |_| {}, |_| {}), 1);
+        // Old window would have expired at 3_001; the new one holds through 9_000.
+        let (held, lost) = (9_000, 9_001);
+        assert_eq!(d.sweep_with(4_000, |_| {}, |_| {}), 0);
+        assert_eq!(d.sweep_with(held, |_| {}, |_| {}), 0);
+        assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1);
     }
 
     /// The least lease of the members that stand is the one each stated, uncapped by the local
     /// bound, read by the walk the leases are judged by, and a member that went counts no more
-    /// from the next walk on. Where the build judges once a lease a member's is read as it is
-    /// admitted too, the next walk being a judgment that may be a lease away. CONTROL: none before
+    /// from the next walk on. A member's is read as it is admitted too, the next walk being a lapse
+    /// that may be a lease away. CONTROL: none before
     /// a member stood. Turned red by a walk that caps the leases, keeps the greatest, counts a
     /// departed member's, or keeps no reading (`MulticastDispatcher::sweep_one`), or by an
     /// admission not read between two judgments (`MulticastDispatcher::hold_lapse`).
@@ -5524,7 +5414,7 @@ mod tests {
         d.ingest_join(ZID_A, SRC_A, stated(2_000), 1);
         assert_eq!(d.sweep(1), 0);
         assert_eq!(d.least_member_lease_ms(), Some(2_000));
-        assert_eq!(d.walk_to(20_000, |_| {}, |_| {}), 2, "both let go");
+        assert_eq!(d.sweep_with(20_000, |_| {}, |_| {}), 2, "both let go");
         assert_eq!(d.least_member_lease_ms(), None, "no member stands");
         d.ingest_join(ZID_B, SRC_B, stated(8_000), 20_000);
         assert_eq!(d.sweep(20_000), 0);
@@ -5533,8 +5423,7 @@ mod tests {
 
     /// A peer heard anywhere in the millisecond a reading names is held a whole lease after the
     /// latest instant of that millisecond: no sweep evicts it at a reading that can be less than a
-    /// lease after it was heard. Judged once a lease, it is let go at the judgment a lease after the
-    /// one its admission was heard for. Turned red by a sweep that counts the window from the reading
+    /// lease after it was heard. Turned red by a sweep that counts the window from the reading
     /// itself, which evicts at `last_seen + window`.
     #[test]
     fn sweep_never_evicts_before_the_lease_has_passed_since_the_peer_was_heard() {
@@ -5543,7 +5432,7 @@ mod tests {
         assert_eq!(d.sweep(2_000), 0, "the admission's walk");
         // The reading 7_000 is made from 7.000 ms on; the peer may have been heard at 2.999, which
         // the rule that counts from the receipt holds it for.
-        let (held, lost) = crate::policy::LeaseExpiry::of_the_build((7_000, 7_001), (6_999, 7_000));
+        let (held, lost) = (7_000, 7_001);
         assert_eq!(d.sweep(held), 0);
         assert_eq!(d.peer_state(&ZID_A), Some(MulticastPeerState::Active));
         assert_eq!(d.sweep(lost), 1, "the next reading is past the whole lease");
@@ -5800,13 +5689,10 @@ mod tests {
                 .verdict(),
             Some(RxAdmit::Accept)
         );
-        assert_eq!(d.walk_to(5_000, |_| {}, |_| {}), 0);
+        assert_eq!(d.sweep_with(5_000, |_| {}, |_| {}), 0);
         // The replay of SN 0: payload dropped, lease refreshed. The receipt before it alone would
         // have lost the member by `held`.
-        let (replayed, held, lost) = crate::policy::LeaseExpiry::of_the_build(
-            (4_900, 5_200, 10_000),
-            (5_100, 10_000, 15_000),
-        );
+        let (replayed, held, lost) = (4_900, 5_200, 10_000);
         assert_eq!(
             d.admit_member_head(SRC_A, frame_head(true, 0), replayed)
                 .verdict(),
@@ -5921,12 +5807,12 @@ mod tests {
             Some(RxAdmit::Stale)
         );
         let (mut d, late) = member_past_its_join();
-        assert_eq!(d.walk_to(5_000, |_| {}, |_| {}), 0);
+        assert_eq!(d.sweep_with(5_000, |_| {}, |_| {}), 0);
         let heard_late = d.meet_join(heard(ZID_A, SRC_A, late, true, 6_000), |_, _| {});
         assert_eq!(heard_late.outcome, JoinOutcome::Refreshed);
-        assert_eq!(d.walk_to(10_500, |_| {}, |_| {}), 0, "heard at 6,000");
+        assert_eq!(d.sweep_with(10_500, |_| {}, |_| {}), 0, "heard at 6,000");
         assert_eq!(
-            d.walk_to(15_500, |_| {}, |_| {}),
+            d.sweep_with(15_500, |_| {}, |_| {}),
             1,
             "CONTROL: the lease still runs"
         );
@@ -6369,13 +6255,10 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(d.walk_to(5_000, |_| {}, |_| {}), 0);
+        assert_eq!(d.sweep_with(5_000, |_| {}, |_| {}), 0);
         // The replay: dropped, lease refreshed. The receipt before it alone would have lost the
         // member by `held`.
-        let (replayed, held, lost) = crate::policy::LeaseExpiry::of_the_build(
-            (4_900, 5_200, 10_000),
-            (5_100, 10_000, 15_000),
-        );
+        let (replayed, held, lost) = (4_900, 5_200, 10_000);
         assert!(matches!(
             d.admit_member_head(SRC_A, frame_head(true, 0), replayed),
             HeadIngest::Judged {
@@ -6559,7 +6442,7 @@ mod tests {
         assert_eq!(d.peer_index_by_src(SRC_B), None);
 
         // C was heard at 1_000 under a lease of 5_000.
-        assert_eq!(d.walk_to(10_000, |_| {}, |lost| departed.push(lost)), 1);
+        assert_eq!(d.sweep_with(10_000, |_| {}, |lost| departed.push(lost)), 1);
         assert_eq!(d.active_peers(), 0);
         assert_eq!(d.peer_index_by_src(SRC_C), None);
 
