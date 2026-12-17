@@ -28,7 +28,9 @@ use wz_codecs::push::PushViewVariant;
 use wz_runtime_tokio::reassembly::TokioReassembly;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz_runtime_tokio::session_glue::{new_session_actions, new_session_engine};
-use wz_runtime_tokio_test_support::{established_session_actions, fixture_session_init_params};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, established_session_actions, fixture_session_init_params,
+};
 use wz_session_core::drive::{dispatch_datagram, dispatch_datagram_reassembling, DatagramReader};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
@@ -187,6 +189,7 @@ fn session() -> (Actions, Engine) {
     actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
+    drive_to_established(&mut engine);
     (actions, engine)
 }
 

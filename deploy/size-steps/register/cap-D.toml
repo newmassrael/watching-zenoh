@@ -1,0 +1,13 @@
+# The release DLL's capabilities (no case of the size ledger: its code section, 1,767,921 bytes before
+# them, is judged by the image `ship` of scripts/size-verdict.sh): together 27,805 bytes less,
+# 768 of them reached by two steps and counted once.
+title = "the subscriber's gate watches faces by their rows, and a key dictionary is judged once: 5,225 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-1216"
+change = "I3ada41b60236db7754d6b4fb2ce31b13c3c3f8a0"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+families = ["advanced", "rest"]
+cases = ["*"]
+owner = "ship-caps-1216"

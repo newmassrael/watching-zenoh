@@ -2120,8 +2120,8 @@ static int check_follow_door(void) {
             /* (ABI 70) Numbered keys: the document named in text, whose last
              * member is the key table, at the revision of the text-key document
              * in `big`, as the header promises. The revision is this consumer's
-             * own literal, as the documents' further down are: 43, where a
-             * transfer message gained its id's halves and what it answers. */
+             * own literal, as the documents' further down are: 44, where a
+             * message of a transfer gained where that began. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2131,7 +2131,7 @@ static int check_follow_door(void) {
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 43};
+                                                         'i',  'o', 'n', 0x18, 44};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
                 int text_at = 0, numbered_at = 0, keyed = 0;
                 for (size_t i = 0; i + sizeof revision <= needed; i++) {
@@ -2153,7 +2153,7 @@ static int check_follow_door(void) {
                     }
                 }
                 CHECK(text_at && numbered_at && keyed,
-                      "row facts at revision 43: text keys %d, numbered keys %d, a key "
+                      "row facts at revision 44: text keys %d, numbered keys %d, a key "
                       "table %d",
                       text_at, numbered_at, keyed);
             }
@@ -2177,6 +2177,12 @@ static int check_proto_file_layout(void) {
           "proto_file text offset");
     CHECK(offsetof(wz_dissect_proto_file, text_len) == 2 * sizeof(void *),
           "proto_file text_len offset");
+    CHECK(sizeof(wz_dissect_proto_binding) == 2 * sizeof(void *),
+          "proto_binding is %zu bytes", sizeof(wz_dissect_proto_binding));
+    CHECK(offsetof(wz_dissect_proto_binding, key_pattern) == 0,
+          "proto_binding key_pattern offset");
+    CHECK(offsetof(wz_dissect_proto_binding, root_message) == sizeof(void *),
+          "proto_binding root_message offset");
     return 0;
 }
 
@@ -2279,6 +2285,42 @@ static int check_proto_door(void) {
                   strstr(doc, "Node -> Node") != NULL,
               "a recursive message must be named: %s", doc);
         wz_dissect_string_free(doc);
+    }
+
+    /* (ABI 73) -- TWO KEYS OF ONE SCHEMA, AND ONE NO MESSAGE IS NAMED FOR: the
+     * files once, then each pair's lines, and the third pair a row. */
+    {
+        static const wz_dissect_proto_binding pairs[3] = {
+            {"demo/temp", "m.Root"},
+            {"demo/stamp", "common.Stamp"},
+            {"demo/none", "m.None"},
+        };
+        doc = NULL;
+        rc = wz_dissect_declarations_from_proto_many(pairs, 3, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL, "from_proto_many rc=%d", rc);
+        CHECK(strstr(doc, "\"ok\":true,\"declarations\":\"#@m/root.proto=") != NULL,
+              "the files open the text: %s", doc);
+        CHECK(strstr(doc, "demo/temp:3.2=value\\n"
+                          "demo/stamp=protobuf@common.Stamp\\n"
+                          "demo/stamp:1=secs\\n\",\"installed\":11,"
+                          "\"refused\":[{\"pair\":2,\"file\":\"m/root.proto\","
+                          "\"reason\":") != NULL,
+              "the second pair's lines follow the first's, and the third is "
+              "refused alone: %s", doc);
+        wz_dissect_string_free(doc);
+
+        doc = NULL;
+        rc = wz_dissect_declarations_from_proto_many(NULL, 0, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
+                  strstr(doc, "\"declarations\":\"\",\"installed\":0,"
+                              "\"refused\":[]}") != NULL,
+              "an empty list declares nothing: %s", doc ? doc : "(null)");
+        wz_dissect_string_free(doc);
+
+        doc = NULL;
+        rc = wz_dissect_declarations_from_proto_many(NULL, 3, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+              "a null list with a count rc=%d", rc);
     }
 
     /* Caller bugs are the argument error, with no string handed back. */
@@ -4555,7 +4597,7 @@ int main(void) {
         const char *name;
         unsigned revision;
         char *doc;
-    } revisioned[23];
+    } revisioned[24];
     revisioned[0].name = "census";
     /* R2119 (open-debt item 455) -- 2: the census announced `first_packet`'s
      * retirement beside its successor `first_anchor`.
@@ -5074,8 +5116,10 @@ int main(void) {
      * arrives; nothing retires.
      * 102: a `transfer_message` gains `id_count`, `id_sender`,
      * `answered_as`, `offer_seen` and its transfer's target key. Keys and
-     * words arrive; nothing retires. */
-    revisioned[2].revision = 102;
+     * words arrive; nothing retires.
+     * 103: a `segment` and a `transfer_message` gain `begun`, and the
+     * second `transfer_row`. Keys arrive; nothing retires. */
+    revisioned[2].revision = 103;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5509,9 +5553,10 @@ int main(void) {
      * 101. No key arrives; nothing retires.
      * 3: a receiver gains `ended_as`, `reopened` and `offer_seen`, which the
      * row gains too. Keys and words arrive; nothing retires.
-     * 4: `ended_as` widens by `not_received`. No key arrives; nothing retires. */
+     * 4: `ended_as` widens by `not_received`. No key arrives; nothing retires.
+     * 5: a row gains `transfer_row`. A key arrives; nothing retires. */
     revisioned[22].name = "transfers";
-    revisioned[22].revision = 4;
+    revisioned[22].revision = 5;
     revisioned[22].doc = NULL;
     rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
                                    NULL, 0, &revisioned[22].doc);
@@ -5533,6 +5578,20 @@ int main(void) {
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && since == NULL,
               "null declarations rc=%d", rc);
         wz_dissect_live_close(moving);
+    }
+    /* (ABI 73) -- one text for many keys of a schema, at 1. */
+    revisioned[23].name = "declarations_from_proto_many";
+    revisioned[23].revision = 1;
+    revisioned[23].doc = NULL;
+    {
+        static const char tiny[] = "syntax = \"proto3\"; message M { int32 a = 1; }";
+        wz_dissect_proto_file one;
+        one.name = "a.proto";
+        one.text = (const unsigned char *)tiny;
+        one.text_len = sizeof tiny - 1;
+        rc = wz_dissect_declarations_from_proto_many(NULL, 0, &one, 1, 0,
+                                                     &revisioned[23].doc);
+        CHECK(rc == WZ_DISSECT_OK, "from_proto_many document rc=%d", rc);
     }
     /* (ABI 52) -- the sentence a node of the field document offers, at 1. The
      * node object is the one the field document above writes for a Frame's

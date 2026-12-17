@@ -5,7 +5,7 @@
 //!
 //! [`WindowsUdpSocket`] is the socket `wz_runtime_coop::udp_link` is written against
 //! ([`DatagramSocket`]), as the POSIX half's `PosixUdpSocket` is; the session's link over it is
-//! that module's `DatagramFlow`. Nothing here allocates: the socket is a handle, the address it is
+//! `stream_link::StreamFlow`. Nothing here allocates: the socket is a handle, the address it is
 //! bound to and the wait its blocking reads are bounded by.
 //!
 //! Winsock has no `MSG_DONTWAIT`, so a read of a socket that blocks, which must not wait, asks
@@ -416,6 +416,7 @@ impl WindowsUdpSocket {
 
 impl DatagramSocket for WindowsUdpSocket {
     type Error = WindowsNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     const RESOLVES: bool = true;
 
@@ -476,6 +477,15 @@ impl DatagramSocket for WindowsUdpSocket {
     fn times_out(&self) -> bool {
         // The bounded read is a wait of the armed length and a read of what it reported.
         true
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
+    // As the POSIX socket holds (`crate::hold_for`).
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
     }
 
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;

@@ -24,6 +24,22 @@ use super::ext_unit::ExtUnitView;
 use super::ext_zint::ExtZintView;
 use super::ext_zbuf::ExtZbufView;
 
+/// How the chains of the set over this codec that state it alike are scanned
+/// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth and the bits
+/// of the entry's carrier that end them, as data the runtime's one scan reads,
+/// handed beside the site of each chain.
+#[allow(dead_code)]
+pub(super) static CHAIN_SCAN_0C22E35667DEEFA5: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
+
 /// A tag `ExtEntry` names no arm for, which its default arm holds: a
 /// value inside the 2 bits the tag is read from and outside
 /// every arm's tag (docs/adr/0065 §6 R3). A default arm is written with the tag
@@ -785,6 +801,21 @@ impl ExtEntryEnvelopeParts {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> ExtEntryParts<'a> {
+    /// The least value of `ExtEntry`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        body: ExtEntryPartsBody::CodecZenohExtUnit(<super::ext_unit::ExtUnitParts>::VACANT),
+    };
+}
+
 impl<S: ExtEntryWrite> ::sce_forge_runtime::__private::Form for ExtEntryOwned<S> {}
 
 impl<S: ExtEntryWrite> ExtEntryEnvelopeForm for ExtEntryOwned<S> {
@@ -864,6 +895,7 @@ impl ExtEntryWire {
     /// [`Self::write_printed`] with the flags a parent sets in place of the
     /// ones `src` holds.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn write_printed_in<S: ExtEntryForm + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header_enc: u8 = src.body().tag();
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
@@ -1450,7 +1482,6 @@ pub struct ExtEntryView<'a> {
     pub header: u8,
     pub body: ExtEntryViewVariant<'a>,
 }
-
 #[allow(dead_code)]
 impl<'a> ExtEntryView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -1468,53 +1499,24 @@ impl<'a> ExtEntryView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
-    ///
-    /// No read of this view reaches a chain, so no hook is shown an entry: the
-    /// body is read here, one function whatever hook [`Self::read_with`] is
-    /// handed (docs/adr/0195), and a view that embeds, dispatches to or lists
-    /// this one reads it through this one function, out of line where the set
-    /// reads it from two sites or more so that no site holds a copy
-    /// (docs/adr/0136, docs/adr/0137).
-    /// A body on the build's hot path reads the same body by
-    /// [`Self::read_with_inline`], held in place (docs/adr/0140).
-    #[inline(never)]
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
-        let _hook = &mut ();
-        // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
-        // sit before the variant suffix on the wire).
-        let raw = cursor.take_array::<1>();
-        let header = raw[0];
-        // Dispatch on the tag field; each arm reads its body's view as a value
-        // from the reader and is made of it once, so no arm is installed
-        // holding a default body before its body is read (docs/adr/0128). The
-        // default arm (when declared) carries the runtime tag value so encode
-        // can round-trip it back onto the wire.
-        let body = match (header >> 5) & 0x03 {
-            0u8 => ExtEntryViewVariant::CodecZenohExtUnit(ExtUnitView::read_with(cursor, _hook)),
-            1u8 => ExtEntryViewVariant::CodecZenohExtZint(ExtZintView::read_with(cursor, _hook)),
-            2u8 => ExtEntryViewVariant::CodecZenohExtZbuf(ExtZbufView::read_with(cursor, _hook)),
-            other => ExtEntryViewVariant::Default {
-                tag: ExtEntryUnknownTag(other),
-                body: ExtUnitView::read_with(cursor, _hook),
-            },
-        };
-        Self {
-            header,
-            body,
-        }
-
+        let mut _out = Self::default();
+        Self::read_into(cursor, &mut _out);
+        _out
     }
 
     /// [`Self::read`], under the name every view reads with a chain hook
@@ -1556,16 +1558,94 @@ impl<'a> ExtEntryView<'a> {
 
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: ExtEntryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
+    /// [`Self::read`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`, in place where `_out` holds that arm or a present
+    /// body already, as a destination read into frame after frame does. An arm
+    /// `_out` does not hold, or a gated body it holds none of, is first made
+    /// holding its body's default, so each body is read by one call, and this
+    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
+    ///
+    /// No read of this view reaches a chain, so no hook is shown an entry: the
+    /// body is read here, one function whatever hook
+    /// [`Self::read_into_with`] is handed (docs/adr/0195).
+    #[inline(never)]
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        let _hook = &mut ();
+        // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
+        // sit before the variant suffix on the wire).
+        let raw = cursor.take_array::<1>();
+        let header = raw[0];
+        // Dispatch on the tag field; each arm reads its body's view where
+        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
+        // another arm, the arm is first made holding its body's default, as
+        // the eager form installs it, so the body is read in place by its read
+        // into place alone and no value read of it is reached from here
+        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
+        // frame after frame holds the arm already and is read as it is. The
+        // default arm (when declared) carries the runtime tag value so encode
+        // can round-trip it back onto the wire.
+        match (header >> 5) & 0x03 {
+            0u8 => {
+                if !matches!(_out.body, ExtEntryViewVariant::CodecZenohExtUnit(_)) {
+                    _out.body = ExtEntryViewVariant::CodecZenohExtUnit(ExtUnitView::default());
+                }
+                if let ExtEntryViewVariant::CodecZenohExtUnit(_b) = &mut _out.body {
+                    ExtUnitView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            1u8 => {
+                if !matches!(_out.body, ExtEntryViewVariant::CodecZenohExtZint(_)) {
+                    _out.body = ExtEntryViewVariant::CodecZenohExtZint(ExtZintView::default());
+                }
+                if let ExtEntryViewVariant::CodecZenohExtZint(_b) = &mut _out.body {
+                    ExtZintView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            2u8 => {
+                if !matches!(_out.body, ExtEntryViewVariant::CodecZenohExtZbuf(_)) {
+                    _out.body = ExtEntryViewVariant::CodecZenohExtZbuf(ExtZbufView::default());
+                }
+                if let ExtEntryViewVariant::CodecZenohExtZbuf(_b) = &mut _out.body {
+                    ExtZbufView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            other => {
+                if let ExtEntryViewVariant::Default { tag: _t, .. } = &mut _out.body {
+                    *_t = ExtEntryUnknownTag(other);
+                } else {
+                    _out.body = ExtEntryViewVariant::Default {
+                        tag: ExtEntryUnknownTag(other),
+                        body: ExtUnitView::default(),
+                    };
+                }
+                if let ExtEntryViewVariant::Default { body: _b, .. } = &mut _out.body {
+                    ExtUnitView::read_into_with(cursor, _b, _hook);
+                }
+            }
+        }
+        _out.header = header;
+
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook: no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195, docs/adr/0227).
+    #[inline(always)]
+    pub fn read_into_with<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        Self::read_into(cursor, _out);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: ExtEntryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`ExtEntryIn`] a sender fills and

@@ -11,7 +11,8 @@
 //! driven through the real dispatch with each value selected on the session's own snapshot.
 //! `fixed` sends the session's configured cookie, admits an OpenSyn whose cookie is exactly that
 //! value (an empty one for an empty value) and holds what it negotiated until the OpenSyn;
-//! `stateless`, upstream's, admits only the sealed cookie it minted.
+//! `unchecked`, zenoh-pico's, sends and holds as `fixed` does and admits the held accept's
+//! OpenSyn whatever its cookie; `stateless`, zenoh's, admits only the sealed cookie it minted.
 //!
 //! A value the build's domain leaves out is not selectable, and its test returns at once.
 
@@ -228,6 +229,43 @@ async fn under_fixed_only_the_configured_cookie_is_admitted() {
     assert_eq!(actions.trace_snapshot().send_open_ack, 0);
     deliver(&actions, &mut engine, craft_opensyn_wire(&CONFIGURED)).await;
     assert_eq!(engine.get_current_state(), S::Established);
+}
+
+/// `unchecked`, zenoh-pico's: the InitAck carries the configured cookie as under `fixed`, and
+/// the OpenSyn of the held accept opens it whatever cookie it echoes, where `fixed` drops it
+/// (`handshake-stray-message = ignore`) and goes on waiting. The CONTROL is `fixed` with the
+/// same cookies. Turned red by an `unchecked` accept that compares the cookie
+/// (`fixed_cookie_echoed`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_unchecked_any_cookie_opens_the_held_accept() {
+    const CONFIGURED: [u8; 3] = [0x5A, 0x5B, 0x5C];
+    for (value, opens) in [
+        (HandshakeCookie::Fixed, false),
+        (HandshakeCookie::Unchecked, true),
+    ] {
+        let Some((_, actions, mut engine, carried)) =
+            accepting(value, &CONFIGURED, Some(HandshakeStrayMessage::Ignore)).await
+        else {
+            continue;
+        };
+        assert_eq!(
+            carried, CONFIGURED,
+            "{value:?}: the InitAck carries the configured cookie"
+        );
+        assert!(actions.fixed_cookie(), "{value:?}: the accept is held");
+        deliver(&actions, &mut engine, craft_opensyn_wire(&[0x77])).await;
+        let state = engine.get_current_state();
+        assert_eq!(
+            state == S::Established,
+            opens,
+            "{value:?}: another cookie, {state:?}"
+        );
+        assert_eq!(
+            actions.trace_snapshot().send_open_ack,
+            u32::from(opens),
+            "{value:?}"
+        );
+    }
 }
 
 /// A held accept that times out is let go with its session: the machine closes, and an OpenSyn

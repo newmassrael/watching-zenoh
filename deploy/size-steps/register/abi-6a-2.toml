@@ -1,0 +1,9 @@
+title = "the links' records lent by the transport's own layer"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-6a2-1211"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "sessionsback"
+after = ["abi-6a-1d"]

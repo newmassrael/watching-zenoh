@@ -98,6 +98,11 @@ pub struct TxRegion<F: CellFlag = Cell<bool>> {
     /// which bounds every frame it sends ([`Self::slot_len`]).
     record_len: usize,
     bytes: RegionBytes<F>,
+    /// Whether what the ring has published was left there for a later write ([`Self::park`]),
+    /// which the link owes no write of until a frame that may not wait is handed over behind it,
+    /// the ring is full, or the link writes what it holds for another reason.
+    #[cfg(any(test, feature = "test-doors", wz_link_parks))]
+    parked: F,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -158,6 +163,8 @@ impl<F: CellFlag> TxRegion<F> {
             ring: TxRing::over(&mut []),
             record_len,
             bytes: RegionBytes::Lanes(Box::new(TxLanes::new(record_len)?)),
+            #[cfg(any(test, feature = "test-doors", wz_link_parks))]
+            parked: F::new(false),
         })
     }
 
@@ -202,6 +209,8 @@ impl<F: CellFlag> TxRegion<F> {
             record_len: if ring.capacity() == 0 { 0 } else { record_len },
             ring,
             bytes,
+            #[cfg(any(test, feature = "test-doors", wz_link_parks))]
+            parked: F::new(false),
         }
     }
 
@@ -306,7 +315,7 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// What the session is lent for `reserved`, behind `headroom` bytes.
-    fn lent_of(&self, reserved: &Reservation, headroom: usize) -> TxLent {
+    fn lent_of(&self, reserved: &Reservation<'_>, headroom: usize) -> TxLent {
         TxLent {
             grant: TxSlotGrant {
                 slot: slot_name(reserved.index()),
@@ -318,11 +327,22 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// The reservation lent as `slot`, where it is lent still.
-    fn lent(&self, slot: TxSlot) -> Option<Reservation> {
+    fn lent(&self, slot: TxSlot) -> Option<Reservation<'static>> {
         let index = usize::try_from(slot.0).ok()?;
         // SAFETY: a reservation is lent by its name alone (`Self::lend` keeps no other), and the
         // session hands that name back once, to the call that ends the reservation here.
         unsafe { self.ring.resume(index) }
+    }
+
+    /// The byte at `at` of the reservation lent as `slot`: none past it or once it is not lent.
+    /// What a link that keeps frames to pace them reads a kept frame's header and its last byte by.
+    pub fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.byte(slot, at);
+        }
+        let lent = self.lent(slot)?;
+        self.ring.bytes(&lent).get(at).copied()
     }
 
     /// Let the reservation lent as `slot` go unsent.
@@ -337,35 +357,11 @@ impl<F: CellFlag> TxRegion<F> {
         }
     }
 
-    /// Whether the frame lent as `slot` leads: nothing lent or published before it waits to be
-    /// written.
-    pub fn leads(&self, slot: TxSlot) -> bool {
-        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.leads(slot);
-        }
-        // A ring of one record holds nothing before it.
-        if cfg!(wz_one_record) {
-            return true;
-        }
-        self.lent(slot).is_some_and(|lent| self.ring.leads(&lent))
-    }
-
-    /// The byte at `at` of the reservation lent as `slot`.
-    pub fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
-        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.byte(slot, at);
-        }
-        let lent = self.lent(slot)?;
-        self.ring.bytes(&lent).get(at).copied()
-    }
-
     /// Publish the frame `start .. start + len` of the reservation lent as `slot`, sealed for the
     /// wire where it lies: `seal` is handed the reservation's bytes, the frame's start and its
-    /// end, writes what goes in front of the frame into the headroom, may change the frame's
-    /// bytes, and answers where the bytes to write lie
-    /// (a framing's seal). The record is marked `mark` for the link's
+    /// end, and whether the frame leads, nothing lent or published before it waiting to be
+    /// written; it writes what goes in front of the frame into the headroom, may change the frame's
+    /// bytes, and answers where the bytes to write lie (a framing's seal), or refuses the frame. The record is marked `mark` for the link's
     /// writer, and where it leads, handed to `write` at once, which answers the bytes it took
     /// ([`TxRing::hand_through`]). What became of it; `None`, the reservation let go, where
     /// the frame is not inside it or `seal` refuses it.
@@ -375,7 +371,7 @@ impl<F: CellFlag> TxRegion<F> {
         start: usize,
         len: usize,
         mark: u8,
-        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
+        seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
@@ -388,17 +384,63 @@ impl<F: CellFlag> TxRegion<F> {
             self.ring.hand_through(
                 index,
                 mark,
-                |bytes| {
+                |bytes, leads| {
                     let capacity = bytes.len();
                     start
                         .checked_add(len)
                         .filter(|&end| end <= capacity)
-                        .and_then(|end| seal(bytes, start, end))
-                        .filter(|&(from, to)| from < to && to <= capacity)
+                        .and_then(|end| seal(bytes, start, end, leads))
                 },
                 write,
             )
         }
+    }
+
+    /// Publish the frame `start .. start + len` of the reservation lent as `slot`, sealed where it
+    /// lies as [`Self::publish`] seals it, and write nothing of it where the ring still has room
+    /// behind it for a frame of the longest ([`Self::has_room`]): the frame is left for a later
+    /// write of everything published ([`Self::write_published`]), and the link owes no write
+    /// meanwhile ([`Self::parked`]). `Some(true)` where it was left so; `Some(false)` where it was
+    /// published and the ring has no such room, for the link to write what it holds now; `None`,
+    /// the reservation let go, where the frame is not inside it or `seal` refuses it. A ring of
+    /// one record has no room behind its one frame.
+    #[cfg(any(test, feature = "test-doors", wz_link_parks))]
+    pub fn park(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        mark: u8,
+        seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
+    ) -> Option<bool> {
+        self.publish(slot, start, len, mark, seal, |_| 0)?;
+        let room = self.has_room();
+        if room {
+            self.parked
+                .store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        Some(room)
+    }
+
+    /// Whether what the ring has published was left for a later write ([`Self::park`]) and no
+    /// write of it has begun since ([`Self::unpark`]). Never in a build whose rings leave nothing
+    /// for later (`wz_link_parks`).
+    pub fn parked(&self) -> bool {
+        #[cfg(any(test, feature = "test-doors", wz_link_parks))]
+        {
+            self.parked.load(core::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(any(test, feature = "test-doors", wz_link_parks)))]
+        {
+            false
+        }
+    }
+
+    /// The link writes what the ring holds: nothing published is left for later any more.
+    pub fn unpark(&self) {
+        #[cfg(any(test, feature = "test-doors", wz_link_parks))]
+        self.parked
+            .store(false, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Hand `send` the frame `start .. start + len` of the reservation lent as `slot`, which
@@ -472,6 +514,19 @@ impl<F: CellFlag> TxRegion<F> {
         }
         // The ring's first record is its oldest published, which stays first until taken whole.
         self.ring.take_record_part(|rest| write(rest).unwrap_or(0))
+    }
+
+    /// Hand `write` what is left of every published record from the first on, as many as lie
+    /// published one after another, oldest first ([`TxRing::take_records_part`]), and count what
+    /// it answers it took across them: the bytes taken. A link whose stream takes several records
+    /// in one call writes the records a window published in one write. Lanes hand their first
+    /// record alone.
+    pub fn write_published(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.write_first(|rest| write(&[rest]));
+        }
+        self.ring.take_records_part(write)
     }
 
     /// Drop every published record unwritten: the link has ended.
@@ -981,6 +1036,9 @@ pub struct LinkRows {
     pub rx_len: usize,
     /// The length of an outbound buffer, and of the longest frame it is written of.
     pub slot_len: usize,
+    /// The length of each link's transmit ring: as many outbound buffers as the ring holds
+    /// batches (`caps::LINK_TX_BATCHES`), one after another.
+    pub ring_len: usize,
     /// How many cells the links' drivers are placed in.
     pub cells: usize,
     /// The bytes of each, `0` where the plan holds no table of them.
@@ -992,7 +1050,7 @@ impl LinkRows {
     /// a ring for each link, then the cells of their drivers.
     pub fn lent_from<F: CellFlag>(&self, lend: &mut Placer<'_>) -> LinkRecords<F> {
         let rx = lend.counted_cells_of::<F>(self.rx_len, self.rx_buffers);
-        let tx = lend.byte_cells_of::<F>(self.slot_len, self.links);
+        let tx = lend.byte_cells_of::<F>(self.ring_len, self.links);
         LinkRecords {
             tables: LinkTables::new(rx, tx, self.slot_len),
             cells: (self.cell_bytes != 0)
@@ -1043,7 +1101,7 @@ mod tests {
     }
 
     /// The bytes of a published record, written whole.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     fn written(region: &TxRegion) -> Option<std::vec::Vec<u8>> {
         let mut seen = None;
         region.write_first(|rest| {
@@ -1051,6 +1109,23 @@ mod tests {
             rest.len()
         });
         seen
+    }
+
+    /// A lent frame's byte is read where it lies, and none past its reservation or once it is let
+    /// go. Turned red by a `TxRegion::byte` that reads past the reservation or answers none
+    /// inside it.
+    #[test]
+    fn a_lent_frame_byte_is_read_inside_its_reservation_alone() {
+        let buffers = table(16, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 8);
+        let lent = region.lend(4, 0).expect("a frame");
+        // SAFETY: the frame's 4 bytes were lent to this test alone.
+        unsafe { core::ptr::copy_nonoverlapping(b"head".as_ptr(), lent.base, 4) };
+        assert_eq!(region.byte(lent.grant.slot, 0), Some(b'h'));
+        assert_eq!(region.byte(lent.grant.slot, 3), Some(b'd'));
+        assert_eq!(region.byte(lent.grant.slot, 4), None, "past it");
+        region.abort(lent.grant.slot);
+        assert_eq!(region.byte(lent.grant.slot, 0), None, "let go");
     }
 
     /// A buffer of a table is one ring of frames of the stated length, lent only where a frame
@@ -1090,7 +1165,7 @@ mod tests {
     /// the frames were lent; one published behind the open batch is not owed until the batch is.
     /// Turned red by a lend that answers another frame's memory, frames written in the order they
     /// were published, or a region that owes a frame it cannot write yet (`TxRegion::owes`).
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn frames_are_lent_their_own_memory_and_written_in_the_order_lent() {
         let buffers = table(32, 1);
@@ -1105,8 +1180,9 @@ mod tests {
             core::ptr::copy_nonoverlapping(b"open".as_ptr(), open.base.add(2), 4);
         }
         assert_eq!(region.byte(meanwhile.grant.slot, 2), Some(b'k'));
-        assert!(region.leads(open.grant.slot) && !region.leads(meanwhile.grant.slot));
-        let head = |bytes: &mut [u8], at: usize, end: usize| {
+        let led = Cell::new(None);
+        let head = |bytes: &mut [u8], at: usize, end: usize, leads: bool| {
+            led.set(Some(leads));
             bytes[at - 1] = b'>';
             Some((at - 1, end))
         };
@@ -1115,6 +1191,7 @@ mod tests {
             published(region.publish(meanwhile.grant.slot, 2, 2, 0, head, |_| 0)),
             Some(3)
         );
+        assert_eq!(led.get(), Some(false), "sealed behind the open batch");
         assert!(
             !region.owes(),
             "a frame behind the open batch is not owed until it leads"
@@ -1129,6 +1206,7 @@ mod tests {
             }),
             "it leads, and the write that took none leaves it first"
         );
+        assert_eq!(led.get(), Some(true));
         assert!(region.owes());
         assert_eq!(region.first_mark(), Some(7));
         assert_eq!(written(&region).as_deref(), Some(&b">open"[..]));
@@ -1140,7 +1218,7 @@ mod tests {
     /// of it is taken while the write stands, the next call is handed the same rest though a frame
     /// was published behind it, and that frame is written once the record is taken whole. Turned
     /// red by a posted write counted as bytes taken (`TxRegion::write_first_posted`).
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_record_whose_write_stands_stays_first_where_it_lies() {
         let buffers = table(32, 1);
@@ -1152,7 +1230,7 @@ mod tests {
             core::ptr::copy_nonoverlapping(b"rest".as_ptr(), first.base, 4);
             core::ptr::copy_nonoverlapping(b"nx".as_ptr(), next.base, 2);
         }
-        let whole = |_: &mut [u8], at: usize, end: usize| Some((at, end));
+        let whole = |_: &mut [u8], at: usize, end: usize, _: bool| Some((at, end));
         assert!(region
             .publish(first.grant.slot, 0, 4, 0, whole, |_| 0)
             .is_some());
@@ -1188,7 +1266,7 @@ mod tests {
         let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
         let lent = region.lend(16, 0).expect("the whole ring");
         assert_eq!(
-            region.publish(lent.grant.slot, 0, 4, 0, |_, _, _| None, |_| 0),
+            region.publish(lent.grant.slot, 0, 4, 0, |_, _, _, _| None, |_| 0),
             None
         );
         assert!(!region.owes() && region.has_room(), "its bytes are back");
@@ -1199,7 +1277,7 @@ mod tests {
                 4,
                 16,
                 0,
-                |_, at, end| Some((at, end)),
+                |_, at, end, _| Some((at, end)),
                 |_| 0
             ),
             None
@@ -1210,7 +1288,7 @@ mod tests {
 
     /// A frame sent at once leaves as it is handed back, ahead of a batch lent before it, and its
     /// bytes come back once that batch is written. Turned red by a datagram held behind the batch.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_frame_sent_at_once_leaves_ahead_of_the_open_batch() {
         let buffers = table(16, 1);
@@ -1230,6 +1308,82 @@ mod tests {
             "past its memory"
         );
         assert!(region.has_room(), "both frames are back");
+    }
+
+    /// Publish the first `len` bytes of the frame lent as `slot` and write none of them, as a
+    /// stream that takes nothing leaves a frame: whether it was published.
+    #[cfg(not(wz_ring_of_batches))]
+    fn left(region: &TxRegion, slot: TxSlot, len: usize) -> bool {
+        region
+            .publish(slot, 0, len, 0, |_, from, end, _| Some((from, end)), |_| 0)
+            .is_some()
+    }
+
+    /// A frame left for later is published and not written while the ring has room behind it for
+    /// a frame of the longest, and the frame that fills the ring is answered with no such room;
+    /// one write of what is published then takes them all, in order. Turned red by a park that
+    /// writes, or by one that answers room where the ring has none.
+    #[cfg(not(wz_ring_of_batches))]
+    #[test]
+    fn frames_left_for_later_wait_until_the_ring_is_full() {
+        let buffers = table(48, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
+        let mut left = std::vec::Vec::new();
+        for &byte in b"abc" {
+            let lent = region.lend(16, 0).expect("room for a frame");
+            // SAFETY: the frame's 16 bytes were lent to this test alone.
+            unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
+            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end, _| {
+                Some((from, end))
+            }));
+            if left.len() == 1 {
+                assert!(region.parked(), "left for later, with room behind it");
+            }
+        }
+        assert_eq!(left, [Some(true), Some(true), Some(false)]);
+        assert!(region.owes(), "every frame is published");
+        let mut handed = std::vec::Vec::new();
+        let taken = region.write_published(|parts| {
+            handed = parts.iter().map(|part| part[0]).collect();
+            parts.iter().map(|part| part.len()).sum()
+        });
+        assert_eq!(handed, [b'a', b'b', b'c'], "in the order they were lent");
+        assert_eq!(taken, 48);
+        region.unpark();
+        assert!(!region.parked() && !region.owes());
+    }
+
+    /// The frames published one after another are handed to one write, in the order they were
+    /// lent, and a write that took part of them leaves the rest of the frame it ended inside
+    /// first. Turned red by a write handed the first frame alone, or by bytes taken counted
+    /// against the first frame only.
+    #[cfg(not(wz_ring_of_batches))]
+    #[test]
+    fn frames_published_together_leave_in_one_write() {
+        let buffers = table(32, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
+        let first = region.lend(4, 0).expect("a first frame");
+        let second = region.lend(4, 0).expect("a second frame");
+        // SAFETY: the frames' memory was lent to this test alone, four bytes each.
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"one".as_ptr(), first.base, 3);
+            core::ptr::copy_nonoverlapping(b"two".as_ptr(), second.base, 3);
+        }
+        assert!(left(&region, first.grant.slot, 3));
+        assert!(left(&region, second.grant.slot, 3));
+        let mut handed: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+        let taken = region.write_published(|parts| {
+            handed = parts.iter().map(|part| part.to_vec()).collect();
+            4
+        });
+        assert_eq!(handed, [b"one".to_vec(), b"two".to_vec()]);
+        assert_eq!(taken, 4);
+        assert_eq!(
+            written(&region).as_deref(),
+            Some(&b"wo"[..]),
+            "the rest leads"
+        );
+        assert!(!region.owes() && region.has_room());
     }
 
     /// The heap's ring is the region's own, zeroed whole, and a link's ring holds at least the
@@ -1370,9 +1524,10 @@ mod tests {
     }
 
     /// The rows of a session's links lend every record they count and nothing else: the receive
-    /// pool, a ring for each link and the drivers' cells, no cell table for a plan of none, and all
-    /// of it in the bytes the three tables' spans come to. Turned red by a table of another count or
-    /// length, or a table of cells lent where the plan holds none.
+    /// pool, a ring of its length for each link and the drivers' cells, no cell table for a plan of
+    /// none, and all of it in the bytes the three tables' spans come to. Turned red by a table of
+    /// another count or length (a ring of one outbound buffer where the rows count two), or a table
+    /// of cells lent where the plan holds none.
     #[test]
     fn a_sessions_rows_lend_its_links_their_records() {
         let rows = LinkRows {
@@ -1380,11 +1535,12 @@ mod tests {
             rx_buffers: 1,
             rx_len: 16,
             slot_len: 8,
+            ring_len: 16,
             cells: 3,
             cell_bytes: 32,
         };
         let buffers = Arena::counted_cells_bytes(16, 1)
-            .zip(Arena::byte_cells_bytes(8, 2))
+            .zip(Arena::byte_cells_bytes(16, 2))
             .map(|(rx, tx)| rx + tx)
             .expect("a test's tables fit");
         let cells = Arena::byte_cells_bytes(32, 3).expect("a test's cells fit");
@@ -1397,7 +1553,7 @@ mod tests {
         let lent = records.cells.expect("a table of cells");
         assert_eq!((lent.capacity(), lent.size()), (3, 32));
         let (_rx, tx) = records.tables.claim().expect("a link's buffers");
-        assert_eq!((tx.slots(), tx.slot_len()), (1, 8));
+        assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
         let mut arena = arena_of(buffers);
         let mut lend = Placer::over(&mut arena);
@@ -1408,6 +1564,45 @@ mod tests {
         let records: LinkRecords = none.lent_from(&mut lend);
         lend.whole().expect("no cell is asked of the arena");
         assert!(records.cells.is_none());
+    }
+
+    /// A link's ring lent by the session's rows holds the batches its rows count, so a batch a
+    /// window filled is left there while another fits behind it, as on a ring of the heap. Turned
+    /// red by rows that lend a link one outbound buffer whatever ring they count, whose first
+    /// batch finds no room behind it and is written at once.
+    #[cfg(not(wz_ring_of_batches))]
+    #[test]
+    fn a_ring_the_rows_lend_holds_the_batches_they_count() {
+        let rows = LinkRows {
+            links: 1,
+            rx_buffers: 1,
+            rx_len: 16,
+            slot_len: 16,
+            ring_len: 48,
+            cells: 0,
+            cell_bytes: 0,
+        };
+        let bytes = Arena::counted_cells_bytes(16, 1)
+            .zip(Arena::byte_cells_bytes(48, 1))
+            .map(|(rx, tx)| rx + tx)
+            .expect("a test's tables fit");
+        let mut arena = arena_of(bytes);
+        let mut lend = Placer::over(&mut arena);
+        let records: LinkRecords = rows.lent_from(&mut lend);
+        let (_rx, region) = records.tables.claim().expect("a link's buffers");
+        assert_eq!((region.slots(), region.slot_len()), (3, 16));
+        let mut left = std::vec::Vec::new();
+        for &byte in b"abc" {
+            let lent = region.lend(16, 0).expect("room for a batch");
+            // SAFETY: the batch's 16 bytes were lent to this test alone.
+            unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
+            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end, _| {
+                Some((from, end))
+            }));
+        }
+        assert_eq!(left, [Some(true), Some(true), Some(false)]);
+        let taken = region.write_published(|parts| parts.iter().map(|part| part.len()).sum());
+        assert_eq!(taken, 48, "the three batches in one write");
     }
 
     /// A counted table of `count` receive buffers of 16 bytes, lent from an arena of its own.

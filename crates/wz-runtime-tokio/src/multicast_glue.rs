@@ -1539,12 +1539,15 @@ where
                 // group peer held it until its lease expired — a stale route for
                 // up to `lease_ms` where both upstreams free it at once.
                 //
-                // Sent BEFORE `stop()`, matching both upstreams' order: zenoh
-                // pushes the Close onto the link pipeline and only then runs
-                // `delete()` (`multicast/transport.rs:204-229`), pico sends then
-                // clears (`multicast/transport.c:164-171`). After `stop()` the
-                // §3.1 session is Stopped and the link is released, so a send
-                // there would be an emission from a torn-down transport.
+                // Sent BEFORE `stop()`, in zenoh's order: zenoh pushes the Close
+                // onto the link pipeline and only then runs `delete()`
+                // (`io/zenoh-transport/src/multicast/transport.rs` @
+                // `pipeline.push_transport_message(msg, Priority::Background);`).
+                // After `stop()` the session is Stopped and the link is released,
+                // so a send there would be an emission from a torn-down transport.
+                // Only where the session tells its peers (`TxQueueConf::tells_its_end`):
+                // zenoh-pico's close of a group writes nothing, as nothing calls
+                // its `_z_multicast_send_close`.
                 //
                 // Best-effort like the JOIN beacon: UDP multicast has no
                 // acknowledgement, and a failed send has no recovery that a node
@@ -1555,11 +1558,13 @@ where
                 // is finished before the outcome is reported, so the Close is
                 // written first. A compressing group's Close leaves in a batch,
                 // as its JOIN does: its members drop a datagram without one.
-                tx.enqueue_control(|_| {
-                    params.unframed_datagram(
-                        wz_session_core::handshake_encode::encode_multicast_close(),
-                    )
-                });
+                if params.tx_queue.tells_its_end {
+                    tx.enqueue_control(|_| {
+                        params.unframed_datagram(
+                            wz_session_core::handshake_encode::encode_multicast_close(),
+                        )
+                    });
+                }
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
@@ -2126,6 +2131,14 @@ where
     if let Err(refused) = wz_session_core::sn::sn_resolution_admitted(
         wz_session_core::policy::SnResolution::from_wire_code(params.seq_num_res),
     ) {
+        let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, refused);
+        log::error!("{label}: {refused}; face absent");
+        on_open(Err(&refused));
+        return None;
+    }
+    // A face whose transmit task would pace its fragments on a number nobody stated never comes
+    // up either.
+    if let Err(refused) = wz_session_core::fragment_pacing::admit(&params.policy, &params.limits) {
         let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, refused);
         log::error!("{label}: {refused}; face absent");
         on_open(Err(&refused));
@@ -3492,6 +3505,77 @@ mod tests {
         }
     }
 
+    /// A group face whose `datagram-fragment-pacing` policy is on and whose limits leave the burst
+    /// or the gap at 0, which states none, never comes up: nothing is bound and its host hears the
+    /// refusal as an invalid input. With both stated it goes on to the bind (the CONTROL). Turned
+    /// red by a face that starts without asking `fragment_pacing::admit` (`serve_group_face`),
+    /// whose transmit task would pace on a number nobody stated. A build whose domains leave a
+    /// value out skips it.
+    #[tokio::test]
+    async fn a_group_face_under_pacing_that_states_no_burst_or_gap_is_never_bound() {
+        use wz_session_core::policy::DatagramFragmentPacing;
+
+        for (burst, gap_us, stated) in [(4, 1_000, true), (0, 1_000, false), (4, 0, false)] {
+            let mut group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+            if group
+                .policy
+                .select_datagram_fragment_pacing(DatagramFragmentPacing::On)
+                .is_err()
+                || group.limits.select_datagram_fragment_burst(burst).is_err()
+                || group
+                    .limits
+                    .select_datagram_fragment_gap_us(gap_us)
+                    .is_err()
+            {
+                return;
+            }
+            let mut binds = 0u32;
+            let mut opened = None;
+            let (_signal, mut shutdown) = tokio::sync::watch::channel(false);
+            let outcome = serve_group_face(
+                GroupFaceSpec {
+                    label: "pacing",
+                    params: &group,
+                    tick_ms: 5,
+                    node_stats: None,
+                    membership: None,
+                    scope_members: false,
+                    messages: None,
+                },
+                || {
+                    binds += 1;
+                    async { Err::<FakeDriver, _>(std::io::Error::other("no link in this test")) }
+                },
+                GroupFaceSeams {
+                    on_event: |_: IterationEvent<'_, '_>| {},
+                    on_members: |_: &[Vec<u8>]| {},
+                    on_group_subs: |_: &[String]| {},
+                },
+                &MulticastTxProducer::new(),
+                &mut shutdown,
+                |result: Result<(), &std::io::Error>| {
+                    opened = Some(result.map_err(std::io::Error::kind));
+                },
+            )
+            .await;
+            assert!(outcome.is_none(), "{burst}/{gap_us}: no loop ran");
+            if stated {
+                assert!(binds > 0, "CONTROL: a face that states both is bound");
+                assert!(
+                    matches!(opened, Some(Err(kind)) if kind != std::io::ErrorKind::InvalidInput),
+                    "CONTROL: the host hears the bind's failure"
+                );
+            } else {
+                assert_eq!(binds, 0, "{burst}/{gap_us}: nothing is bound");
+                assert_eq!(
+                    opened,
+                    Some(Err(std::io::ErrorKind::InvalidInput)),
+                    "{burst}/{gap_us}: the host hears the refusal"
+                );
+            }
+        }
+    }
+
     /// The drive loop admits a peer from an inbound JOIN (keyed by its source
     /// address) and emits its own JOIN beacon.
     #[tokio::test]
@@ -4729,7 +4813,8 @@ mod tests {
             .collect()
     }
 
-    /// A graceful stop puts a Close on the GROUP, byte-exact.
+    /// A graceful stop puts a Close on the GROUP, byte-exact, where the session tells its peers
+    /// (`TxQueueConf::tells_its_end`), and nothing where it does not.
     ///
     /// Asserted as whole bytes rather than "a Close went out" because the two
     /// fields are the whole content of the decision: the reason byte
@@ -4766,6 +4851,14 @@ mod tests {
         );
 
         let closes = closes_sent(&sent);
+        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
+            assert!(
+                closes.is_empty(),
+                "a session that does not tell its peers leaves its group silently; sent = {:?}",
+                sent.sent(),
+            );
+            return;
+        }
         assert_eq!(
             closes.len(),
             1,
@@ -5267,6 +5360,10 @@ mod tests {
     #[cfg(feature = "transport-compression")]
     #[tokio::test]
     async fn a_compressing_groups_member_reads_a_departure_from_its_close() {
+        // A group whose session tells its peers nothing sends no Close to read.
+        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
+            return;
+        }
         for compression in [false, true] {
             let leaving = MulticastParams {
                 compression,
@@ -6018,7 +6115,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6136,7 +6233,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6252,7 +6349,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(

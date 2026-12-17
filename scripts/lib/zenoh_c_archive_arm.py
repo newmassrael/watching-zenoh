@@ -367,6 +367,10 @@ CAPABILITY_FEATURES = frozenset({
     "local-queryable",
     "interest-answer",
     "interest-future",
+    # The rules of a session zenoh's follows and zenoh-pico's does not, each turned on by a policy at
+    # zenoh-c's value: what a session does with what it holds, no door and no type, so none moves an
+    # axis.
+    "zenoh-session-rules",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
     # door and no type, so neither moves an axis.
@@ -401,6 +405,22 @@ CAPABILITY_FEATURES = frozenset({
     # lease task sends it: a behaviour of the session, no door and no type, so no footprint moves.
     # Off in the default and in every arm, as zenoh's receive task sends nothing there.
     "lease-expiry-close",
+    # A lost link's dials paced past its mode's by the session's `reconnect` policy, and a peer's
+    # Close ending the dials of its endpoint: behaviours of the session's redial, no door and no
+    # type, so neither moves an axis. On in the default, as zenoh-c's sessions redial by their
+    # connect schedule.
+    "reconnect-pace",
+    "peer-close-final",
+    # A link taken off a port from a node the session holds an established link from takes that
+    # link's place: a behaviour of the session's accept, no door and no type, so no footprint
+    # moves. Off in the default and in every arm, as no original does it.
+    "link-takeover",
+    # Each link that comes up after an advanced publisher's declaration kept from its puts until
+    # its cache answered a query over it: a behaviour of the publisher, read from a member of the
+    # wz-own statement `wz_capi_c_declare_advanced_publisher_ext` takes, which every build lays
+    # out alike, so no footprint moves. Off in the default and in every arm, as zenoh-c gates no
+    # link.
+    "link-history-gate",
 })
 
 # The manifest feature that selects the ENGINE a build's sessions run on, the cooperative one, the

@@ -18,7 +18,8 @@
 //! tell them which links to read run here as they run on a host. The stand-in's end waits in its
 //! own loop, as the stand-in of the host tests does.
 //!
-//! An end receives as the host's datagram link does (`DatagramFlow`): it lends each datagram from a
+//! An end receives as the host's datagram link does (`StreamFlow` over a datagram socket): it lends
+//! each datagram from a
 //! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
 //! told to keep again from there, as the session reads a record's parts where its link lent them
 //! (`tests::in_place`).
@@ -155,6 +156,10 @@ const TURN_PASSES: usize = 1_024;
 /// The waits in a row on a world that moved nothing, after which the session is waiting for
 /// something the script never sends: a test that would otherwise spin for ever fails.
 const QUIET_WAITS: u32 = 100_000;
+
+/// The waits for room that end at once asked in a row, after which the session is spinning on
+/// them with the clock standing (`Sim::end_room_waits_at_once`).
+const SPINS: usize = 1_000;
 
 /// A seed's second stream, so the stand-in's draws are not the session's.
 const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
@@ -453,6 +458,10 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
+    /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
+    /// its first byte, the header of the transport message it begins with.
+    #[cfg(feature = "fragment-pacing")]
+    timed: Option<Vec<(u64, SocketAddr, u8)>>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
     /// The peers whose withheld room is given once the clock reaches the time beside each, not
@@ -464,6 +473,11 @@ struct NetState {
     cuts: BTreeMap<SocketAddr, usize>,
     /// Each write a cut ended, in order: the bytes it was offered and the bytes it took.
     cut_writes: Vec<(usize, usize)>,
+    /// Whether a wait for room ends at once, as the waits of a stack that makes none do
+    /// (`Sim::end_room_waits_at_once`), and the session's sleeps spend the clock.
+    room_waits_at_once: bool,
+    /// How many waits for room were asked while they ended at once.
+    room_asked_at_once: usize,
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
@@ -1077,6 +1091,13 @@ impl Net {
         let mut state = self.state();
         state.moves += 1;
         *state.addressed.entry(to).or_default() += 1;
+        #[cfg(feature = "fragment-pacing")]
+        {
+            let now_us = state.clock.now_us();
+            if let Some(timed) = state.timed.as_mut() {
+                timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
+            }
+        }
         let (lost, ahead) = match state.disorder.as_mut() {
             Some(draws) => (
                 splitmix(draws).is_multiple_of(LOSS_IN),
@@ -1208,7 +1229,8 @@ impl Net {
 
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
 /// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
-/// link it stands in for (`DatagramFlow`) does: a socket takes a datagram whole, so what fills is a
+/// link it stands in for (`StreamFlow` over a datagram socket) does: a socket takes a datagram
+/// whole, so what fills is a
 /// stream's (`SimStream`).
 pub(super) struct SimEnd {
     net: Net,
@@ -1318,7 +1340,7 @@ impl BoxedLinkDriver for SimEnd {
         Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local, peer))
     }
 
-    // The end reports itself as the UDP link it stands in for reports itself (`DatagramFlow`), so a
+    // The end reports itself as the UDP link it stands in for reports itself (`StreamFlow`), so a
     // face's row reads its kind from the link the world gives as it reads it on a host.
     fn link_subject(&self) -> Option<&LinkSubject> {
         Some(LinkProto::Udp.subject())
@@ -1454,6 +1476,15 @@ impl Default for SimWaits {
 /// (`Sim::spend_idle_waits`). `false`, nothing done, where no world of this thread spends its
 /// idle waits.
 pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
+    // Where the waits for room end at once the session's sleep is what passes the time, as a
+    // host's sleep passes its own.
+    if WORLD.with(|world| world.live.get()) {
+        let net = WORLD.with(World::net);
+        if net.state().room_waits_at_once {
+            net.spend_us(us);
+            return true;
+        }
+    }
     let spends = WORLD.with(|world| world.live.get() && world.spends_idle.get());
     if spends {
         SimWaits::default().wait(&[], us);
@@ -1620,9 +1651,28 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        !self.net.state().room_waits_at_once
+    }
+
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
     // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        {
+            let mut state = self.net.state();
+            if state.room_waits_at_once {
+                state.room_asked_at_once += 1;
+                // Asked again and again with the clock standing, the caller spins: a test that
+                // asks this ends there rather than running for good.
+                assert!(
+                    state.room_asked_at_once < SPINS,
+                    "a wait for room that ends at once was asked {} times with the clock standing",
+                    state.room_asked_at_once
+                );
+                return true;
+            }
+        }
         let room = self.net.state().has_room(on);
         if !room {
             if timeout_us > 0 {
@@ -2189,6 +2239,7 @@ impl SimUdpSocket {
 
 impl DatagramSocket for SimUdpSocket {
     type Error = AddressHeld;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     // The world a socket is made in is the thread's, so a stack holds no value of it.
     type Net = ();
@@ -2223,6 +2274,17 @@ impl DatagramSocket for SimUdpSocket {
 
     fn address_in_use(error: &AddressHeld) -> bool {
         *error == AddressHeld
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
+    // A host's hold sleeps its thread; the world's spends its clock by the whole hold, as a
+    // sleep of the whole bound does.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.net.spend_us(timeout_us);
+        (true, timeout_us)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -2346,6 +2408,7 @@ pub(super) struct SimStream {
 
 impl StreamSocket for SimStream {
     type Error = StreamReset;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 
@@ -3837,6 +3900,26 @@ impl Sim {
         self.net.state().rooms_at.len()
     }
 
+    /// From now on (`at_once`) a wait of the world's for a stream's room ends at once and finds
+    /// it, as the waits of a stack that makes none do (`NoWaits`), and a sleep of the session
+    /// spends its bound of the clock, as a host's sleep passes its own; else as before. Counts
+    /// the waits for room asked meanwhile afresh ([`Self::room_asked_at_once`]).
+    #[cfg(feature = "push")]
+    pub(super) fn end_room_waits_at_once(&self, at_once: bool) {
+        let mut state = self.net.state();
+        state.room_waits_at_once = at_once;
+        if at_once {
+            state.room_asked_at_once = 0;
+        }
+    }
+
+    /// How many waits for room were asked while they ended at once
+    /// ([`Self::end_room_waits_at_once`]).
+    #[cfg(feature = "push")]
+    pub(super) fn room_asked_at_once(&self) -> usize {
+        self.net.state().room_asked_at_once
+    }
+
     /// From now on a datagram end has no room to send to `peer`, as a host's link whose transmit
     /// slots are all taken: a wait for its room spends its whole bound of the clock and finds none.
     /// What the peer sends is still carried.
@@ -4106,6 +4189,26 @@ impl Sim {
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
+    }
+
+    /// From now on note the time and the first byte of each datagram sent ([`Self::timed_to`]).
+    #[cfg(feature = "fragment-pacing")]
+    pub(super) fn time_datagrams(&self) {
+        self.net.state().timed = Some(Vec::new());
+    }
+
+    /// The clock and the first byte of each datagram sent to `at` since
+    /// [`Self::time_datagrams`], in the order they were sent.
+    #[cfg(feature = "fragment-pacing")]
+    pub(super) fn timed_to(&self, at: SocketAddr) -> Vec<(u64, u8)> {
+        self.net
+            .state()
+            .timed
+            .iter()
+            .flatten()
+            .filter(|(_, to, _)| *to == at)
+            .map(|&(sent_us, _, header)| (sent_us, header))
+            .collect()
     }
 
     /// The datagrams sent to `at` since the simulation began, whether or not anything was bound
@@ -5239,7 +5342,8 @@ fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
 }
 
 /// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
-/// for does (`DatagramFlow`): a socket takes a datagram whole, so the room the test withholds from a
+/// for does (`StreamFlow` over a datagram socket): a socket takes a datagram whole, so the room
+/// the test withholds from a
 /// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
 /// to the same peer, which the same withholding leaves with none. Turned red by an end that names
 /// a wait for room, which a session holds a room's place for where the host's datagram link makes

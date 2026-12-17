@@ -1,0 +1,9 @@
+title = "the filtered entities"
+design = "docs/design/edge-parity-2.md"
+section = "8.6"
+status = "branch"
+branch = "sz-edge-land"
+families = ["doors"]
+cases = ["*"]
+owner = "sz-edge"
+estimate = [700, 1100]

@@ -1230,6 +1230,11 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.link.wait_for_room(timeout_us)
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.link.hold_for(timeout_us)
+    }
+
     fn room_wait(&self) -> Option<WaitOn> {
         self.link.room_wait()
     }
@@ -1628,7 +1633,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 // A kept datagram is the session's to have only by its policy: off, as zenoh-pico's
                 // group send, a send waits on the socket.
                 |link| {
-                    ReadyDriver::over(
+                    let ready = ReadyDriver::over(
                         link,
                         &params,
                         params.policy.multicast_send_hold(),
@@ -1637,7 +1642,19 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                             room,
                             link: sender,
                         },
-                    )
+                    );
+                    // The group's fragments are paced as the session's are, by its limits.
+                    #[cfg(feature = "fragment-pacing")]
+                    let ready = ready.map(|ready| {
+                        if params.policy.datagram_fragment_pacing() {
+                            ready.paced(wz_session_core::fragment_pacing::FragmentPacer::of_limits(
+                                &limits,
+                            ))
+                        } else {
+                            ready
+                        }
+                    });
+                    ready
                 },
                 |held| {
                     let core = held.placed(&params, &limits);
@@ -2345,6 +2362,13 @@ impl<
                     .pace()
                     .now_us()
                     .saturating_add(GROUP_TICK_US);
+                // A datagram kept for its gap is offered again when the gap has passed, which a
+                // tick would overshoot.
+                #[cfg(feature = "fragment-pacing")]
+                let tick_us = self
+                    .counts()
+                    .paced_due_us()
+                    .map_or(tick_us, |due_us| due_us.min(tick_us));
                 Some(
                     self.session_due_us()
                         .map_or(0, |due_us| due_us.min(tick_us)),
@@ -2834,12 +2858,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         false
     }
 
-    /// Send the group a JOIN ahead of the answer to come, at once, as zenoh-pico pushes one before
-    /// it answers a member's interest (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `// Push a join in case it's a new node`): a member that has not admitted this session yet
-    /// admits it from the JOIN, and so takes the answer behind it. One the socket has no room for
-    /// is asked of the session's next step, which comes before the answer is written again.
-    fn join_ahead(&self) {
+    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
+    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
+    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
+    /// answer behind it. One the socket has no room for is asked of the session's next step,
+    /// which comes before the answer is written again.
+    pub(super) fn join_ahead(&self) {
         let _ = self.join_or_owe();
     }
 
@@ -3009,7 +3034,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         f(&MulticastReplySink::new(
             StageReplies(self),
             self.stage().declare_form(),
-            self.stage().reply_err_key(),
+            self.stage().err_form(),
         ));
     }
 
@@ -3557,9 +3582,10 @@ impl<T: GroupTransport> GroupPlace<T> {
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
-    /// the stage holds back and the Close leave through `host`, the members' chains in `chains`
-    /// end, and the end is left in the join's cells for the face to read. A place that holds no
-    /// session stops nothing. What the session reads of the group's row is `run`'s.
+    /// the stage holds back and, where the session tells its peers, the Close leave through
+    /// `host`, the members' chains in `chains` end, and the end is left in the join's cells for
+    /// the face to read. A place that holds no session stops nothing. What the session reads of
+    /// the group's row is `run`'s.
     // Out of line: the leave of the group and a step that finds the stop asked are this one body.
     #[inline(never)]
     fn stop<X, H>(&mut self, host: &mut H, chains: &mut X, run: RunRow<'_>)
@@ -3573,6 +3599,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         let (Some(transport), Some(step)) = (transport.as_mut(), step.as_mut()) else {
             return;
         };
+        let tells_peers = run.params.tx_queue.tells_its_end;
         // SAFETY: as [`Self::step`]'s; a stop reads nothing, so nothing is handed out under it.
         let dispatcher = unsafe { run.table.handle() };
         let outcome = dispatcher.map_or(MulticastOutcome::Stopped, |mut dispatcher| {
@@ -3588,7 +3615,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             };
             // SAFETY: the stop is made with the session's lock held (`Session::step_group`,
             // `Session::leave_group_row`), and it hands nothing out.
-            step.stop(&mut parts, stats, unsafe { Hold::assume() })
+            step.stop(&mut parts, stats, unsafe { Hold::assume() }, tells_peers)
         });
         chains.let_go_every();
         run.cells.write_end(outcome);
@@ -3707,8 +3734,8 @@ impl<
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
     /// the group's send part as a hold of its row's send place lends it, under the session's lock
-    /// taken after that place, as every send on the row takes them: the group's JOIN ahead of it,
-    /// then the rest of the answer owed before, then this one, which is owed whole in the row's cells
+    /// taken after that place, as every send on the row takes them: behind the JOIN the read pushed
+    /// ahead of it (`GroupTx::join_ahead`), the rest of the answer owed before, then this one, which is owed whole in the row's cells
     /// (`RowCells::owed`) and written from there (`Self::answer_owed`). Each answer is written
     /// whole, its `DeclareFinal` last, or stops at the reply the socket refused with no Final sent,
     /// as a member told the Final of an answer that misses a row believes it holds the whole set.
@@ -3724,7 +3751,6 @@ impl<
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
-        tx.join_ahead();
         if !self.answer_owed(tx, tables) {
             tx.count_reply_drop();
             return;
@@ -4452,6 +4478,13 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
 
     fn ended(&self) -> bool {
         !self.link.is_open()
+    }
+
+    // The gap of a group that paces its fragments is the transport's hold to measure: the
+    // session's clock reads it after.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, wait_us: u64) -> (bool, u64) {
+        self.link.hold_for(wait_us)
     }
 }
 
@@ -6380,6 +6413,7 @@ mod place_tests {
                 more: true,
                 priority: Priority::DEFAULT,
                 markers: None,
+                first_after_gap: wz_session_core::reassembly_dispatch::FirstAfterGap::Drop,
                 payload: b"part",
             };
             let staged = first_row(members, |row| chains.fragment(row, first, |_| {}));

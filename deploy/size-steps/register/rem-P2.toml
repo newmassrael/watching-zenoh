@@ -1,0 +1,7 @@
+title = "the put's way a fact of its publisher's row, decided where it changes"
+design = "docs/design/sessions-remainder.md"
+section = "4f"
+families = ["publish-tx"]
+cases = ["pico-client-coop-nostd"]
+owner = "u-lane"
+measured = ["pico-client-coop-nostd=+6"]

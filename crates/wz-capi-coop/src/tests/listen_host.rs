@@ -866,7 +866,7 @@ fn assert_polls_spent(arrival: &Arrival) {
 /// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
 /// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
 /// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
-/// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
+/// (`StreamFlow::waits_for_buffer`), a port that names its socket meanwhile
 /// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
 /// (`Session::pass_on_kept`): the port is then asked only once the bound is spent.
 // The seat's quiet read of an established face, which no read makes where the team's threads
@@ -1699,6 +1699,40 @@ fn put_one_by_one(peer: &Engine, heard: &AtomicUsize, to: usize) {
         let next = heard.load(Ordering::SeqCst) + 1;
         put(peer);
         until("the put heard", || heard.load(Ordering::SeqCst) == next);
+    }
+}
+
+/// A `udp/` listener whose reads lead and follow each other hears each put of its two peers as it
+/// arrives, whichever reader of the port's one socket took the put's datagram off it: the port's
+/// look for a new source, or the read of the other peer's link. Its waits are longer than
+/// [`STALL`], so a put left to one of them stalls the run. Turned red by a port that sorts a
+/// datagram for a link and tells nobody (`UdpPort::sort`): the link's reader waits on a socket the
+/// datagram is no longer on.
+#[cfg(all(feature = "udp-listen", wz_leaders))]
+#[test]
+fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
+    const PUTS: usize = 200;
+    let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
+        config.listen = vec!["udp/127.0.0.1:0".to_owned()];
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 240_000;
+    });
+    let heard = hearing(&listener);
+    // A peer's KeepAlive would bring the socket ready again: none is due in the run.
+    let peers = [0xc1, 0xc2].map(|id| {
+        Stepped::new(open_with(CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(id),
+            lease_ms: 240_000,
+            ..client_config()
+        }))
+    });
+    for peer in &peers {
+        until_known(peer);
+    }
+    for n in 0..PUTS {
+        put(&peers[n % peers.len()]);
+        until("the put heard", || heard.load(Ordering::SeqCst) == n + 1);
     }
 }
 
@@ -3359,7 +3393,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
-#[cfg(wz_owners)]
+#[cfg(any(wz_owners, all(feature = "udp-listen", wz_leaders)))]
 fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();

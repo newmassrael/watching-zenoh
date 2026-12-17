@@ -169,13 +169,6 @@ impl wz_capi_port::KeyHolds for SharedSession {
         SharedSession::release_keyexpr(self, row)
     }
 
-    fn retain_keyexpr(
-        &self,
-        row: wz_session_core::session_tables::KeyexprHandle,
-    ) -> Result<(), wz_capi_port::HoldRefused> {
-        SharedSession::retain_keyexpr(self, row)
-    }
-
     fn declared_prefix(
         &self,
         row: wz_session_core::session_tables::KeyexprHandle,
@@ -1051,15 +1044,6 @@ impl wz_capi_port::SessionApi for SharedSession {
 
     fn linkstate_regions(&self) -> Vec<(String, String)> {
         SharedSession::linkstate_regions(self)
-    }
-
-    // The entry is the one the id its box keeps names.
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's.
-        unsafe { SharedSession::key_of_loan(self, words) }
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {

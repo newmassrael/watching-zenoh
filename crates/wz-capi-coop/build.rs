@@ -127,6 +127,11 @@
 //! (`wz_face_places`) or under the send lock (`wz_send_lock`), the take that decides a write
 //! notes its faces and each leg, a group's too, settles its own (`src/engine/link_report.rs`).
 //!
+//! And of whether the door of a publish reads its statements one by one, as the cfg
+//! `wz_publish_statements` reads it: where the build carries out one of them, a write's report
+//! (`wz_write_reports`) among them. Any other build refuses every statement a publish makes
+//! (`src/engine/push/statements.rs`).
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -137,7 +142,7 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS};
+use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS, WALK_REPEATS};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -219,6 +224,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_senders)");
     println!("cargo:rustc-check-cfg=cfg(wz_write_reports)");
+    println!("cargo:rustc-check-cfg=cfg(wz_publish_statements)");
     println!("cargo:rustc-check-cfg=cfg(wz_tx_coalesce)");
     // A message sent on a group leaves its frame open for a read's next step, which ends a wait on
     // the session's wake, where the build carries `group-tx-coalesce`, a read waits on a thread of
@@ -277,10 +283,10 @@ fn main() {
         LinkSupply::OnUse => {}
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
-    // Where the faces' sets lie: lent their rows from spans of the session's arena, and what each
-    // peer writes from the session's pools, wherever the faces come and go (the region's head holds
-    // their sets' headers, the arena their rows); a region of the dial role's face alone keeps its
-    // one set's row in the region.
+    // Where the faces' places lie: lent as one run of the session's arena wherever the faces come
+    // and go, each set holding no row of its own beside its place and what each peer writes lying
+    // in the session's pools; a region of the dial role's face alone keeps its one place in the
+    // region.
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
     if matches!(policy, TablePolicy::Region) && takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
@@ -342,8 +348,19 @@ fn main() {
     // send lock: the take that decides the write notes the faces it goes to by their places, and
     // each leg settles its own once the take let the session go. The forms whose one leg holds
     // the session send by no face's place and refuse a report.
-    if set("CARGO_FEATURE_LINK_REPORT") && (face_places || send_lock) {
+    let write_reports = set("CARGO_FEATURE_LINK_REPORT") && (face_places || send_lock);
+    if write_reports {
         println!("cargo:rustc-cfg=wz_write_reports");
+    }
+    // The door of a publish refuses by name each statement the build carries none of out, and is
+    // one refusal of them all where it carries out none.
+    if write_reports
+        || set("CARGO_FEATURE_LINK_SETS")
+        || set("CARGO_FEATURE_ADMISSION_RETRY")
+        || set("CARGO_FEATURE_PUBLISH_TARGET")
+        || set("CARGO_FEATURE_ATOMIC_TX")
+    {
+        println!("cargo:rustc-cfg=wz_publish_statements");
     }
     if takes_faces {
         if face_places {
@@ -355,8 +372,12 @@ fn main() {
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
     // the program's calls steps a host's faces with the session's lock let go of. How a send holds
-    // its face (`face_places`, `send_lock`) is nothing to a run.
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) {
+    // its face (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
+    // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
+    // counts each record on its way hands none, and a run would never be kept.
+    println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
+    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) && walk_repeats {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but

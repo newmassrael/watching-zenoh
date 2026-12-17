@@ -197,7 +197,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             None,
             false,
             sink,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            wz_session_core::link_restriction::EntityLinks::ANY,
         ) {
             Ok(queryable) => queryable,
             Err(code) => return code,
@@ -255,7 +255,7 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
         None,
         false,
         sink,
-        wz_session_core::link_restriction::LinkRestriction::Any,
+        wz_session_core::link_restriction::EntityLinks::ANY,
     )
 }
 
@@ -622,20 +622,14 @@ fn link_doc(out: &mut dyn PieceOut, link: &TransportLink) {
 }
 
 /// The link kind a locator's protocol names, for the flags pico's link of that
-/// kind reports; `None` for a protocol no wz link has.
+/// kind reports; `None` for a protocol no wz link has. A protocol names the kind whose locators
+/// carry its scheme and no metadata: `udp` and `quic` alone are the datagram and the stream link,
+/// which the reliable and the datagram one are told apart from by their metadata.
 fn link_kind(protocol: &str) -> Option<LinkKind> {
-    match protocol {
-        "tcp" => Some(LinkKind::Tcp),
-        "udp" => Some(LinkKind::Udp),
-        "tls" => Some(LinkKind::Tls),
-        "ws" => Some(LinkKind::Ws),
-        "serial" => Some(LinkKind::Serial),
-        "quic" => Some(LinkKind::Quic),
-        "unixpipe" => Some(LinkKind::Unixpipe),
-        "unixsock-stream" => Some(LinkKind::UnixsockStream),
-        "vsock" => Some(LinkKind::Vsock),
-        _ => None,
-    }
+    LinkKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.scheme() == protocol && kind.locator_metadata().is_empty())
 }
 
 /// `[PEER, ...]`, one per established face. A peer pico cannot encode is left out, which only a
@@ -1088,6 +1082,33 @@ mod tests {
              \"capabilities\":{\"transport\":\"unicast\",\"flow\":\"datagram\",\"is_reliable\":false}},\
              \"peers\":[{\"zid\":\"00000000000000000000000000000001\",\"whatami\":\"peer\"}]}"
         );
+    }
+
+    /// A link's protocol names the kind of its scheme whose locators carry no metadata, and a
+    /// protocol no kind has names none. Turned red by a kind read with its metadata (`udp` read
+    /// as the reliable link, `quic` as the datagram one) or by a scheme no kind writes named.
+    #[test]
+    fn a_protocol_names_the_kind_of_its_scheme_that_carries_no_metadata() {
+        for (protocol, kind) in [
+            ("tcp", Some(LinkKind::Tcp)),
+            ("udp", Some(LinkKind::Udp)),
+            ("tls", Some(LinkKind::Tls)),
+            ("ws", Some(LinkKind::Ws)),
+            ("serial", Some(LinkKind::Serial)),
+            ("quic", Some(LinkKind::Quic)),
+            ("unixpipe", Some(LinkKind::Unixpipe)),
+            ("unixsock-stream", Some(LinkKind::UnixsockStream)),
+            ("vsock", Some(LinkKind::Vsock)),
+            ("quic-datagram", None),
+            ("reth", None),
+            ("", None),
+        ] {
+            assert_eq!(link_kind(protocol), kind, "{protocol}");
+        }
+        #[cfg(wz_core_dtls)]
+        assert_eq!(link_kind("dtls"), Some(LinkKind::Dtls));
+        #[cfg(not(wz_core_dtls))]
+        assert_eq!(link_kind("dtls"), None);
     }
 
     #[test]

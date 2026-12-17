@@ -35,9 +35,9 @@
 //! that call. The plane therefore keeps an owned copy of what judging needs
 //! ([`JudgingRules`]): every rule's pattern in the order a key is tried, with
 //! the profile of each profile rule, and the segment rules. The rule a key
-//! falls to is found by the same function the declarations find it by
-//! ([`crate::payload::formats::first_covering`]), so the copy cannot win a key
-//! for another rule.
+//! falls to is found by the same list the declarations find it by
+//! ([`crate::rule_list::RuleList`]), so the copy cannot win a key for another
+//! rule.
 //!
 //! # A piece first, then a frame
 //!
@@ -65,8 +65,10 @@
 //! under, at the piece's instant.
 
 use alloc::boxed::Box;
+#[cfg(feature = "dissect")]
 use alloc::string::String;
 use alloc::sync::Arc;
+#[cfg(feature = "dissect")]
 use alloc::vec::Vec;
 
 use wz_session_core::sorted_chunks::SortedChunks;
@@ -76,12 +78,84 @@ use crate::e2e_slots::{
     read_unjudged, Outcome, Reception, SlotLedger, Unjudged, UNREADABLE_PAYLOAD,
 };
 use crate::e2e_words::E2eWords;
-use crate::payload::formats::{
-    first_covering, first_segment_covering, SegmentKey, TransferBinding,
-};
+use crate::payload::formats::{first_segment_covering, SegmentKey, TransferBinding};
+use crate::rule_list::RuleList;
 use crate::segment_chain::{Carrier, KeyRef, SegmentLedger};
 use crate::segment_profile::SegmentProfile;
 use crate::transfer_ledger::{self, TransferLedger, TransferMessage};
+use record_key::RecordKey;
+
+/// The key a judgement is kept under.
+pub(crate) mod record_key {
+    use core::cmp::Ordering;
+
+    /// The record that carried a sample: its list, its row's produced-index and
+    /// its place in the row's batch, ordered in that order, so the records of a
+    /// list are one run of keys and its oldest rows begin it.
+    ///
+    /// The parts are private to this module: whoever holds keys can only
+    /// compare them, so a test that counts the comparisons counts every entry
+    /// the judgements look at, whichever way they look.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct RecordKey {
+        list: usize,
+        produced: u64,
+        record: u32,
+    }
+
+    impl RecordKey {
+        pub(super) const fn new(list: usize, produced: u64, record: u32) -> Self {
+            Self {
+                list,
+                produced,
+                record,
+            }
+        }
+    }
+
+    impl Ord for RecordKey {
+        fn cmp(&self, other: &Self) -> Ordering {
+            #[cfg(all(test, feature = "dissect"))]
+            compared::one_more();
+            (self.list, self.produced, self.record).cmp(&(other.list, other.produced, other.record))
+        }
+    }
+
+    impl PartialOrd for RecordKey {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl PartialEq for RecordKey {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other) == Ordering::Equal
+        }
+    }
+
+    impl Eq for RecordKey {}
+
+    /// How many keys this thread has compared.
+    #[cfg(all(test, feature = "dissect"))]
+    pub(crate) mod compared {
+        use core::cell::Cell;
+
+        std::thread_local! {
+            static COMPARED: Cell<u64> = const { Cell::new(0) };
+        }
+
+        pub(super) fn one_more() {
+            COMPARED.set(COMPARED.get() + 1);
+        }
+
+        /// The comparisons `work` made.
+        pub(crate) fn during(work: impl FnOnce()) -> u64 {
+            let before = COMPARED.get();
+            work();
+            COMPARED.get() - before
+        }
+    }
+}
 
 /// What judging a sample end to end needs of a declaration text, owned: see
 /// the module's note. Made by
@@ -90,18 +164,18 @@ use crate::transfer_ledger::{self, TransferLedger, TransferMessage};
 pub(crate) struct JudgingRules {
     /// Every format rule's pattern, in the order a key is tried, and the
     /// profile of each one whose target is a profile.
-    rules: Vec<(String, Option<Profile>)>,
+    rules: RuleList<Option<Profile>>,
     /// The segment rules' patterns and profiles, in the order declared.
-    segments: Vec<(String, SegmentProfile)>,
+    segments: RuleList<SegmentProfile>,
     /// The transfer rules' patterns and channels, in the order declared.
-    transfers: Vec<(String, TransferBinding)>,
+    transfers: RuleList<TransferBinding>,
 }
 
 impl JudgingRules {
     pub(crate) fn new(
-        rules: Vec<(String, Option<Profile>)>,
-        segments: Vec<(String, SegmentProfile)>,
-        transfers: Vec<(String, TransferBinding)>,
+        rules: RuleList<Option<Profile>>,
+        segments: RuleList<SegmentProfile>,
+        transfers: RuleList<TransferBinding>,
     ) -> Self {
         Self {
             rules,
@@ -112,20 +186,20 @@ impl JudgingRules {
 
     /// The channel of the transfer rule that covers `keyexpr`.
     fn transfer_for(&self, keyexpr: &str) -> Option<&TransferBinding> {
-        let at = first_covering(self.transfers.iter().map(|(p, _)| p.as_str()), keyexpr)?;
+        let at = self.transfers.first_covering(keyexpr, |_| true)?;
         Some(&self.transfers[at].1)
     }
 
     /// The profile of the rule `keyexpr` falls to, or `None` when that rule is
     /// not a profile rule or no rule covers the key.
     fn profile_for(&self, keyexpr: &str) -> Option<&Profile> {
-        let at = first_covering(self.rules.iter().map(|(p, _)| p.as_str()), keyexpr)?;
+        let at = self.rules.first_covering(keyexpr, |_| true)?;
         self.rules[at].1.as_ref()
     }
 
     /// The profile of the segment rule that covers `key`.
     fn segment_for(&self, key: SegmentKey<'_>) -> Option<&SegmentProfile> {
-        let at = first_segment_covering(self.segments.iter().map(|(p, _)| p.as_str()), key)?;
+        let at = first_segment_covering(&self.segments, key)?;
         Some(&self.segments[at].1)
     }
 
@@ -255,6 +329,20 @@ impl Judged {
     }
 }
 
+/// Where one transfer the plane met began, as it is kept.
+#[cfg(feature = "dissect")]
+#[derive(Debug, Clone, Copy)]
+struct Met {
+    list: usize,
+    begun: crate::transfer_ledger::Begun,
+    /// Whether its first message is one a transfer begins with.
+    opens: bool,
+    /// Whether the ledger keeps it, and so a table of transfers has its row.
+    kept: bool,
+    /// The produced-index of the newest row a judgement of it is kept for.
+    last: u64,
+}
+
 /// Every judgement the plane made, by the record that carried it: its list,
 /// its row's produced-index and its place in the row's batch.
 #[derive(Debug, Clone, Default)]
@@ -262,7 +350,22 @@ pub struct E2eJudgements {
     /// Whether a profile rule binds any key. With none, every sample reads
     /// `none` and nothing is kept.
     judges_frames: bool,
-    kept: SortedChunks<(usize, u64, u32), Judged>,
+    kept: SortedChunks<RecordKey, Judged>,
+    /// Where each transfer a kept judgement is of began, by its number.
+    #[cfg(feature = "dissect")]
+    begun: SortedChunks<u64, Met>,
+    /// The ones among them whose first row has not been asked its number.
+    #[cfg(feature = "dissect")]
+    unnumbered: Vec<u64>,
+    /// The lists a ceiling had taken rows of before a judge that keeps nothing
+    /// between documents came to read them.
+    #[cfg(feature = "dissect")]
+    cut: Vec<usize>,
+    /// The transfers of `begun` the ledger let go of, by their list, the row of
+    /// their last kept judgement and their number: each leaves when its list
+    /// lets go of that row, so a trim costs only what leaves.
+    #[cfg(feature = "dissect")]
+    ending: alloc::collections::BTreeSet<(usize, u64, u64)>,
 }
 
 /// The judgements a judge keeps, shared with the readers of one call.
@@ -277,7 +380,7 @@ impl E2eJudgements {
     /// What was judged of the record at place `record` of the row `produced` of
     /// the list at `list`, when the judge met it.
     pub(crate) fn get(&self, list: usize, produced: u64, record: u32) -> Option<&Judged> {
-        self.kept.get(&(list, produced, record))
+        self.kept.get(&RecordKey::new(list, produced, record))
     }
 
     /// The words of that record's sample; `none` when no profile rule binds
@@ -307,21 +410,117 @@ impl E2eJudgements {
     /// in the rows the lists hold.
     #[cfg(feature = "dissect")]
     pub fn memory(&self) -> usize {
-        self.kept.allocated_bytes() + self.kept.values().map(Judged::heap_bytes).sum::<usize>()
+        use wz_session_core::heap_account::vec_bytes;
+        self.kept.allocated_bytes()
+            + self.kept.values().map(Judged::heap_bytes).sum::<usize>()
+            + self.begun.allocated_bytes()
+            + vec_bytes(&self.unnumbered)
+            + vec_bytes(&self.cut)
+            + self.ending.len() * core::mem::size_of::<(usize, u64, u64)>()
+    }
+
+    /// How many transfers it keeps where they began.
+    #[cfg(all(test, feature = "dissect"))]
+    pub(crate) fn transfers_met(&self) -> usize {
+        self.begun.len()
+    }
+
+    /// Where the transfer `number` began, and the number itself while a table
+    /// of transfers has a row under it.
+    ///
+    /// A judge of a live handle goes on from call to call and has met every
+    /// message. One made for a single document met the rows the lists hold: of a
+    /// list whose front is gone, a transfer met first by a message none begins
+    /// with began before them, and the numbers count from another beginning than
+    /// the handle's table does.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn begun(
+        &self,
+        number: u64,
+    ) -> Option<(crate::transfer_ledger::Begun, Option<u64>)> {
+        let met = self.begun.get(&number)?;
+        let mut begun = met.begun;
+        if !met.opens && self.cut.contains(&met.list) {
+            begun.at = None;
+        }
+        let row = (met.kept && self.cut.is_empty()).then_some(number);
+        Some((begun, row))
+    }
+
+    /// Keep where the transfer `message` is of began, when it is the first
+    /// message of it, and that the ledger let go of the one it displaced.
+    #[cfg(feature = "dissect")]
+    fn meet(&mut self, message: &TransferMessage, ledger: &TransferLedger) {
+        if let Some(gone) = ledger.displaced() {
+            if let Some(met) = self.begun.get_mut(&gone) {
+                met.kept = false;
+                let _ = self.ending.insert((met.list, met.last, gone));
+            }
+        }
+        let Some(transfer) = message.transfer.and_then(|number| ledger.get(number)) else {
+            return;
+        };
+        if self.begun.contains_key(&transfer.number) {
+            return;
+        }
+        let met = Met {
+            list: transfer.key.list,
+            begun: crate::transfer_ledger::Begun {
+                at: Some(transfer.begun),
+                seq: None,
+            },
+            opens: message.opens(),
+            kept: true,
+            last: 0,
+        };
+        let _ = self.begun.insert(transfer.number, met);
+        self.unnumbered.push(transfer.number);
+    }
+
+    /// Ask `ids` the number of the first row of every transfer met since the
+    /// last call, while the lists hold those rows.
+    #[cfg(feature = "dissect")]
+    fn number_rows(&mut self, ids: &dyn crate::fields_json::RowCoordinates) {
+        for number in self.unnumbered.drain(..) {
+            if let Some(met) = self.begun.get_mut(&number) {
+                met.begun.seq = met.begun.at.map(|at| ids.row_seq(met.list, at.produced));
+            }
+        }
     }
 
     fn keep(&mut self, sample: &Sample<'_>, judged: Judged) {
-        let _ = self
-            .kept
-            .insert((sample.list, sample.produced, sample.record), judged);
+        #[cfg(feature = "dissect")]
+        if let Some(met) = judged
+            .transfer
+            .as_ref()
+            .and_then(|message| message.transfer)
+            .and_then(|number| self.begun.get_mut(&number))
+        {
+            met.last = met.last.max(sample.produced);
+        }
+        let _ = self.kept.insert(
+            RecordKey::new(sample.list, sample.produced, sample.record),
+            judged,
+        );
     }
 
     /// Let go of the judgements of the rows of the list at `list` older than
     /// `first_held`, which no reader can ask for again.
     #[cfg(feature = "dissect")]
     fn forget_before(&mut self, list: usize, first_held: u64) {
-        self.kept
-            .retain(|&(at, produced, _), _| at != list || produced >= first_held);
+        let from = RecordKey::new(list, 0, 0);
+        let to = RecordKey::new(list, first_held, 0);
+        let _ = self.kept.remove_range(&from..&to);
+        // A transfer the ledger let go of, none of whose judgements is kept,
+        // has nothing left to say where it began to.
+        while let Some(&(at, last, number)) = self
+            .ending
+            .range((list, 0, 0)..(list, first_held, 0))
+            .next()
+        {
+            let _ = self.ending.remove(&(at, last, number));
+            let _ = self.begun.remove(&number);
+        }
     }
 }
 
@@ -394,7 +593,7 @@ impl E2eJudging {
             transfers: TransferLedger::new(),
             kept: Arc::new(E2eJudgements {
                 judges_frames,
-                kept: SortedChunks::new(),
+                ..E2eJudgements::default()
             }),
         }
     }
@@ -412,20 +611,25 @@ impl E2eJudging {
     }
 
     /// Let go of the judgements of the rows no list of `dissection` holds any
-    /// more, once they outnumber what the lists hold by a margin, so a call
-    /// does not pass over every judgement for the sake of a few rows.
+    /// more. It costs the lists and the judgements that go, never the ones that
+    /// stay, so it is done at every call and what is kept is what can be asked
+    /// for.
     #[cfg(feature = "dissect")]
     pub(crate) fn forget_not_held(&mut self, dissection: &crate::Dissection) {
-        let held: usize = dissection
-            .message_lists_with_origin()
-            .map(|(_, _, list)| list.len())
-            .sum();
-        if self.kept.len() <= 4 * held + 1024 {
-            return;
-        }
-        let kept = Arc::make_mut(&mut self.kept);
         for (at, (_, _, list)) in dissection.message_lists_with_origin().enumerate() {
-            kept.forget_before(at, list.produced() - list.len() as u64);
+            let first_held = list.produced() - list.len() as u64;
+            if first_held > 0 {
+                Arc::make_mut(&mut self.kept).forget_before(at, first_held);
+            }
+        }
+    }
+
+    /// Ask `ids` the numbers of the rows the transfers met since the last call
+    /// began on: what a row says of its transfer stands when that row is gone.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn number_rows(&mut self, ids: &dyn crate::fields_json::RowCoordinates) {
+        if !self.kept.unnumbered.is_empty() {
+            Arc::make_mut(&mut self.kept).number_rows(ids);
         }
     }
 
@@ -480,9 +684,12 @@ impl E2eJudging {
             None => self.frame(keyexpr, Some(sample.payload), sample),
         };
         #[cfg(feature = "dissect")]
-        let judged = Judged {
-            transfer: Some(Arc::new(message)),
-            ..judged
+        let judged = {
+            Arc::make_mut(&mut self.kept).meet(&message, &self.transfers);
+            Judged {
+                transfer: Some(Arc::new(message)),
+                ..judged
+            }
         };
         judged
     }
@@ -584,16 +791,33 @@ impl E2eJudging {
 /// The judgements of every frame of `dissection` under `map`, for a document
 /// read once: one walk of the payload plane in capture order, judging and
 /// counting nothing else. `grouping` is the session grouping the document reads
-/// senders by.
+/// senders by, and `ids` the numbering of its rows, for a document of a live
+/// handle.
 #[cfg(feature = "dissect")]
 pub(crate) fn judge_capture(
     dissection: &crate::Dissection,
     grouping: &crate::node::SessionGrouping,
     map: &crate::payload::formats::FormatMap<'_>,
+    ids: Option<&dyn crate::fields_json::RowCoordinates>,
 ) -> E2eTable {
     let mut fold = crate::payload::PayloadFold::judging_everything(dissection, grouping, map);
     crate::ordered_fold::fold_whole_capture(&mut fold, dissection, grouping);
-    fold.judgements().cloned().unwrap_or_default()
+    if let Some(ids) = ids {
+        fold.number_transfers(ids);
+    }
+    let mut judged = fold.judgements().cloned().unwrap_or_default();
+    drop(fold);
+    // Only a live handle has another table of these transfers than the one a
+    // document of the same capture would make.
+    if ids.is_some() && !judged.begun.is_empty() {
+        Arc::make_mut(&mut judged).cut = dissection
+            .message_lists_with_origin()
+            .enumerate()
+            .filter(|(_, (_, _, list))| list.produced() > list.len() as u64)
+            .map(|(at, _)| at)
+            .collect();
+    }
+    judged
 }
 
 /// THE JUDGE OF A LIVE HANDLE'S FRAMES, kept between calls for one declaration
@@ -625,7 +849,8 @@ impl E2eMemory {
     /// The judgements of every frame of `dissection` under `map`, declared from
     /// `text`, judging only the messages that arrived since the last call when
     /// it may. `None` when `progress` stopped the walk; the next call begins it
-    /// again.
+    /// again. `ids` is the handle's numbering of its rows, every one the lists
+    /// hold numbered.
     ///
     /// A text with no profile rule and no transfer rule judges nothing and
     /// keeps nothing.
@@ -634,6 +859,7 @@ impl E2eMemory {
         dissection: &crate::Dissection,
         map: &crate::payload::formats::FormatMap<'_>,
         text: &str,
+        ids: &dyn crate::fields_json::RowCoordinates,
         progress: Option<&crate::Progress<'_>>,
     ) -> Option<E2eTable> {
         if !map.judges_samples() {
@@ -655,8 +881,16 @@ impl E2eMemory {
             None,
         )?;
         let fold = self.fold.fold_mut()?;
+        fold.number_transfers(ids);
         fold.forget_judged_not_held(dissection);
         fold.judgements().cloned()
+    }
+
+    /// The number of the row the transfer `number` began on, asked when it
+    /// began; `None` for a row the handle gave none.
+    pub(crate) fn begun_seq(&self, number: u64) -> Option<u64> {
+        let judged = self.fold.fold()?.judgements()?;
+        judged.begun(number)?.0.seq?
     }
 
     /// The transfers met so far, under the text of the last call; `None` when

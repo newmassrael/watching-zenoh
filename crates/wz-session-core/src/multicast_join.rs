@@ -167,7 +167,7 @@ pub fn encode_join_into<S: SceSink>(
         zid: Bounded::lent(&zid),
         s: if params.join_advertises_caps() {
             Some(JoinS {
-                sn_res: pack_res_cbyte(params.seq_num_res, params.req_id_res),
+                sn_res: pack_res_cbyte(params.join_seq_num_res(), params.req_id_res),
                 batch_size: params.batch_size,
             })
         } else {
@@ -1003,6 +1003,60 @@ mod tests {
             validate_join(&join, &p).is_some(),
             "same-config group admits the advertised caps"
         );
+    }
+
+    /// A Join states the group's own width under `join-sn-resolution` = `own` and the protocol
+    /// default under `default`, the batch beside it either way; a group at the default width
+    /// writes the same Join under both. Turned red by `encode_join_into` packing
+    /// `params.seq_num_res` in place of [`MulticastParams::join_seq_num_res`].
+    #[test]
+    fn a_join_states_the_width_its_policy_names() {
+        use crate::policy::JoinSnResolution;
+        let narrow = |value| {
+            let mut p = MulticastParams {
+                seq_num_res: 0x00,
+                ..protocol_default_params(&[0x01, 0x02, 0x03, 0x04])
+            };
+            p.policy
+                .select_join_sn_resolution(value)
+                .expect("inside the domain");
+            p
+        };
+        let stated = |p: &MulticastParams| {
+            decode_join(&join0(p))
+                .expect("JOIN decodes")
+                .s
+                .map(|s| unpack_res_cbyte(s.sn_res).0)
+        };
+        let own = narrow(JoinSnResolution::Own);
+        assert_eq!(stated(&own), Some(own.seq_num_res), "the group's own width");
+        let default = narrow(JoinSnResolution::Default);
+        assert_eq!(
+            stated(&default),
+            None,
+            "the default width at the default batch is the minimal Join"
+        );
+        let batched = MulticastParams {
+            batch_size: 2_048,
+            ..narrow(JoinSnResolution::Default)
+        };
+        assert_eq!(
+            stated(&batched),
+            Some(PROTOCOL_DEFAULT_RESOLUTION),
+            "the default width beside a batch of its own"
+        );
+        for value in [JoinSnResolution::Own, JoinSnResolution::Default] {
+            let mut wide = protocol_default_params(&[0x01, 0x02, 0x03, 0x04]);
+            wide.policy
+                .select_join_sn_resolution(value)
+                .expect("inside the domain");
+            assert_eq!(
+                join0(&wide),
+                join0(&protocol_default_params(&[0x01, 0x02, 0x03, 0x04])),
+                "a group at the default width writes one Join under {}",
+                value.id()
+            );
+        }
     }
 
     // ── R2417: the JOIN's protocol PATCH level (id 0x7), the per-peer

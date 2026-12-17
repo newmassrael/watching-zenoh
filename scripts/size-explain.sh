@@ -13,6 +13,11 @@
 # The run provisions the pinned Kconfig interpreter before it reads a case (the provisioner is
 # idempotent): a machine without it ended every such run on "kconfiglib is not installed".
 #
+# Its cases are built with the C compiler the tree pins (scripts/lib/pinned_cc.py, first on PATH and
+# named by CC and CXX), so an explanation reads the bytes that compiler makes, on any machine; a
+# machine without it is refused by name. Reports made before the pin read the machine's own cc and
+# are not comparable with those made after it.
+#
 # The memory is stated here. bx learns what a command needs from the past runs of the same words,
 # and the pattern and the cases are words, so each new pattern is a command bx has not seen and its
 # request was guessed from others; guesses of 1090 MB and 1154 MB were killed for memory
@@ -37,6 +42,9 @@ if [ "${1:-}" = "--here" ]; then
         printf '%s\n' "$log" >&2
         die "the pinned Kconfig interpreter could not be provisioned"
     fi
+    pinned_cc="$(python3 -I scripts/lib/pinned_cc.py --exports)" \
+        || die "not the pinned C compiler (pinned_cc.py said why above)"
+    eval "$pinned_cc"
     pattern="$1"
     shift
     # shellcheck source=scripts/lib/artifact-root.sh

@@ -51,8 +51,10 @@ pub(in crate::engine) const fn image_block_layout<
 /// plan that counted less than its tables take refusing the open rather than writing past the
 /// arena. The region holds the state's own tables in
 /// fields of it (`StatePlaces`), and the application's tables, which their maker binds. What was
-/// lent before a refusal goes back with the arena. Out of line, one body for every source the open
-/// is made over. The plan is read where it lies, so the open's frame never holds or moves it. What
+/// lent before a refusal goes back with the arena. Inlined into the open's one body
+/// (`Session::assemble`), its one caller, which every image makes over one source: a call between
+/// them packed what the open decided into values and the lend unpacked them again. The plan is
+/// read where it lies, so the open's frame never holds or moves it. What
 /// was lent is written where the engine keeps it, at the engine's place in the session's image,
 /// field by field from the local each part was made in, and the table of faces, where it is not
 /// made in this frame, by its maker there (`write_face_table`), after the lend's last refusal: a
@@ -62,7 +64,7 @@ pub(in crate::engine) const fn image_block_layout<
 /// opens, so a refusal of the open after this has nothing of theirs to take back. The rows of a
 /// program's transport are in its table from here, so they are lent with a count of the block,
 /// which the links keep until the rows are withdrawn (`SessionArena::keeps_rows`).
-#[inline(never)]
+#[inline(always)]
 pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -245,9 +247,9 @@ pub(in crate::engine) fn lend_session<
         )
     }?;
     // A region whose faces come and go lends, after its head, the pools of what the peers write,
-    // which each face's tables find through the key arena's directory, and a block for each place
-    // of the face table, the place then the span its set is lent its rows from, so a face's bytes
-    // lie in one run; written by nothing until a face first takes the place.
+    // which each face's tables find through the key arena's directory, and the places of the face
+    // table as one run, a set holding no row of its own beside its place; written by nothing until
+    // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
         wz_session_core::peer_tables::lend_peer_pools(arena.arena_mut(), keys, plan.peers().pools)

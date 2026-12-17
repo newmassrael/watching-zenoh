@@ -67,6 +67,43 @@ use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, Session};
 
+#[cfg(feature = "link-takeover")]
+std::thread_local! {
+    /// The answer of the package this thread opens its sessions under
+    /// ([`under_takeover_package`]), or none: the build's own.
+    static TAKEOVER_PACKAGE: core::cell::Cell<
+        Option<Option<wz_session_core::link_admission::TakesOver>>,
+    > = const { core::cell::Cell::new(None) };
+}
+
+/// The answer of the package a session this thread opens is under, where a test opens it under one
+/// of its own ([`under_takeover_package`]).
+#[cfg(feature = "link-takeover")]
+pub(crate) fn takeover_package() -> Option<Option<wz_session_core::link_admission::TakesOver>> {
+    TAKEOVER_PACKAGE.with(core::cell::Cell::get)
+}
+
+/// What `opening` returns, each session it opens on this thread under the package `P` as though its
+/// `link-takeover` were `package`: a test's package stands where the build's slot states no
+/// answer, and so where the build's domain cannot hold `package`. The sessions opened after it are
+/// the build's own again.
+#[cfg(all(
+    feature = "link-takeover",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, R>(
+    opening: impl FnOnce() -> R,
+) -> R {
+    use wz_session_core::link_admission::takeover_by;
+    use wz_session_core::policy::LinkTakeover;
+    TAKEOVER_PACKAGE.with(|answer| answer.set(Some(takeover_by::<P>(LinkTakeover::Package))));
+    let opened = opening();
+    TAKEOVER_PACKAGE.with(|answer| answer.set(None));
+    opened
+}
+
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
 /// form holds a link, and read as the one type the engine composes of them
@@ -388,7 +425,8 @@ enum Command {
     /// held when the link came up.
     #[cfg(any(
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        feature = "declaration-sync-lose-link"
     ))]
     FinishInitial,
     /// Spend the next number of the reliable channel and send nothing on it: the next reliable
@@ -582,10 +620,32 @@ fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'stat
     }
 }
 
+/// The name [`Seen::entity_changes`] gives the declaration `body` where it declares or retracts a
+/// subscriber, a queryable or a token, and `None` for any other.
+#[cfg(feature = "push")]
+fn entity_change(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> Option<&'static str> {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    Some(match body {
+        V::CodecZenohDeclSubscriber(_) => "subscriber",
+        V::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+        V::CodecZenohDeclQueryable(_) => "queryable",
+        V::CodecZenohUndeclQueryable(_) => "undeclare-queryable",
+        V::CodecZenohDeclToken(_) => "token",
+        V::CodecZenohUndeclToken(_) => "undeclare-token",
+        _ => return None,
+    })
+}
+
 /// What reached the router.
 #[derive(Default)]
 struct Seen {
     declares: usize,
+    /// Each declaration and retraction of a subscriber, a queryable or a token the router was told,
+    /// as [`entity_change`] names it, with how many samples the router had received when it
+    /// arrived, in the order they arrived: what a test reads whether a declaration came whole
+    /// behind a put by (`tests::short_writes`).
+    #[cfg(feature = "push")]
+    entity_changes: Vec<(&'static str, usize)>,
     /// Whether the router's session read a Close of its peer, rather than the end of its link
     /// alone.
     #[cfg(feature = "push")]
@@ -633,6 +693,9 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "query")]
     request_wire: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// As `undeclared_pushes`, of the queries.
+    #[cfg(feature = "query")]
+    undeclared_requests: Vec<wz_session_core::wire_id::ExprId>,
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
@@ -1264,6 +1327,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {
                         seen.declares += 1;
+                        #[cfg(feature = "push")]
+                        if let Some(kind) = entity_change(&declare.body) {
+                            let heard = seen.samples.len();
+                            seen.entity_changes.push((kind, heard));
+                        }
                         #[cfg(all(
                             feature = "liveliness",
                             any(feature = "push", feature = "listen", wz_initial_final)
@@ -1519,6 +1587,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &request.keyexpr.body,
                             );
+                        if id != 0 && !seen.keyexprs.contains(&u64::from(id)) {
+                            seen.undeclared_requests.push(id);
+                        }
                         seen.request_wire.push((id, rest.map(str::to_owned)));
                         seen.request_qos.push(
                             wz_session_core::sample::extract_qos_in(
@@ -1944,7 +2015,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
+                feature = "declarations-synced-event",
+                feature = "declaration-sync-lose-link"
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
@@ -2220,23 +2292,34 @@ fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
     wz_session_core::sample::TimestampHint::new(0x6000_0000_0000_0001, &[zid; 4]).unwrap()
 }
 
-/// The defaults with the values of the `fixed-keys` profile over them, the snapshot a document
-/// that names it opens a session with. The test build keeps every value of every policy in its
-/// domain (`policy-selection`, a dev-dependency), so each statement is selected.
-/// Read by the tests of the profile's key ids and of its write filter, both of a listening build.
+/// The values a node selects when every node of its deployment holds one dictionary of key ids
+/// and the others send no declarations: keys named by the dictionary, a zid headed by the node's
+/// own address, the replay paced, a query on an id nobody declared answered at once, and a write
+/// filter that asks no peer.
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
-fn fixed_keys_policy() -> wz_session_core::policy::SessionPolicy {
+const SHARED_DICTIONARY_VALUES: [(&str, &str); 6] = [
+    ("key-wire-form", "shared"),
+    ("handshake-cookie", "fixed"),
+    ("declaration-sync-pacing", "on"),
+    ("query-unanswerable-final", "empty-final"),
+    ("zid-derivation", "address-ports"),
+    ("write-filter-scope", "off"),
+];
+
+/// The defaults with [`SHARED_DICTIONARY_VALUES`] over them. The test build keeps every value of
+/// wz's own of every policy in its domain (`policy-selection`, a dev-dependency), so each value is selected.
+/// Read by the tests of the dictionary's key ids and of the write filter, both of a listening build.
+#[cfg(all(feature = "shared-key-ids", feature = "listen"))]
+fn shared_dictionary_policy() -> wz_session_core::policy::SessionPolicy {
     use wz_session_core::policy::POLICIES;
-    use wz_session_core::policy_document::Profile;
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    let profile = Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
-    for statement in profile.statements {
+    for (id, value) in SHARED_DICTIONARY_VALUES {
         let entry = POLICIES
             .iter()
-            .find(|entry| entry.id() == statement.policy)
-            .expect("a profile states declared policies");
+            .find(|entry| entry.id() == id)
+            .expect("each value names a declared policy");
         entry
-            .select(&mut policy, statement.value)
+            .select(&mut policy, value)
             .expect("policy-selection keeps every value in the test build's domain");
     }
     policy
@@ -4732,8 +4815,10 @@ fn a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent() {
 /// its wait tries the session again, spinning, rather than blocking on its lock, and is sent once
 /// the read lets go: the read holds no send and lets go within its take. The CONTROL is the read
 /// step's hold above, which the same publish waits for blocked, with no spin.
-// Two threads on one session at once, which a build of one thread does not have.
-#[cfg(all(feature = "push", feature = "threads"))]
+// Two threads on one session at once, which a build of one thread does not have. A publish under
+// the session's send lock tries that lock alone, which no read holds, and takes the session as any
+// send does.
+#[cfg(all(feature = "push", feature = "threads", not(wz_send_lock)))]
 #[test]
 fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
     use wz_session_core::qos::CongestionControl;
@@ -5476,6 +5561,7 @@ struct WatchedUdp(host::UdpSocket);
 #[cfg(all(feature = "push", feature = "threads"))]
 impl DatagramSocket for WatchedUdp {
     type Error = host::NetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     type Net = ();
 
@@ -6879,6 +6965,34 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
     }
 }
 
+/// The cookie key a build with Mbed TLS draws builds its MACs on that library's SHA-256, and they
+/// are the MACs a key of the same bytes built on `sha2`'s makes: the cookie a session mints and
+/// checks is HMAC-SHA256 whichever compression the build links. Turned red by a channel hash that
+/// is not SHA-256 over its two parts joined.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn a_cookie_key_on_the_channels_sha256_macs_as_one_on_sha2s() {
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+    use wz_session_core::signing_key::{cookie_payload_tag, cookie_payload_tag_verify};
+
+    struct Fills(u8);
+    impl EntropySource for Fills {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            buf.fill(self.0);
+            Ok(())
+        }
+    }
+
+    let channel = SigningKey::from_entropy_hashed_by(&mut Fills(0x0b), crate::tls::sha256_two)
+        .expect("a filled draw");
+    let soft = SigningKey::from_entropy(&mut Fills(0x0b)).expect("a filled draw");
+    for payload in [&b""[..], &b"probe"[..], &[0xa5; 200][..]] {
+        let tag = cookie_payload_tag(&channel, payload);
+        assert_eq!(tag, cookie_payload_tag(&soft, payload));
+        assert!(cookie_payload_tag_verify(&channel, payload, &tag));
+    }
+}
+
 /// Bytes the open makes a zid of (drawn or derived) are refused when they are no zid: all zero
 /// bytes, none, and seventeen are refused, and one and sixteen, trailing zeros trimmed, are the
 /// zid the session announces.
@@ -7701,6 +7815,13 @@ mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]
 mod declare_on_use;
+// A session whose links to a node it stands north of are told a key expression as the node asks.
+#[cfg(all(
+    feature = "keyexpr-declare-on-interest",
+    feature = "listen",
+    feature = "interest-answer"
+))]
+mod declare_on_interest;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
@@ -7942,6 +8063,12 @@ mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
+// A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
+#[cfg(feature = "link-dtls")]
+mod dtls_keys;
+// Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
+#[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
+mod host_dtls;
 // Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     any(feature = "tls-rustls", feature = "tls-mbedtls"),
@@ -8002,6 +8129,9 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
+// A session asks no node it stands north of: its Interests and snapshots go to the others alone.
+#[cfg(feature = "listen")]
+mod south_interest;
 // A listener's read that meets its client's face's place held by a send of another host thread.
 #[cfg(all(
     feature = "interest-answer",
@@ -8043,6 +8173,19 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// What a session does with a message its link's step does not take, read on the wire of its
+// streams.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    debug_assertions,
+    wz_face_places
+))]
+mod receive_table;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
@@ -8075,6 +8218,17 @@ mod listen_host;
     )
 ))]
 mod gap_after_sync;
+// The pacing of a UDP link's fragments (`datagram-fragment-pacing`) on the simulated network.
+#[cfg(all(feature = "fragment-pacing", feature = "push"))]
+mod fragment_pacing;
+// A peer that never ends its initial declarations under each value of
+// `declaration-sync-timeout`, over a link the session accepted and one it dialled.
+#[cfg(all(
+    feature = "declaration-sync-lose-link",
+    feature = "listen",
+    feature = "push"
+))]
+mod sync_timeout;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(
@@ -8192,6 +8346,8 @@ mod region;
 #[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
 mod late_rows;
 mod replay;
+#[cfg(all(feature = "push", feature = "std"))]
+mod replay_names;
 // What a new link's peer reads of the session's declarations, for each value of the pace.
 mod declaration_pace;
 #[cfg(all(

@@ -1,0 +1,10 @@
+title = "a report's legs noted and settled, and a stated write sent, by one body each: 3,468 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "report-legs-1217"
+change = "I80f22433b55d6f479c5dd75394b43dd255ab5b34"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+families = ["publish-tx", "query"]
+cases = ["*"]
+owner = "ship-caps-1216"

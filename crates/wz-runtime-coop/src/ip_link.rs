@@ -39,12 +39,17 @@ use crate::stream_link::StreamFlow;
     feature = "vsock",
     feature = "quic"
 ))]
-use crate::{
-    erased_socket::HoldsSocket,
-    link_cells::CellSource,
-    link_storage::BufferSource,
-    stream_link::{link_over_in, stream_ends_fit, StreamSocket, STREAM_RX_CAPACITY},
-};
+use crate::stream_link::{link_over_in, stream_ends_fit, StreamSocket, STREAM_RX_CAPACITY};
+#[cfg(all(feature = "dtls", feature = "udp-listen"))]
+use crate::udp_link::{datagram_ends_fit, DatagramSocket};
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
+))]
+use crate::{erased_socket::HoldsSocket, link_cells::CellSource, link_storage::BufferSource};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
@@ -129,7 +134,7 @@ where
 
 /// A stack that places a stream link a stack wrapping it makes (a `ws/` link, a `unixpipe/` one),
 /// in a cell of the session's table, as one of its own links: its body's stream variant
-/// ([`LinkBody::Stream`]), read as the stack's set reads every link of the stack, so such a link
+/// ([`LinkBody::Flow`]), read as the stack's set reads every link of the stack, so such a link
 /// is no kind of its own. The wrapping stack makes the link where the cell holds it and hands it
 /// to the session as [`Self::opened`] hands it.
 pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
@@ -155,6 +160,28 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
 }
 
+/// A stack that listens on a port over a datagram socket a stack wrapping it opens (a `dtls/`
+/// port's socket, which seals each peer's datagrams and hands them up opened, from the address
+/// each came from) as on a `udp/` port of its own: each peer it tells apart a link of its own,
+/// placed as [`PlacesStream`] places every link, a datagram link being a flow as a stream is.
+#[cfg(all(feature = "dtls", feature = "udp-listen"))]
+pub trait ListensOver<N: CountKind>: PlacesStream<N> {
+    /// The port over a socket of `Q`.
+    type PortOver<Q: DatagramSocket + 'static>: crate::session_drive::LinkListener<Self::Pump, N>
+    where
+        N::Flag: crate::ip_stack::HoldsDatagram<Q, N>;
+
+    /// The port over the socket `bind` binds, asked only once the port's memory and cell are
+    /// had, so a refused port binds nothing.
+    fn port_over<Q>(
+        &self,
+        bind: impl FnOnce() -> Result<Q, LinkOpenError>,
+    ) -> Result<Self::PortOver<Q>, LinkOpenError>
+    where
+        Q: DatagramSocket + 'static,
+        N::Flag: crate::ip_stack::HoldsDatagram<Q, N>;
+}
+
 /// What every stream link a wrapping stack makes over a stream of its own (a `unixpipe/` pair of
 /// FIFOs, a `quic/` connection) is given besides the stream: the session's tables and cells when it
 /// lent them, the slots its frames are encoded into, and whether its owner waits.
@@ -162,7 +189,8 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     feature = "unixpipe",
     feature = "unixsock-stream",
     feature = "vsock",
-    feature = "quic"
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
 ))]
 pub(crate) struct WrappedShape<N: CountKind> {
     pub(crate) lent: N::Buffers,
@@ -185,7 +213,8 @@ pub(crate) struct WrappedShape<N: CountKind> {
     feature = "unixpipe",
     feature = "unixsock-stream",
     feature = "vsock",
-    feature = "quic"
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
 ))]
 impl<N: CountKind> Clone for WrappedShape<N> {
     fn clone(&self) -> Self {
@@ -197,7 +226,8 @@ impl<N: CountKind> Clone for WrappedShape<N> {
     feature = "unixpipe",
     feature = "unixsock-stream",
     feature = "vsock",
-    feature = "quic"
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
 ))]
 impl<N: CountKind> Copy for WrappedShape<N> {}
 
@@ -205,7 +235,8 @@ impl<N: CountKind> Copy for WrappedShape<N> {}
     feature = "unixpipe",
     feature = "unixsock-stream",
     feature = "vsock",
-    feature = "quic"
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
 ))]
 impl<N: CountKind> Default for WrappedShape<N> {
     fn default() -> Self {
@@ -227,7 +258,8 @@ impl<N: CountKind> Default for WrappedShape<N> {
     feature = "unixpipe",
     feature = "unixsock-stream",
     feature = "vsock",
-    feature = "quic"
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
 ))]
 impl<N: CountKind> WrappedShape<N> {
     /// The same shape for sessions that count the handles on a link as `M` does: what the links
@@ -253,6 +285,12 @@ impl<N: CountKind> WrappedShape<N> {
     /// The stream link over `stream`, its connection made: buffers claimed as every link's of the
     /// stack are, refused when the rows of the build do not name both its ends, made in a cell
     /// when the stack was lent some. The link is placed by the stack `T` as one of its own.
+    #[cfg(any(
+        feature = "unixpipe",
+        feature = "unixsock-stream",
+        feature = "vsock",
+        feature = "quic"
+    ))]
     pub(crate) fn link<S, T>(&self, stream: S) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
     where
         S: StreamSocket + 'static,
@@ -272,6 +310,37 @@ impl<N: CountKind> WrappedShape<N> {
             link.hold_interfaces_to(self.interfaces);
             #[cfg(feature = "handshake-sieve")]
             link.read_handshakes_through(self.reads_through);
+            link
+        })?;
+        Ok(T::opened(placed))
+    }
+
+    /// The datagram link over `socket`, its session with `peer` made: buffers claimed as
+    /// [`Self::link`] claims a stream's, its receive buffer the longest frame one of the socket's
+    /// datagrams carries (`DatagramSocket::LINK`), refused and placed as a stream's are. The link
+    /// is placed by the stack `T` as one of its own datagram links.
+    #[cfg(all(feature = "dtls", feature = "udp-listen"))]
+    pub(crate) fn datagram_link<S, T>(
+        &self,
+        socket: S,
+        peer: core::net::SocketAddr,
+    ) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
+    where
+        S: DatagramSocket + 'static,
+        N::Flag: HoldsSocket<S>,
+        T: PlacesStream<N>,
+    {
+        let (rx, tx) = self
+            .lent
+            .buffers(S::LINK.mtu, self.tx_slots, self.tx_capacity)?;
+        let fits = datagram_ends_fit(&socket, Some(peer));
+        let placed = T::place(&self.cells, fits, |place| {
+            let link = StreamFlow::with_peer_in(place, socket, Some(peer), rx, tx);
+            if self.owner_waits {
+                link.wait_by_owner();
+            }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(self.interfaces);
             link
         })?;
         Ok(T::opened(placed))
@@ -322,7 +391,7 @@ macro_rules! places_behind_tables {
                 $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
                     cells,
                     fits,
-                    |place| $crate::link_body::LinkBody::stream_in(place, make),
+                    |place| $crate::link_body::LinkBody::flow_in(place, make),
                 )
             }
 
@@ -595,6 +664,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn lends_until_next_receive(&self) -> bool {
         self.0.lends_until_next_receive()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        self.0.wake_on_input(waker);
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

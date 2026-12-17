@@ -1,0 +1,7 @@
+title = "the sieve's and the groupless images' group rows, read again after the steps that emptied them"
+design = "docs/size/steps/step-choice.md"
+section = "3"
+status = "not-started"
+families = ["sieve", "multicast"]
+cases = ["*"]
+owner = "unowned"

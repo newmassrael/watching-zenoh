@@ -28,7 +28,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 #[cfg(not(wz_in_place))]
-use wz_runtime_coop::session_drive::{LinkWaits, WaitOn, LOOK_US};
+use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_in_place))]
 use wz_session_core::link::{LinkCause, LinkCauseKind};
@@ -42,7 +42,7 @@ use wz_session_core::session_tables::DeclaredTable;
 use wz_session_core::WhatAmI;
 
 #[cfg(not(wz_in_place))]
-use super::super::{blocking_wait_us, sleep_us, LinkSessionOf, SinkOf, Timing};
+use super::super::{blocking_wait_us, LinkSessionOf, SinkOf, Timing};
 use super::super::{link_sets, tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
 use super::SendTo;
@@ -112,9 +112,10 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// Send `change` to the link of the face at `at` through `legs`, which waits for the link's room
 /// in the send as a message that may not be dropped does. An operation waited for it before its
 /// take (`Session::wait_links_room`), so this one waits for a frame past the operation's first,
-/// and for a replay's, and for no link that wait was spent on. A link whose wait was spent ends
-/// whatever the session's expiry policy, for its peer was not told what stands: the next link is
-/// told it.
+/// and for a replay's, and asks a link that wait was spent on once, as a send whose wait was
+/// spent, which settles it by the session's expiry policy where it still finds no room. A link
+/// that took no change ends whatever that policy, for its peer was not told what stands: the next
+/// link is told it.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
@@ -132,14 +133,18 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     else {
         return Sent::Took;
     };
+    // A link whose wait was spent before the take is settled by its send, once.
     #[cfg(all(feature = "push", wz_send_lock))]
-    let waits = !legs.spent.has(at);
+    let ask = legs
+        .spent
+        .has(at)
+        .then_some(wz_session_core::session_actions::RoomAsk::Spent);
     #[cfg(not(all(feature = "push", wz_send_lock)))]
-    let waits = true;
+    let ask = None;
     let asked = OwedSend {
         delta: change,
         push_id,
-        waits,
+        ask,
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };
@@ -212,12 +217,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             return Sent::Refused;
         }
         // The send made after the wait writes what the link owes before it asks for room.
-        match room_of(core, at) {
-            Some(on) => {
-                let _ = core.engine.rooms.waits().wait_room(on, left_us);
-            }
-            None => sleep_us(LOOK_US),
-        }
+        super::super::wait_owed(core.engine.rooms.waits(), room_of(core, at), left_us);
         wire.actions.offer_kept();
     }
 }
@@ -326,7 +326,11 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 /// and a pace of it can count the end in its burst (`ReplayPacing::FINAL_IN_BURST_REACHABLE`), so
 /// every other build holds the one walk out of line, [`tell_rows`].
 #[inline(never)]
-fn tell_turn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+fn tell_rows_counted<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
     core: &EngineState<L, C, Abi>,
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
@@ -458,7 +462,7 @@ pub(super) fn transfer<
     #[cfg(not(feature = "liveliness"))]
     let asks = true;
     let (next, walked, sent) = if cfg!(wz_initial_final) && ReplayPacing::FINAL_IN_BURST_REACHABLE {
-        tell_turn(core, at, legs, from..usize::MAX, most, asks, walk)
+        tell_rows_counted(core, at, legs, from..usize::MAX, most, asks, walk)
     } else {
         let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, asks, walk);
         (next, walked, 0)

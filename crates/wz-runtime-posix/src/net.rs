@@ -4,7 +4,7 @@
 //! The host profile's network seam: UDP over the kernel's own sockets, IPv4 and IPv6.
 //!
 //! [`PosixUdpSocket`] is the socket `wz_runtime_coop::udp_link` is written against
-//! ([`DatagramSocket`]); the session's link over it is that module's `DatagramFlow`, and
+//! ([`DatagramSocket`]); the session's link over it is `stream_link::StreamFlow`, and
 //! `slot::PosixStack` opens it, beside the stream socket of `stream`, as the stack the slot
 //! profile's session host is given. Nothing here allocates: the socket is a file descriptor and
 //! the address it is bound to.
@@ -1097,6 +1097,7 @@ impl<const N: usize> Rooms<N> {
 
 impl DatagramSocket for PosixUdpSocket {
     type Error = PosixNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     const RESOLVES: bool = true;
 
@@ -1158,6 +1159,16 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         set_receive_timeout_ms(self.fd, ms).is_ok()
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
+    // The thread's sleep for the time, measured on the host's monotonic clock: a wait on the socket
+    // would end at each datagram queued for it, which the held sender does not read.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
     }
 
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {

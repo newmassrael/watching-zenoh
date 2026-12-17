@@ -496,6 +496,9 @@ pub use engine::HistoryShareRefused;
 /// The thread that runs those turns beside the read, on a host with `std`.
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use engine::LeaseTask;
+/// Why a session's fragments cannot be paced in this build ([`OpenError::FragmentPacing`]).
+#[cfg(feature = "fragment-pacing")]
+pub use engine::PacingRefused;
 /// Why a session runs no task a path asks ([`OpenError::PathTasks`]).
 #[cfg(feature = "link-settings")]
 pub use engine::PathTaskRefused;
@@ -505,6 +508,9 @@ pub use engine::ProgramTaskRefused;
 /// The deadlines a program states of a session's read task's start and stop.
 #[cfg(feature = "task-deadlines")]
 pub use engine::ReadTaskTiming;
+/// What a read the program made came to, where the program steps its reads.
+#[cfg(not(feature = "threads"))]
+pub use engine::ReadTook;
 /// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
@@ -513,15 +519,17 @@ pub use engine::RuntimeVariableRefused;
 pub use engine::SessionPhase;
 #[cfg(feature = "task-attributes")]
 pub use engine::TaskAttributesRefused;
+/// What a session's transport is, which the doors a program steps answer by.
+pub use engine::TransportHeld;
 pub use engine::{
-    AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
-    CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
-    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life,
-    LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
-    OpenUntil, PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
-    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,
-    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
-    SessionUsrPwd, StartRefused, StepReport,
+    AfterStart, BatchStepped, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks,
+    CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold,
+    GossipAsk, HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead,
+    Life, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence,
+    OpenRetry, OpenUntil, PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session,
+    SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
+    SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
+    SessionTransport, SessionUsrPwd, StartRefused, StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

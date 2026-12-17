@@ -1,0 +1,9 @@
+title = "one locator reader, in the driver, for links, groups and scouts"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.2"
+status = "not-started"
+families = ["text", "multicast", "scouting"]
+cases = ["*"]
+owner = "ws-text-scout-1216"
+estimate = [2100, 3200]
+deletes = ["read_endpoint", "EndpointView::link_config", "EndpointView::host_port", "parse_group_locator", "parse_multicast_locator", "LinkTexts::copied", "Session::dialled_text"]

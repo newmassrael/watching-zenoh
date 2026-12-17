@@ -34,9 +34,7 @@ use std::net::{IpAddr, Ipv4Addr};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{BatchStep, SessionDrive, WireKey};
-#[cfg(all(feature = "listen", feature = "connectivity"))]
-use wz_capi_port::{EntityOrder, SubscriberSink};
+use wz_capi_port::{BatchStep, EntityOrder, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -46,7 +44,6 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
-#[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::tx_deadline::PushDeadline;
 use wz_session_core::tx_ring::RING_RECORDS;
@@ -326,6 +323,184 @@ fn assert_the_waits(sim: &Sim, puts: &Cut, cut: usize) {
     );
 }
 
+/// What a row of [`a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put`]
+/// declares, or retracts, behind the cut put: each kind of entity the build declares to its peers.
+#[derive(Clone, Copy, Debug)]
+enum Told {
+    Subscriber,
+    #[cfg(feature = "queryable")]
+    Queryable,
+    #[cfg(feature = "liveliness")]
+    Token,
+}
+
+impl Told {
+    /// Every kind the build declares.
+    const ALL: &'static [Self] = &[
+        Self::Subscriber,
+        #[cfg(feature = "queryable")]
+        Self::Queryable,
+        #[cfg(feature = "liveliness")]
+        Self::Token,
+    ];
+
+    /// The order of an entity of this kind, its callback answering nothing.
+    fn order(self) -> EntityOrder {
+        match self {
+            Self::Subscriber => EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+            #[cfg(feature = "queryable")]
+            Self::Queryable => EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_query, _row, _queryable| {}),
+            ),
+            #[cfg(feature = "liveliness")]
+            Self::Token => EntityOrder::token(),
+        }
+    }
+
+    /// The name the stand-in gives this kind's declaration, or its retraction where `retracted`
+    /// (`tests::entity_change`).
+    fn named(self, retracted: bool) -> &'static str {
+        match (self, retracted) {
+            (Self::Subscriber, false) => "subscriber",
+            (Self::Subscriber, true) => "undeclare-subscriber",
+            #[cfg(feature = "queryable")]
+            (Self::Queryable, false) => "queryable",
+            #[cfg(feature = "queryable")]
+            (Self::Queryable, true) => "undeclare-queryable",
+            #[cfg(feature = "liveliness")]
+            (Self::Token, false) => "token",
+            #[cfg(feature = "liveliness")]
+            (Self::Token, true) => "undeclare-token",
+        }
+    }
+}
+
+/// How many samples `peer` had heard when each declaration or retraction named `named` reached
+/// it, in the order they reached it.
+fn told_behind(peer: &StandIn, named: &str) -> Vec<usize> {
+    peer.seen(|seen| {
+        seen.entity_changes
+            .iter()
+            .filter(|(kind, _)| *kind == named)
+            .map(|(_, heard)| *heard)
+            .collect()
+    })
+}
+
+/// A declaration or a retraction of each kind of entity the build tells its peers (a subscriber, a
+/// queryable, a token), made while the stream holds part of a put's frame, is answered at once and
+/// waits for nothing, and its peer reads the put whole and then the declaration, once, when the
+/// stream takes bytes again; both sessions stand. The call waits for the room where the session
+/// keeps nothing of what its peers were told (`wz_told_at_once`), the link's ring having no place
+/// for what it owes. An Interest is not a row: its peer answers it, and it is not owed as these
+/// are. CONTROLS: an entity retracted was told on a link with room; the cut took part of a frame
+/// longer than it; and the peer of a call that did not wait had heard neither the put nor the
+/// declaration before the room came back. Turned red by a declaration written into the rest of
+/// the frame, read ahead of the put or lost for want of room (`Replays::tell_owed`,
+/// `StreamFlow::tx_offer`), by a call that waits for room where its declaration can be owed, or
+/// by one that ends the link it finds full.
+#[test]
+fn a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put() {
+    each_seed(|seed| {
+        for &kind in Told::ALL {
+            for retracted in [false, true] {
+                for cut in CUTS {
+                    let row = format!("({kind:?}, retracted {retracted}, cut {cut})");
+                    let sim = Sim::new(seed);
+                    let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+                    let publisher = publisher(&sim);
+                    sim.rest(&publisher);
+                    let declare = || {
+                        publisher
+                            .declare_entity_on_wire(KEY, WireKey::literal(), None, kind.order())
+                            .expect("a session with ids left declares")
+                            .id
+                    };
+                    let standing = retracted.then(|| {
+                        let entity = declare();
+                        sim.rest(&publisher);
+                        assert_eq!(
+                            told_behind(&peer, kind.named(false)).len(),
+                            1,
+                            "CONTROL {row}: the peer is told the entity on a link with room"
+                        );
+                        entity
+                    });
+                    sim.cut_the_next_write(STAND_IN_AT, cut);
+                    let torn = payload(4, 0, PAYLOAD);
+                    publisher
+                        .publish_on_wire_all(
+                            KEY,
+                            &WireKey::literal(),
+                            &torn,
+                            &put(CongestionControl::Block),
+                        )
+                        .expect("a blocking put whose frame the stream took in part is sent");
+                    let reads_again = sim.clock().now_us()
+                        + if cfg!(wz_told_at_once) {
+                            READS_AGAIN_US
+                        } else {
+                            0
+                        };
+                    if cfg!(wz_told_at_once) {
+                        sim.room_again_at(STAND_IN_AT, reads_again);
+                    }
+                    match standing {
+                        Some(entity) => assert!(
+                            matches!(
+                                publisher.undeclare_entity(entity),
+                                wz_capi_port::Retraction::Retracted
+                            ),
+                            "{row} the retraction ends the entity"
+                        ),
+                        None => {
+                            declare();
+                        }
+                    }
+                    assert_eq!(
+                        sim.clock().now_us(),
+                        reads_again,
+                        "{row} when the call returned"
+                    );
+                    assert_one_write_cut(&sim, cut);
+                    let named = kind.named(retracted);
+                    if !cfg!(wz_told_at_once) {
+                        assert_heard(&heard(&peer), &[], "CONTROL: the stream holds the put");
+                        assert!(
+                            told_behind(&peer, named).is_empty(),
+                            "CONTROL {row}: the stream holds the declaration"
+                        );
+                    }
+                    sim.give_room(STAND_IN_AT);
+                    sim.rest(&publisher);
+                    assert_heard(
+                        &heard(&peer),
+                        std::slice::from_ref(&torn),
+                        "the peer hears the put whole",
+                    );
+                    assert_eq!(
+                        told_behind(&peer, named),
+                        [1],
+                        "{row} the peer is told it once, behind the put"
+                    );
+                    assert!(!peer.ended(), "{row} the peer's session ended");
+                    assert!(
+                        !SessionDrive::is_closed(&*publisher),
+                        "{row} the publisher's session closed"
+                    );
+                    assert_eq!(publisher.faces_up(), 1, "{row} the link is down");
+                }
+            }
+        }
+    });
+}
+
 /// A peer's frame the stream takes in part, wherever the write is cut (inside the batch's length,
 /// right behind it, partway, short of its end), is finished before any other frame is written:
 /// the peer stand-in hears every put written, each whole and in the order put, its session not
@@ -473,6 +648,262 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
             );
             assert!(!peer.ended(), "(cut {cut}) the peer's session ended");
         }
+    });
+}
+
+/// A client's flush of its batch window returns once its link wrote the batch whole, wherever the
+/// stream cut the write, as zenoh-pico's client writes its batch to its blocking socket before the
+/// flush returns (`vendor/zenoh-pico/src/transport/common/tx.c`
+/// @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`): the flush spends the session's clock
+/// until the peer reads again, and the peer hears every put of the window whole. CONTROL: one
+/// write was cut. Turned red by a flush that hands its batch to the link and returns with the
+/// rest of it owed (`Session::batch_all`).
+#[test]
+fn a_clients_flush_returns_once_its_link_wrote_the_batch_whole() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let client = sim.open_ip(CoopConfig {
+                whatami: WhatAmI::Client,
+                ..publisher_config(&sim)
+            });
+            sim.rest(&client);
+            assert_eq!(client.batch_all(BatchStep::Start), 1);
+            let expected: Vec<_> = (0..3)
+                .map(|n| {
+                    let payload = payload(8, n, PAYLOAD);
+                    client
+                        .publish_on_wire_all(
+                            KEY,
+                            &WireKey::literal(),
+                            &payload,
+                            &put(CongestionControl::Block),
+                        )
+                        .expect("a put into the window is taken");
+                    payload
+                })
+                .collect();
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            let clock = sim.clock();
+            let started = clock.now_us();
+            sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+            client.batch_all(BatchStep::Flush);
+            let took_us = clock.now_us() - started;
+            assert_one_write_cut(&sim, cut);
+            assert!(
+                !client.owes_write() && sim.rooms_on_the_clock() == 0,
+                "(cut {cut}) the flush returned after {took_us} us with the rest of its batch \
+                 owed, before the peer read again"
+            );
+            sim.rest(&client);
+            assert_heard(
+                &heard(&router),
+                &expected,
+                &format!("(cut {cut}) the router hears every put of the window, each whole"),
+            );
+            assert!(!router.ended(), "(cut {cut}) the router's session ended");
+        }
+    });
+}
+
+/// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
+/// answers that its link did not write the batch, once that wait is spent, and the rest is
+/// written whole once the peer reads again: the router hears every put of the window and keeps
+/// the session. CONTROL: one write was cut. Turned red by a flush that answers written before its
+/// link wrote all (`Session::batch_written`), or waits past the bound.
+#[test]
+fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(9, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let stepped = client.batch_step(BatchStep::Flush);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert!(
+            !stepped.written && client.owes_write(),
+            "the flush answered {stepped:?} though its link owes the rest of the batch"
+        );
+        assert!(
+            (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+            "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A client's flush on a stack whose wait for room ends at once, as one that makes no waits
+/// (`NoWaits`), passes the time on the session's sleeps and asks that wait not once: it returns
+/// once the peer reads again, written and with nothing owed, and the router hears every put of the
+/// window whole. CONTROL: one write was cut. Turned red by a flush that asks such a stack's wait
+/// for room (`Session::batch_written`), which spins with the clock standing.
+#[test]
+fn a_clients_flush_on_a_stack_that_makes_no_room_waits_sleeps_until_its_peer_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(11, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+        sim.end_room_waits_at_once(true);
+        let stepped = client.batch_step(BatchStep::Flush);
+        let asked = sim.room_asked_at_once();
+        sim.end_room_waits_at_once(false);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert_eq!(
+            asked, 0,
+            "the flush asked a wait for room that ends at once"
+        );
+        assert!(
+            stepped.written && !client.owes_write() && took_us >= READS_AGAIN_US,
+            "the flush answered {stepped:?} after {took_us} us, the peer reading again at \
+             {READS_AGAIN_US} us"
+        );
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A client's flush on a stack whose wait for room ends at once, whose peer reads nothing, gives
+/// up at the wait of a message that may not be dropped, spent on the session's sleeps, and
+/// answers that its link did not write the batch. CONTROL: one write was cut. Turned red by a
+/// flush that asks such a stack's wait for room (`Session::batch_written`), which never reaches
+/// its bound.
+#[test]
+fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        client
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &payload(12, 0, PAYLOAD),
+                &put(CongestionControl::Block),
+            )
+            .expect("a put into the window is taken");
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        sim.end_room_waits_at_once(true);
+        let stepped = client.batch_step(BatchStep::Flush);
+        let asked = sim.room_asked_at_once();
+        sim.end_room_waits_at_once(false);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert_eq!(
+            asked, 0,
+            "the flush asked a wait for room that ends at once"
+        );
+        assert!(
+            !stepped.written && client.owes_write(),
+            "the flush answered {stepped:?} though its link owes the rest of the batch"
+        );
+        assert!(
+            (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+            "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&client);
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A peer's flush returns at once with the rest of a cut batch owed, as zenoh-pico's peer writes
+/// to sockets that do not block: it spends none of the session's clock and answers written. The
+/// rest is written whole later (`a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch`).
+/// CONTROL: one write was cut. Turned red by a flush that waits for a peer's link.
+#[test]
+fn a_peers_flush_returns_at_once_with_the_rest_of_a_cut_batch_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let publisher = publisher(&sim);
+        sim.rest(&publisher);
+        assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+        publisher
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &payload(10, 0, PAYLOAD),
+                &put(CongestionControl::Block),
+            )
+            .expect("a put into the window is taken");
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let stepped = publisher.batch_step(BatchStep::Flush);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert!(
+            stepped.written && took_us == 0 && publisher.owes_write(),
+            "the peer's flush answered {stepped:?} after {took_us} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&publisher);
     });
 }
 

@@ -95,7 +95,7 @@ fn ask(budget_ms: u64) -> ScoutAsk {
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: ChainRules::Pico,
+        chain_rules: ChainRules::PICO,
         wildcard: false,
     }
 }

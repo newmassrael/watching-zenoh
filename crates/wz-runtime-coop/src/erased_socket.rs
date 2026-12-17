@@ -29,7 +29,10 @@
 //! stack of one datagram socket and one stream does ([`StackSockets`]). A holder of that flow's
 //! socket ([`Side`]) then reads the socket as its type with no table between: each call is the
 //! socket's own method, which the compiler inlines, and no table of the type is made. The calls
-//! mean the same in both forms; only how they are reached differs.
+//! mean the same in both forms; only how they are reached differs. A holder of either flow (a link
+//! that may be of both) keeps no table either where its place names its socket's type: it keeps
+//! that type's drop alone and is read only through the view of its socket's flow
+//! ([`ErasedSocket::as_side`]).
 
 #[cfg(target_has_atomic = "8")]
 use crate::atomic::AtomicBool;
@@ -56,6 +59,8 @@ use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::udp_link::datagram_fits;
 use crate::udp_link::{DatagramSocket, NoDatagram, Received};
 
 /// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: the bytes of
@@ -70,6 +75,78 @@ pub union OneOf<A, B> {
     _b: core::mem::ManuallyDrop<B>,
 }
 
+/// Whether a composition carries sockets of one flow, said as a type so that what a link keeps for
+/// that flow is laid out only where the flow is carried ([`Self::Hold`]): [`Present`] or
+/// [`Absent`]. A socket type says it of itself (`DatagramSocket::Carried`,
+/// `StreamSocket::Carried`) and a place of the sockets it composes ([`PlacedSockets`]).
+pub trait Carry: 'static {
+    /// Whether the flow is carried.
+    const IS: bool;
+    /// What a link keeps of the flow, `T`, where the flow is carried; where it is not, a type of
+    /// no value and no size ([`Gone`]), which an enum lays out as no variant at all, so a link
+    /// over a place of one flow holds that flow's state alone, with no tag.
+    type Hold<T>;
+    /// Carried where this flow or `B` is.
+    type Or<B: Carry>: Carry;
+    /// `value` held, where the flow is carried; `None` where it is not, and only there.
+    fn hold<T>(value: T) -> Option<Self::Hold<T>>;
+    /// What `held` holds.
+    fn held<T>(held: &Self::Hold<T>) -> &T;
+    /// What `held` holds, to change.
+    fn held_mut<T>(held: &mut Self::Hold<T>) -> &mut T;
+}
+
+/// A flow that is carried.
+pub enum Present {}
+
+/// A flow that is not carried.
+pub enum Absent {}
+
+/// What a link keeps of a flow its place does not carry: no value of it can be made.
+pub enum Gone {}
+
+impl Carry for Present {
+    const IS: bool = true;
+    type Hold<T> = T;
+    type Or<B: Carry> = Present;
+
+    #[inline(always)]
+    fn hold<T>(value: T) -> Option<T> {
+        Some(value)
+    }
+
+    #[inline(always)]
+    fn held<T>(held: &T) -> &T {
+        held
+    }
+
+    #[inline(always)]
+    fn held_mut<T>(held: &mut T) -> &mut T {
+        held
+    }
+}
+
+impl Carry for Absent {
+    const IS: bool = false;
+    type Hold<T> = Gone;
+    type Or<B: Carry> = B;
+
+    #[inline(always)]
+    fn hold<T>(_value: T) -> Option<Gone> {
+        None
+    }
+
+    #[inline(always)]
+    fn held<T>(held: &Gone) -> &T {
+        match *held {}
+    }
+
+    #[inline(always)]
+    fn held_mut<T>(held: &mut Gone) -> &mut T {
+        match *held {}
+    }
+}
+
 /// What a place states of the sockets held in it beyond its layout: for each flow, the one socket
 /// type it holds there, where it holds one. A holder of a flow the place names one type for reads
 /// its socket as that type with no table ([`ErasedSocket`]); one of a flow the place names none for
@@ -80,14 +157,23 @@ pub trait PlacedSockets: 'static {
     const DATAGRAM: Option<OneSocket> = None;
     /// The one stream type the place holds, if one.
     const STREAM: Option<OneSocket> = None;
+    /// Whether a link over the place may hold a datagram socket: [`Absent`] where its composer
+    /// carries none, so no link over it lays out or reads a datagram's state and none of that code
+    /// is built.
+    type Datagrams: Carry;
+    /// Whether a link over the place may hold a stream or a serial line, as [`Self::Datagrams`].
+    type Streams: Carry;
 }
 
-impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {}
+impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {
+    type Datagrams = Present;
+    type Streams = Present;
+}
 
 /// The place of a stack's sockets: its datagram socket `U`, the plain stream `S` its `tcp/` links
 /// run over and the secure channel `T` its `tls/` links run over, laid out as their union is
 /// ([`OneOf`]). Its datagram flow holds `U` alone, and its stream flow the one stream the stack
-/// carries ([`StreamSocket::CARRIED`]), or either where it carries both, read through their tables.
+/// carries ([`StreamSocket::Carried`]), or either where it carries both, read through their tables.
 /// Never made: [`ErasedSocket`] reads only its layout and these facts.
 pub struct StackSockets<U, S, T> {
     _sockets: OneOf<U, OneOf<S, T>>,
@@ -100,11 +186,13 @@ where
     T: StreamSocket + 'static,
 {
     const DATAGRAM: Option<OneSocket> = Some(OneSocket::datagram::<U>());
-    const STREAM: Option<OneSocket> = match (S::CARRIED, T::CARRIED) {
+    const STREAM: Option<OneSocket> = match (<S::Carried as Carry>::IS, <T::Carried as Carry>::IS) {
         (_, false) => Some(OneSocket::stream::<S>()),
         (false, true) => Some(OneSocket::stream::<T>()),
         (true, true) => None,
     };
+    type Datagrams = U::Carried;
+    type Streams = <S::Carried as Carry>::Or<T::Carried>;
 }
 
 /// The place of a link over one stream type `S` alone.
@@ -165,7 +253,8 @@ pub enum DatagramSide {}
 /// A holder of a stream, or of a serial line.
 pub enum StreamSide {}
 
-/// A holder of a socket of either flow, which reads every socket through its table.
+/// A holder of a socket of either flow, read through the view of its socket's flow
+/// ([`ErasedSocket::as_side`]) wherever its place names a socket type.
 pub enum AnySide {}
 
 impl Side for DatagramSide {
@@ -191,6 +280,20 @@ impl<P: PlacedSockets, W: Side> SideOf<P, W> {
         (true, false) => P::DATAGRAM,
         (false, true) => P::STREAM,
         _ => None,
+    };
+
+    /// Whether a holder of side `W` keeps a table wherever its own reads take one off what it
+    /// holds. A holder of one flow does: it keeps the table where its place names no type for that
+    /// flow, and reads the named type's elsewhere. A holder of either flow keeps, for a socket of a
+    /// flow its place names a type for, that type's drop alone (`ErasedSocket::hold`): it keeps a
+    /// table for every socket only where its place names no type for any flow it carries, and is
+    /// read elsewhere through the view of its socket's flow (`ErasedSocket::as_side`).
+    const HELD_TABLE: bool = match (W::DATAGRAMS, W::STREAMS) {
+        (true, true) => {
+            (P::DATAGRAM.is_none() || !<P::Datagrams as Carry>::IS)
+                && (P::STREAM.is_none() || !<P::Streams as Carry>::IS)
+        }
+        _ => true,
     };
 }
 
@@ -269,6 +372,9 @@ pub struct SocketOps {
     holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
+    // A stream's write of several buffers in one call, where a link's ring leaves batches for later.
+    #[cfg(any(test, wz_link_parks))]
+    write_gather: unsafe fn(&SocketPlace, &[&[u8]]) -> Result<usize, SocketFault>,
     // A write left standing on the stack from the link's ring, which it takes from there later, and
     // its end: a stream's whose writes may stand (`StreamSocket::COMPLETES_FROM_BUFFER`), none
     // for one that writes in the call, whose posted write is its write; a build whose streams all
@@ -319,9 +425,20 @@ pub struct SocketOps {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A datagram socket's.
+    /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    ipv6: bool,
+    /// What a link over the socket is (`DatagramSocket::LINK`): `udp/` for a stream's, which no
+    /// datagram link is made over.
+    #[cfg(feature = "dtls")]
+    link: crate::udp_link::DatagramLink,
     local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
+    #[cfg(feature = "link-interfaces")]
+    local_toward: unsafe fn(&SocketPlace, SocketAddr) -> Option<SocketAddr>,
     send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
     times_out: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "fragment-pacing")]
+    hold_for: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
     recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
@@ -330,6 +447,8 @@ pub struct SocketOps {
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "udp-listen")]
     holds_port_source: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
+    wake_on_input: unsafe fn(&SocketPlace, &core::task::Waker),
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
     /// lend (`DatagramSocket::LENT_CAPACITY`).
@@ -338,7 +457,7 @@ pub struct SocketOps {
 }
 
 /// The drop of a socket type: the first field of its table ([`SocketOps`]), and the whole of what a
-/// holder keeps of the type where its place names that type for the holder's flow ([`OneSocket`]).
+/// holder keeps of the type where its place names that type for the socket's flow ([`OneSocket`]).
 #[repr(C)]
 pub struct Dropper {
     drop: unsafe fn(&mut SocketPlace),
@@ -434,6 +553,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ))]
             holds_unread: stream_holds_unread::<S>,
             write: stream_write::<S>,
+            #[cfg(any(test, wz_link_parks))]
+            write_gather: stream_write_gather::<S>,
             #[cfg(feature = "posted-writes")]
             write_posted: if S::COMPLETES_FROM_BUFFER {
                 Some(stream_write_posted::<S>)
@@ -488,9 +609,17 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             close_with_unread_resets: S::CLOSE_WITH_UNREAD_RESETS,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            ipv6: false,
+            #[cfg(feature = "dtls")]
+            link: crate::udp_link::DatagramLink::UDP,
             local: no_local,
+            #[cfg(feature = "link-interfaces")]
+            local_toward: no_local_toward,
             send_to: no_send_to,
             times_out: no_answer,
+            #[cfg(feature = "fragment-pacing")]
+            hold_for: no_hold,
             set_receive_timeout: no_receive_timeout,
             recv_waiting: no_recv,
             try_recv: no_recv,
@@ -499,6 +628,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             holds_datagram: no_answer,
             #[cfg(feature = "udp-listen")]
             holds_port_source: no_answer,
+            #[cfg(feature = "udp-listen")]
+            wake_on_input: no_wake_on_input,
             can_set_receive_timeout: false,
             lent_capacity: 0,
             lend_recv: no_lend,
@@ -538,6 +669,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             ))]
             holds_unread: no_holds_unread,
             write: no_write,
+            #[cfg(any(test, wz_link_parks))]
+            write_gather: no_write_gather,
             #[cfg(feature = "posted-writes")]
             write_posted: None,
             #[cfg(feature = "posted-writes")]
@@ -566,7 +699,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             delivered: no_delivery,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
-            interfaces_of: no_interfaces,
+            interfaces_of: datagram_interfaces_of::<S>,
             peer_credential_zid: no_credential,
             tcp_connection: no_tcp_connection,
             #[cfg(all(
@@ -580,9 +713,17 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             close_with_unread_resets: false,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: no_wait,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            ipv6: S::IPV6,
+            #[cfg(feature = "dtls")]
+            link: S::LINK,
             local: datagram_local::<S>,
+            #[cfg(feature = "link-interfaces")]
+            local_toward: datagram_local_toward::<S>,
             send_to: datagram_send_to::<S>,
             times_out: datagram_times_out::<S>,
+            #[cfg(feature = "fragment-pacing")]
+            hold_for: datagram_hold_for::<S>,
             set_receive_timeout: datagram_set_receive_timeout::<S>,
             recv_waiting: datagram_recv_waiting::<S>,
             try_recv: datagram_try_recv::<S>,
@@ -591,6 +732,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             holds_datagram: datagram_holds_datagram::<S>,
             #[cfg(feature = "udp-listen")]
             holds_port_source: datagram_holds_port_source::<S>,
+            #[cfg(feature = "udp-listen")]
+            wake_on_input: datagram_wake_on_input::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
             lent_capacity: match S::LENT_CAPACITY {
                 Some(len) => len,
@@ -633,6 +776,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         ))]
         holds_unread: no_holds_unread,
         write: line_write::<S>,
+        #[cfg(any(test, wz_link_parks))]
+        write_gather: line_write_gather::<S>,
         // A line takes what it has room for in the call (`SerialDevice::write`).
         #[cfg(feature = "posted-writes")]
         write_posted: None,
@@ -680,9 +825,17 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         close_with_unread_resets: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         room_wait: line_room_wait::<S>,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        ipv6: false,
+        #[cfg(feature = "dtls")]
+        link: crate::udp_link::DatagramLink::UDP,
         local: no_local,
+        #[cfg(feature = "link-interfaces")]
+        local_toward: no_local_toward,
         send_to: no_send_to,
         times_out: no_answer,
+        #[cfg(feature = "fragment-pacing")]
+        hold_for: no_hold,
         set_receive_timeout: no_receive_timeout,
         recv_waiting: no_recv,
         try_recv: no_recv,
@@ -691,6 +844,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         holds_datagram: no_answer,
         #[cfg(feature = "udp-listen")]
         holds_port_source: no_answer,
+        #[cfg(feature = "udp-listen")]
+        wake_on_input: no_wake_on_input,
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
@@ -736,11 +891,15 @@ impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 /// ([`HoldsSocket`]); `W` is the flow whose sockets it holds ([`Side`]). Where the place names one
 /// socket type for that flow the socket is read as that type directly; elsewhere through the
 /// table of its type, held beside it.
+///
+/// Laid out as C lays out its fields, so a holder of every flow is laid out as a holder of one
+/// is, and is read as one where its socket is of that flow ([`Self::as_side`]).
+#[repr(C)]
 pub struct ErasedSocket<P, F: CellFlag = Cell<bool>, W = AnySide> {
     place: UnsafeCell<MaybeUninit<P>>,
-    /// The drop of the socket's type: its table, whose first field is the drop, where the holder
-    /// reads one (`Self::table`), the type's drop alone where the place names the type
-    /// ([`OneSocket`]).
+    /// The drop of the socket's type: the type's drop alone where the place names the type for
+    /// the socket's flow ([`OneSocket`]), whatever flows the holder holds; its table, whose first
+    /// field is the drop, elsewhere, where a read of the socket reads it (`Self::table`).
     by: *const Dropper,
     /// Neither moved nor shared between threads, save where the flags' form says so (below).
     held: PhantomData<(F, W, *const ())>,
@@ -785,6 +944,25 @@ impl<P, F: CellFlag, W> ErasedSocket<P, F, W> {
     }
 }
 
+impl<P: PlacedSockets, F: CellFlag> ErasedSocket<P, F, AnySide> {
+    /// The holder read as a holder of side `V`'s sockets: each call read as the type the place
+    /// names for `V`'s flow where it names one, with no table between.
+    ///
+    /// # Safety
+    /// The socket held is of `V`'s flow: a stream or a serial line for [`StreamSide`], a datagram
+    /// socket for [`DatagramSide`].
+    #[inline(always)]
+    pub(crate) unsafe fn as_side<V: Side>(&self) -> &ErasedSocket<P, F, V> {
+        // SAFETY: a holder is `repr(C)` whatever its side, `W` naming no field, so the two are laid
+        // out alike. The view reads its socket by its table (`Self::table`): where the place
+        // names a type for `V`'s flow, that type's, which the socket is (`Self::hold` checked it
+        // against the type named for its own flow, `V`'s by the caller's word); elsewhere the
+        // table this holder keeps, which `Self::hold` kept for a socket of a flow its place names
+        // no type for. The view is a reference, so it never drops the socket.
+        unsafe { &*core::ptr::from_ref(self).cast::<ErasedSocket<P, F, V>>() }
+    }
+}
+
 impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// `socket`, a stream, held in the place.
     pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
@@ -792,7 +970,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         F: HoldsSocket<S>,
     {
         const { assert!(W::STREAMS, "a holder of datagram sockets holds no stream") }
-        Self::hold(socket, SocketOps::stream::<S>())
+        Self::hold::<S, StreamSide>(socket, SocketOps::stream::<S>())
     }
 
     /// `socket`, a datagram socket, held in the place.
@@ -801,11 +979,12 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         F: HoldsSocket<S>,
     {
         const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
-        Self::hold(socket, SocketOps::datagram::<S>())
+        Self::hold::<S, DatagramSide>(socket, SocketOps::datagram::<S>())
     }
 
     /// `line`, a serial line, held in the place: only in a place that names no one stream type,
-    /// whose stream holders read every stream through its table.
+    /// whose stream holders read every stream through its table, a holder of every flow read as
+    /// a stream's among them.
     #[cfg(feature = "serial")]
     pub fn line<S: SerialDevice + 'static>(line: S) -> Self
     where
@@ -813,31 +992,36 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     {
         const {
             assert!(
-                W::STREAMS && SideOf::<P, W>::ONE.is_none(),
+                W::STREAMS && P::STREAM.is_none(),
                 "a serial line is held only in a place that names no one stream type"
             )
         }
-        Self::hold(line, SocketOps::line::<S>())
+        Self::hold::<S, StreamSide>(line, SocketOps::line::<S>())
     }
 
-    /// `socket` written into the place, read from here on as the one type the place names for the
-    /// holder's flow, which it must be, or else by `ops` alone, the table of its type.
-    fn hold<S: 'static>(socket: S, ops: &'static SocketOps) -> Self {
+    /// `socket`, of the flow `V`, written into the place, read from here on as the one type the
+    /// place names for that flow, or else by `ops` alone, the table of its type. The socket must
+    /// be the type named whatever the holder's flows: a holder of every flow is read as a holder
+    /// of the socket's ([`Self::as_side`]).
+    fn hold<S: 'static, V: Side>(socket: S, ops: &'static SocketOps) -> Self {
         const {
             assert!(
                 Self::fits::<S>(),
                 "the socket does not fit the place its composer stated"
             );
         }
-        let by = match SideOf::<P, W>::ONE {
-            // A comparison of two constants, gone from a build whose sockets are the place's.
-            Some(one) => {
-                assert!(
-                    one.is::<S>(),
-                    "the socket is not the one type its place holds for its flow"
-                );
-                core::ptr::from_ref(one.dropper)
-            }
+        // A comparison of two constants, gone from a build whose sockets are the place's.
+        if let Some(one) = SideOf::<P, V>::ONE {
+            assert!(
+                one.is::<S>(),
+                "the socket is not the one type its place holds for its flow"
+            );
+        }
+        // The type the place names for the socket's own flow is the one every read of the socket
+        // reads it as, by the holder's own side or through the view of that flow (`as_side`), so
+        // the holder keeps its drop alone and no table of the type is made.
+        let by = match SideOf::<P, V>::ONE {
+            Some(one) => core::ptr::from_ref(one.dropper),
             // The table's own address, so the whole table is read back from it (`Self::table`).
             None => core::ptr::from_ref(ops).cast::<Dropper>(),
         };
@@ -860,10 +1044,19 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     fn table(&self) -> &'static SocketOps {
         match SideOf::<P, W>::ONE {
             Some(one) => one.ops,
-            // SAFETY: a holder whose place names no type for its flow keeps the address of its
-            // socket's table (`Self::hold`), whose first field is the drop (`SocketOps` is
-            // `repr(C)`).
-            None => unsafe { &*self.by.cast::<SocketOps>() },
+            None => {
+                const {
+                    assert!(
+                        SideOf::<P, W>::HELD_TABLE,
+                        "a holder of either flow over a place that names a socket type is read \
+                         through the view of its socket's flow (`as_side`)"
+                    )
+                }
+                // SAFETY: a holder that keeps its socket's table (`SideOf::HELD_TABLE`, checked
+                // above) keeps its address (`Self::hold`), whose first field is the drop
+                // (`SocketOps` is `repr(C)`).
+                unsafe { &*self.by.cast::<SocketOps>() }
+            }
         }
     }
 
@@ -939,6 +1132,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn write(&self, bytes: &[u8]) -> Result<usize, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().write)(self.place(), bytes) }
+    }
+
+    /// Write as much of `parts`, one after another, as the stream takes, in one call where its
+    /// stack takes several buffers at once (`StreamSocket::write_gather`).
+    #[cfg(any(test, wz_link_parks))]
+    pub fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().write_gather)(self.place(), parts) }
     }
 
     /// Whether a write of the stream may leave its rest standing on the stack, taken from the
@@ -1098,8 +1299,9 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().ends)(self.place()) }
     }
 
-    /// The NICs that hold `address`, as the stream's stack knows them
-    /// (`StreamSocket::interfaces_of`); `false`, naming none, for a socket of another flow.
+    /// The NICs that hold `address`, as the socket's stack knows them
+    /// (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`); `false`, naming none, for
+    /// a serial line.
     #[cfg(feature = "link-interfaces")]
     pub(crate) fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         // SAFETY: as in `Self::wait_readable`.
@@ -1159,6 +1361,38 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().local)(self.place()) }
     }
 
+    /// The address a datagram socket is named by toward `peer` (`DatagramSocket::local_toward`);
+    /// `None` for a stream.
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn local_toward(&self, peer: SocketAddr) -> Option<SocketAddr> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().local_toward)(self.place(), peer) }
+    }
+
+    /// Whether a datagram link over the socket to `peer` names both its ends in the rows of the
+    /// build (`crate::udp_link::datagram_ends_fit`); `false` for a stream, whose ends say it
+    /// ([`Self::ends`]).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub(crate) fn datagram_ends_fit(&self, peer: Option<SocketAddr>) -> bool {
+        self.local().is_some_and(|local| {
+            // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
+            #[cfg(feature = "dtls")]
+            if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
+                return peer.is_none_or(|peer| {
+                    crate::udp_link::kind_ends_fit(self.datagram_link().kind, local, peer)
+                });
+            }
+            datagram_fits(self.table().ipv6, local, peer)
+        })
+    }
+
+    /// What a link over the socket is (`DatagramSocket::LINK`): its kind and the longest frame
+    /// one of its datagrams carries.
+    #[cfg(feature = "dtls")]
+    pub(crate) fn datagram_link(&self) -> crate::udp_link::DatagramLink {
+        self.table().link
+    }
+
     /// Send one datagram to `to` (`DatagramSocket::send_to`).
     pub fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
@@ -1169,6 +1403,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn times_out(&self) -> bool {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().times_out)(self.place()) }
+    }
+
+    /// Hold the caller up to `timeout_us` microseconds, measured (`DatagramSocket::hold_for`):
+    /// whether the socket could, and what the hold took; `(false, 0)` for a stream.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().hold_for)(self.place(), timeout_us) }
     }
 
     /// Whether the socket's receive timeout can be set
@@ -1229,10 +1471,23 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().holds_port_source)(self.place()) }
     }
 
+    /// Have `waker` woken for a datagram of the link's another reader of the socket it shares with
+    /// its port takes off it (`DatagramSocket::wake_on_input`).
+    #[cfg(feature = "udp-listen")]
+    pub fn wake_on_input(&self, waker: &core::task::Waker) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().wake_on_input)(self.place(), waker) }
+    }
+
     /// Whether the socket lends each datagram where it queued it
     /// (`DatagramSocket::LENT_CAPACITY`).
     pub fn lends_in_place(&self) -> bool {
-        self.table().lent_capacity != 0
+        self.lent_capacity() != 0
+    }
+
+    /// The longest datagram the socket lends where it queued it, `0` for a socket that lends none.
+    pub(crate) fn lent_capacity(&self) -> usize {
+        self.table().lent_capacity
     }
 
     /// Lend the oldest queued datagram to `f` where the socket holds it
@@ -1340,6 +1595,17 @@ unsafe fn stream_write<S: StreamSocket>(
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
         .write(bytes)
+        .map_err(stream_fault::<S>)
+}
+
+#[cfg(any(test, wz_link_parks))]
+unsafe fn stream_write_gather<S: StreamSocket>(
+    place: &SocketPlace,
+    parts: &[&[u8]],
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write_gather(parts)
         .map_err(stream_fault::<S>)
 }
 
@@ -1544,6 +1810,25 @@ unsafe fn line_write<S: SerialDevice>(
         .map_err(line_fault::<S>)
 }
 
+// A line takes several buffers as it takes one, a write each, up to the first it did not take
+// whole.
+#[cfg(all(feature = "serial", any(test, wz_link_parks)))]
+unsafe fn line_write_gather<S: SerialDevice>(
+    place: &SocketPlace,
+    parts: &[&[u8]],
+) -> Result<usize, SocketFault> {
+    let mut taken = 0usize;
+    for part in parts {
+        // SAFETY: the caller's contract.
+        let took = unsafe { line_write::<S>(place, part) }?;
+        taken = taken.saturating_add(took);
+        if took < part.len() {
+            break;
+        }
+    }
+    Ok(taken)
+}
+
 // A line carries one stream of bytes, every priority's.
 #[cfg(all(feature = "serial", feature = "quic"))]
 unsafe fn line_write_lane<S: SerialDevice>(
@@ -1596,6 +1881,25 @@ unsafe fn datagram_local<S: DatagramSocket>(place: &SocketPlace) -> Option<Socke
     Some(unsafe { socket::<S>(place) }.local())
 }
 
+#[cfg(feature = "link-interfaces")]
+unsafe fn datagram_local_toward<S: DatagramSocket>(
+    place: &SocketPlace,
+    peer: SocketAddr,
+) -> Option<SocketAddr> {
+    // SAFETY: the caller's contract.
+    Some(unsafe { socket::<S>(place) }.local_toward(peer))
+}
+
+#[cfg(feature = "link-interfaces")]
+unsafe fn datagram_interfaces_of<S: DatagramSocket>(
+    place: &SocketPlace,
+    address: IpAddr,
+    each: &mut dyn FnMut(&str),
+) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.interfaces_of(address, each)
+}
+
 unsafe fn datagram_send_to<S: DatagramSocket>(
     place: &SocketPlace,
     to: SocketAddr,
@@ -1610,6 +1914,15 @@ unsafe fn datagram_send_to<S: DatagramSocket>(
 unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.times_out()
+}
+
+#[cfg(feature = "fragment-pacing")]
+unsafe fn datagram_hold_for<S: DatagramSocket>(
+    place: &SocketPlace,
+    timeout_us: u64,
+) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.hold_for(timeout_us)
 }
 
 unsafe fn datagram_set_receive_timeout<S: DatagramSocket>(place: &SocketPlace, ms: c_int) -> bool {
@@ -1658,6 +1971,15 @@ unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> 
     unsafe { socket::<S>(place) }.holds_port_source()
 }
 
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_wake_on_input<S: DatagramSocket>(
+    place: &SocketPlace,
+    waker: &core::task::Waker,
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wake_on_input(waker);
+}
+
 unsafe fn datagram_lend_recv<S: DatagramSocket>(
     place: &SocketPlace,
     f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
@@ -1671,6 +1993,11 @@ unsafe fn datagram_lend_recv<S: DatagramSocket>(
 // The other flow's calls, one body each for every table: none reads the place.
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(any(test, wz_link_parks))]
+unsafe fn no_write_gather(_: &SocketPlace, _: &[&[u8]]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
@@ -1736,7 +2063,7 @@ unsafe fn no_ends(_: &SocketPlace) -> Option<StreamEnds<'_>> {
     None
 }
 
-#[cfg(feature = "link-interfaces")]
+#[cfg(all(feature = "link-interfaces", feature = "serial"))]
 unsafe fn no_interfaces(_: &SocketPlace, _: IpAddr, _: &mut dyn FnMut(&str)) -> bool {
     false
 }
@@ -1766,12 +2093,25 @@ unsafe fn no_local(_: &SocketPlace) -> Option<SocketAddr> {
     None
 }
 
+#[cfg(feature = "link-interfaces")]
+unsafe fn no_local_toward(_: &SocketPlace, _: SocketAddr) -> Option<SocketAddr> {
+    None
+}
+
 unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
 unsafe fn no_answer(_: &SocketPlace) -> bool {
     false
+}
+
+#[cfg(feature = "udp-listen")]
+unsafe fn no_wake_on_input(_: &SocketPlace, _: &core::task::Waker) {}
+
+#[cfg(feature = "fragment-pacing")]
+unsafe fn no_hold(_: &SocketPlace, _: u64) -> (bool, u64) {
+    (false, 0)
 }
 
 unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {

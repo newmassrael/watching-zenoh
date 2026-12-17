@@ -1,0 +1,9 @@
+title = "a declaration's row built in its slot, not moved into it"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "withdrawn"
+families = ["declare"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [100, 250]
+after = ["rem-P5"]

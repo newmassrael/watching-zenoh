@@ -103,6 +103,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "name, which only the zenoh preset turns on beside `admin-space`; wz-admin's leg with it "
         "runs the compressed leg's tests",
     ),
+    ("wz-capi-coop", "zenoh-session-rules"): Exemption(
+        "forward",
+        "the rules of zenoh's session, the session core's `carries-zenoh-session-rules`, which "
+        "only the crate of a preset that follows them turns on; the engine's tests carry it as a "
+        "dev-dependency, and the session core's leg with it runs the policy's tests",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
@@ -119,6 +125,18 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "the key ids the build is made with, the cooperative engine's feature of the same name; it "
         "adds no door, the engine's leg with it runs the engine's tests over the agreement each "
         "link stamps, and the session core's legs with it run the table and its negotiation",
+    ),
+    ("wz-capi-pico", "keyexpr-declare-on-interest"): Exemption(
+        "forward",
+        "the `south-on-interest` value of `key-declaration-demand`, the cooperative engine's and "
+        "the session core's feature of the same name; it adds no door, the engine's leg with it "
+        "runs what a link is told of its keys, and the session core's leg with it runs the forms",
+    ),
+    ("wz-capi-pico", "declaration-sync-lose-link"): Exemption(
+        "forward",
+        "the `lose-link` value of `declaration-sync-timeout`, the cooperative engine's and the "
+        "session core's feature of the same name; it adds no door, the engine's leg with it runs "
+        "what a link whose peer never ends its first sync comes to, and the session core's its deadline",
     ),
     ("wz-capi-pico", "interface-list-no-heap"): Exemption(
         "forward",
@@ -174,18 +192,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
-    ("wz-runtime-coop", "group"): Exemption(
-        "lane",
-        "the groups a session's transport state holds, which the cooperative engine "
-        "forwards its `group` to; the engine's legs with it run the group tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/group"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "queryable"): Exemption(
         "lane",
         "where an answer to a query goes, read off a session's transport state, which "
@@ -248,6 +254,22 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             (
                 "scripts/lib/nondefault_test_legs.toml",
                 '"wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""',
+            ),
+        ),
+    ),
+    # What the session tells a link that paces its own fragments, which the cooperative engine
+    # forwards its `fragment-pacing` to; the engine's leg with it puts a paced session's fragments
+    # on the world's network and reads their times.
+    ("wz-session-core", "fragment-pacing"): Exemption(
+        "lane",
+        "the time a session tells a link that paces its fragments, and the due it folds from "
+        "each, which the cooperative engine forwards its `fragment-pacing` to; the engine's leg "
+        "with it runs the pacing tests on the wire",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-session-core/fragment-pacing"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:*:b95a81a2 fragment-pacing" = ""',
             ),
         ),
     ),

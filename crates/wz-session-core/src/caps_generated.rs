@@ -74,6 +74,8 @@ pub(super) const DELIVERY_LANE_BYTES: usize =
 pub(super) const DELIVERY_LANE_CALLBACKS: usize =
     limit(option_env!("WZ_LIMIT_DELIVERY_LANE_CALLBACKS"), 256);
 pub(super) const MAX_QUERYABLES: usize = limit(option_env!("WZ_LIMIT_MAX_QUERYABLES"), 100);
+pub(super) const LINK_TX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_TX_BATCHES"), 1);
+pub(super) const LINK_RX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_RX_BATCHES"), 1);
 pub(super) const MAX_HISTORY_QUERYABLES: usize =
     limit(option_env!("WZ_LIMIT_MAX_HISTORY_QUERYABLES"), 0);
 pub(super) const MAX_PENDING_QUERIES: usize =
@@ -135,6 +137,14 @@ pub(super) const MAX_PENDING_LIVELINESS_GETS: usize =
     limit(option_env!("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"), 8);
 pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
+pub(super) const MAX_INBOUND_KEY_INTERESTS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS"), 16);
+// Read by keyexpr-declare-on-interest alone: a build without it states no value but the default.
+#[cfg(not(feature = "keyexpr-declare-on-interest"))]
+const _: () = assert!(
+    MAX_INBOUND_KEY_INTERESTS == 16,
+    "MAX_INBOUND_KEY_INTERESTS is stated for a build without keyexpr-declare-on-interest, which reads it nowhere"
+);
 pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =
     limit(option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"), 16);
 pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHARED_KEY_IDS"), 256);
@@ -223,7 +233,7 @@ pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
 pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);
 pub(super) const TX_NO_PROGRESS_WINDOW_US: usize =
-    limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 1000000);
+    limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 5000000);
 pub(super) const TX_EXPIRY_CLOSE_AFTER: usize =
     limit(option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER"), 0);
 // Read by tx-expiry-run alone: a build without it states no value but the default.
@@ -233,9 +243,9 @@ const _: () = assert!(
     "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which reads it nowhere"
 );
 pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
-    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 8);
+    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 0);
 pub(super) const DATAGRAM_FRAGMENT_GAP_US: usize =
-    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"), 1000);
+    limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"), 0);
 pub(super) const LINK_CLOSE_LINGER_US: usize =
     limit(option_env!("WZ_LIMIT_LINK_CLOSE_LINGER_US"), 10000000);
 pub(super) const QUERY_PARAMETERS_MAX_BYTES: usize =
@@ -327,12 +337,15 @@ pub(super) const CLOCK_MAX_FORWARD_STEP_MS: usize =
     limit(option_env!("WZ_LIMIT_CLOCK_MAX_FORWARD_STEP_MS"), 500);
 pub(super) const DECLARATION_SYNC_BURST_MESSAGES: usize =
     limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_BURST_MESSAGES"), 8);
+// A session core built with `limits-zenoh` (the zenoh-c ABI's `os-host`) takes zenoh's own
+// `routing/interests/timeout`. Cargo unifies the core's features over one graph: a graph that
+// holds the pico ABI beside the zenoh-c ABI's `os-host` builds the pico ABI at that value too.
 pub(super) const DECLARATION_SYNC_FINAL_TIMEOUT_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS"),
-    1000,
+    zenoh_or(10000, 1000),
 );
 pub(super) const DECLARATION_SYNC_INTERVAL_MS: usize =
-    limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS"), 10);
+    limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS"), 1);
 pub(super) const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS"),
     0,

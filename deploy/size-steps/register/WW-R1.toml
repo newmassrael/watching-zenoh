@@ -1,0 +1,11 @@
+title = "the life stepped by what meets it, never looked at: no look a row"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [5000, 7500]
+deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
+# l3-W1 folds the look first, in the read-turn lane that owns it; this step finds it gone.
+after = ["WW-E", "l3-W1"]

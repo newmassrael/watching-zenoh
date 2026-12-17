@@ -288,7 +288,7 @@ impl WindowsTcpSocket {
 /// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
 /// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
 /// endpoint's parameters over its kind's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowsTcpDial {
     #[cfg(feature = "stream-socket-buffers")]
     layer: StreamBuffers,
@@ -601,6 +601,7 @@ impl Drop for WindowsTcpListener {
 
 impl StreamSocket for WindowsTcpSocket {
     type Error = WindowsNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     fn lost_cause_of(error: &WindowsNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.code().unwrap_or(0))
@@ -740,7 +741,7 @@ impl StreamSocket for WindowsTcpSocket {
 
     const COMPLETES_FROM_BUFFER: bool = super::Standing::POSTS;
 
-    // What Winsock has room for now is taken in the call (`Self::write`), and the rest is left
+    // As much as Winsock has room for is taken in the call (`Self::write`), and the rest is left
     // standing as an overlapped `WSASend` on the session's port, whose completion is the room a
     // wait for it ends on, so no wait polls for room while it stands
     // (docs/size/win-budget/win-io-structure.md section 4.2). A stack that refuses another

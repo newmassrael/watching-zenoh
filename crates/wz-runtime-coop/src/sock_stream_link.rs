@@ -143,6 +143,7 @@ pub struct SockStream<T> {
 
 impl<T: FamilySocket> StreamSocket for SockStream<T> {
     type Error = T::Error;
+    type Carried = crate::erased_socket::Present;
 
     const WRITES_NOW: bool = T::WRITES_NOW;
 
@@ -330,6 +331,13 @@ where
     type Listener = ListenerBeside<S::Listener, SockStreamListener<F, S, N>>;
 
     const IPV6: bool = S::IPV6;
+
+    // The links of the stack beneath, and its groups, are this stack's.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD;
+
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = S::GROUPS_HOLD;
 
     const RESOLVES: bool = S::RESOLVES;
 

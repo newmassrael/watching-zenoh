@@ -393,6 +393,10 @@ pub enum SessionNotMade {
     /// An end of the link has a locator longer than the readers of a session's links hold
     /// ([`wz_session_core::link::LinkEnds::held_whole`]).
     LocatorTooLong(wz_session_core::link::LocatorTooLong),
+    /// The session's `datagram-fragment-pacing` policy is on and its limits leave the burst or
+    /// the gap unstated ([`wz_session_core::fragment_pacing::admit`]): its links would pace on a
+    /// number nobody stated.
+    FragmentPacing(wz_session_core::fragment_pacing::PacingUnstated),
 }
 
 impl From<wz_session_core::link::HeapRefused> for SessionNotMade {
@@ -404,6 +408,12 @@ impl From<wz_session_core::link::HeapRefused> for SessionNotMade {
 impl From<wz_session_core::link::LocatorTooLong> for SessionNotMade {
     fn from(refused: wz_session_core::link::LocatorTooLong) -> Self {
         Self::LocatorTooLong(refused)
+    }
+}
+
+impl From<wz_session_core::fragment_pacing::PacingUnstated> for SessionNotMade {
+    fn from(refused: wz_session_core::fragment_pacing::PacingUnstated) -> Self {
+        Self::FragmentPacing(refused)
     }
 }
 
@@ -429,13 +439,15 @@ impl From<wz_session_core::link::LocatorTooLong> for SessionNotMade {
 ///
 /// [`SessionNotMade`] when the runtime has no room for the bundle, as every runtime answers
 /// ([`wz_session_core::link::WrapsActions::wrap_actions`]), or when an end of `driver`'s link has
-/// a locator past the build's bound, which no reader of the session's links could be told: the open
-/// that asked is refused.
+/// a locator past the build's bound, which no reader of the session's links could be told, or when
+/// the session's `datagram-fragment-pacing` policy is on and its limits state no burst or no gap:
+/// the open that asked is refused.
 pub fn new_session_actions<T: TimeSource>(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     params: SessionInitParams,
     clock: T,
 ) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
+    wz_session_core::fragment_pacing::admit(&params.policy, &params.limits)?;
     wz_session_core::link::LinkEndsText::ends_held_whole(&*driver)?;
     // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic` now
     // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),
@@ -630,7 +642,7 @@ pub use wz_session_core::declare_build::build_declare_final;
 
 // build_interest_* moved to wz-session-core::interest_build (shared
 // INTEREST builders for the tokio AP + lwIP MCU profiles; the private
-// build_liveliness_token_interest body-header SSOT moved with them).
+// body-header SSOT, now build_interest_asked, moved with them).
 // Re-exported so the action methods + crate::session_glue::* paths keep
 // the bare names.
 pub use wz_session_core::interest_build::{
@@ -2566,6 +2578,47 @@ mod tests {
                 wz_session_core::link::LocatorTooLong { len: bound + 1 }
             ))
         );
+    }
+
+    /// A session whose `datagram-fragment-pacing` policy is on is not made while its limits leave
+    /// the burst or the gap at 0, which states none, the refusal naming that limit; it is made once
+    /// both are stated (the CONTROL), and with the policy off whatever they hold. Turned red by a
+    /// bundle made without asking `fragment_pacing::admit` (`new_session_actions`), whose links
+    /// would pace on a number nobody stated. A build whose domains leave a value out skips it.
+    #[test]
+    fn a_session_under_pacing_that_states_no_burst_or_gap_is_not_made() {
+        use wz_session_core::fragment_pacing::PacingUnstated;
+        use wz_session_core::policy::DatagramFragmentPacing;
+        let made = |pacing, burst: usize, gap_us: usize| {
+            let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+            params.policy.select_datagram_fragment_pacing(pacing).ok()?;
+            params.limits.select_datagram_fragment_burst(burst).ok()?;
+            params.limits.select_datagram_fragment_gap_us(gap_us).ok()?;
+            Some(
+                new_session_actions(
+                    Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default()),
+                    params,
+                    TokioTime::new(),
+                )
+                .map(|_| ()),
+            )
+        };
+        let on = DatagramFragmentPacing::On;
+        let Some(control) = made(on, 4, 1_000) else {
+            return;
+        };
+        assert_eq!(control, Ok(()), "CONTROL: both stated");
+        assert_eq!(
+            made(on, 0, 1_000),
+            Some(Err(SessionNotMade::FragmentPacing(PacingUnstated::Burst)))
+        );
+        assert_eq!(
+            made(on, 4, 0),
+            Some(Err(SessionNotMade::FragmentPacing(PacingUnstated::Gap)))
+        );
+        if let Some(off) = made(DatagramFragmentPacing::Off, 0, 0) {
+            assert_eq!(off, Ok(()), "the policy off reads neither");
+        }
     }
 
     /// A loop head reads the clock once: the reassembly sweep and the deadline are decided at one
@@ -5090,7 +5143,8 @@ mod negotiated_mtu_tests {
 /// `RxSnRejected` outcome clears the channel's in-progress chain through
 /// `dispatch_datagram_reassembling` (rx.c dbuf-clear parity).
 /// R311y816 — the Open body's `initial_sn` is DERIVED at the encode seam
-/// (zenoh `compute_sn` at `establishment/open.rs:440` / `accept.rs:646`),
+/// (zenoh's `compute_sn`, `io/zenoh-transport/src/unicast/establishment/mod.rs` @
+/// `pub(super) fn compute_sn(`, at both Open seams),
 /// not carried from `SessionInitParams`. These pin the WIRING that
 /// `wz_session_core::initial_sn`'s own unit tests cannot see: that the
 /// announced origin is the derived one rather than the literal `0` every wz
@@ -5370,48 +5424,62 @@ mod rx_sn_gate_tests {
     fn the_reassembling_receive_in_place_ends_the_chain_of_a_dropped_head() {
         use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
         use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+        use wz_session_core::policy::StaleSnChain;
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
 
-        let (actions, _driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-        let mut engine = super::new_session_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        let mut reasm: ReassemblyDispatcher<4, 4096> =
-            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-        let mut reader = DatagramReader::new();
-        // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
-        // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
-        let fragment = |sn: u8| vec![0x66, sn, 0x01];
-        let frame = |sn: u8| vec![0x25, sn];
-        let mut rejected = 0usize;
-        let mut chains = Vec::new();
-        for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
-            let mut sink = |e: IterationEvent<'_, '_>| {
-                if matches!(
-                    e,
-                    IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
-                ) {
-                    rejected += 1;
-                }
-            };
-            dispatch_datagram_reassembling(
-                &unit,
-                &actions,
-                &mut engine,
-                &mut reader,
-                &mut reasm,
-                0,
-                &mut sink,
-            );
-            chains.push(reasm.active_chains());
+        let mut read = 0;
+        for (value, expected) in [
+            (StaleSnChain::End, [1usize, 0, 1, 0]),
+            (StaleSnChain::Keep, [1, 1, 1, 1]),
+        ] {
+            let mut params = fixture_session_init_params();
+            if params.policy.select_stale_sn_chain(value).is_err() {
+                continue;
+            }
+            read += 1;
+            let (actions, _driver) = crate::test_fixtures::recording_actions_with_params(params);
+            actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+            let mut engine = super::new_session_engine(&actions);
+            engine.initialize().unwrap_or_else(|never| match never {});
+            wz_runtime_tokio_test_support::drive_to_established(&mut engine);
+            let mut reasm: ReassemblyDispatcher<4, 4096> =
+                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+            let mut reader = DatagramReader::new();
+            // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
+            // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
+            let fragment = |sn: u8| vec![0x66, sn, 0x01];
+            let frame = |sn: u8| vec![0x25, sn];
+            let mut rejected = 0usize;
+            let mut chains = Vec::new();
+            for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
+                let mut sink = |e: IterationEvent<'_, '_>| {
+                    if matches!(
+                        e,
+                        IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
+                    ) {
+                        rejected += 1;
+                    }
+                };
+                dispatch_datagram_reassembling(
+                    &unit,
+                    &actions,
+                    &mut engine,
+                    &mut reader,
+                    &mut reasm,
+                    0,
+                    &mut sink,
+                );
+                chains.push(reasm.active_chains());
+            }
+            // Under `end`: a chain begun, ended by the dropped Frame, begun again, ended by the
+            // dropped Fragment. Under `keep`: one chain, which neither drop ends.
+            assert_eq!(chains, expected, "{value:?}");
+            assert_eq!(rejected, 2, "{value:?}: each drop reported once");
         }
-        assert_eq!(
-            chains,
-            [1, 0, 1, 0],
-            "a chain begun, ended by the dropped Frame, begun again, ended by the dropped Fragment"
+        assert!(
+            read >= 1,
+            "the build's domain holds a value of stale-sn-chain"
         );
-        assert_eq!(rejected, 2, "each drop reported once");
     }
 
     /// The clear a dropped head makes is its own channel's: a best-effort `Frame` the SN gate drops
@@ -5429,6 +5497,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reasm: ReassemblyDispatcher<4, 4096> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut reader = DatagramReader::new();
@@ -5481,6 +5550,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reasm: ReassemblyDispatcher<1, 4096> = ReassemblyDispatcher::new(
             ReassemblyConfig::new(2, 5_000).with_pool_overflow(PoolOverflow::OldestWins),
         );
@@ -5522,6 +5592,7 @@ mod rx_sn_gate_tests {
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reader = DatagramReader::new();
         let mut dropped = 0usize;
         let mut sink = |e: IterationEvent<'_, '_>| {
@@ -5576,6 +5647,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some(zid.into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut face: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, FacePeers> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut shared: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, ManyPeers> =
@@ -5663,6 +5735,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reasm: ReassemblyDispatcher<4, 4096> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut reader = DatagramReader::new();
@@ -8149,7 +8222,7 @@ mod reconnect_tx_tests {
         assert!(
             matches!(
                 cache[0],
-                CachedDeclaration::LivelinessSubscriberInterest {
+                CachedDeclaration::Interest {
                     interest_id: 13,
                     ..
                 }

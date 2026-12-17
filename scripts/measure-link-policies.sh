@@ -24,7 +24,9 @@
 # R0 measures the real zenoh-pico 1.10.2 beside it, as row P.
 #
 #   R0  every policy at its default (the upstream profile)
-#   R1  WZ_POLICY_TX_NO_PROGRESS_DEADLINE=on
+#   R1  WZ_POLICY_TX_NO_PROGRESS_DEADLINE=on, with a window of 1 s
+#       (WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US): with none stated the window is the whole wait,
+#       and R1 would measure R0
 #   R2  WZ_POLICY_TX_EXPIRY_KEEPS_SESSION=on
 #   R3  both of R1 and R2
 #   R4  WZ_POLICY_HELD_PUBLISH_DROP=every-face
@@ -96,14 +98,18 @@ if [[ -n "$scenarios" && ! "$scenarios" =~ ^S[0-5](,S[0-5])*$ ]]; then
     refuse "--scenarios $scenarios is not a comma list of S0 to S5"
 fi
 
-# row_env <row>: the policy values of the row, one NAME=value a line; nothing for R0.
+# row_env <row>: the policy and limit values of the row, one NAME=value a line; nothing for R0.
 row_env() {
     case "$1" in
         R0) ;;
-        R1) echo "WZ_POLICY_TX_NO_PROGRESS_DEADLINE=on" ;;
+        R1)
+            echo "WZ_POLICY_TX_NO_PROGRESS_DEADLINE=on"
+            echo "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US=1000000"
+            ;;
         R2) echo "WZ_POLICY_TX_EXPIRY_KEEPS_SESSION=on" ;;
         R3)
             echo "WZ_POLICY_TX_NO_PROGRESS_DEADLINE=on"
+            echo "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US=1000000"
             echo "WZ_POLICY_TX_EXPIRY_KEEPS_SESSION=on"
             ;;
         R4) echo "WZ_POLICY_HELD_PUBLISH_DROP=every-face" ;;
