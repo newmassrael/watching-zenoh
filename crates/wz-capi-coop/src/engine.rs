@@ -9691,14 +9691,15 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
 
 /// Whether the session `state` is the take of holds a transport, apart from a group joined
 /// (`Session::has_transport`): a peer's stands past its last link once one came up, a client's
-/// is its link's.
+/// is its link's. The faces are read by the count of those that stand (`FacesStanding`), which
+/// each move of a face's facts keeps, so no reader walks them.
 #[inline(always)]
 fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
     (state.engine.link_came_up && state.engine.config.whatami != WhatAmI::Client)
         || state.engine.transport.holds_transport(
-            &state.faces,
+            state.engine.standing.count(),
             #[cfg(feature = "group")]
             state.engine.groups.joins(),
         )
@@ -9737,19 +9738,33 @@ pub struct BatchStepped {
     pub written: bool,
 }
 
-/// What the batch window of the link of `actions` made of `step`: taken, or refused as the link
-/// answers it, a flush or a stop whose link failed what the window held among them
-/// (`SessionLinkActions::batch_flush`). Out of line, so the walk over the links that asks each is
-/// one loop: with the step's match inlined in it, the compiler writes the walk out once per step.
+/// Make `step` on the batch window of the link of `actions`, noted in `steps` as the window
+/// made it: taken, or refused as the link answers it, a flush or a stop whose link failed what
+/// the window held among them (`SessionLinkActions::batch_flush`). Whether the window took it,
+/// as a send through the link answers (`replay::SendTo`). Out of line, so the walk over
+/// the links that asks each is one loop and each link's answer is read in this one body: with the
+/// step's match inlined in it, the compiler writes the walk out once per step.
 #[inline(never)]
 fn batch_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     step: BatchStep,
-) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-    match step {
+    steps: &BatchSteps,
+) -> bool {
+    let stepped = match step {
         BatchStep::Start => actions.batch_start(),
         BatchStep::Flush => actions.batch_flush(),
         BatchStep::Stop => actions.batch_stop(),
+    };
+    match stepped {
+        Ok(()) => {
+            steps.took.set(steps.took.get().saturating_add(1));
+            true
+        }
+        Err(wz_session_core::send_wire_error::SendWireError::TransportUnavailable) => {
+            steps.lost.set(true);
+            false
+        }
+        Err(_) => false,
     }
 }
 
@@ -9763,21 +9778,6 @@ struct BatchSteps {
 }
 
 impl BatchSteps {
-    /// Note what one link's window made of the step: whether it took it.
-    fn note(&self, stepped: Result<(), wz_session_core::send_wire_error::SendWireError>) -> bool {
-        match stepped {
-            Ok(()) => {
-                self.took.set(self.took.get().saturating_add(1));
-                true
-            }
-            Err(wz_session_core::send_wire_error::SendWireError::TransportUnavailable) => {
-                self.lost.set(true);
-                false
-            }
-            Err(_) => false,
-        }
-    }
-
     /// The step's answer once `groups` group rows took it too: how many windows took it, or the
     /// link lost (`FanoutError::LinkLost`) where a window lost what it held and no other took the
     /// step, as a put whose every link failed it is answered.
@@ -24146,7 +24146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::has_transport`].
     // Out of line: a write with no link and the batch doors each ask it, and each inlined carried
-    // the read of the session's core and of its faces of its own.
+    // the read of the session's core of its own.
     #[inline(never)]
     pub fn has_transport(&self) -> bool {
         // A session that joined a group holds it, in its row, from its join to the close, so it
@@ -24263,7 +24263,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     None,
                     &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
                         if let Some(wire) = tx.alone_wire() {
-                            steps.note(batch_link::<C, SinkOf<L>>(&wire.actions, step));
+                            batch_link::<C, SinkOf<L>>(&wire.actions, step, &steps);
                         }
                         Ok(0)
                     },
@@ -24291,7 +24291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = self.live_on_link(|core, tx| {
                     for (_, wire) in core.up_wires_at() {
                         let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                            steps.note(batch_link(actions, step))
+                            batch_link(actions, step, &steps)
                         });
                     }
                 });

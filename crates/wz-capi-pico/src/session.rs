@@ -7289,7 +7289,9 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
     guarded(|| match session_handle(zs) {
         Some(handle) => {
             let engine = engine_ref(handle);
-            if engine.life().is_closed() {
+            // Read by the one body every write's door reads the session's life in; a prepared
+            // session holds no transport yet, which the next reading answers.
+            if crate::pubsub::life_refusal(engine) == Z_ERR_SESSION_CLOSED {
                 return Z_ERR_SESSION_CLOSED;
             }
             if !engine.has_transport() {
