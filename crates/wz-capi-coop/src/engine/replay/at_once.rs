@@ -396,7 +396,8 @@ pub(super) fn ahead<
     row: DeclaredRow,
     legs: &Legs<'_, C, L, Abi>,
 ) {
-    let key = wz_session_control::owed::key_row_of(tables(&core.app), row);
+    // A replay's walk tells each row again ([`Walk::Replay`]), and so names it.
+    let key = tables(&core.app).key_told_by(row, Telling::Again);
     for at in 0..core.faces.places() {
         for row in [key, Some(row)].into_iter().flatten() {
             let Some(first) = CoopTables::<Abi>::told_place(row) else {

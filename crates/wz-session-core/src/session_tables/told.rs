@@ -1268,6 +1268,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// The key expression declaration the declaration of the entity `row` names its key by on the
+    /// wire where it is told as `telling` says, read as the walk reads the entity
+    /// ([`Self::next_declared`]): the one a face is to hold before it. Told again, an entity that
+    /// holds a declaration of its own key is named by that one (`EntityKey::told_by`); a liveliness
+    /// subscriber's Interest by the one its key is named by. `None` for a key that goes whole, for
+    /// a declaration the peers were not told, and for a row that is no entity or stands no more.
+    pub fn key_told_by(&self, row: DeclaredRow, telling: Telling) -> Option<DeclaredRow> {
+        let found = self.entity_row(row)?;
+        let declared = match found.liveliness() {
+            Some(asks) => asks.key().prefix,
+            None => found.key.told_by(telling),
+        }?;
+        self.keyexpr(declared)
+            .is_some_and(|key| key.told())
+            .then(|| DeclaredRow::of(declared))
+    }
+
     /// What the declaration the row `row` names tells a peer, in the caller's form of it
     /// ([`OwedAs`]), read as the walk of what a face is owed reads each row it hands
     /// ([`Self::next_declared`]): a key expression the peers are told, an entity told to them

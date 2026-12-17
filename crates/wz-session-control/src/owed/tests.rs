@@ -11,7 +11,7 @@ use wz_session_core::caps;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
-    Absent, DeclaredRow, KeyForm, Present, TableRows, Undone, Unpublished,
+    Absent, DeclaredRow, KeyForm, OwnDeclaration, Present, TableRows, Undone, Unpublished,
 };
 
 /// A callback the tables never call.
@@ -285,4 +285,45 @@ fn a_declaration_that_went_is_written_nothing_ahead() {
         WriteEnd::Done
     );
     assert!(link.written.is_empty());
+}
+
+/// A declaration written ahead goes after the key expression its key is named by as the face is
+/// told it: told again, a subscriber whose row holds the declaration of its own key is named by
+/// that one, which goes first though the subscriber was made naming its key whole; a link with
+/// room for the key expression alone is written the entity once it has room. The CONTROL is the
+/// same subscriber written as made, alone. Turned red by `write_ahead` reading the key expression
+/// as the declaration was made where it is told again.
+#[test]
+fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
+    let (mut tables, _) = tables();
+    let own = tables.declare_keyexpr("other/own").expect("a key");
+    tables.owe_declared(DeclaredRow::of(own.handle));
+    let form = KeyForm::default().owning(Some(OwnDeclaration::held(own.handle)));
+    let sub = tables
+        .declare_subscriber("other/own", Locality::Any, form, Quiet)
+        .expect("a subscriber");
+    let row = DeclaredRow::of(sub.handle);
+    tables.owe_declared(row);
+    let mut made = Link::with_room(8);
+    assert_eq!(
+        write_ahead(
+            &mut tables,
+            1,
+            LINK,
+            Telling::AsMade,
+            row,
+            &mut |_, owed, change| made.write(owed, change),
+        ),
+        WriteEnd::Done
+    );
+    assert_eq!(made.written, ["entity"], "CONTROL");
+    let mut again = Link::with_room(1);
+    assert_eq!(
+        write_first(&mut tables, 0, row, &mut again),
+        WriteEnd::NoRoom
+    );
+    assert_eq!(again.written, ["keyexpr"]);
+    again.room = 8;
+    assert_eq!(write_first(&mut tables, 0, row, &mut again), WriteEnd::Done);
+    assert_eq!(again.written, ["keyexpr", "entity"]);
 }

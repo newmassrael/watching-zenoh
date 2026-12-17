@@ -184,18 +184,6 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     }
 }
 
-/// The key expression declaration the declaration `row` names its key by, a link's to be told
-/// before it: `None` for a key named whole, and for a row that stands no more.
-pub fn key_row_of<F: RowCallbacks, P: Storage>(
-    tables: &SessionTables<F, P>,
-    row: DeclaredRow,
-) -> Option<DeclaredRow> {
-    match tables.declared_as::<Change<&str, NamedKey<'_>>>(row)? {
-        Change::Entity { key, .. } => tables.keyexpr_by_id(key.wire().id()).map(DeclaredRow::of),
-        _ => None,
-    }
-}
-
 /// Write the face at `at`, whose link is `link`, the declaration `row` names ahead of whatever
 /// else it is owed ([`write_owed`]): the retractions it is owed first, as an id is retracted before a
 /// declaration takes it, then the key expression the row's key is named by, then the row, each
@@ -213,7 +201,9 @@ pub fn write_ahead<F: RowCallbacks, P: Storage>(
     if !tables.owes_row(at, link, row) {
         return WriteEnd::Done;
     }
-    let key = key_row_of(tables, row);
+    // The key expression the row is named by as `telling` tells it: told again, an entity is
+    // named by the declaration of its own key, which the one it was made on need not be.
+    let key = tables.key_told_by(row, telling);
     let mut rows = [key, Some(row)].into_iter().flatten();
     let mut retracts = true;
     loop {

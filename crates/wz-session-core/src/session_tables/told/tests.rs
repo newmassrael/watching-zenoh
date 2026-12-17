@@ -988,6 +988,63 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
     );
 }
 
+/// The key expression a face is to hold before an entity is the one the entity's key is named by
+/// as it is told: as made, the one its declaration named; told again, the declaration of its own
+/// key where its row holds one. A key named whole, a key expression's own row and a row that went
+/// name none. The CONTROL is the entity named by the key expression it was made on, either way.
+/// Turned red by `key_told_by` reading the declaration as made where the entity is told again, or
+/// naming one for a key that goes whole.
+#[test]
+fn an_entity_is_told_after_the_key_expression_it_is_named_by() {
+    let mut tables = faces_up();
+    let key = declare_key(&mut tables, "demo/named");
+    let key_row = DeclaredRow::of(key.handle);
+    let on_key = KeyForm {
+        prefix: Some(key.handle),
+        ..KeyForm::default()
+    };
+    let on_key = tables
+        .declare_subscriber("demo/named/a", Locality::Any, on_key, 0)
+        .expect("a row");
+    for telling in [Telling::AsMade, Telling::Again] {
+        assert_eq!(
+            tables.key_told_by(sub_row(&on_key), telling),
+            Some(key_row),
+            "CONTROL"
+        );
+    }
+    let own = declare_key(&mut tables, "demo/own");
+    let owning = KeyForm::default().owning(Some(crate::session_tables::OwnDeclaration::held(
+        own.handle,
+    )));
+    let owning = tables
+        .declare_subscriber("demo/own", Locality::Any, owning, 0)
+        .expect("a row");
+    assert_eq!(
+        tables.key_told_by(sub_row(&owning), Telling::AsMade),
+        None,
+        "made naming its key whole"
+    );
+    assert_eq!(
+        tables.key_told_by(sub_row(&owning), Telling::Again),
+        Some(DeclaredRow::of(own.handle)),
+        "told again by its own"
+    );
+    let whole = subscribe(&mut tables, "demo/whole");
+    assert_eq!(tables.key_told_by(sub_row(&whole), Telling::Again), None);
+    assert_eq!(
+        tables.key_told_by(key_row, Telling::Again),
+        None,
+        "a key expression's row"
+    );
+    let _ = retract(&mut tables, &on_key);
+    assert_eq!(
+        tables.key_told_by(sub_row(&on_key), Telling::AsMade),
+        None,
+        "a row that went"
+    );
+}
+
 /// A walk writes what it tells a face into the place its writer holds for it, and a step that
 /// tells nothing leaves nothing there: what an earlier step wrote is not read as this one's. Each
 /// step of what a face is owed and of the rows that stand hands the row and writes what it tells;
