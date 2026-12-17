@@ -11979,69 +11979,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        let at_place = face.at();
-        #[cfg(feature = "transport-shm")]
-        let reader = self.engine.group_shm(at).map(SessionShm::reader);
         let times = group_link_times(&self.engine.config, self.engine.group_redial_ms);
-        let reply_keys = self.engine.config.reply_keys;
-        #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        let gate = self.engine.key_gate();
-        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
-        let taken = unsafe {
-            self.faces.take(at_place, FaceKind::Group, |place, sets| {
-                registry::make_place(
-                    place,
-                    face.id(),
-                    // The life walks the group's one join, its endpoint the plan the open read.
-                    (times, LinkRole::Group, 1),
-                    link_sets::group(at),
-                    |row| sets.make_set(at_place, row),
-                    // A group's place holds no face record: its kind is the group's.
-                    |record| {
-                        record.write(wz_runtime_coop::faces::TablePlace::free());
-                    },
-                );
-            })
-        };
-        if taken.is_none() {
+        // The life walks the group's one join, its endpoint the plan the open read.
+        if !self.take_row(
+            face,
+            FaceKind::Group,
+            (times, LinkRole::Group, 1),
+            link_sets::group(at),
+        ) {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         }
-        let Some(place) = self.faces.get_mut(at_place) else {
-            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-        };
-        let set = &mut *place.row;
-        set.answer_unresolved_with(self.engine.policy.query_unanswerable_final());
-        set.read_reply_keys_in(reply_keys);
-        // A group of shared memory negotiates nothing with its members: its face reads every
-        // descriptor a member sends, as upstream's multicast transport maps every message it
-        // receives once it holds a shared-memory context
-        // (`io/zenoh-transport/src/multicast/rx.rs` @ `if let Some(shm_context) = &self.shm_context {`),
-        // and holds no handoff, which an unreliable transport has none of.
-        #[cfg(feature = "transport-shm")]
-        if let Some(reader) = &reader {
-            registry::read_shm_with(set, reader);
-            registry::ShmStamp::UNHANDED.stamp(set);
-        }
-        #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        set.replies.set_key_gate(gate);
-        // Where the session keeps its members' keyexprs each member's are its own, and the face
-        // holds them all, as many as the pool was laid out for (`PlanShape::member_keyexprs`).
-        #[cfg(feature = "multicast-declarations")]
-        if self
-            .engine
-            .config
-            .groups
-            .get(at)
-            .is_some_and(|join| join.declarations.keeps_members_keyexprs())
-        {
-            set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
-        }
-        // An id of the key ids every node shares is read on the group as on a link.
-        #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = &self.key_ids {
-            set.read_shared_key_ids(ids.clone());
-        }
-        self.matching.wrote();
+        self.link_tables(face, TablesOf::Group(at));
         Ok(())
     }
 
@@ -13875,15 +13823,50 @@ fn wait_until(most_us: u64, due_us: u64, now_us: u64) -> u64 {
     due_us.saturating_sub(now_us).min(most_us)
 }
 
+/// What a face's link is to the face's tables (`FaceLinks::link_tables`).
+#[derive(Clone, Copy)]
+enum TablesOf {
+    /// A link of the session's, handed the key ids every node shares where `reads_key_ids`, its
+    /// shared memory negotiated in its handshake.
+    Link { reads_key_ids: bool },
+    /// The group of the config's row: it reads the key ids every node shares as a link does, and
+    /// negotiates nothing of shared memory with its members. The row is read for what the group
+    /// states apart from a link, which only a build with shared memory or the members' keyexprs
+    /// holds.
+    #[cfg(feature = "group")]
+    Group(
+        #[cfg_attr(
+            not(any(feature = "transport-shm", feature = "multicast-declarations")),
+            allow(dead_code)
+        )]
+        usize,
+    ),
+}
+
 /// A face's link over the engine's state, as it comes up and goes: what the face's tables are
 /// told of a link, the link a face holds up, a link that joined a face, and what a lost one takes
 /// with it.
 trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// Tell the set of face `face`, in its record, what each link it is opened over states: the
-    /// answer its session gives a query of its peer whose key its tables cannot resolve, the
-    /// session's policy, and, where the link was handed them (`reads_key_ids`), the key ids every
-    /// node shares, which its tables read from then on. Before the link carries anything.
-    fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool);
+    /// Take the free place `held` names for a face of `kind`: its row made where it lies in the
+    /// session's table of faces, its life `life` (the times it is counted in, its role and how
+    /// many endpoints it walks, not opened yet), its tables made for the link set `slot`, and its
+    /// record free, built as a link is placed in it; a group's place holds none. Whether the place
+    /// was taken: one held or past the table is not.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn take_row(
+        &mut self,
+        held: HeldFace,
+        kind: FaceKind,
+        life: (LinkTimes, LinkRole, usize),
+        slot: wz_session_core::link_restriction::FaceLink,
+    ) -> bool;
+
+    /// Tell the set of face `face`, in its record, what each link it is opened over states
+    /// (`of`): the answer its session gives a query of its peer whose key its tables cannot
+    /// resolve, the session's policy, the shared memory it reads through, and, where the link
+    /// was handed them, the key ids every node shares, which its tables read from then on. Before
+    /// the link carries anything.
+    fn link_tables(&mut self, face: HeldFace, of: TablesOf);
 
     /// The link of the place at `at` joined the face of another place: the row it joined as, `row`,
     /// and the names of its ends, `names`, kept in its place, and its arrival held untold where
@@ -13966,32 +13949,98 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     FaceLinks<L, C, Abi> for EngineState<L, C, Abi>
 {
-    fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn take_row(
+        &mut self,
+        held: HeldFace,
+        kind: FaceKind,
+        life: (LinkTimes, LinkRole, usize),
+        slot: wz_session_core::link_restriction::FaceLink,
+    ) -> bool {
+        let at = held.at();
+        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
+        unsafe {
+            self.faces.take(at, kind, |row, sets| {
+                registry::make_place(
+                    row,
+                    held.id(),
+                    life,
+                    slot,
+                    |set| sets.make_set(at, set),
+                    |record| {
+                        record.write(wz_runtime_coop::faces::TablePlace::free());
+                    },
+                );
+            })
+        }
+        .is_some()
+    }
+
+    fn link_tables(&mut self, face: HeldFace, of: TablesOf) {
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         let gate = self.engine.key_gate();
+        // A link begins with no shared memory negotiated, whatever an earlier link of the face
+        // had, and its handshake stamps what it negotiates (`direct::RecordsLent`). A group of
+        // shared memory negotiates nothing with its members: its face reads every descriptor a
+        // member sends, as upstream's multicast transport maps every message it receives once it
+        // holds a shared-memory context
+        // (`io/zenoh-transport/src/multicast/rx.rs` @ `if let Some(shm_context) = &self.shm_context {`),
+        // and holds no handoff, which an unreliable transport has none of.
         #[cfg(feature = "transport-shm")]
-        let reader = self
-            .engine
-            .config
-            .shared_memory
-            .as_ref()
-            .map(SessionShm::reader);
+        let (reader, stamp) = match of {
+            TablesOf::Link { .. } => (
+                self.engine
+                    .config
+                    .shared_memory
+                    .as_ref()
+                    .map(SessionShm::reader),
+                Some(registry::ShmStamp::UNNEGOTIATED),
+            ),
+            #[cfg(feature = "group")]
+            TablesOf::Group(at) => {
+                let reader = self.engine.group_shm(at).map(SessionShm::reader);
+                let stamp = reader.is_some().then_some(registry::ShmStamp::UNHANDED);
+                (reader, stamp)
+            }
+        };
+        let reads_key_ids = match of {
+            TablesOf::Link { reads_key_ids } => reads_key_ids,
+            #[cfg(feature = "group")]
+            TablesOf::Group(_) => true,
+        };
+        // Where the session keeps a group's members' keyexprs each member's are its own, and the
+        // group's face holds them all, as many as the pool was laid out for
+        // (`PlanShape::member_keyexprs`).
+        #[cfg(feature = "multicast-declarations")]
+        let members_keyexprs = match of {
+            TablesOf::Link { .. } => false,
+            TablesOf::Group(at) => self
+                .engine
+                .config
+                .groups
+                .get(at)
+                .is_some_and(|join| join.declarations.keeps_members_keyexprs()),
+        };
         if let Some(set) = self.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             set.read_reply_keys_in(reply_keys);
-            // The link begins with no shared memory negotiated, whatever an earlier link of the
-            // face had, and its handshake stamps what it negotiates (`direct::RecordsLent`).
             #[cfg(feature = "transport-shm")]
             {
                 if let Some(reader) = &reader {
                     registry::read_shm_with(set, reader);
                 }
-                registry::ShmStamp::UNNEGOTIATED.stamp(set);
+                if let Some(stamp) = stamp {
+                    stamp.stamp(set);
+                }
             }
             #[cfg(all(feature = "key-set-closed", feature = "query"))]
             set.replies.set_key_gate(gate);
+            #[cfg(feature = "multicast-declarations")]
+            if members_keyexprs {
+                set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
+            }
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.key_ids) {
                 set.read_shared_key_ids(ids.clone());

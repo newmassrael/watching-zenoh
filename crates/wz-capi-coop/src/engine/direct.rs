@@ -14003,7 +14003,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "shared-key-ids"))]
         let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
-        state.link_tables(held_face, reads_key_ids);
+        state.link_tables(held_face, TablesOf::Link { reads_key_ids });
         *slot.beside_mut() = Some(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         self.direct.set_rests(face, false);
