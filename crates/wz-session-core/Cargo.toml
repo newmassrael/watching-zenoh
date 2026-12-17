@@ -828,7 +828,7 @@ session-extcompression = ["transport-compression", "codec-frame", "session-unica
 # (the descriptor Vec); NO new external dep at the core (mmap is std, AP-only).
 # R3a is the inert machinery (is_shm always false); the live swap + the Z_EXT_SHM
 # challenge handshake + the zero-copy e2e are R3b (session-extshm).
-transport-shm = ["alloc"]
+transport-shm = ["alloc", "wz-codecs/shm"]
 
 # session-extshm — the scoped Z_EXT_SHM (0x2) establishment handshake (the wz
 # mirror of zenoh's SHM negotiation). Gates the establishment ext codec

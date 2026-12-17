@@ -52,6 +52,14 @@ path = "src/lib.rs"
 # wz-runtime-tokio level breaks compile, which is intended).
 default = ["alloc", "codec-init-body", "codec-open-body", "codec-keep-alive", "codec-close", "codec-scout", "codec-hello", "codec-join", "codec-response-final", "codec-fragment", "codec-frame", "codec-push", "codec-declare", "codec-request", "request-put-del", "request-query", "codec-response", "codec-serial", "codec-linkstate"]
 alloc = ["sce-forge-runtime/alloc", "sce-portable-bytes/alloc"]
+# The shared-memory marker of a Put and an Err is a known extension only in a
+# build with it, as upstream reads the marker only with its `shared-memory`
+# feature; a build without it refuses the marked message. Off by default, unlike
+# the other gated arms (ADR 0201 of the pinned SCE): a consumer that takes this
+# crate's defaults would otherwise turn it on, by feature unification, in a
+# participant built without shared memory. wz-session-core's `transport-shm`
+# turns it on.
+shm = []
 codec-init-body = []
 codec-open-body = []
 # R311c — `codec-close` gates the SCXML codegen + `pub mod close` and

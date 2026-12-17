@@ -607,7 +607,7 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclSubscriber(u) => (
                 DeclareArm::Subscriber,
                 true,
-                retracted_view(u.extensions.as_option()),
+                retracted_view(u.wire_expr.as_option()),
             ),
             B::CodecZenohDeclQueryable(d) => (
                 DeclareArm::Queryable,
@@ -617,7 +617,7 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclQueryable(u) => (
                 DeclareArm::Queryable,
                 true,
-                retracted_view(u.extensions.as_option()),
+                retracted_view(u.wire_expr.as_option()),
             ),
             B::CodecZenohDeclToken(d) => {
                 (DeclareArm::Token, false, Some(viewed_key(&d.keyexpr.body)))
@@ -625,7 +625,7 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclToken(u) => (
                 DeclareArm::Token,
                 true,
-                retracted_view(u.extensions.as_option()),
+                retracted_view(u.wire_expr.as_option()),
             ),
             B::CodecZenohDeclFinal(_) => (DeclareArm::Final, false, None),
             B::Default { .. } => (DeclareArm::Other, false, None),
@@ -710,19 +710,13 @@ fn retracted<E: crate::ext_view::ExtEntryView>(exts: Option<&[E]>) -> Option<Jud
     Some(JudgedKey::Retracted { id, suffix })
 }
 
-/// The key a retraction read where its frame lies names in its `ext_keyexpr`.
+/// The key a retraction read where its frame lies names in its `ext_keyexpr`: `entry`, the
+/// one its view kept (the last of the identity, as upstream's undeclaration decoders read it).
 #[cfg(feature = "codec-declare")]
 fn retracted_view<'f>(
-    chain: Option<
-        &sce_forge_runtime::codec::Bounded<
-            sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,
-            { usize::MAX },
-            1,
-        >,
-    >,
+    entry: Option<&wz_codecs::ext_entry::ExtEntryView<'f>>,
 ) -> Option<JudgedKey<'f>> {
-    let entry = crate::declare_ext_keyexpr::keyexpr_ext_walked(chain)?;
-    let body = <wz_codecs::ext_entry::ExtEntryView<'f> as crate::ext_view::ExtEntryBytes<'f>>::plain_zbuf_in(&entry)?;
+    let body = <wz_codecs::ext_entry::ExtEntryView<'f> as crate::ext_view::ExtEntryBytes<'f>>::plain_zbuf_in(entry?)?;
     let (id, suffix) = crate::declare_ext_keyexpr::ext_keyexpr_parts(body)?;
     Some(JudgedKey::Retracted { id, suffix })
 }
@@ -831,12 +825,11 @@ mod tests {
             .expect("build");
         let wire = built.try_as_borrowed().expect("a view").encode_to_vec();
         let mut read = crate::network_message::PushRead::default();
-        let crate::network_message::PushRead { view, exts, .. } = &mut read;
-        let _verdict = crate::network_message::push_read::read_push(
+        let crate::network_message::PushRead { view, .. } = &mut read;
+        crate::network_message::push_read::read_push(
             crate::ext_admit::ChainRules::BUILD,
             &mut SceCursor::new(&wire),
             view,
-            exts,
         )
         .expect("the reader reads it");
         let record = crate::driver_loop::InPlaceRecord::of_frame(

@@ -10,42 +10,27 @@
 //! the one the rule gives the view it reads (`request_view_admission`). The tests hold it to both
 //! over every shape a Request takes and over damaged and cut bytes.
 
-use sce_forge_runtime::codec::{CodecError, SceCursor};
+use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::request::RequestView;
 
-use crate::ext_admit::{ChainAdmission, ExtAdmission};
-#[cfg(not(feature = "storage-profile"))]
+use crate::ext_admit::ChainAdmission;
+#[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
 use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+use crate::parse_error::InboundParseError;
 
-#[cfg(feature = "storage-profile")]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 use super::RequestExts;
 use super::RequestRead;
 
-/// What the chain hook keeps of a Request's chains for its dispatch: of the entries it is shown,
-/// each the last of its identity, as a later entry of an identity replaces an earlier one
+/// What the chain hook keeps of a Request's Query's chain for its dispatch, which the Query's view
+/// does not keep, its document stating no admission: of the entries it is shown, each the last of
+/// its identity, as a later entry of an identity replaces an earlier one
 /// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Request ([`read_request_view`])
-/// where the session tier, the one reader of them, is compiled.
-#[cfg(feature = "storage-profile")]
+/// where the session tier, the one reader of them, is compiled. The Request's own entries its
+/// view keeps.
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 impl<'f> RequestExts<'f> {
-    /// The next entry of the Request's own chain.
-    #[inline(always)]
-    pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
-        use crate::ext_header::ext_eid;
-        let eid = ext_eid(entry.header);
-        if eid == ext_eid(crate::query_mode::TARGET_EXT_HEADER) {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.target);
-        }
-        if eid == ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER) {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
-        }
-        #[cfg(feature = "pubsub-ts-stack")]
-        if eid == ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.ts_stack);
-        }
-    }
-
     /// The next entry of the Query's chain.
-    #[cfg(feature = "request-query")]
     #[inline(always)]
     pub(crate) fn keep_query_entry(
         &mut self,
@@ -67,52 +52,35 @@ impl<'f> RequestExts<'f> {
     }
 }
 
-/// The Request at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. Where the session tier is compiled, the entries its dispatch reads are kept in `out`
-/// from the read's one decode of each. The cursor is past the record on success; on an error
+/// The Request at the cursor, read into `out`, or its refusal: the codec's, or an entry a
+/// chain of it refuses, its own or its body's. The entries its dispatch reads are kept from the
+/// read's one decode of each: the Request's own by the view in `out`, the Query's in `out`'s
+/// record. The cursor is past the record on success; on an error
 /// `out` is not to be read.
-///
-/// A build that names no Put or Del a Request carries (no `request-put-del`) judges neither's
-/// chain (the hook leaves it to no rule): such a Request is `Unjudged` past its own chain, as the
-/// owned message's rule says of a body the build does not name.
 pub(super) fn read_request_view<'f>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut RequestRead<'f>,
-) -> Result<ExtAdmission, CodecError> {
-    #[cfg(feature = "storage-profile")]
+) -> Result<(), InboundParseError> {
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     let mut hook = ChainAdmission::request(rules, &mut out.exts);
-    #[cfg(not(feature = "storage-profile"))]
+    #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
-    RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
-    // A body whose chain no rule of this build judges: one read past by its framing (a crossed
-    // arm, which shows its hook nothing), or a Put or a Del where this crate names neither (the
-    // codec names those arms only where some crate of the build asks `wz-codecs/request-put-del`,
-    // which a build of this crate without it may).
-    let unjudged = match &out.view.body {
-        wz_codecs::request::RequestViewVariant::Crossed(_) => true,
-        #[cfg(feature = "request-query")]
-        wz_codecs::request::RequestViewVariant::CodecZenohQuery(_)
-        | wz_codecs::request::RequestViewVariant::Default { .. } => false,
-        #[allow(unreachable_patterns)]
-        _ => !cfg!(feature = "request-put-del"),
-    };
-    if unjudged {
-        return Ok(crate::ext_admit::then_judge(hook.verdict(), || {
-            ExtAdmission::Unjudged
-        }));
-    }
-    Ok(hook.verdict())
+    let read = RequestView::decode_with(cursor, &mut out.view, &mut hook);
+    hook.admitted(read)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ext_admit::test_entries::assert_reads_as_ruled;
+    use crate::ext_admit::ExtAdmission;
+    use sce_forge_runtime::codec::CodecError;
 
     /// A build that reads no Query (`request-query` off) reads a Request whose body is a Query
     /// past by its framing: the reader stops at the record's end, the body is held as its bytes,
-    /// and the verdict is the envelope chain's, then `Unjudged`. Turned red by a crossed body
-    /// judged `Admissible`, or a reader that stops short of the body.
+    /// and no chain of it is judged, so the read is not refused. Turned red by a crossed body
+    /// refused, or a reader that stops short of the body.
     #[cfg(not(feature = "request-query"))]
     #[test]
     fn a_crossed_query_is_read_past_and_left_unjudged() {
@@ -120,7 +88,7 @@ mod tests {
         let bytes = [
             0x5C, 0x07, 0x05, 0xC3, 0x02, 0x61, 0x62, 0xB1, 0x2A, 0x52, 0x02, 0xAB, 0xCD,
         ];
-        let (view, read, verdict) = reading(&bytes).expect("the Request reads");
+        let (view, read) = reading(&bytes).expect("the Request reads");
         assert_eq!(read, bytes.len());
         match &view.body {
             wz_codecs::request::RequestViewVariant::Crossed(crossed) => {
@@ -131,16 +99,14 @@ mod tests {
             #[allow(unreachable_patterns)]
             other => panic!("the Query is crossed; got {other:?}"),
         }
-        assert_eq!(verdict, ExtAdmission::Unjudged);
     }
 
-    /// What the reader reads from `bytes`: the view, how far it read and the verdict.
-    fn reading(bytes: &[u8]) -> Result<(RequestView<'_>, usize, ExtAdmission), CodecError> {
+    /// What the reader reads from `bytes`: the view and how far it read, or its refusal.
+    fn reading(bytes: &[u8]) -> Result<(RequestView<'_>, usize), InboundParseError> {
         let mut cursor = SceCursor::new(bytes);
         let mut read = RequestRead::default();
-        let admission =
-            read_request_view(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut read)?;
-        Ok((read.view, bytes.len() - cursor.remaining(), admission))
+        read_request_view(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut read)?;
+        Ok((read.view, bytes.len() - cursor.remaining()))
     }
 
     /// What the generated codec reads from `bytes` and the verdict the rule gives the view it
@@ -149,17 +115,34 @@ mod tests {
         bytes: &[u8],
     ) -> Result<(RequestView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
-        let mut view = RequestView::default();
-        RequestView::decode_into(&mut cursor, &mut view)?;
+        let view =
+            cursor.read_frame(|reader| RequestView::read_with(reader, &mut wz_codecs::Observer))?;
         let admission =
             super::super::request_view_admission(crate::ext_admit::ChainRules::BUILD, &view);
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
-    /// The reader against the codec over `bytes`: the same view, the same end, the same verdict,
-    /// or the same error.
+    /// What the generated codec reads from `bytes` as the rule takes it: the reading
+    /// [`through_the_codec`] gives, or the refusal of its verdict.
+    fn ruled(bytes: &[u8]) -> Result<(RequestView<'_>, usize), InboundParseError> {
+        let (view, consumed, admission) =
+            through_the_codec(bytes).map_err(InboundParseError::Codec)?;
+        match admission.refusal() {
+            Some(refusal) => Err(refusal),
+            None => Ok((view, consumed)),
+        }
+    }
+
+    /// The reader against the codec over `bytes`: the same view and the same end, or the same
+    /// refusal.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        assert_eq!(reading(bytes), through_the_codec(bytes), "{case:?}");
+        // The rule names no Put and no Del of a Request in a build without them, whose chains the
+        // reader judges as their documents say.
+        #[cfg(not(feature = "request-put-del"))]
+        if through_the_codec(bytes).is_ok_and(|read| read.2 == ExtAdmission::Unjudged) {
+            return;
+        }
+        assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
     }
 
     /// The envelopes a Request takes, written byte by byte: no flag; `M` and `N` with a request
@@ -218,19 +201,24 @@ mod tests {
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges the
     /// codec's view: the same view, the same end, the same verdict; and with another record behind
     /// it, as a frame holds them, the same. Turned red by a reader that reads a field the codec
-    /// does not, or judges a chain by another carrier's rule (`QUERY_SITE`, `PUT_SITE` or
-    /// `DEL_SITE` in `ChainAdmission::carrier_at`).
+    /// does not, or by a document that states another message's admission.
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x1cu8, 3, 1, 0x01, 1, b'n'];
         let mut refused = 0usize;
         for shape in shapes() {
-            let read = reading(&shape);
-            assert!(read.is_ok(), "{shape:02x?}: {read:?}");
+            let (_, length, verdict) = through_the_codec(&shape).expect("the codec reads it");
+            assert_eq!(length, shape.len(), "{shape:02x?}");
             agree(&shape, &shape);
-            assert_eq!(read.as_ref().map(|r| r.1), Ok(shape.len()), "{shape:02x?}");
-            if read.is_ok_and(|r| r.2.refusal().is_some()) {
-                refused += 1;
+            match verdict.refusal() {
+                Some(refusal) => {
+                    assert_eq!(reading(&shape).err(), Some(refusal), "{shape:02x?}");
+                    refused += 1;
+                }
+                None => assert!(
+                    verdict == ExtAdmission::Unjudged || reading(&shape).is_ok(),
+                    "{shape:02x?}"
+                ),
             }
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
@@ -256,43 +244,47 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut read = RequestRead::default();
-                let first_read = read_request_view(
+                let _ = read_request_view(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(first),
                     &mut read,
                 );
-                assert!(first_read.is_ok(), "{first:02x?}: {first_read:?}");
                 let again = read_request_view(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(second),
                     &mut read,
                 )
-                .map(|verdict| (read.view.clone(), verdict));
-                let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
+                .map(|()| read.view.clone());
+                let fresh = reading(second).map(|(view, _)| view);
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
         }
     }
 
-    /// Over every shape, the entries the reader keeps for the dispatch are those walks of the
-    /// view's chains find after the reading, each the last of its identity, whichever order the
-    /// chain holds them in, and a chain the rule refuses included; a binding that held another
-    /// Request's entries keeps this one's alone. Turned red by an entry kept from another chain (a
-    /// Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`), or kept
-    /// into a record not emptied first (`ChainAdmission::request`).
+    /// Over every shape, the entries kept for the dispatch are those walks of the view's chains find
+    /// after the reading, each the last of its identity, whichever order the chain holds them in:
+    /// the Request's own by its view, the Query's by the reader's record; a binding that held
+    /// another Request's entries keeps this one's alone. Turned red by an entry kept from another
+    /// chain (a Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`,
+    /// or a document's keep), or kept into a record not emptied first (`ChainAdmission::request`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find() {
         let all = shapes();
         for shape in &all {
             let mut read = RequestRead::default();
-            let verdict = read_request_view(
+            if read_request_view(
                 crate::ext_admit::ChainRules::BUILD,
                 &mut SceCursor::new(shape),
                 &mut read,
-            );
-            assert!(verdict.is_ok(), "{shape:02x?}: {verdict:?}");
+            )
+            .is_err()
+            {
+                continue;
+            }
+            #[cfg(feature = "request-query")]
             assert_eq!(read.exts, RequestExts::walked(&read.view), "{shape:02x?}");
+            assert_eq!(own_kept(&read.view), own_walked(&read.view), "{shape:02x?}");
             for first in &all {
                 let mut held = RequestRead::default();
                 let _ = read_request_view(
@@ -300,15 +292,48 @@ mod tests {
                     &mut SceCursor::new(first),
                     &mut held,
                 );
-                let verdict = read_request_view(
+                let again = read_request_view(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(shape),
                     &mut held,
                 );
-                assert!(verdict.is_ok(), "{first:02x?} then {shape:02x?}");
+                assert!(again.is_ok(), "{first:02x?} then {shape:02x?}");
+                #[cfg(feature = "request-query")]
                 assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
+                assert_eq!(
+                    own_kept(&held.view),
+                    own_kept(&read.view),
+                    "{first:02x?} then {shape:02x?}"
+                );
             }
         }
+    }
+
+    /// The target, the QoS and the timestamp stack's entries of the Request's own chain, as its
+    /// view kept them.
+    #[cfg(feature = "storage-profile")]
+    fn own_kept<'f>(view: &RequestView<'f>) -> [Option<wz_codecs::ext_entry::ExtEntryView<'f>>; 3] {
+        [
+            view.target.as_option().cloned(),
+            view.qos.as_option().cloned(),
+            view.ts_stack.as_option().cloned(),
+        ]
+    }
+
+    /// The same entries as walks of the Request's own chain find them, each the last of its
+    /// identity.
+    #[cfg(feature = "storage-profile")]
+    fn own_walked<'f>(
+        view: &RequestView<'f>,
+    ) -> [Option<wz_codecs::ext_entry::ExtEntryView<'f>>; 3] {
+        use crate::ext_header::ext_eid;
+        use crate::ext_view::{last_by_eid_in, walked};
+        let own = || walked(view.extensions.as_option());
+        [
+            last_by_eid_in(own(), ext_eid(crate::query_mode::TARGET_EXT_HEADER)),
+            last_by_eid_in(own(), ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER)),
+            last_by_eid_in(own(), crate::ext_header::network_eid::TS_STACK),
+        ]
     }
 
     /// Cut anywhere, a Request is refused with the codec's error, and with any one byte changed to

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- An entity's global id (`EntityGlobalIdType`,
+     `commons/zenoh-codec/src/network/mod.rs` @
+     `RCodec<(ext::EntityGlobalIdType<{ ID }>, bool), &mut R>`): a flags byte
+     whose high nibble is the zid's length less one, that many bytes of a zid,
+     and a ZInt entity id, of which upstream keeps the low 32 bits and refuses
+     none, as zenoh-pico reads it
+     (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+     `_Z_RETURN_IF_ERR(_z_zbuf_read_exact(zbf, msg->_ext_responder._zid.id, zidlen));`). -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="entity_global_id">
+  <datamodel>
+    <sce:flags id="flags" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="zid_len_m1" bit="4" width="4"/>
+    </sce:flags>
+    <sce:field id="zid" sce:type="bytes" sce:byte="1" sce:bit-size="length-ref"
+               sce:length-field="flags.zid_len_m1" sce:length-arith="+1"
+               sce:max-size="16"/>
+    <sce:field id="eid" sce:type="uint64" sce:byte="2" sce:bit-size="vle"/>
+  </datamodel>
+</scxml>
