@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Record what codec steps C6 and C9 measured.
+'''
+changes = '''
+- register codec-C6 measured: client nostd +5,521, api +4,149; pdef +4,688 and ship +7,364 in its comment.
+'''
+verification = '''
+- size_register --check rc0; records only.
+- Kind: structural replacement codec, measurement record.
+'''
+carry = '''
+- C9 completion: one table per chain, the hook layer folded into the admission judge, one reader set.
+'''
