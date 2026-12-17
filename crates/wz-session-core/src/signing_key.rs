@@ -373,7 +373,8 @@ fn as_held<R>(bytes: &[u8], keep: impl FnOnce(&[u8]) -> R) -> R {
 /// zenoh draws a fresh `prng.gen::<u64>()` per accepted handshake, puts it
 /// in the cookie, keeps it in its own link state, and rejects an OpenSyn
 /// whose echoed nonce differs as an "Unknown cookie"
-/// (`unicast/establishment/accept.rs:362` and `:500-503`). This is that
+/// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let nonce: u64 = prng.gen();`
+/// and, in the same file, `if input.cookie_nonce != cookie.nonce {`). This is that
 /// nonce, folded into the MAC rather than carried beside it — wz's cookie
 /// is 16 opaque bytes and the acceptor re-derives rather than decrypts, so
 /// the nonce never needs to ride the wire. Both shapes hold the same

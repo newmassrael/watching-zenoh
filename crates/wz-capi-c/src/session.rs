@@ -803,7 +803,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 18] = [
+        const MOVED: [(&str, &str); 27] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -817,20 +817,49 @@ mod tests {
             ("redeclared-key-announce", "once"),
             ("initial-push-interest-id", "none"),
             ("reply-err-key", "query-key"),
+            ("reply-err-qos", "query"),
+            ("join-sn-resolution", "default"),
+            ("open-initial-sn", "zid-hash"),
+            ("link-lease", "peers"),
+            ("droppable", "best-effort-or-drop"),
+            ("initial-push-remote", "north-bound-peer"),
+            ("fragment-first-after-gap", "restart"),
+            ("stale-sn-chain", "keep"),
+            ("reply-ext-chain", "read-past"),
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
             ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
         ];
+        // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
+        const ZENOH_SESSION_RULES: [&str; 9] = [
+            "join-sn-resolution",
+            "open-initial-sn",
+            "link-lease",
+            "droppable",
+            "fragment-first-after-gap",
+            "stale-sn-chain",
+            "reply-ext-chain",
+            "reply-err-qos",
+            "initial-push-remote",
+        ];
         let opened = wz_open_plan::open_plan::resolve_policy(None, STANDS_IN_FOR);
         for (id, own) in MOVED {
             assert_eq!(original_default(id, STANDS_IN_FOR), Some(own), "{id}");
             let Some(entry) = POLICIES.iter().find(|entry| entry.is_named(id)) else {
-                // The one of them a capability carries has no row in a build without it, which
-                // runs its first value alone, `off`, zenoh-c's own.
-                assert_eq!(id, "tls-empty-roots-refused");
-                assert!(!opened.tls_empty_roots_refused());
+                // A policy a capability carries has no row in a build without it, which runs its
+                // first value alone: `off`, zenoh-c's own, for the refusal of empty TLS roots, and
+                // zenoh-pico's for the rules of zenoh's session.
+                if id == "tls-empty-roots-refused" {
+                    assert!(!opened.tls_empty_roots_refused());
+                } else {
+                    assert!(
+                        ZENOH_SESSION_RULES.contains(&id) && !cfg!(feature = "zenoh-session-rules"),
+                        "{id}: a row is missing only for a rule of zenoh's session in a build \
+                         without them"
+                    );
+                }
                 continue;
             };
             if entry.domain().contains(own) {

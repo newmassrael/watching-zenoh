@@ -63,6 +63,16 @@ int main(void) {
     check(zext_config_apply_document(lent, WZ_NODE_PICO_NODE_DOCUMENT) == Z_OK,
           "the header's document is read");
 #endif
+#ifdef WZ_NODE_PICO_NODE_LINK_COUNT
+    {
+        static const char *const endpoints[WZ_NODE_PICO_NODE_LINK_COUNT] = WZ_NODE_PICO_NODE_LINK_ENDPOINTS;
+        static const zext_link_settings_t settings[WZ_NODE_PICO_NODE_LINK_COUNT] = WZ_NODE_PICO_NODE_LINK_SETTINGS;
+        for (size_t at = 0; at < WZ_NODE_PICO_NODE_LINK_COUNT; at++) {
+            check(zext_config_set_link_settings(lent, endpoints[at], &settings[at]) == Z_OK,
+                  "the header's settings of a link are stated");
+        }
+    }
+#endif
     check(zext_config_set_session_region(lent, wz_node_pico_node_session_region,
                                          sizeof wz_node_pico_node_session_region) == Z_OK,
           "the header's storage of the session is named");

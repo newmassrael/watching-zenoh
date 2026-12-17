@@ -1457,7 +1457,7 @@ impl QueryReply {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack,
             } => {
-                // An empty text is an Err that names no key (`ReplyParts::with_err_key`).
+                // An empty text is an Err that names no key (`ReplyParts::with_err_form`).
                 let mut builder = if keyexpr_literal.is_empty() {
                     crate::response_build::ResponseErrBuilder::keyless(rid, &payload)
                 } else {
@@ -3135,10 +3135,13 @@ mod crossed_body {
 /// publication once its key reads, and drops it with no answer where it does not
 /// (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));`).
+/// Asked by the owned path alone (`owned_publication_outcome`); the in-place one reads the same
+/// rule off its own match.
 #[cfg(all(
     feature = "codec-request",
     feature = "storage-profile",
-    feature = "request-put-del"
+    feature = "request-put-del",
+    feature = "alloc"
 ))]
 const fn publication_outcome(resolves: bool) -> DispatchOutcome {
     if resolves {

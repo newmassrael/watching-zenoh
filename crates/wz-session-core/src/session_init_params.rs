@@ -474,7 +474,7 @@ impl TcpLinkMtu {
 pub const KEEP_ALIVE_PER_LEASE: u32 = 4;
 
 /// zenoh-pico's default `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`
-/// (`vendor/zenoh-pico/CMakeLists.txt` @
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 /// `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3 CACHE STRING "Default session lease expire factor.")`).
 pub const PICO_LEASE_EXPIRE_FACTOR: u32 = 3;
 
@@ -671,6 +671,13 @@ pub struct TxQueueConf {
     /// of a zenoh configuration: the queue of a session that speaks a dialect is built in it
     /// ([`Self::spoken_in`]).
     pub tells_its_end: bool,
+    /// The `droppable` policy: which messages the queue may drop when their link has no room
+    /// within their wait ([`Self::drops`]). Held in no byte where the build's domain is one
+    /// value.
+    pub droppable: crate::policy_binding::Bound<
+        crate::policy::Droppable,
+        { <crate::policy::Droppable as crate::policy_binding::PolicyValue>::HELD },
+    >,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -759,6 +766,7 @@ impl TxQueueConf {
         Self {
             no_progress_us: no_progress_us(policy, limits),
             expiry_keeps_session: policy.tx_expiry_keeps_session(),
+            droppable: crate::policy_binding::Bound::inside(policy.droppable()),
             ..Self::upstream()
         }
     }
@@ -786,6 +794,9 @@ impl TxQueueConf {
             replies_with_final: true,
             finals_block: false,
             tells_its_end: true,
+            droppable: crate::policy_binding::Bound::inside(
+                crate::policy::Droppable::BestEffortOrDrop,
+            ),
         }
     }
 
@@ -850,6 +861,7 @@ impl TxQueueConf {
             replies_with_final: policy.query_replies_with_final(),
             finals_block: true,
             tells_its_end: dialect.tells_peers_of_a_close(),
+            droppable: crate::policy_binding::Bound::inside(policy.droppable()),
         }
     }
 
@@ -863,6 +875,12 @@ impl TxQueueConf {
             tells_its_end: dialect.tells_peers_of_a_close(),
             ..self
         }
+    }
+
+    /// Whether a message sent `reliable` under `congestion` may be dropped when its link has no
+    /// room within its wait, by the queue's `droppable` policy (`Droppable::drops`).
+    pub const fn drops(&self, reliable: bool, congestion: crate::qos::CongestionControl) -> bool {
+        self.droppable.get().drops(reliable, congestion)
     }
 
     /// Refuse a size outside `1..=16`, as upstream's config does, and a no-progress window
@@ -1459,6 +1477,46 @@ mod no_progress_tests {
         assert!(!TxQueueConf::upstream().finals_block);
         assert!(!zenoh_queue().finals_block);
         assert!(pico_queue().finals_block);
+    }
+
+    /// Each queue drops what its session's `droppable` policy says: a best-effort message that
+    /// blocks is dropped under `best-effort-or-drop` and waits under `congestion-control`, in the
+    /// zenoh queue and the pico one alike, and the queue no session holds drops it as zenoh does.
+    /// Turned red by a queue that drops otherwise than its policy (`TxQueueConf::drops`), or a
+    /// constructor that does not read the policy.
+    #[test]
+    fn each_queue_drops_what_its_sessions_droppable_policy_says() {
+        use crate::policy::Droppable;
+        use crate::qos::CongestionControl;
+        let limits = crate::limits::SessionLimits::BUILD;
+        let mut seen = 0;
+        for value in [Droppable::CongestionControl, Droppable::BestEffortOrDrop] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_droppable(value).is_err() {
+                continue;
+            }
+            seen += 1;
+            let drops = value == Droppable::BestEffortOrDrop;
+            for queue in [
+                TxQueueConf::of_snapshot(&policy, &limits),
+                TxQueueConf::pico_of_snapshot(&policy, &limits),
+            ] {
+                assert_eq!(
+                    queue.drops(false, CongestionControl::Block),
+                    drops,
+                    "a best-effort blocking message under {value:?}"
+                );
+                assert!(queue.drops(true, CongestionControl::Drop), "{value:?}");
+                assert!(!queue.drops(true, CongestionControl::Block), "{value:?}");
+            }
+        }
+        assert!(seen > 0, "the build's domain holds a value of droppable");
+        if <Droppable as crate::policy_binding::PolicyValue>::DOMAIN
+            .contains(Droppable::BestEffortOrDrop)
+        {
+            assert!(TxQueueConf::upstream().drops(false, CongestionControl::Block));
+        }
     }
 
     /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and

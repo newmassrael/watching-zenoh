@@ -1963,11 +1963,10 @@ fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
 
 /// A publisher's or a querier's write filter keeps what its ABI keeps of the entity in the
 /// filter's row: the schema the entity was declared with, as given though it is not UTF-8, and
-/// the ABI's words, its key loan, which the engine reads back as the filter's key, and its facts,
-/// zero when declared; none of them is answered once the filter is undeclared. The CONTROL is a
+/// the ABI's words, its key loan, apart from another filter's, and its facts, zero when declared; none of them is answered once the filter is undeclared. The CONTROL is a
 /// filter declared with no schema, which answers none. Turned red by a schema kept as other bytes
-/// or not kept (`schema`), a loan read back as no key or another row's (`loan`), or words
-/// answered past the filter (`gone`).
+/// or not kept (`schema`), a loan shared with another row (`loan`), or words answered past the
+/// filter (`gone`).
 #[test]
 fn a_filters_row_keeps_its_entitys_schema_and_words() {
     use wz_session_core::session_tables::{FILTER_FACTS_WORDS, KEY_LOAN_WORDS};
@@ -2008,11 +2007,6 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
                 "zero when declared"
             );
         }
-        // SAFETY: the filter's own words, which stand while it does.
-        let key = unsafe { engine.key_of_loan(loan) };
-        // SAFETY: the view names the row's text, which stands while the row does.
-        let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
-        assert_eq!(text, b"demo/schema", "loan");
         let other = engine
             .filter_key_loan(plain)
             .expect("the other filter's words");
@@ -2050,9 +2044,6 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
         assert_eq!(engine.filter_key_loan(filter), None, "gone");
         assert_eq!(engine.filter_facts(filter), None, "gone");
         assert!(engine.filter_schema(filter).is_none(), "gone");
-        // SAFETY: the words' address is read against the session's table of filters, which
-        // stands with the session, so the words of a row that went name nothing.
-        assert!(unsafe { engine.key_of_loan(loan) }.is_absent(), "gone");
     });
 }
 
@@ -2102,12 +2093,6 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
             (*at.as_ptr())[0] = 0x5A;
         }
         assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
-        assert_eq!(
-            // SAFETY: the row's own words, which stand while it does.
-            unsafe { engine.key_of_loan(at) },
-            engine.entity_key(row),
-            "the words' address names their row"
-        );
         // SAFETY: as above.
         assert_eq!(
             unsafe { (*at.as_ptr())[0] },
@@ -2117,12 +2102,6 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
         engine.undeclare_entity(row);
         assert_eq!(engine.entity_key_loan(row), None, "none once undeclared");
         assert!(engine.entity_key(row).is_absent(), "nor its key");
-        // SAFETY: on the cooperative engine the words' address is read against its table of rows,
-        // which stands with the session, so the words of a row that went name nothing.
-        assert!(
-            unsafe { engine.key_of_loan(at) }.is_absent(),
-            "nor its words' key"
-        );
         let again = declare(&engine);
         assert!(
             engine.entity_key_loan(again).is_some(),

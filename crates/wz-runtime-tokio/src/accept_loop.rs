@@ -165,9 +165,11 @@ use crate::session_open::{accept_multilink_with_staging, initiate_multilink_with
 // compression, shm — reached no InitSyn this loop ever wrote: `SessionOffer` was
 // assembled on the demo's single-session `Role::Initiator` arm and nowhere else,
 // which is what open-debt item 513 measured. zenoh takes all of them off ONE
-// manager config that BOTH directions read (`StateOpen` at
-// `io/zenoh-transport/src/unicast/establishment/open.rs:605-636` and
-// `StateAccept` at `io/zenoh-transport/src/unicast/establishment/accept.rs:725-755`
+// manager config that BOTH directions read (`StateOpen`,
+// `io/zenoh-transport/src/unicast/establishment/open.rs` @
+// `ext_qos: ext::qos::StateOpen::new(manager.config.unicast.is_qos, &endpoint)?,`, and
+// `StateAccept`, `io/zenoh-transport/src/unicast/establishment/accept.rs` @
+// `ext_qos: ext::qos::StateAccept::new(manager.config.unicast.is_qos, &endpoint)?,`,
 // are built from the same `manager.config.unicast.*` fields), which is the shape
 // [`FaceSources::offer`] restores here.
 //
@@ -3007,9 +3009,11 @@ pub struct FaceSources {
     ///
     /// UNIFORM PER LOOP AND PER DIRECTION, and that is upstream's shape rather
     /// than a simplification: zenoh builds `StateOpen`
-    /// (`io/zenoh-transport/src/unicast/establishment/open.rs:605-636`) and
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `ext_qos: ext::qos::StateOpen::new(manager.config.unicast.is_qos, &endpoint)?,`) and
     /// `StateAccept`
-    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs:725-755`) from
+    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `ext_qos: ext::qos::StateAccept::new(manager.config.unicast.is_qos, &endpoint)?,`) from
     /// the SAME `manager.config.unicast.{is_qos,is_lowlatency,is_compression}`,
     /// so a node configured for a capability offers it whichever end dialled.
     /// A per-face offer would be the per-link QoS band refinement, which is a
@@ -7423,8 +7427,9 @@ mod tests {
         assert_eq!(summary.accepted, 3);
     }
 
-    /// `handshake-cookie = fixed` holds what each accept negotiated on the node's side, so a
-    /// flood of InitSyns that never send an OpenSyn is what that holding must not outgrow: each is
+    /// `handshake-cookie = fixed`, as `unchecked` does, holds what each accept negotiated on the
+    /// node's side, so a flood of InitSyns that never send an OpenSyn is what that holding must
+    /// not outgrow: each is
     /// an accept in its handshake, and the pending bound refuses the one past it as it refuses a
     /// silent link. The held ones are answered (their InitAck is read), the refused one is closed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

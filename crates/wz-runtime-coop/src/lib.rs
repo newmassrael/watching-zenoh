@@ -317,8 +317,8 @@ pub mod link_cells;
 pub mod stream_link;
 
 // A secure channel as a stream over that link's stream, whatever library seals its records: the
-// library supplies one session and its ciphertext (`tls_stream::SealedChannel`), and the dial,
-// the listener and the moves between the session and the stream below are here.
+// library supplies one session that moves its records through the stream below
+// (`tls_stream::SealedChannel`), and the stream, the dial and the listener are here.
 #[cfg(feature = "session-unicast")]
 pub mod tls_stream;
 

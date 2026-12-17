@@ -36,7 +36,6 @@ use wz_runtime_coop::ip_stack::{IpStack, IpTlsAcceptor};
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, NoAccept, SlotStack};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
-use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::entropy::EntropySource;
@@ -75,9 +74,7 @@ use wz_session_mcu::slot_node::{
     NodeLoop, NodePort, NodeStorage, SessionLayer, SIGNING_KEY_BYTES,
 };
 use wz_tls_mbedtls::channel::{start_on_platform_arena, IdentitySlot};
-use wz_tls_mbedtls::stream::{
-    AcceptBudget, HandshakeBudget, TlsDial, TlsListener, RING_CELL_BYTES,
-};
+use wz_tls_mbedtls::stream::{AcceptBudget, HandshakeBudget, TlsDial, TlsListener};
 use LogPart::{Str, U64};
 
 // The panic handler, the critical section over the kernel IRQ lock and no allocator: the glue every
@@ -184,12 +181,6 @@ type ClientStorage = NodeStorage<
 
 static SERVER: ServerStorage = ServerStorage::new();
 static CLIENT: ClientStorage = ClientStorage::new();
-
-/// The two rings of each secure stream, out of the stream so that a link moves into its slot
-/// without them: the admin node's, a cell for its session and one for the handshake its listener
-/// runs, and the client's, a cell for its session.
-static SERVER_RINGS: ByteCells<RING_CELL_BYTES, { SESSIONS + 1 }> = ByteCells::new();
-static CLIENT_RINGS: ByteCells<RING_CELL_BYTES, SESSIONS> = ByteCells::new();
 
 /// What the admin node starts with and which is not zero: the counters and the write permit.
 struct Control {
@@ -831,22 +822,18 @@ fn start_server(
     let address = core::net::IpAddr::from(address);
     let stack: Stack = IpStack::new(address, &SERVER.rx, &SERVER.tx, ZephyrTcpDial::DEFAULT)
         .with_tls(
-            TlsDial::new(ZephyrTcpDial::DEFAULT, identity)
-                .with_accept(AcceptBudget {
-                    clock: clock_ms,
-                    timeout_ms: ACCEPT_TIMEOUT_MS,
-                })
-                .with_rings(&SERVER_RINGS),
+            TlsDial::new(ZephyrTcpDial::DEFAULT, identity).with_accept(AcceptBudget {
+                clock: clock_ms,
+                timeout_ms: ACCEPT_TIMEOUT_MS,
+            }),
         );
     let Ok(port) = ZephyrTcpListener::listen(core::net::SocketAddr::new(address, PORT), 2) else {
         return Err(c"wz: FAIL - the admin node could not listen");
     };
-    let tls = TlsDial::new(ZephyrTcpDial::DEFAULT, identity)
-        .with_accept(AcceptBudget {
-            clock: clock_ms,
-            timeout_ms: ACCEPT_TIMEOUT_MS,
-        })
-        .with_rings(&SERVER_RINGS);
+    let tls = TlsDial::new(ZephyrTcpDial::DEFAULT, identity).with_accept(AcceptBudget {
+        clock: clock_ms,
+        timeout_ms: ACCEPT_TIMEOUT_MS,
+    });
     let Ok(listener) = tls.listener(port) else {
         return Err(c"wz: FAIL - the admin node's listener could not take secure channels");
     };
@@ -975,12 +962,10 @@ pub extern "C" fn wz_app_main() -> i32 {
         ZephyrTcpDial::DEFAULT,
     )
     .with_tls(
-        TlsDial::new(SteppingDial, client_id)
-            .with_budget(HandshakeBudget {
-                wait_ms: 5,
-                waits: 12_000,
-            })
-            .with_rings(&CLIENT_RINGS),
+        TlsDial::new(SteppingDial, client_id).with_budget(HandshakeBudget {
+            wait_ms: 5,
+            waits: 12_000,
+        }),
     );
     let Some(identity) = NodeIdentity::new(&client_id.zid(), client_key) else {
         log(c"wz: FAIL - the client's identity does not fit");

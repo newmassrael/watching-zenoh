@@ -554,24 +554,56 @@ impl RowLinks {
 /// What an entity states of its links: its set, and how a face is read against the set (a
 /// [`LinkRule`], `entity-link-rules`). With no rule the set reads as it does in every build, by
 /// either name of a face. What a declaration hands an engine, which makes the entity's row of it
-/// once ([`RowLinks::ruled`]).
+/// once ([`RowLinks::ruled`]). A build whose rows keep no set (`link-sets` off) carries none to
+/// them either: the statement is of no size, every link, and a set is refused where it is stated
+/// ([`Self::stated`]), so no engine of such a build tests what a door handed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EntityLinks {
+    #[cfg(feature = "link-sets")]
     set: LinkRestriction,
     #[cfg(feature = "entity-link-rules")]
     rule: LinkRule,
 }
 
+// A statement in a build that keeps no set is a constant at every door and every engine.
+#[cfg(not(feature = "link-sets"))]
+const _: () = assert!(core::mem::size_of::<EntityLinks>() == 0);
+
 impl EntityLinks {
     /// Every link, read with no rule: an entity that states nothing.
-    pub const ANY: Self = Self::of(LinkRestriction::Any);
+    pub const ANY: Self = Self {
+        #[cfg(feature = "link-sets")]
+        set: LinkRestriction::Any,
+        #[cfg(feature = "entity-link-rules")]
+        rule: LinkRule::EITHER,
+    };
 
     /// The set `set`, read with no rule.
+    #[cfg(feature = "link-sets")]
     pub const fn of(set: LinkRestriction) -> Self {
         Self {
             set,
             #[cfg(feature = "entity-link-rules")]
             rule: LinkRule::EITHER,
+        }
+    }
+
+    /// The statement `set` makes, read with no rule, as this build carries it: the set itself
+    /// where the rows keep sets (`link-sets`); where they keep none, every link for no set and
+    /// `None` for a set, which no engine of such a build can honour and the caller refuses by
+    /// name.
+    pub const fn stated(set: LinkRestriction) -> Option<Self> {
+        #[cfg(feature = "link-sets")]
+        {
+            Some(Self::of(set))
+        }
+        #[cfg(not(feature = "link-sets"))]
+        {
+            if set.is_restricted() {
+                None
+            } else {
+                Some(Self::ANY)
+            }
         }
     }
 
@@ -581,13 +613,21 @@ impl EntityLinks {
         Self { set, rule }
     }
 
-    /// The set stated.
+    /// The set stated: every link in a build that keeps no set.
     pub const fn set(self) -> LinkRestriction {
-        self.set
+        #[cfg(feature = "link-sets")]
+        {
+            self.set
+        }
+        #[cfg(not(feature = "link-sets"))]
+        {
+            LinkRestriction::Any
+        }
     }
 
     /// This statement read on `set` in place of its own, its rule kept: the set a table gives an
     /// entity that stated none, read as the entity stated.
+    #[cfg(feature = "link-sets")]
     pub const fn with_set(self, set: LinkRestriction) -> Self {
         Self {
             set,
@@ -622,10 +662,11 @@ impl EntityLinks {
         if self.rule.registered_only() {
             return true;
         }
-        self.set.is_restricted()
+        self.set().is_restricted()
     }
 }
 
+#[cfg(feature = "link-sets")]
 impl From<LinkRestriction> for EntityLinks {
     fn from(set: LinkRestriction) -> Self {
         Self::of(set)
@@ -971,6 +1012,7 @@ mod tests {
     /// where the rule keeps the registered peers alone, whatever the set, and a rule that narrows
     /// nothing over every link is no limit. Turned red by `EntityLinks::is_restricted` reading the
     /// set alone, or `EntityLinks::states_rule` reading the set.
+    #[cfg(feature = "link-sets")]
     #[test]
     fn an_entitys_statement_limits_it_by_its_set_or_by_a_rule_that_narrows() {
         let one = LinkRestriction::only([1]).unwrap();
@@ -988,6 +1030,27 @@ mod tests {
             let hearing = EntityLinks::ruled(LinkRestriction::Any, rule(LinkRule::HEAR_ALL));
             assert!(!hearing.is_restricted() && hearing.states_rule());
             assert_eq!(EntityLinks::ruled(one, registered).rule(), registered);
+        }
+    }
+
+    /// No set is every link in every build; a set is carried whole where the rows keep sets and
+    /// refused where they keep none, never carried as every link. Turned red by an
+    /// `EntityLinks::stated` that drops a set, or one that refuses no set.
+    #[test]
+    fn a_set_is_carried_whole_or_refused_and_never_widened() {
+        let one = LinkRestriction::only([1]).unwrap();
+        assert_eq!(
+            EntityLinks::stated(LinkRestriction::Any),
+            Some(EntityLinks::ANY)
+        );
+        assert!(!EntityLinks::ANY.is_restricted());
+        assert_eq!(EntityLinks::ANY.set(), LinkRestriction::Any);
+        #[cfg(feature = "link-sets")]
+        assert_eq!(EntityLinks::stated(one), Some(EntityLinks::of(one)));
+        #[cfg(not(feature = "link-sets"))]
+        {
+            assert_eq!(EntityLinks::stated(one), None);
+            assert_eq!(core::mem::size_of::<EntityLinks>(), 0);
         }
     }
 

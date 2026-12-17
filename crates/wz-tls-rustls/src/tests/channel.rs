@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Two sessions meet in memory: the records each seals are carried into the other by hand, as
-//! the stream would carry them, so what is verified is the session and its policy alone.
+//! Two sessions meet in memory: each is handed a stream below that is a queue of bytes the other
+//! reads, so what is verified is the session and its policy alone.
 
 use std::boxed::Box;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::vec::Vec;
 
 use core::net::{IpAddr, Ipv4Addr};
 
 use rcgen::ExtendedKeyUsagePurpose;
 use wz_runtime_coop::tls_stream::{
-    ChannelError, ChannelPolicy, DialName, Refused, Role, SealedChannel, Step,
+    ChannelError, ChannelPolicy, DialName, Io, Refused, Role, SealedChannel, Step, Transport, Want,
 };
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -77,28 +79,97 @@ fn open(policy: &RustlsPolicy, role: Role, name: Option<DialName<'_>>) -> Rustls
 
 const LOCALHOST: DialName<'static> = DialName::Host("localhost");
 
-/// Move what `from` sealed into `to`, as far as `to` has room.
-fn carry(from: &RustlsChannel, to: &RustlsChannel) {
-    let mut chunk = [0u8; 512];
-    loop {
-        let held = from.peek_out(&mut chunk).expect("peek");
-        let room = to.in_room().expect("room");
-        if held == 0 || room == 0 {
-            return;
+/// One direction of a connection in memory: the bytes one end sent that the other has not read,
+/// at most `room` of them, and whether the sending end ended it.
+struct Lane {
+    bytes: RefCell<VecDeque<u8>>,
+    room: Cell<usize>,
+    ended: Cell<bool>,
+}
+
+impl Default for Lane {
+    /// A lane of less room than one whole record, so a record crosses it in parts.
+    fn default() -> Self {
+        Self {
+            bytes: RefCell::default(),
+            room: Cell::new(4_096),
+            ended: Cell::new(false),
         }
-        let took = to.push_in(&chunk[..held.min(room)]).expect("push");
-        from.consume_out(took).expect("consume");
     }
 }
 
-/// Turn both handshakes, carrying the records between them, until each has ended or neither moves:
-/// how each ended, `None` for one still waiting.
+/// A connection in memory between a client and a server.
+#[derive(Default)]
+struct Pipe {
+    /// What the client sends.
+    up: Lane,
+    /// What the server sends.
+    down: Lane,
+}
+
+impl Pipe {
+    /// The stream below the client.
+    fn client(&self) -> Side<'_> {
+        Side {
+            out: &self.up,
+            inbound: &self.down,
+        }
+    }
+
+    /// The stream below the server.
+    fn server(&self) -> Side<'_> {
+        Side {
+            out: &self.down,
+            inbound: &self.up,
+        }
+    }
+}
+
+/// The stream below one end of a [`Pipe`]: what it sends goes on `out`, what it reads comes off
+/// `inbound`. Neither ever waits.
+struct Side<'a> {
+    out: &'a Lane,
+    inbound: &'a Lane,
+}
+
+impl Transport for Side<'_> {
+    fn send(&self, buf: &[u8]) -> Io {
+        let mut bytes = self.out.bytes.borrow_mut();
+        let n = buf
+            .len()
+            .min(self.out.room.get().saturating_sub(bytes.len()));
+        if n == 0 {
+            return Io::WouldBlock;
+        }
+        bytes.extend(&buf[..n]);
+        Io::Done(n)
+    }
+
+    fn recv(&self, buf: &mut [u8]) -> Io {
+        let mut bytes = self.inbound.bytes.borrow_mut();
+        if bytes.is_empty() {
+            return if self.inbound.ended.get() {
+                Io::Done(0)
+            } else {
+                Io::WouldBlock
+            };
+        }
+        let n = buf.len().min(bytes.len());
+        for (to, from) in buf.iter_mut().zip(bytes.drain(..n)) {
+            *to = from;
+        }
+        Io::Done(n)
+    }
+}
+
+/// Turn both handshakes over `pipe` until each has ended or neither moves: how each ended,
+/// `None` for one still waiting.
 type Outcome = Option<Result<(), RustlsError>>;
 
-fn meet(client: &RustlsChannel, server: &RustlsChannel) -> (Outcome, Outcome) {
-    let turn = |channel: &RustlsChannel, outcome: &mut Outcome| {
+fn meet_over(pipe: &Pipe, client: &RustlsChannel, server: &RustlsChannel) -> (Outcome, Outcome) {
+    let turn = |channel: &RustlsChannel, io: &Side<'_>, outcome: &mut Outcome| {
         if outcome.is_none() {
-            match channel.handshake() {
+            match channel.handshake(io) {
                 Ok(Step::Done(())) => *outcome = Some(Ok(())),
                 Ok(Step::Wait(_)) => {}
                 Err(e) => *outcome = Some(Err(e)),
@@ -107,10 +178,8 @@ fn meet(client: &RustlsChannel, server: &RustlsChannel) -> (Outcome, Outcome) {
     };
     let (mut c, mut s) = (None, None);
     for _ in 0..64 {
-        turn(client, &mut c);
-        carry(client, server);
-        turn(server, &mut s);
-        carry(server, client);
+        turn(client, &pipe.client(), &mut c);
+        turn(server, &pipe.server(), &mut s);
         if c.is_some() && s.is_some() {
             break;
         }
@@ -118,22 +187,25 @@ fn meet(client: &RustlsChannel, server: &RustlsChannel) -> (Outcome, Outcome) {
     (c, s)
 }
 
-/// Seal `bytes` on `from` as the stream's write does (a seal only once the outbound ciphertext
-/// is empty) and open them on `to`: what `to` read.
-fn send(from: &RustlsChannel, to: &RustlsChannel, bytes: &[u8]) -> Vec<u8> {
+/// [`meet_over`] a pipe of its own.
+fn meet(client: &RustlsChannel, server: &RustlsChannel) -> (Outcome, Outcome) {
+    meet_over(&Pipe::default(), client, server)
+}
+
+/// Write `bytes` on `from` as the stream's write does, handing on what it did not take, and read
+/// them on `to`: what `to` read.
+fn send(from: (&RustlsChannel, Side<'_>), to: (&RustlsChannel, Side<'_>), bytes: &[u8]) -> Vec<u8> {
     let mut taken = 0;
-    let mut more = true;
     let mut got = Vec::new();
     let mut buf = [0u8; 700];
     for _ in 0..10_000 {
         if got.len() == bytes.len() {
             return got;
         }
-        if more && from.peek_out(&mut [0u8; 1]).expect("peek") == 0 {
-            more = from.seal(bytes, &mut taken).expect("seal");
+        if taken < bytes.len() {
+            taken += from.0.write(&from.1, &bytes[taken..]).expect("write");
         }
-        carry(from, to);
-        while let Step::Done(n) = to.open(&mut buf).expect("open") {
+        while let Step::Done(n) = to.0.read(&to.1, &mut buf).expect("read") {
             assert!(n > 0, "the session did not end");
             got.extend_from_slice(&buf[..n]);
         }
@@ -156,7 +228,11 @@ fn a_dial_by_name_meets_a_listener_and_carries_bytes_both_ways() {
     let end = ca.server();
     let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
     let server = open(&listener(end.identity()), Role::Server, None);
-    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    let pipe = Pipe::default();
+    assert_eq!(
+        meet_over(&pipe, &client, &server),
+        (Some(Ok(())), Some(Ok(())))
+    );
 
     assert_eq!(client.peer_zid(), Ok(end.zid()));
     assert_eq!(server.peer_zid(), Err(RustlsError::NoPeer));
@@ -169,9 +245,15 @@ fn a_dial_by_name_meets_a_listener_and_carries_bytes_both_ways() {
     );
 
     let up = pattern(40_000);
-    assert_eq!(send(&client, &server, &up), up);
+    assert_eq!(
+        send((&client, pipe.client()), (&server, pipe.server()), &up),
+        up
+    );
     let down = pattern(3_000);
-    assert_eq!(send(&server, &client, &down), down);
+    assert_eq!(
+        send((&server, pipe.server()), (&client, pipe.client()), &down),
+        down
+    );
     assert!(!server.holds_unread() && !client.holds_unread());
 }
 
@@ -687,64 +769,82 @@ fn a_quic_stacks_dial_that_makes_no_config_leaves_the_listener() {
     ));
 }
 
-/// The notice one end seals ends the other's reads; the stream below ending mid-handshake ends the
-/// handshake, and leaves no room. Turned red by a close that seals nothing (`Session::close`), a
-/// read that waits after the peer closed (`Session::open`), or a handshake that waits on a stream
-/// that ended (`Session::handshake`).
+/// The notice one end sends ends the other's reads; the stream below ending mid-handshake ends the
+/// handshake. Turned red by a close that sends nothing (`Session::close`, `Session::flush`), a
+/// read that waits after the peer closed (`Session::open`), a read that takes the end of the
+/// stream for no bytes (`Session::fill`), or a handshake that waits on a stream that ended
+/// (`Session::step_handshake`).
 #[test]
 fn a_close_ends_the_peers_reads_and_an_ended_stream_ends_the_handshake() {
     let ca = Authority::new();
     let end = ca.server();
     let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
     let server = open(&listener(end.identity()), Role::Server, None);
-    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    let pipe = Pipe::default();
+    assert_eq!(
+        meet_over(&pipe, &client, &server),
+        (Some(Ok(())), Some(Ok(())))
+    );
     let mut buf = [0u8; 64];
     assert_eq!(
-        server.open(&mut buf),
-        Ok(Step::Wait(wz_runtime_coop::tls_stream::Want::Read))
+        server.read(&pipe.server(), &mut buf),
+        Ok(Step::Wait(Want::Read))
     );
-    client.close_notify();
-    carry(&client, &server);
-    assert!(server.holds_unread());
-    assert_eq!(server.open(&mut buf), Ok(Step::Done(0)));
+    client.close_notify(&pipe.client());
+    assert_eq!(server.read(&pipe.server(), &mut buf), Ok(Step::Done(0)));
 
     let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
-    assert!(matches!(client.handshake(), Ok(Step::Wait(_))));
-    client.end_in().expect("end");
-    assert_eq!(client.in_room(), Ok(0));
-    let mut outcome = client.handshake();
-    while let Ok(Step::Wait(_)) = outcome {
-        let mut sink = [0u8; 512];
-        let n = client.peek_out(&mut sink).expect("peek");
-        client.consume_out(n).expect("consume");
-        outcome = client.handshake();
+    let ended = Pipe::default();
+    ended.down.ended.set(true);
+    let mut outcome = client.handshake(&ended.client());
+    for _ in 0..8 {
+        if !matches!(outcome, Ok(Step::Wait(_))) {
+            break;
+        }
+        ended.up.bytes.borrow_mut().clear();
+        outcome = client.handshake(&ended.client());
     }
     assert_eq!(outcome, Err(RustlsError::Closed));
 }
 
-/// A write before the session is open, and a write handed fewer bytes than the record already
-/// sealed from it, are out of order; the refusals read as a dial states them. Turned red by a seal
-/// that encrypts during the handshake, or one that counts bytes it was not handed
-/// (`Session::seal`), or a refusal mapped to the wrong retry (`RustlsError::link_open`).
+/// A write before the session is open, and a write handed fewer bytes than the record that
+/// reached the stream below in part was sealed from, are out of order; the refusals read as a dial
+/// states them. CONTROL: the next write handed the same bytes counts them once the record has
+/// reached the stream below. Turned red by a seal that encrypts during the handshake, one that
+/// counts bytes it was not handed or a record before all of it was sent (`Session::seal`,
+/// `Session::write`), or a refusal mapped to the wrong retry (`RustlsError::link_open`).
 #[test]
 fn a_write_out_of_order_is_refused_and_refusals_read_as_a_dial_states_them() {
     let ca = Authority::new();
     let end = ca.server();
     let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
-    let mut taken = 0;
-    assert_eq!(client.seal(b"early", &mut taken), Err(RustlsError::State));
-
-    let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
-    let server = open(&listener(end.identity()), Role::Server, None);
-    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
-    let bytes = pattern(100);
-    let mut taken = 0;
-    assert_eq!(client.seal(&bytes, &mut taken), Ok(true));
-    assert_eq!(taken, 0);
-    let mut taken = 0;
     assert_eq!(
-        client.seal(&bytes[..10], &mut taken),
+        client.write(&Pipe::default().client(), b"early"),
         Err(RustlsError::State)
+    );
+
+    let bytes = pattern(100);
+    // A pipe that takes part of one record, then, once that part is read, room for the rest.
+    let in_part = |handed: &[u8]| {
+        let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
+        let server = open(&listener(end.identity()), Role::Server, None);
+        let pipe = Pipe::default();
+        assert_eq!(
+            meet_over(&pipe, &client, &server),
+            (Some(Ok(())), Some(Ok(())))
+        );
+        pipe.up.room.set(50);
+        assert_eq!(client.write(&pipe.client(), &bytes), Ok(0));
+        assert_eq!(pipe.up.bytes.borrow().len(), 50);
+        pipe.up.bytes.borrow_mut().clear();
+        pipe.up.room.set(4_096);
+        client.write(&pipe.client(), handed)
+    };
+    assert_eq!(in_part(&bytes[..10]), Err(RustlsError::State));
+    assert_eq!(
+        in_part(&bytes),
+        Ok(100),
+        "CONTROL: the same bytes handed again"
     );
 
     assert_eq!(

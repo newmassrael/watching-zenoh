@@ -11,16 +11,16 @@
 //! ([`crate::stream_link`]) stay written once: they run over this stream as over a plain
 //! connection.
 //!
-//! What a library does is behind two traits: [`SealedChannel`], one session and the ciphertext it
-//! holds on each side, and [`ChannelPolicy`], what makes one for a dial or an accept and says who
-//! the peer is. The stream below is never reached from inside a channel call: a call is a
-//! computation over memory that answers want-write on full ciphertext and want-read on none and
-//! cannot wait. The stream's own calls (the write the link hands a frame to, the read its receive
-//! makes, the handshake's turns) move bytes between the channel and the stream below without
-//! waiting, outside every channel call, and the waits between them are the stream below's. So a
-//! channel's lock guards memory alone and is never held across a call on the stream below: two
-//! peers whose streams fill each other at once each go on reading what the other sent, and neither
-//! holds the session the other's progress needs.
+//! What a library does is behind two traits: [`SealedChannel`], one session that moves its records
+//! through the stream below, and [`ChannelPolicy`], what makes one for a dial or an accept and says
+//! who the peer is. Each channel call is handed the stream below as a [`Transport`] for that call
+//! alone, and reaches it only by calls that do not wait: a stream with no room is a want-write and
+//! one with nothing to read a want-read, which the call returns with. The waits between calls are
+//! the stream below's, made outside every channel call. A channel that keeps its session under a
+//! lock holds that lock across its calls on the stream below, each one system call that does not
+//! wait: a send on one thread waits for a read another thread is making, for as long as the host
+//! takes to answer it and never for the peer, so two peers whose streams fill each other at once
+//! each go on reading what the other sent.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
@@ -30,7 +30,6 @@ use core::net::{IpAddr, SocketAddr};
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::atomic::{AtomicBool, Ordering};
 use crate::session_drive::LinkProto;
 #[cfg(feature = "link-expiry")]
 use crate::stream_link::{ms_until_unix, WallClock};
@@ -67,6 +66,26 @@ pub enum Step<T> {
     Wait(Want),
 }
 
+/// What a call on the stream below did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Io {
+    /// This many bytes were taken or read; a read of 0 is the end of the stream.
+    Done(usize),
+    /// Nothing can move now: the stream has no room, or no byte to read.
+    WouldBlock,
+    /// The stream failed. Whoever handed it keeps the reason; the channel states its own
+    /// transport failure ([`ChannelError::TRANSPORT`]).
+    Failed,
+}
+
+/// The stream below as a channel call reaches it: calls that never wait.
+pub trait Transport {
+    /// Take up to `buf.len()` bytes.
+    fn send(&self, buf: &[u8]) -> Io;
+    /// Read up to `buf.len()` bytes.
+    fn recv(&self, buf: &mut [u8]) -> Io;
+}
+
 /// A channel's failure, as the stream over it needs to read it.
 pub trait ChannelError: Copy + Debug {
     /// The failure the channel states when the stream under it failed.
@@ -84,57 +103,37 @@ pub trait ChannelError: Copy + Debug {
     fn link_open(self) -> LinkOpenError;
 }
 
-/// One session of a secure channel and the ciphertext it holds on each side: what it sealed for
-/// the stream below and what the stream below delivered that it has not opened. Every call is a
-/// computation over that memory: none reaches the stream below. The calls take `&self` because a
-/// link's read and a send on it reach the channel from two threads at once; an implementation
-/// keeps two calls from overlapping, and a build of one thread may refuse a call made inside
-/// another.
+/// One session of a secure channel, which moves its records through the stream below: each call
+/// is handed that stream as a [`Transport`] and reaches it only by calls that do not wait. The
+/// calls take `&self` because a link's read and a send on it reach the channel from two threads
+/// at once; an implementation keeps two calls from overlapping, and a build of one thread may
+/// refuse a call made inside another.
 pub trait SealedChannel {
     /// Why a call failed.
     type Error: ChannelError;
 
-    /// The most bytes one move between the channel's ciphertext and the stream below carries,
-    /// through the caller's stack, so that no lock is held while the stream below is called;
-    /// [`PUMP_BYTES_MAX`] at most.
-    const PUMP_BYTES: usize;
+    /// Advance the handshake through `io`: done once the session is open and its last flight has
+    /// reached the stream below, which the peer waits for; otherwise what the call waits for. A
+    /// call after the session is done only moves what is left of that flight.
+    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, Self::Error>;
 
-    /// Advance the handshake: done once the session is open and its last flight is sealed.
-    fn handshake(&self) -> Result<Step<()>, Self::Error>;
+    /// Send `bytes` through `io` as far as the stream below takes them now: how many of them are
+    /// taken, counting only bytes whose records have reached the stream below. A record that
+    /// reached it in part is finished by the next call, which is handed the bytes this one did not
+    /// take, from the first.
+    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, Self::Error>;
 
-    /// Seal the next record of `bytes`, of which `taken` have reached the stream below, behind
-    /// the outbound ciphertext, which the caller has just found empty: what the last call sealed
-    /// is on the stream below then, and is counted into `taken`. `false` once every byte of
-    /// `bytes` is taken.
-    fn seal(&self, bytes: &[u8], taken: &mut usize) -> Result<bool, Self::Error>;
-
-    /// Open application data into `buf`: how many bytes, 0 when the peer ended the session.
-    fn open(&self, buf: &mut [u8]) -> Result<Step<usize>, Self::Error>;
+    /// Open application data into `buf`, reading the stream below through `io` as far as it has
+    /// bytes now: how many bytes, 0 when the peer ended the session.
+    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, Self::Error>;
 
     /// Whether the channel holds bytes a read can use without the stream below: opened data not
     /// read, or ciphertext not opened.
     fn holds_unread(&self) -> bool;
 
-    /// Seal the notice that the session ends; best effort.
-    fn close_notify(&self);
-
-    /// Copy the oldest sealed bytes into `into`, keeping them until [`Self::consume_out`] says
-    /// how many the stream took: how many were copied, 0 when nothing is sealed.
-    fn peek_out(&self, into: &mut [u8]) -> Result<usize, Self::Error>;
-
-    /// The stream below took the oldest `n` sealed bytes.
-    fn consume_out(&self, n: usize) -> Result<(), Self::Error>;
-
-    /// How many bytes of the stream below the inbound ciphertext has room for: none once the
-    /// stream ended.
-    fn in_room(&self) -> Result<usize, Self::Error>;
-
-    /// Put bytes the stream below delivered behind the inbound ciphertext: how many it had room
-    /// for.
-    fn push_in(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
-
-    /// The stream below ended: once its bytes are opened the session reads the end.
-    fn end_in(&self) -> Result<(), Self::Error>;
+    /// Send the notice that the session ends through `io`, as far as the stream below takes it
+    /// now; best effort.
+    fn close_notify(&self, io: &dyn Transport);
 
     /// The zid of the key the peer's certificate carries, once the handshake is done.
     fn peer_zid(&self) -> Result<Zid, Self::Error>;
@@ -162,10 +161,6 @@ pub trait SealedChannel {
     /// The negotiated cipher suite, once the handshake is done.
     fn suite(&self) -> Option<&'static str>;
 }
-
-/// The most bytes [`SealedChannel::PUMP_BYTES`] may name: the size of the chunk a move holds on
-/// the stack.
-pub const PUMP_BYTES_MAX: usize = 512;
 
 /// The error of a policy's channel.
 pub type PolicyError<P> = <<P as ChannelPolicy>::Channel as SealedChannel>::Error;
@@ -205,11 +200,6 @@ pub trait ChannelPolicy {
     /// Whether the peer's key is its credential: then a handshake that names no key is no
     /// handshake, and the stream reports the key's zid as the peer's.
     fn pinned(&self) -> bool;
-
-    /// Whether the policy has the memory to open any session: a listener is refused without it.
-    fn can_open(&self) -> bool {
-        true
-    }
 }
 
 /// Why a [`TlsStream`] call failed.
@@ -223,6 +213,42 @@ pub enum TlsStreamError<E, C> {
     /// holds to write, or bytes it read): it broke its contract, and nothing past the buffer is
     /// read.
     Overlong,
+}
+
+/// The stream below as a channel call of a [`TlsStream`] reaches it: its failure, or a length it
+/// answered past the buffer it was handed, kept for the error the stream answers.
+struct Below<'a, S: StreamSocket, C: SealedChannel> {
+    socket: &'a S,
+    fault: Cell<Option<TlsStreamError<S::Error, C::Error>>>,
+}
+
+impl<S: StreamSocket, C: SealedChannel> Below<'_, S, C> {
+    /// Keep `fault` and answer the call failed.
+    fn failed(&self, fault: TlsStreamError<S::Error, C::Error>) -> Io {
+        self.fault.set(Some(fault));
+        Io::Failed
+    }
+}
+
+impl<S: StreamSocket, C: SealedChannel> Transport for Below<'_, S, C> {
+    fn send(&self, buf: &[u8]) -> Io {
+        match self.socket.write(buf) {
+            Ok(0) => Io::WouldBlock,
+            Ok(n) if n <= buf.len() => Io::Done(n),
+            Ok(_) => self.failed(TlsStreamError::Overlong),
+            Err(e) => self.failed(TlsStreamError::Transport(e)),
+        }
+    }
+
+    fn recv(&self, buf: &mut [u8]) -> Io {
+        let len = buf.len();
+        match self.socket.try_read(buf) {
+            Ok(None) => Io::WouldBlock,
+            Ok(Some(n)) if n <= len => Io::Done(n),
+            Ok(Some(_)) => self.failed(TlsStreamError::Overlong),
+            Err(e) => self.failed(TlsStreamError::Transport(e)),
+        }
+    }
 }
 
 /// The channel's failure as the channel states it: the stream below failing is its transport's.
@@ -243,10 +269,6 @@ fn tls_error<E, C: ChannelError>(e: TlsStreamError<E, C>) -> C {
 pub struct TlsStream<S: StreamSocket + 'static, C: SealedChannel> {
     socket: S,
     channel: C,
-    /// Whether a call is moving the outbound ciphertext onto the stream below. One at a time, so
-    /// that a byte is written once: the send half is the one mover once the stream is open, and a
-    /// shutdown beside it leaves the move to it. Only ever tried, never waited for.
-    flushing: AtomicBool,
     /// The zid of the key the peer's certificate carries: always there for a pinned stream, and
     /// for a chain stream whenever the peer presented a certificate (a server that asked for no
     /// client certificate has none to name).
@@ -284,7 +306,6 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         Self {
             socket,
             channel,
-            flushing: AtomicBool::new(false),
             peer_zid: None,
             pinned,
             opening,
@@ -326,111 +347,28 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         self.channel.suite()
     }
 
-    /// Move what the outbound ciphertext holds onto the stream below, as far as it takes it
-    /// without waiting: `true` once none is left. A move another call is making is left to it,
-    /// and answered `false`, as a stream below with no room is.
-    fn flush(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
-        if self.flushing.swap(true, Ordering::Acquire) {
-            return Ok(false);
-        }
-        let drained = self.drain();
-        self.flushing.store(false, Ordering::Release);
-        drained
-    }
-
-    /// [`Self::flush`], made by its one mover.
-    ///
-    /// Out of line, as [`Self::fill`] is: the chunk each moves through is then in a frame of its
-    /// own, beneath which only the stream below is called, and not in the frame of the dial or the
-    /// accept that turns the handshake, beneath which the session's deeper calls run.
-    #[inline(never)]
-    fn drain(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
-        let mut buffer = [0u8; PUMP_BYTES_MAX];
-        let chunk = buffer
-            .get_mut(..C::PUMP_BYTES.min(PUMP_BYTES_MAX))
-            .ok_or(TlsStreamError::Overlong)?;
-        loop {
-            let held = self.channel.peek_out(chunk).map_err(TlsStreamError::Tls)?;
-            if held == 0 {
-                return Ok(true);
-            }
-            let out = chunk.get(..held).ok_or(TlsStreamError::Overlong)?;
-            let taken = self.socket.write(out).map_err(TlsStreamError::Transport)?;
-            if taken == 0 {
-                return Ok(false);
-            }
-            self.channel
-                .consume_out(taken)
-                .map_err(TlsStreamError::Tls)?;
+    /// `call` on the channel, handed the stream below: a failure of that stream, or a length it
+    /// answered past the buffer it was handed, is the stream's error and not the channel's.
+    fn through<U>(
+        &self,
+        call: impl FnOnce(&C, &dyn Transport) -> Result<U, C::Error>,
+    ) -> Result<U, TlsStreamError<S::Error, C::Error>> {
+        let below: Below<'_, S, C> = Below {
+            socket: &self.socket,
+            fault: Cell::new(None),
+        };
+        let out = call(&self.channel, &below);
+        match (out, below.fault.into_inner()) {
+            (Ok(out), _) => Ok(out),
+            (Err(_), Some(fault)) => Err(fault),
+            (Err(e), None) => Err(TlsStreamError::Tls(e)),
         }
     }
 
-    /// Bring what the stream below has queued into the inbound ciphertext, as far as it has room
-    /// and without waiting: whether anything came (bytes, or the end of the stream, seen once).
-    /// Reads are made one at a time (the link's receive is one), so the room found is still there
-    /// when the bytes are put in it.
-    #[inline(never)]
-    fn fill(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
-        let mut chunk = [0u8; PUMP_BYTES_MAX];
-        let room = self.channel.in_room().map_err(TlsStreamError::Tls)?;
-        let into = chunk
-            .get_mut(..room.min(C::PUMP_BYTES.min(PUMP_BYTES_MAX)))
-            .ok_or(TlsStreamError::Overlong)?;
-        if into.is_empty() {
-            return Ok(false);
-        }
-        match self
-            .socket
-            .try_read(into)
-            .map_err(TlsStreamError::Transport)?
-        {
-            None => Ok(false),
-            Some(0) => {
-                self.channel.end_in().map_err(TlsStreamError::Tls)?;
-                Ok(true)
-            }
-            Some(n) => {
-                let came = into.get(..n).ok_or(TlsStreamError::Overlong)?;
-                let kept = self.channel.push_in(came).map_err(TlsStreamError::Tls)?;
-                debug_assert_eq!(kept, n, "a read beside the read took the room it was given");
-                Ok(true)
-            }
-        }
-    }
-
-    /// One turn of the handshake, as far as it goes without waiting: the stream below is moved both
-    /// ways between the session's steps. Done once the session is and its last flight has reached
-    /// the stream below, which the peer waits for; otherwise what the turn waits for. A turn after
-    /// the session is done only moves what is left of that flight.
+    /// One turn of the handshake, as far as it goes without waiting: done once the session is and
+    /// its last flight has reached the stream below; otherwise what the turn waits for.
     fn open_turn(&self) -> Result<Step<()>, TlsStreamError<S::Error, C::Error>> {
-        loop {
-            if !self.flush()? {
-                return Ok(Step::Wait(Want::Write));
-            }
-            match self.channel.handshake().map_err(TlsStreamError::Tls)? {
-                Step::Done(()) => {
-                    return Ok(if self.flush()? {
-                        Step::Done(())
-                    } else {
-                        Step::Wait(Want::Write)
-                    });
-                }
-                // The outbound ciphertext is full: the next pass moves it on.
-                Step::Wait(Want::Write) => {}
-                // A turn that waits for the peer has sent what it owes first: a channel that
-                // queued its flight and asks for the peer's (Mbed TLS's) left it in the outbound
-                // ciphertext, which the peer waits for.
-                Step::Wait(Want::Read) => {
-                    if !self.fill()? {
-                        return Ok(Step::Wait(if self.flush()? {
-                            Want::Read
-                        } else {
-                            Want::Write
-                        }));
-                    }
-                }
-            }
-        }
+        self.through(|channel, io| channel.handshake(io))
     }
 
     /// Keep the peer the finished handshake names, and open: refused when it is not who the policy
@@ -493,8 +431,8 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     // The channel takes what the stream below takes: over one that writes without waiting, a
-    // record it has no room for waits in the outbound ciphertext and in the session, and the write
-    // answers what reached the stream below before it.
+    // record it has no room for waits in the session, and the write answers what reached the
+    // stream below before it.
     const WRITES_NOW: bool = S::WRITES_NOW;
 
     // The channel is let go of as the connection under it is.
@@ -529,22 +467,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     // A write's bytes are taken once the records they were sealed into have reached the stream
-    // below, so the link keeps what it owes, and asks for room, as over a plain connection. The
-    // session is held to seal a record, never while the stream below is written.
+    // below, so the link keeps what it owes, and asks for room, as over a plain connection.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error> {
-        let mut taken = 0;
-        loop {
-            if !self.flush()? {
-                return Ok(taken);
-            }
-            let more = self
-                .channel
-                .seal(bytes, &mut taken)
-                .map_err(TlsStreamError::Tls)?;
-            if !more {
-                return Ok(taken);
-            }
-        }
+        self.through(|channel, io| channel.write(io, bytes))
     }
 
     // Bytes the session opened and the link has not read, and ciphertext the stream delivered
@@ -606,24 +531,21 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         Ok(true)
     }
 
-    // The session opens what the inbound ciphertext holds; when that is no whole record the stream
-    // below is read into it, without waiting, and the session asked again.
+    // The session reads the stream below without waiting: nothing until a whole record came.
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
-        loop {
-            if let Step::Done(n) = self.channel.open(buf).map_err(TlsStreamError::Tls)? {
-                return Ok(Some(n));
-            }
-            if !self.fill()? {
-                return Ok(None);
-            }
-        }
+        Ok(match self.through(|channel, io| channel.read(io, buf))? {
+            Step::Done(n) => Some(n),
+            Step::Wait(_) => None,
+        })
     }
 
     // The notice is sealed as any record is and leaves as far as the stream below takes it now;
-    // it is not waited for, and a move the send half is making is left to it.
+    // it is not waited for.
     fn shutdown(&self) {
-        self.channel.close_notify();
-        let _ = self.flush();
+        let _ = self.through(|channel, io| {
+            channel.close_notify(io);
+            Ok(())
+        });
         self.socket.shutdown();
     }
 
@@ -804,25 +726,16 @@ impl<D, P, A> TlsDial<D, P, A> {
         self.expiry_clock = wall;
         self
     }
-
-    /// The policy the dial and the listener it makes open their sessions under.
-    pub fn policy_mut(&mut self) -> &mut P {
-        &mut self.policy
-    }
 }
 
 impl<D, P: ChannelPolicy + Clone, A: AcceptTimer> TlsDial<D, P, A> {
     /// The listener over the one `inner` a platform opened, under this dial's policy. A dial with
-    /// no [`AcceptTimer`] does not listen, nor one whose policy has no memory to open a session:
-    /// [`LinkOpenError::Unsupported`].
+    /// no [`AcceptTimer`] does not listen: [`LinkOpenError::Unsupported`].
     pub fn listener<L: StreamListen>(&self, inner: L) -> Result<TlsListener<L, P, A>, LinkOpenError>
     where
         L::Stream: 'static,
     {
         let accept = self.accept.clone().ok_or(LinkOpenError::Unsupported)?;
-        if !self.policy.can_open() {
-            return Err(LinkOpenError::Unsupported);
-        }
         Ok(TlsListener {
             inner,
             policy: self.policy.clone(),
@@ -1280,51 +1193,38 @@ mod tests {
         }
     }
 
-    /// A channel that holds sealed bytes enough to fill any buffer, and answers each buffer it
-    /// fills `.0` bytes past its length.
-    struct Overlong(usize);
+    /// A channel whose records are the bytes themselves: a write sends them through the stream
+    /// below as they are, and a read reads them so.
+    struct Passing;
 
-    impl SealedChannel for Overlong {
+    impl SealedChannel for Passing {
         type Error = Fault;
-        const PUMP_BYTES: usize = 64;
 
-        fn handshake(&self) -> Result<Step<()>, Fault> {
+        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
             Ok(Step::Done(()))
         }
 
-        fn seal(&self, _bytes: &[u8], _taken: &mut usize) -> Result<bool, Fault> {
-            Ok(false)
+        fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, Fault> {
+            match io.send(bytes) {
+                Io::Done(n) => Ok(n),
+                Io::WouldBlock => Ok(0),
+                Io::Failed => Err(Fault),
+            }
         }
 
-        fn open(&self, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
-            Ok(Step::Done(0))
+        fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+            match io.recv(buf) {
+                Io::Done(n) => Ok(Step::Done(n)),
+                Io::WouldBlock => Ok(Step::Wait(Want::Read)),
+                Io::Failed => Err(Fault),
+            }
         }
 
         fn holds_unread(&self) -> bool {
             false
         }
 
-        fn close_notify(&self) {}
-
-        fn peek_out(&self, into: &mut [u8]) -> Result<usize, Fault> {
-            Ok(into.len().saturating_add(self.0))
-        }
-
-        fn consume_out(&self, _n: usize) -> Result<(), Fault> {
-            Ok(())
-        }
-
-        fn in_room(&self) -> Result<usize, Fault> {
-            Ok(8)
-        }
-
-        fn push_in(&self, bytes: &[u8]) -> Result<usize, Fault> {
-            Ok(bytes.len())
-        }
-
-        fn end_in(&self) -> Result<(), Fault> {
-            Ok(())
-        }
+        fn close_notify(&self, _io: &dyn Transport) {}
 
         fn peer_zid(&self) -> Result<Zid, Fault> {
             Err(Fault)
@@ -1335,8 +1235,8 @@ mod tests {
         }
     }
 
-    /// A stream below with no room to write, that answers each read `.0` bytes past the
-    /// buffer it filled.
+    /// A stream below that answers each write and each read `.0` bytes past the buffer it was
+    /// handed.
     struct OverlongBelow(usize);
 
     impl StreamSocket for OverlongBelow {
@@ -1351,8 +1251,8 @@ mod tests {
             }
         }
 
-        fn write(&self, _bytes: &[u8]) -> Result<usize, Fault> {
-            Ok(0)
+        fn write(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len().saturating_add(self.0))
         }
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -1364,19 +1264,19 @@ mod tests {
         fn shutdown(&self) {}
     }
 
-    /// A policy that opens an [`Overlong`] channel for every session.
+    /// A policy that opens a [`Passing`] channel for every session.
     #[derive(Clone)]
     struct Opens;
 
     impl ChannelPolicy for Opens {
-        type Channel = Overlong;
+        type Channel = Passing;
 
         fn open(
             &self,
             _role: Role,
             _name: Option<DialName<'_>>,
-        ) -> Result<Overlong, Refused<Fault>> {
-            Ok(Overlong(0))
+        ) -> Result<Passing, Refused<Fault>> {
+            Ok(Passing)
         }
 
         fn pinned(&self) -> bool {
@@ -1474,26 +1374,27 @@ mod tests {
         assert_eq!(dial.inner.0.get(), Some(4), "dialled for its endpoint");
     }
 
-    /// A length the channel or the stream below answers past the buffer it was handed is the
-    /// stream's failure (`TlsStreamError::Overlong`), and no byte past the buffer is read: the
-    /// sealed bytes a move writes out, and the bytes a read brings in. CONTROL: the same lengths
-    /// within the buffer move as they did. Turned red by a move that slices at the length it was
-    /// answered, which panics, or one that takes it as within the buffer.
+    /// A length the stream below answers past the buffer a channel handed it is the stream's
+    /// failure (`TlsStreamError::Overlong`), and not a count the channel is told: a write that
+    /// says it took more than it was handed, and a read that says it filled more. CONTROL: the
+    /// same buffers, answered whole, move as they are. Turned red by a `Below` that hands the
+    /// channel the length it was answered, or one that states the channel's own error for it.
     #[test]
     fn a_length_past_the_buffer_is_refused_by_name() {
-        fn stream(past: usize) -> TlsStream<OverlongBelow, Overlong> {
-            TlsStream::over(OverlongBelow(past), Overlong(past), false, Opening::Open)
+        fn stream(past: usize) -> TlsStream<OverlongBelow, Passing> {
+            TlsStream::over(OverlongBelow(past), Passing, false, Opening::Open)
         }
-        assert_eq!(stream(1).flush(), Err(TlsStreamError::Overlong));
-        assert_eq!(stream(1).fill(), Err(TlsStreamError::Overlong));
+        let mut buf = [0u8; 8];
+        assert_eq!(stream(1).write(b"sealed"), Err(TlsStreamError::Overlong));
+        assert_eq!(stream(1).try_read(&mut buf), Err(TlsStreamError::Overlong));
         assert_eq!(
-            stream(0).flush(),
-            Ok(false),
-            "CONTROL: a whole buffer the stream below had no room for"
+            stream(0).write(b"sealed"),
+            Ok(6),
+            "CONTROL: a whole buffer the stream below took"
         );
         assert_eq!(
-            stream(0).fill(),
-            Ok(true),
+            stream(0).try_read(&mut buf),
+            Ok(Some(8)),
             "CONTROL: a whole buffer the stream below read"
         );
     }
@@ -1519,17 +1420,15 @@ mod tests {
     #[cfg(feature = "link-expiry")]
     impl SealedChannel for Dated {
         type Error = Fault;
-        const PUMP_BYTES: usize = 64;
-
-        fn handshake(&self) -> Result<Step<()>, Fault> {
+        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
             Ok(Step::Done(()))
         }
 
-        fn seal(&self, _bytes: &[u8], _taken: &mut usize) -> Result<bool, Fault> {
-            Ok(false)
+        fn write(&self, _io: &dyn Transport, _bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(0)
         }
 
-        fn open(&self, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+        fn read(&self, _io: &dyn Transport, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
             Ok(Step::Wait(Want::Read))
         }
 
@@ -1537,27 +1436,7 @@ mod tests {
             false
         }
 
-        fn close_notify(&self) {}
-
-        fn peek_out(&self, _into: &mut [u8]) -> Result<usize, Fault> {
-            Ok(0)
-        }
-
-        fn consume_out(&self, _n: usize) -> Result<(), Fault> {
-            Ok(())
-        }
-
-        fn in_room(&self) -> Result<usize, Fault> {
-            Ok(0)
-        }
-
-        fn push_in(&self, bytes: &[u8]) -> Result<usize, Fault> {
-            Ok(bytes.len())
-        }
-
-        fn end_in(&self) -> Result<(), Fault> {
-            Ok(())
-        }
+        fn close_notify(&self, _io: &dyn Transport) {}
 
         fn peer_zid(&self) -> Result<Zid, Fault> {
             Err(Fault)
@@ -1790,17 +1669,15 @@ mod tests {
 
     impl SealedChannel for Certified {
         type Error = Fault;
-        const PUMP_BYTES: usize = 64;
-
-        fn handshake(&self) -> Result<Step<()>, Fault> {
+        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
             Ok(Step::Done(()))
         }
 
-        fn seal(&self, _bytes: &[u8], _taken: &mut usize) -> Result<bool, Fault> {
-            Ok(false)
+        fn write(&self, _io: &dyn Transport, _bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(0)
         }
 
-        fn open(&self, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+        fn read(&self, _io: &dyn Transport, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
             Ok(Step::Wait(Want::Read))
         }
 
@@ -1808,27 +1685,7 @@ mod tests {
             false
         }
 
-        fn close_notify(&self) {}
-
-        fn peek_out(&self, _into: &mut [u8]) -> Result<usize, Fault> {
-            Ok(0)
-        }
-
-        fn consume_out(&self, _n: usize) -> Result<(), Fault> {
-            Ok(())
-        }
-
-        fn in_room(&self) -> Result<usize, Fault> {
-            Ok(0)
-        }
-
-        fn push_in(&self, bytes: &[u8]) -> Result<usize, Fault> {
-            Ok(bytes.len())
-        }
-
-        fn end_in(&self) -> Result<(), Fault> {
-            Ok(())
-        }
+        fn close_notify(&self, _io: &dyn Transport) {}
 
         fn peer_zid(&self) -> Result<Zid, Fault> {
             Err(Fault)
