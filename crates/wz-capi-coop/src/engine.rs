@@ -4615,12 +4615,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the session's lock is free: what another thread's take of it would find at a point
     /// of a test's script.
     #[cfg(all(
-        feature = "push",
-        all(
-            test,
-            feature = "std",
-            feature = "threads",
-            any(wz_held_waits, wz_in_place)
+        test,
+        feature = "std",
+        any(
+            feature = "ticker",
+            all(feature = "push", feature = "threads", any(wz_held_waits, wz_in_place))
         )
     ))]
     pub(crate) fn lock_is_free(&self) -> bool {
@@ -20150,14 +20149,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Let go of the rows of the session's own declarations, which its close emptied: each row is
-    /// taken out under the session's lock, and the row let go of after the lock, one at a time, so
-    /// the last holder of a callback, a C program's `drop`, never runs under it. A row a call of
+    /// Let go of the rows of the session's own declarations, which its close emptied, and of its
+    /// periodic jobs, which its close ended: each row is taken out under the session's lock, and
+    /// the row let go of after the lock, one at a time, so the last holder of a callback, a C
+    /// program's `drop`, never runs under it. The jobs go first, as the rows' columns a job holds
+    /// a place of go with the rows. A row a call of
     /// which runs is let go of once the call ends, as an undeclaration waits for it
     /// ([`Self::undeclare_row`]): of every kind, background ones among them, each row named by
     /// its own kind's table, which the join of its calls reads
     /// ([`wz_session_core::session_tables::SessionTables::first_entity`]).
     fn let_go_of_rows(&self) {
+        #[cfg(feature = "ticker")]
+        loop {
+            // The lock is a temporary of this statement, let go of before the job is.
+            let job = self.lock_called().0.engine.tickers.take_closed();
+            let Some(job) = job else {
+                break;
+            };
+            drop(job);
+        }
         let joins = self.joins();
         loop {
             let undeclared = {
@@ -24345,10 +24355,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "declarations-synced-event"
         ))]
         let watches = self.decl_watches.close(joins);
-        // A closed session runs no periodic job, so each ends with it, and what it holds (a place
-        // of the session's, which goes back under this lock) is let go of with no lock held.
+        // A closed session runs no periodic job: each ends with it, a waiting one let go of by the
+        // walk of the rows, as what it holds (a place of the session's) goes back under this lock
+        // (`Self::let_go_of_rows`), a running one by its runner.
         #[cfg(feature = "ticker")]
-        let jobs = core.engine.tickers.take_all();
+        core.engine.tickers.close();
         drop(guard);
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
@@ -24368,8 +24379,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reads the session closed and its link's loss with it, and closes its rows as the close
         // does (`Session::close_row`).
         self.let_go_link();
-        #[cfg(feature = "ticker")]
-        drop(jobs);
         // A sink out for a call on another thread is let go of here after the call returns.
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -25455,7 +25464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn stop_ticker(&self, id: TickerId) {
         // Read whether or not the session closed: a job a close found running keeps its row
-        // until its runner lets it go (`Tickers::take_all`).
+        // until its runner lets it go (`Tickers::close`).
         let stopped = self.lock_called().0.engine.tickers.stop(id);
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go: the job, then its row's

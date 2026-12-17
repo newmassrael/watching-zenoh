@@ -5,7 +5,8 @@ status = "not-started"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
-# The api case's estimate; the client's and the peer's are section 6's.
-estimate = [800, 1300]
-deletes = ["Tickers::take_all", "Session::let_go_links", "Session::end_with_links"]
+# The api case's estimate; the client and the peer build no periodic jobs. Section 6.3 reads why
+# let_go_links, end_with_links and FacePlane::close stay.
+estimate = [50, 250]
+deletes = ["Tickers::take_all", "the close's second table of jobs"]
 after = ["OI-1"]

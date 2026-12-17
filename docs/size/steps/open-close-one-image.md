@@ -624,14 +624,14 @@ replacement is judged when it is finished (owner, 2026-12-17).
 |---|---|---|---|---|
 | OI-1 | nothing refuses after the parts are written: one take, one lend, one refusal (6.1) | in the region form, `OpenHold` and its methods, `LentBeside`, `Written::Lent` and the lent branches of `let_go_state`, the refusals of `OpenHold::vacant`, `place`, `listen_rows` and `runtime`, `look_up`'s | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a refusal is answered after a part is written); every span is lent before the lend's one refusal (red when one is asked after it) | 500 to 900 / 300 to 600 / 400 to 750 |
 | OI-2 | the open writes what the config states, over the zero | the stores of zero, `None`, `false` and empty cells of the engine's place (about thirty fields of `Session::assemble`'s writes), each left as the take zeroed it (`bounded::left_empty`) under the pattern that names every field | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written) | 300 to 700 / 200 to 500 / 250 to 600 |
-| OI-3 | the close one walk of the image's rows, then one give | `Tickers::take_all` and its second table, `Session::let_go_links`, `Session::end_with_links`, the close's own walk of the faces' watchers (`FacePlane::close`) | a close lets go of each row once, after the lock, the links told Close first (red when a row is let go of under the lock or twice) | 800 to 1,300 / 150 to 300 / 200 to 350 |
+| OI-3 | the close one walk of the image's rows, then one give (6.3) | `Tickers::take_all` and its second table: the waiting jobs go in the rows' walk | a close lets go of each waiting job once, after the lock (red when one is let go of under the lock or left past the close) | 50 to 250 / 0 / 0 |
 | OI-4 | the zid made once, in its wire form, at the door | `wire_zid`, the open's `session_zid`, `SessionZid::new`'s second check, `lowercase_hex` at the open | a session opened with a configured zid answers it in wire form and in text, made once (red when the open converts it again) | 350 to 500 / 250 to 350 / 250 to 350 |
 | OI-6 | the door's open one call | `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested` as bodies of their own | the door's open tests as they read now (`wz-capi-pico` open and close) | 400 to 600 / 150 to 250 / 200 to 300 |
 
 OI-5 (an endpoint read where the config holds it) is withdrawn: the config holds no text of its
 endpoints (`OpenInput`); the texts are the ABI's, borrowed for the open alone, so the session
 copies them. Their write moves into OI-1's lend, before any part is written. OI-2 and OI-3 are read
-to the line, as OI-1 is in 6.1, before their step; their estimates are read from the code's shape.
+to the line, as OI-1 is in 6.1, in 6.2 and 6.3.
 
 ### 6.1 The open read to the line (2026-12-17)
 
@@ -695,6 +695,46 @@ all zero bytes holds it before the open writes anything.
   `watchers`, `key_ids`, `plane` where their feature is off), which write no byte.
 - **The pattern stays**: `_every_field_is_written` names every field, so a field added and
   neither written nor left does not compile.
+
+### 6.3 The close read to the line (2026-12-17)
+
+Read in `Session::close`, `let_go_of_rows` and the session's drop (`engine.rs`), `let_go_link`,
+`let_go_links`, `close_row`, `read_ends` and the callers of `end_with_links`
+(`engine/direct.rs`, `engine/path_tasks/dispatch.rs`), `FacePlane::close` (`face_plane.rs`)
+and `PeriodicJobs` (`periodic_jobs.rs`) at `cf7f7744eb`. Bytes are whole symbols of the api
+case (explain report of 2026-12-17); the client and the peer build no periodic jobs.
+
+- **Before the lock, stays.** The closing mark, the transmit hold let go of, the read task and
+  the paths' tasks stopped, the closed mark and the runs cut, the owners' faces reclaimed, the
+  groups' sessions left: each waits for a different thread and none is a row.
+- **`FacePlane::close` (130), stays.** The faces' watchers stop before the links end, so no
+  face the close ends is told; the body is also the plane's drop's. Left to the rows' walk,
+  each sink would be told of the faces the links' end closes, unless every hand-out read a
+  closed mark of the plane: more than the call it saves.
+- **Under the lock, stays.** The released mark, the reach cleared, the key counts closed, each
+  face's link told Close (`end_links`, 747), the declaration watches closed.
+- **`Tickers::take_all`, goes (OI-3).** It moved each waiting job into a second table of
+  `MAX_TICKERS` rows on the close's stack, dropped after the lock. The close now marks each row
+  stopped and due never (`PeriodicJobs::close`), and the rows' walk takes the waiting jobs
+  under the lock one at a time and lets each go after it (`take_closed`), before the
+  declarations' rows, whose columns a job may hold a place of.
+- **`let_go_links` (383), stays.** It is the one body of three callers: the close under the
+  reader's seat (`let_go_link`), a read whose callback closed the session (`read_ends`, its
+  seat held) and the session's drop (no reader left). Each face's row is closed under its read
+  slot (`close_row`), which the walk of the tables' rows does not hold: this is the close's walk
+  of the links' rows that section 3 names.
+- **`end_with_links` (87), stays.** It is not the close's: five steps that end the session
+  under its lock (a group's life, the dial role's walk, a port refused) mark it closed, cut the
+  runs and wake the owners and the paths' tasks, which a close cannot do there, as it waits for
+  the reader and takes the lock.
+- **After the lock, stays.** The watches' sinks, the publishes never sent, the gets retired
+  (`retire_gets_by`, shared with the gets' other ends), the rows, the let-goes owed on other
+  threads joined.
+
+So OI-3 deletes `Tickers::take_all` and its second table, and its estimate is that body and
+that table's drop (api 50 to 250, client and peer 0) and the table's place on the close's stack.
+
+## 7. Folds and owners
 
 
 

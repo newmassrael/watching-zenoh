@@ -189,23 +189,30 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         self.entries.iter().any(|entry| entry.id == id)
     }
 
-    /// Every job waiting for its run, handed out for its taker to let go of where it chooses: what
-    /// a job holds may take the session's lock as it goes, so a close lets go of them after letting
-    /// go of the lock. A job that runs now stays, marked stopped, its row standing until its runner
-    /// has let it go ([`Self::let_go`]): a stop of it waits for that whether or not the session
-    /// closed meanwhile, so no stop returns while its job still runs. No job starts after this.
-    pub fn take_all(&mut self) -> Self {
+    /// Close the table with its session: no job starts or comes due from here on, and every row
+    /// is marked stopped, moving nothing out. A job waiting for its run is taken from its row by
+    /// the close's walk one at a time ([`Self::take_closed`]), or by a stop made meanwhile; a job
+    /// that runs now keeps its row until its runner has let it go ([`Self::let_go`]), so a stop
+    /// of it waits for that whether or not the session closed, and returns only once the job no
+    /// longer runs.
+    pub fn close(&mut self) {
         self.moves.moved();
-        let mut taken = Self::reserved(0);
-        while let Some(entry) = self.entries.take_next_where(&mut 0, |entry| !entry.running) {
-            // The table it moves to is as large as this one.
-            let _ = taken.entries.push(entry);
-        }
-        for running in self.entries.iter_mut() {
-            running.stopped = true;
+        for entry in self.entries.iter_mut() {
+            entry.stopped = true;
+            entry.due_ms = u64::MAX;
         }
         self.rows = 0;
-        taken
+    }
+
+    /// The next job of a closed table ([`Self::close`]) that waits for no run, with its row's
+    /// hold, its row freed: taken under the session's lock, one at a time, for its taker to let
+    /// go of with no lock held, as what it holds may take the session's lock as it goes. `None`
+    /// once every row left is a running job's.
+    pub fn take_closed(&mut self) -> Option<(J, H)> {
+        let Entry { tick, hold, .. } = self
+            .entries
+            .take_next_where(&mut 0, |entry| entry.tick.is_some())?;
+        Some((tick?, hold))
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
@@ -313,28 +320,58 @@ mod tests {
         }
     }
 
-    /// Every job is handed out at once and the table holds none after; what a job holds goes
-    /// with the jobs handed out, when their taker lets go of them. Turned red by a close that
-    /// leaves a job, and what it holds, in the table of a session that runs none again.
+    /// A closed table is due no job, and hands out each waiting job once, one at a time, then
+    /// none; what a job holds goes with it when its taker lets go of it. Turned red by a close that
+    /// leaves a job, and what it holds, in the table of a session that runs none again, or that
+    /// hands one out twice.
     #[test]
-    fn every_job_is_handed_out_and_goes_with_its_taker() {
+    fn a_closed_tables_jobs_are_handed_out_one_at_a_time_and_go_with_their_taker() {
         let mut tickers = Tickers::reserved(2);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 20, job(), unowned(), 0).is_ok());
-        let taken = tickers.take_all();
-        assert_eq!(tickers.next_due_ms(), None, "the table holds no job");
+        tickers.close();
+        assert_eq!(
+            tickers.next_due_ms(),
+            None,
+            "the closed table is due no job"
+        );
+        assert!(
+            tickers.take_next_due(u64::MAX - 1).is_none(),
+            "and starts none"
+        );
+        let first = tickers.take_closed().expect("a waiting job");
+        let second = tickers.take_closed().expect("the other waiting job");
+        assert!(tickers.take_closed().is_none(), "each is handed out once");
+        assert!(
+            !tickers.holds(1) && !tickers.holds(2),
+            "their rows are free"
+        );
         assert_eq!(
             alloc::sync::Arc::strong_count(&held),
             2,
             "a job handed out still holds what it holds"
         );
-        drop(taken);
+        drop((first, second));
         assert_eq!(
             alloc::sync::Arc::strong_count(&held),
             1,
             "letting the jobs go lets it go"
         );
+    }
+
+    /// A stop made after the close takes the waiting job it names, and the close's walk does not
+    /// find it again. Turned red by a close that leaves a closed job's row to a stop as running.
+    #[test]
+    fn a_stop_after_the_close_takes_its_waiting_job_from_the_walk() {
+        let mut tickers = Tickers::reserved(2);
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
+        tickers.close();
+        assert!(
+            matches!(tickers.stop(1), Stopped::Taken(..)),
+            "the stop takes it"
+        );
+        assert!(tickers.take_closed().is_none(), "the walk finds no job");
     }
 
     /// A start past the rows is refused and holds nothing; a row let go of takes a job again.
@@ -522,8 +559,11 @@ mod tests {
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
         let (id, tick) = tickers.take_next_due(10).expect("due");
-        let taken = tickers.take_all();
-        assert!(taken.holds(2), "the waiting job is handed out");
+        tickers.close();
+        let taken = tickers
+            .take_closed()
+            .expect("the waiting job is handed out");
+        assert!(tickers.take_closed().is_none(), "the running one is not");
         assert!(!tickers.holds(2));
         assert!(tickers.holds(id), "the running one keeps its row");
         assert!(
@@ -565,7 +605,7 @@ mod tests {
 
     /// Every change of the jobs' dues moves the table's count, and a reading moves it not, so the
     /// session's due read off the count is read anew after each change and only then: a start, a
-    /// job taken for its run, its rearm, a stop and the close's taking of every job each move it.
+    /// job taken for its run, its rearm, a stop and the close each move it.
     /// Turned red by a change that leaves the count as it stood (`DueMoves::moved` left out of it),
     /// whose next due a hold would leave unread in the session's word.
     #[test]
@@ -587,7 +627,7 @@ mod tests {
         moved(&tickers, &mut seen, "a rearm");
         assert!(matches!(tickers.stop(1), Stopped::Taken(..)));
         moved(&tickers, &mut seen, "a stop");
-        drop(tickers.take_all());
-        moved(&tickers, &mut seen, "the taking of every job");
+        tickers.close();
+        moved(&tickers, &mut seen, "the close");
     }
 }
