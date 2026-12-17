@@ -1291,12 +1291,18 @@ pub(crate) mod test_entries {
     /// Hold what a participant's reader makes of a record (`read`) to the codec's reading of the
     /// same bytes judged by the rule (`ruled`): the same, but that the reader stops at the entry it
     /// refuses, where the codec reads on and may refuse the bytes behind it.
+    // The builds of the readers whose tests use it (`network_message`'s `push_read`,
+    // `request_read` and `response_read`).
     #[cfg(all(
         feature = "codec-frame",
         any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response"
+            all(feature = "codec-push", any(feature = "alloc", feature = "rx-push")),
+            all(
+                feature = "codec-request",
+                feature = "rx-request",
+                any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+            ),
+            all(feature = "codec-response", feature = "rx-response")
         )
     ))]
     pub(crate) fn assert_reads_as_ruled<T: PartialEq + core::fmt::Debug>(
