@@ -1668,14 +1668,13 @@ pub(crate) unsafe fn session_get(
     let held = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
     // A key made of a text not in canon form is asked in its canon form, and refused where it has
     // none, before the get holds anything (`crate::keyexpr::with_sent_key`).
-    // SAFETY: the caller's: the key of `on` is a live loan, whose text `held` was read above.
+    // SAFETY: the caller's: the key of `on` is a live loan, whose text `held` was read above;
+    // and `zs` was read open above, and its handle is not let go of within this door's call.
     unsafe {
         crate::keyexpr::with_sent_key(on.keyexpr, held, |ke, rewritten| {
             // Held last, once nothing is left to refuse the get, so no refusal has a hold to let
             // go of.
-            // SAFETY: the caller's: `zs` was read open just above, and its handle is not let go
-            // of within this door's call.
-            let then = unsafe { crate::session::session_let_go(on.zs) };
+            let then = crate::session::session_let_go(on.zs);
             let engine = crate::session::engine_held(handle);
             let wire = match asks {
                 Asks::Query { .. } if !rewritten => {
