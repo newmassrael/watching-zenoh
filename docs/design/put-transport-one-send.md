@@ -1,0 +1,96 @@
+# The put's transport: one send
+
+The design of step OL-8d1 (`deploy/size-steps/register/OL-8d1.toml`), the first step of OL-8d of
+`docs/size/win-design/sessions-one-layer.md` section 4 (PUT to its bound). It replaces the three
+layers a network message crosses between the session's send of it and its conduit's send place by
+one body, as zenoh-pico's transport sends every network message by one function. Figures marked
+[measured] are read from the symbol receipts of the size verdict of tree `2327a25e805d` (the put
+lane's tip after its one-body step), images nostd (`pico-client-coop-nostd`), pdef
+(`pico-default`) and api (`pico-api-coop-nostd`), and, for zenoh-pico, from the size ledger's
+explain reports of main `6a881c21dad1` (cases `pico-api-coop-nostd` and `pico-client-coop-nostd`;
+the ledger keeps no explain report of pdef). Figures marked [estimate] are this note's, replaced by
+the step's verdict once it is built.
+
+## 1. zenoh-pico, line by line
+
+A put reaches the wire through two functions of the transport, each one body
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`):
+
+| function | what each part does | api | client |
+|---|---|---:|---:|
+| `_z_send_n_msg` | picks the transport by its type (unicast client, unicast peers, multicast, raweth) and calls the transmit of it | 397 | 443 (transmit inlined) |
+| `_z_transport_tx_send_n_msg` | takes the transmit mutex as the congestion control says (`_z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK)`), and inline: opens a frame where the batch holds none (`__unsafe_z_prepare_wbuf`, `_z_transport_tx_get_sn`, the frame header), encodes the message, flushes an express one or counts it into the batch (`_z_transport_tx_flush_or_incr_batch`), refits a batch that overflows (`_z_transport_tx_batch_overflow`), lets go of the mutex | 1,328 | (in the above) |
+| `_z_transport_tx_send_fragment` | a message past the batch, as fragments | 396 | 396 |
+| `__unsafe_z_prepare_wbuf`, `__unsafe_z_finalize_wbuf` | a stream's length prefix | 150 | 150 |
+| `_z_transport_message_encode`, `_z_frame_encode` | the frame header | 318 | 294 |
+| **the transport's send** | | **2,589** | **1,283** |
+| `_z_link_send_wbuf` | the write to the link | 252 | 252 |
+
+There is no value built to carry the message between the two functions: `_z_send_n_msg` hands
+the transmit the message, its reliability and its congestion control as arguments, and the
+transmit reads nothing of the session.
+
+## 2. wz, by body [measured]
+
+The same work in wz, from `SessionLinkActions::put_by` (which builds the Push's writer) to the
+link:
+
+| body | what it does | nostd | pdef | api |
+|---|---|---:|---:|---:|
+| `SessionLinkActions::dispatch_network_message_in` | unpacks the `OutboundMessage` its sender packed, reads the deferral, the plan, the gate, the stats, the block-first schedule, the control barrier, makes the `DeadlineAsk` and the `ConduitTake`, packs `PushOn` and `FrameEmit`, reads the answer | 648 | 1,044 | 1,044 |
+| `TxRoute::push` (inlined into its callers) | takes the conduit's lock as `ConduitTake` says | - | - | - |
+| `TxRoute::write` | unpacks `PushOn` and `FrameEmit`, builds `PlaceMessage`, reads the windows, flushes a frame the message does not join, calls the place | 3,372 (the place inlined) | 375 | 375 |
+| `TxRoute::send_lent_on` | the same for a lent frame | 695 | 302 | 302 |
+| `PlaceState::push_within`, `write_message`, `send_batch`, `batch_from`, `room_behind_held`, `offer_held`, `send_unframed`, `flush`, `release` | the conduit's send place: the frame, the batch, the room | 714 | 3,450 | 3,450 |
+| `PlaceState::chain_from`, `IoOf as PushIo` (`admit_chain`, `bytes`, `holds_claim`, `claim`, `release`), `message_digest` | the chain of fragments | 0 | 2,569 | 2,569 |
+| `TxRoute::drain_conduits`, `flush_conduit` | the barrier and the window's flush | 80 | 164 | 164 |
+| **the transport's send** | | **5,509** | **7,904** | **7,904** |
+| `StreamFlow::hand_over` | the write to the link | 586 | 634 | 634 |
+
+Five values carry the message across these layers, each packed by one body and unpacked by the
+next: `OutboundMessage` and `Outbound` (from the sender to the dispatch), `DispatchPass` (the
+stage and whether the send is the caller's own), `PushOn` and `FrameEmit` (from the dispatch to
+the route). zenoh-pico has none of them.
+
+## 3. The structure that replaces them
+
+One body, the transport's send of a network message, takes what the sender knows as arguments
+(the conduit, the QoS, the size, the stage, the writer) and does, in this order, what the three
+layers do today: the deferral of a caller's own send, the plan and its gate, the block-first
+schedule, the control barrier, the deadline, the take of the conduit's lock, the windows, and the
+call of the conduit's send place. It is reached by every kind of message (Push, Request, Response,
+ResponseFinal, Declare, Interest) and by a group's send, as `TxRoute::push` is today, so no kind
+keeps the old path. The conduit's send place stays one body below it (OL-8d's next step takes its
+chain).
+
+## 4. What the step deletes
+
+- `TxRoute::write` and `TxRoute::push`, whose work moves into the one body;
+- the carriers `OutboundMessage`, `Outbound`, `DispatchPass`, `PushOn` and `FrameEmit`;
+- the dispatch's repacking: its unpacking of `OutboundMessage`, its rebuild of `Outbound` to read
+  `droppable`, and its packing of `PushOn` and `FrameEmit` for the route;
+- `TxRoute::send_lent_on`'s own copy of the window read, which reads the same windows.
+
+## 5. Targets
+
+| case | today [measured] | after this step [estimate] | OL-8d's bound (1.13 of zenoh-pico) |
+|---|---:|---:|---:|
+| nostd | 5,509 | 4,800 to 5,200 | 1,450 |
+| pdef | 7,904 | 7,000 to 7,400 | (no explain report: read on api) |
+| api | 7,904 | 7,000 to 7,400 | 2,926 |
+
+The step takes the layers between the session and the place; what stays over the bound after it is
+the place's own work, which OL-8d's next step (the chain, `chain_from`) and the codec lane's frame
+header take.
+
+**RAM.** No static or heap byte moves: the carriers are values on the sender's stack, and the one
+body holds what they held. The stack bound (`stack_bound_gate.py --contract`) is read again on the
+step, as one frame replaces three.
+
+**Performance.** The put's instruction profile names `dispatch_network_message_in` and
+`TxRoute::write` among its five heaviest bodies; their self cost is the packing and unpacking this
+step deletes.
+
+**Held by.** The transport's tests as they stand (`transport_tx`, `send_place`, the engine's
+`tx_expiry`, `congestion`, `short_writes`, `plain_put`), and the group's sends. No behaviour
+moves.

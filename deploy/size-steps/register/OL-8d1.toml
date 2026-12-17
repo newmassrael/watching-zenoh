@@ -1,0 +1,9 @@
+title = "the put's transport: one send of a network message, the carriers between its layers gone"
+design = "docs/design/put-transport-one-send.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx", "transport"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [300, 900]
+deletes = ["TxRoute::write", "TxRoute::push", "OutboundMessage", "Outbound", "DispatchPass", "PushOn", "FrameEmit"]
