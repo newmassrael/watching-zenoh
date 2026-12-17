@@ -10,7 +10,9 @@
 //! listener over a stream of the simulated world (`Sim::tcp_stand_in_dialling`), under each seed
 //! of its list, once with the listener's entity declared before the remote dials (the replay of a
 //! link that comes up) and once after (the change told to a face that is up). The CONTROL of each
-//! is a subscriber of the listener, which every remote is told.
+//! is a subscriber of the listener, which every remote is told. A client is asked nothing under
+//! any values of the listener's policies; what an eastwest peer is asked is the listener's
+//! `peer-asks-peers-entities` and `peer-ends-asks-on-peers`, each test of one naming each value.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -18,6 +20,7 @@ use wz_capi_port::{FilterId, FilterPlane, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -37,17 +40,38 @@ const CONTROL_KEY: &str = "demo/legality/control";
 /// The key the listener's write filters and liveliness subscribers ask about.
 const ASKED_KEY: &str = "demo/legality/asked";
 
-/// A peer session listening at [`LISTENER_AT`], holding a subscriber on [`CONTROL_KEY`].
-fn a_peer_listener(sim: &Sim) -> HandedSession {
-    let listener = sim.open_handed(
-        SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{LISTENER_AT}")],
-            initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-            ..client_config()
-        },
+/// The values of the listener's two policies of what it asks an eastwest peer.
+type Asks = (PeerAsksPeersEntities, PeerEndsAsksOnPeers);
+
+/// zenoh's values: an eastwest peer is asked for no entities and told no end.
+const ZENOHS: Asks = (PeerAsksPeersEntities::Never, PeerEndsAsksOnPeers::Never);
+
+/// zenoh-pico's values: an eastwest peer is asked for entities and told each end.
+const PICOS: Asks = (
+    PeerAsksPeersEntities::WhenARouter,
+    PeerEndsAsksOnPeers::Always,
+);
+
+/// A peer session listening at [`LISTENER_AT`] under the values `asks` of its policies, holding a
+/// subscriber on [`CONTROL_KEY`].
+fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
+    let config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{LISTENER_AT}")],
+        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+        ..client_config()
+    };
+    let mut policy = super::delivering_locally(&config);
+    policy
+        .select_peer_asks_peers_entities(entities)
+        .expect("a host build allows every value");
+    policy
+        .select_peer_ends_asks_on_peers(ends)
+        .expect("a host build allows every value");
+    let listener = sim.hand(
+        sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens"),
     );
     listener
         .declare_entity_on_wire(
@@ -131,11 +155,12 @@ fn liveliness_subscriber(listener: &HandedSession, history: bool) -> wz_capi_por
         .id
 }
 
-/// Runs `declare` on a peer listener before a remote of `role` dials it and, in a world of its
-/// own, after, then `retract` with what `declare` returned, and hands `judge` what the remote
-/// was sent once the world rests, with what the case was.
+/// Runs `declare` on a peer listener under `asks` before a remote of `role` dials it and, in a
+/// world of its own, after, then `retract` with what `declare` returned, and hands `judge` what
+/// the remote was sent once the world rests, with what the case was.
 fn each_order<T>(
     role: WhatAmI,
+    asks: Asks,
     declare: impl Fn(&HandedSession) -> T,
     retract: impl Fn(&HandedSession, T),
     judge: impl Fn(&str, &StandIn),
@@ -146,7 +171,7 @@ fn each_order<T>(
             ("declared once the remote is up", false),
         ] {
             let sim = Sim::new(seed);
-            let listener = a_peer_listener(&sim);
+            let listener = a_peer_listener(&sim, asks);
             let held = before.then(|| declare(&listener));
             let remote = dials(&sim, &listener, role);
             let held = held.unwrap_or_else(|| declare(&listener));
@@ -164,59 +189,72 @@ fn each_order<T>(
 /// it does not refuse as it refuses a router's
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
 /// `"Ignoring interest from non-peer north-bound face (illegal)"`): the client aborts in every
-/// build. Turned red by a session that tells a filter's Interest to every face it holds
-/// (`send_interest` in the engine), the client's among them.
+/// build. So under any values of the listener's policies. Turned red by a session that tells a
+/// filter's Interest to every face it holds (`send_interest` in the engine), the client's among
+/// them, or by `carries_interest` reading no direction (`!stands_north_of(own, peer)`).
 #[test]
 fn a_peers_write_filter_asks_a_client_south_of_it_nothing() {
-    each_order(
-        WhatAmI::Client,
-        write_filters,
-        |listener, filters| {
-            for filter in filters {
-                listener.undeclare_write_filter(filter);
-            }
-        },
-        |what, client| {
-            let sent = client.seen(|s| s.interest_shapes.clone());
-            assert!(sent.is_empty(), "{what}: the client was sent {sent:?}");
-        },
-    );
+    for asks in [ZENOHS, PICOS] {
+        each_order(
+            WhatAmI::Client,
+            asks,
+            write_filters,
+            |listener, filters| {
+                for filter in filters {
+                    listener.undeclare_write_filter(filter);
+                }
+            },
+            |what, client| {
+                let sent = client.seen(|s| s.interest_shapes.clone());
+                assert!(
+                    sent.is_empty(),
+                    "{what}, {asks:?}: the client was sent {sent:?}"
+                );
+            },
+        );
+    }
 }
 
 /// A peer's liveliness subscribers ask a client south of it nothing, and end nothing there, by
 /// the client hat's rule [`a_peers_write_filter_asks_a_client_south_of_it_nothing`] names.
 /// Turned red by a session that asks every new link for its liveliness subscribers'
 /// tokens whatever its remote's place (`WireDialect::asks_each_new_link`), or tells a
-/// subscriber's Interest to every face it holds.
+/// subscriber's Interest to every face it holds. So under any values of the listener's policies.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_peers_liveliness_subscriber_asks_a_client_south_of_it_nothing() {
-    each_order(
-        WhatAmI::Client,
-        |listener| {
-            [
-                liveliness_subscriber(listener, false),
-                liveliness_subscriber(listener, true),
-            ]
-        },
-        |listener, rows| {
-            for row in rows {
-                listener.undeclare_entity(row);
-            }
-        },
-        |what, client| {
-            let sent = client.seen(|s| s.interest_shapes.clone());
-            assert!(sent.is_empty(), "{what}: the client was sent {sent:?}");
-        },
-    );
+    for asks in [ZENOHS, PICOS] {
+        each_order(
+            WhatAmI::Client,
+            asks,
+            |listener| {
+                [
+                    liveliness_subscriber(listener, false),
+                    liveliness_subscriber(listener, true),
+                ]
+            },
+            |listener, rows| {
+                for row in rows {
+                    listener.undeclare_entity(row);
+                }
+            },
+            |what, client| {
+                let sent = client.seen(|s| s.interest_shapes.clone());
+                assert!(
+                    sent.is_empty(),
+                    "{what}, {asks:?}: the client was sent {sent:?}"
+                );
+            },
+        );
+    }
 }
 
 /// A peer's liveliness get asks a client south of it nothing, by the client hat's rule
 /// [`a_peers_write_filter_asks_a_client_south_of_it_nothing`] names: a peer asks the tokens
 /// alive now of the remotes south-bound of it, never of one north-bound
 /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
-/// `.filter(|f| f.remote_bound.is_south())`). Turned red by a get that asks each face the
-/// session holds.
+/// `.filter(|f| f.remote_bound.is_south())`). So under any values of the listener's policies.
+/// Turned red by a get that asks each face the session holds.
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_peers_liveliness_get_asks_a_client_south_of_it_nothing() {
@@ -224,93 +262,211 @@ fn a_peers_liveliness_get_asks_a_client_south_of_it_nothing() {
     use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
 
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let listener = a_peer_listener(&sim);
-        let client = dials(&sim, &listener, WhatAmI::Client);
-        sim.turns_to_rest();
-        // What the get answers is not this test's: only what it sends the client.
-        let _issued = listener.get(
-            wz_capi_port::GetAsk {
-                keyexpr: ASKED_KEY,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
+        for asks in [ZENOHS, PICOS] {
+            let sim = Sim::new(seed);
+            let listener = a_peer_listener(&sim, asks);
+            let client = dials(&sim, &listener, WhatAmI::Client);
+            sim.turns_to_rest();
+            // What the get answers is not this test's: only what it sends the client.
+            let _issued = listener.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED_KEY,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 0,
+                        told: DeadlineTold::Reply,
+                    },
                 },
-            },
-            None,
-            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
-        );
-        sim.turns_to_rest();
-        let sent = client.seen(|s| s.interest_shapes.clone());
-        assert!(sent.is_empty(), "the client was sent {sent:?}");
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            sim.turns_to_rest();
+            let sent = client.seen(|s| s.interest_shapes.clone());
+            assert!(sent.is_empty(), "{asks:?}: the client was sent {sent:?}");
+        }
     });
 }
 
-/// A peer's write filters ask an eastwest peer for no current subscribers or queryables. A peer
-/// answers a current Interest for them only from a face south-bound of it
-/// (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn send_current_subscribers(`, and
-/// `fn send_current_queryables(` beside it, each asserting
-/// `debug_assert!(ctx.src_face.region.bound().is_south());`), and an eastwest peer is
-/// north-bound: a build with debug assertions aborts. Turned red by a session that tells a
-/// filter's Interest, current and future, to a peer's face.
-#[test]
-fn a_peers_write_filter_asks_an_eastwest_peer_no_current_declarations() {
+/// The Interests of a listener's write filters an eastwest peer was sent: those asking for
+/// subscribers or queryables.
+fn entity_interests(peer: &StandIn) -> Vec<super::InterestShape> {
     let entities = InterestKinds::SUBSCRIBERS.bits() | InterestKinds::QUERYABLES.bits();
+    peer.seen(|s| {
+        s.interest_shapes
+            .iter()
+            .flatten()
+            .filter(|shape| shape.options & entities != 0)
+            .copied()
+            .collect()
+    })
+}
+
+/// Undeclares each of `filters` of `listener`.
+fn retract_filters(listener: &HandedSession, filters: Vec<FilterId>) {
+    for filter in filters {
+        listener.undeclare_write_filter(filter);
+    }
+}
+
+/// Under `peer-asks-peers-entities` = `never`, zenoh's value, a peer's write filters ask an
+/// eastwest peer for no subscribers or queryables. zenoh's peer answers a current Interest for
+/// them only from a face south-bound of it (`zenoh/src/net/routing/hat/peer/interests.rs` @
+/// `fn send_current_subscribers(`, and `fn send_current_queryables(` beside it, each asserting
+/// `debug_assert!(ctx.src_face.region.bound().is_south());`), and an eastwest peer is
+/// north-bound: a build with debug assertions aborts. The listener ends what it asks a peer
+/// (`always`), so the value of this policy alone keeps the filter's Interest off the link.
+/// Turned red by `PeerAsksPeersEntities::Never if current` read as legal in `wire_legality`.
+#[test]
+fn under_never_a_peers_write_filter_asks_an_eastwest_peer_for_no_entities() {
     each_order(
         WhatAmI::Peer,
+        (PeerAsksPeersEntities::Never, PeerEndsAsksOnPeers::Always),
         write_filters,
-        |listener, filters| {
-            for filter in filters {
-                listener.undeclare_write_filter(filter);
-            }
-        },
+        retract_filters,
         |what, peer| {
-            let current: Vec<_> = peer.seen(|s| {
-                s.interest_shapes
-                    .iter()
-                    .flatten()
-                    .filter(|shape| shape.current && shape.options & entities != 0)
-                    .copied()
-                    .collect()
-            });
+            let sent = entity_interests(peer);
             assert!(
-                current.is_empty(),
-                "{what}: the peer was sent current Interests for entities {current:?}"
+                sent.is_empty(),
+                "{what}: the peer was sent Interests for entities {sent:?}"
             );
         },
     );
 }
 
-/// A peer ends no Interest on an eastwest peer: a north-bound peer hat holds no remote Interest
-/// to end (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn unregister_interest(`, asserting
-/// `debug_assert!(!self.region().bound().is_north());`), so a build with debug assertions
-/// aborts at the Final. The liveliness subscriber's own Interest, for the tokens to come, the
-/// peer hat takes from a north-bound peer; its end it does not. Turned red by a session that
-/// tells a retracted subscriber's or filter's Interest Final to a peer's face.
-#[cfg(feature = "liveliness")]
+/// Under `peer-asks-peers-entities` = `when-a-router`, zenoh-pico's value, the link to an eastwest
+/// peer carries the Interest of a write filter that asks, current and future, as zenoh-pico's
+/// peer sends one to every peer it holds (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+/// The filter here is declared as asking; that zenoh-pico's asks only while a router is linked is
+/// its declaration's rule (`wz_capi_port::InterestRule::WhileRouterPeer`), not the link's. Turned
+/// red by `PeerAsksPeersEntities::WhenARouter` read as `never`.
 #[test]
-fn a_peer_ends_no_interest_on_an_eastwest_peer() {
+fn under_when_a_router_an_eastwest_peers_link_carries_a_write_filters_interest() {
     each_order(
         WhatAmI::Peer,
-        |listener| {
-            (
-                liveliness_subscriber(listener, false),
-                write_filter(listener, FilterPlane::Subscribers),
-            )
-        },
-        |listener, (row, filter)| {
-            listener.undeclare_entity(row);
-            listener.undeclare_write_filter(filter);
-        },
+        PICOS,
+        write_filters,
+        retract_filters,
         |what, peer| {
-            let finals = peer.seen(|s| {
-                s.interest_shapes
-                    .iter()
-                    .filter(|shape| shape.is_none())
-                    .count()
-            });
-            assert_eq!(finals, 0, "{what}: the Interest Finals the peer was sent");
+            let sent = entity_interests(peer);
+            assert!(
+                sent.iter().any(|shape| shape.current && shape.future),
+                "{what}: the peer was sent Interests for entities {sent:?}"
+            );
         },
     );
+}
+
+/// A listener's liveliness subscriber and write filter on [`ASKED_KEY`].
+#[cfg(feature = "liveliness")]
+fn ask_and_filter(listener: &HandedSession) -> (wz_capi_port::EntityRow, FilterId) {
+    (
+        liveliness_subscriber(listener, false),
+        write_filter(listener, FilterPlane::Subscribers),
+    )
+}
+
+/// Undeclares what [`ask_and_filter`] declared.
+#[cfg(feature = "liveliness")]
+fn retract_ask_and_filter(
+    listener: &HandedSession,
+    (row, filter): (wz_capi_port::EntityRow, FilterId),
+) {
+    listener.undeclare_entity(row);
+    listener.undeclare_write_filter(filter);
+}
+
+/// Under `peer-ends-asks-on-peers` = `never`, zenoh's value, a peer ends no Interest on an
+/// eastwest peer, and so asks it for nothing declared later: a north-bound peer hat holds no
+/// remote Interest to end (`zenoh/src/net/routing/hat/peer/interests.rs` @
+/// `fn unregister_interest(`, asserting `debug_assert!(!self.region().bound().is_north());`), so
+/// a build with debug assertions aborts at the Final, and an Interest that nothing could end
+/// would stand there for good. The listener asks a peer for entities (`when-a-router`), so the
+/// value of this policy alone keeps the Interests off the link. Turned red by
+/// `carries_interest` judging an Interest for what is declared later without its Final, or by
+/// the Final arm reading `PeerEndsAsksOnPeers::Never` as `always`.
+#[cfg(feature = "liveliness")]
+#[test]
+fn under_never_a_peer_ends_and_asks_an_eastwest_peer_nothing_to_come() {
+    each_order(
+        WhatAmI::Peer,
+        (
+            PeerAsksPeersEntities::WhenARouter,
+            PeerEndsAsksOnPeers::Never,
+        ),
+        ask_and_filter,
+        retract_ask_and_filter,
+        |what, peer| {
+            let sent = peer.seen(|s| s.interest_shapes.clone());
+            assert!(
+                sent.iter()
+                    .all(|shape| shape.is_some_and(|shape| !shape.future)),
+                "{what}: the peer was sent {sent:?}"
+            );
+        },
+    );
+}
+
+/// Under `peer-ends-asks-on-peers` = `always`, zenoh-pico's value, a peer asks an eastwest peer
+/// for the tokens and entities to come and ends each Interest on it as it retracts what asked,
+/// as zenoh-pico's liveliness subscriber ends its Interest on every peer
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `if (_z_send_undeclare(_Z_RC_IN_VAL(&sub->_zn), &n_msg) != _Z_RES_OK) {`). Turned red by
+/// `PeerEndsAsksOnPeers::Always` read as `never`.
+#[cfg(feature = "liveliness")]
+#[test]
+fn under_always_a_peer_ends_on_an_eastwest_peer_what_it_asked() {
+    each_order(
+        WhatAmI::Peer,
+        PICOS,
+        ask_and_filter,
+        retract_ask_and_filter,
+        |what, peer| {
+            let sent = peer.seen(|s| s.interest_shapes.clone());
+            let asked = sent.iter().flatten().filter(|shape| shape.future).count();
+            let ended = sent.iter().filter(|shape| shape.is_none()).count();
+            assert!(asked > 0, "{what}: the peer was asked by {sent:?}");
+            assert!(ended > 0, "{what}: the peer was told no end in {sent:?}");
+        },
+    );
+}
+
+/// A peer's liveliness get asks an eastwest peer for the tokens alive now under either value of
+/// each policy: an Interest for tokens alone, current only, which every peer takes and which no
+/// Final ends. Turned red by `carries_interest` refusing a peer beside the sender an Interest
+/// that asks nothing to come.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_peers_liveliness_get_asks_an_eastwest_peer_under_every_value() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+
+    each_seed(|seed| {
+        for asks in [ZENOHS, PICOS] {
+            let sim = Sim::new(seed);
+            let listener = a_peer_listener(&sim, asks);
+            let peer = dials(&sim, &listener, WhatAmI::Peer);
+            sim.turns_to_rest();
+            let _issued = listener.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED_KEY,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 0,
+                        told: DeadlineTold::Reply,
+                    },
+                },
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            sim.turns_to_rest();
+            let sent = peer.seen(|s| s.interest_shapes.clone());
+            assert!(
+                sent.iter()
+                    .flatten()
+                    .any(|shape| shape.current && !shape.future),
+                "{asks:?}: the peer was sent {sent:?}"
+            );
+        }
+    });
 }

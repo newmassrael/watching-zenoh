@@ -635,13 +635,14 @@ fn entity_change(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> Option<&'
     })
 }
 
-/// What an Interest asks, as its peer reads it: whether it asks for what is declared now, and its
-/// options byte, whose bits
+/// What an Interest asks, as its peer reads it: whether it asks for what is declared now, whether
+/// for what is declared later, and its options byte, whose bits
 /// `wz_session_core::interest_build::InterestKinds` names.
 #[cfg(feature = "listen")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InterestShape {
     current: bool,
+    future: bool,
     options: u8,
 }
 
@@ -654,12 +655,14 @@ fn interest_shape(
 ) -> Option<InterestShape> {
     use wz_codecs::interest::InterestHeaderCOrF as Arm;
     arm.as_ref().map(|arm| {
-        let (current, body) = match arm {
-            Arm::C { body } | Arm::CF { body } => (true, body),
-            Arm::F { body } => (false, body),
+        let (current, future, body) = match arm {
+            Arm::C { body } => (true, false, body),
+            Arm::CF { body } => (true, true, body),
+            Arm::F { body } => (false, true, body),
         };
         InterestShape {
             current,
+            future,
             options: body.header,
         }
     })
