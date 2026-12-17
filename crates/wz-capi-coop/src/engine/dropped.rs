@@ -11,6 +11,7 @@ use super::*;
 use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
 use wz_session_core::multicast_peer_lost::MulticastPeerId;
+use wz_session_core::text_out::hexadecimal;
 
 /// A zid as zenoh prints it.
 fn zid(bytes: &[u8]) -> u128 {
@@ -45,20 +46,24 @@ pub(super) fn tell<
     else {
         return;
     };
+    // A zid in the digits the log's one hexadecimal writer gives, as `{:x}` prints it.
+    let mut nibbles = [b'0'; 32];
     #[cfg(feature = "group")]
     if core.faces.kind(at) == Some(FaceKind::Group) {
         let plan = group::group_row(at).and_then(|row| core.engine.groups.plan(row));
         let endpoint = plan.map_or("", |plan| plan.locator().endpoint());
         #[cfg(wz_group_senders)]
         if let Some(member) = sender {
-            wz_session_core::diag_error_or_warn!(
+            let member = hexadecimal(zid(member.as_slice()), &mut nibbles);
+            say(
                 error,
-                "group {endpoint}, member {:x}: {what}; {so_far} so far",
-                zid(member.as_slice())
+                &format_args!("group {endpoint}, member {member}"),
+                what,
+                so_far,
             );
             return;
         }
-        wz_session_core::diag_error_or_warn!(error, "group {endpoint}: {what}; {so_far} so far");
+        say(error, &format_args!("group {endpoint}"), what, so_far);
         return;
     }
     let Some(place) = core.faces.place(at) else {
@@ -68,23 +73,25 @@ pub(super) fn tell<
     // Named by its peer's locator where the build keeps the link's row, as the link's end is told.
     #[cfg(feature = "connectivity")]
     if let Some(row) = facts.and_then(|facts| facts.row.as_ref()) {
-        wz_session_core::diag_error_or_warn!(
-            error,
-            "link to {}: {what}; {so_far} so far",
-            row.dst_locator(&place.up.names)
-        );
+        let locator = row.dst_locator(&place.up.names);
+        say(error, &format_args!("link to {locator}"), what, so_far);
         return;
     }
     match facts.and_then(|facts| facts.peer) {
         Some(peer) => {
-            wz_session_core::diag_error_or_warn!(
-                error,
-                "link to node {:x}: {what}; {so_far} so far",
-                zid(&peer)
-            )
+            let node = hexadecimal(zid(&peer), &mut nibbles);
+            say(error, &format_args!("link to node {node}"), what, so_far);
         }
-        None => wz_session_core::diag_error_or_warn!(error, "a link: {what}; {so_far} so far"),
+        None => say(error, &"a link", what, so_far),
     }
+}
+
+/// The one line of the log [`tell`] writes, `via` naming what the message came by: one body
+/// whatever that was, so the formatting is linked once.
+#[cold]
+#[inline(never)]
+fn say(error: bool, via: &dyn core::fmt::Display, what: Dropped, so_far: u32) {
+    wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
 }
 
 /// [`tell`] of `record`, a Response or a ResponseFinal of face `face`, where no query of the

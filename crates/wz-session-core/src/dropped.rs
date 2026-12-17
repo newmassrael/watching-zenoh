@@ -63,21 +63,29 @@ impl core::fmt::Display for Dropped {
                 } else {
                     ("id", "names no kind")
                 };
+                // Two digits from the log's one hexadecimal writer, as `{:#04x}` prints them.
+                let mut nibbles = [b'0'; 32];
+                let _ = crate::text_out::hexadecimal(u128::from(undecoded.kind), &mut nibbles);
+                let digits =
+                    core::str::from_utf8(nibbles.get(30..).unwrap_or_default()).unwrap_or_default();
                 write!(
                     f,
-                    "dropped a network message of {named} {:#04x}, which {why}, and what \
+                    "dropped a network message of {named} 0x{digits}, which {why}, and what \
                      followed it in its frame, {} bytes in all",
-                    undecoded.kind, undecoded.bytes
+                    undecoded.bytes
                 )
             }
-            Self::Reply(request) => write!(
-                f,
-                "dropped a reply to request {request}, which no query waits for"
-            ),
-            Self::RepliesEnd(request) => write!(
-                f,
-                "dropped the end of the replies to request {request}, which no query waits for"
-            ),
+            Self::Reply(request) | Self::RepliesEnd(request) => {
+                let what = if matches!(self, Self::Reply(_)) {
+                    "a reply"
+                } else {
+                    "the end of the replies"
+                };
+                write!(
+                    f,
+                    "dropped {what} to request {request}, which no query waits for"
+                )
+            }
         }
     }
 }
