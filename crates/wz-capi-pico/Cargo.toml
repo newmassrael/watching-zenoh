@@ -1403,6 +1403,13 @@ reconnect-pace = [
     "wz-capi-coop?/reconnect-pace",
     "wz-session-core/carries-reconnect-pace",
 ]
+# `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
+# `keep-alive-pace` policy's `after-last-send`. Off, as zenoh-pico's keep-alive task sends one at
+# the end of each interval the link was silent in, and no send reads the clock.
+keep-alive-after-send = [
+    "wz-capi-coop?/keep-alive-after-send",
+    "wz-session-core/carries-keep-alive-after-send",
+]
 peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
@@ -2032,6 +2039,7 @@ pinning-lock = [
     "handshake-sieve",
     "reconnect-pace",
     "peer-close-final",
+    "keep-alive-after-send",
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",

@@ -203,6 +203,7 @@ default = [
     "handshake-sieve",
     "reconnect-pace",
     "peer-close-final",
+    "keep-alive-after-send",
     "face-send-places",
     "reader-never-waits",
     "window-joins",
@@ -1060,6 +1061,11 @@ handshake-sieve = [
 # none of the other values' code.
 reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
 peer-close-final = ["wz-session-core/carries-peer-close-final"]
+# `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
+# `keep-alive-pace` policy's `after-last-send`. On in this crate's own build, as zenoh's link writer
+# sends one; off, a link sends one at the end of each interval it was silent in, as zenoh-pico
+# does, and no send reads the clock.
+keep-alive-after-send = ["wz-session-core/carries-keep-alive-after-send"]
 # `face-send-places`: each face its own send place, in a build whose read takes faces past the
 # dial role's (`listen`, `group`): an operation holds the place of every face before the session's
 # lock and sends to each through the wire its hold holds (`Session::live_on_link`), and a
