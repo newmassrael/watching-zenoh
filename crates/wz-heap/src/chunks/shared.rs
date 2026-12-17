@@ -9,8 +9,9 @@
 //!
 //! # Where the words lie
 //!
-//! The span starts with the class's record: the free list (its head and the count of chunks
-//! held), the size and the count of the chunks. The link of each chunk follows, and the chunks
+//! The span starts with the class's record, sixteen bytes in every form ([`CLASS_RECORD`]): the free list
+//! (its head and the count of chunks held, in the head or beside it), the size and the count of
+//! the chunks. The link of each chunk follows, and the chunks
 //! after them, from the first multiple of [`CHUNK_ALIGN`]. The links lie beside the chunks and not
 //! in them: a take that read the head may read the link of a chunk another thread took a moment
 //! before and is writing, and a link in the chunk would be read while its holder writes it with
@@ -44,7 +45,8 @@
 //! swap.
 //!
 //! The atomic head is the widest word the target swaps whole ([`NativeHead`]). Where that is 64
-//! bits, the chunk and the tag are 32 bits each, and the range is 2^32 swaps. Where it is 32 bits
+//! bits it keeps the chunk in 20 bits, the count held in 20 more and the tag in 24, so a class has
+//! at most 1,048,575 chunks and the range is 2^24 swaps. Where it is 32 bits
 //! (a Cortex-M core, whose RTOS threads take from one class at once), they are 16 bits each: a
 //! class of that head has at most 65,535 chunks ([`HeadWord::MOST`]), and a stale swap succeeds
 //! where a take is held between its load and its swap, by a preemption, while the other threads
@@ -65,6 +67,10 @@ use crate::atomic::{AtomicU16, AtomicU32, AtomicU8};
 
 /// The alignment a class's first chunk lies on: every primitive's.
 pub const CHUNK_ALIGN: usize = 16;
+
+/// The bytes of a class's record in every form of its head: its list's eight and its shape's, so
+/// the links and the chunks lie where they do whatever the form.
+pub const CLASS_RECORD: usize = 16;
 
 /// The bytes of each link of a class of `count` chunks: one for at most 255, two for at most
 /// 65,535, four past that. Every place, the place past the last and the held chunk's mark fit it.
@@ -92,42 +98,40 @@ mod sealed {
 }
 
 /// The form of a free list's head and of the words beside it: the head swapped whole, its first
-/// free chunk in its low half and a tag in its high half where it is atomic; the count of chunks
-/// held; the links of the chunks. Sealed: its forms are the ones below.
+/// free chunk in its low bits and, where it is atomic, a tag in its high bits; the count of chunks
+/// held, in the head or beside it; the links of the chunks. Every form's list is 8 bytes, zero for
+/// every chunk free, so a record is one layout whatever its form. Sealed: its forms are the ones
+/// below.
 pub trait HeadWord: sealed::Sealed + Sized {
     /// The value the head holds.
     type Word: Copy;
-    /// The count of chunks held, in the head's form.
+    /// The count of chunks held where the head does not keep it: nothing where it does.
     type Count;
     /// The most chunks a class of this head has: each place, and the place past the last that
-    /// names none, fit the chunk's half.
+    /// names none, fit the head's bits for a chunk.
     const MOST: u32;
-    /// A head with every chunk free, its tag zero.
+    /// A head with every chunk free, its tag zero, and a count of none held.
     #[doc(hidden)]
-    fn zero() -> Self;
-    /// A count of none held.
-    #[doc(hidden)]
-    fn none_held() -> Self::Count;
+    fn zero() -> (Self, Self::Count);
     #[doc(hidden)]
     fn read(&self, order: Ordering) -> Self::Word;
     /// The chunk `word` names.
     #[doc(hidden)]
     fn named(word: Self::Word) -> u32;
-    /// Swap the head from `seen` to chunk `at` with the tag after `seen`'s; the head now on a
-    /// failure.
+    /// Swap the head from `seen` to chunk `at` with the tag after `seen`'s, one more chunk held
+    /// (`more`) or one fewer; the head now on a failure.
     #[doc(hidden)]
     fn swap_to(
         &self,
+        count: &Self::Count,
         seen: Self::Word,
         at: u32,
-        success: Ordering,
-        failure: Ordering,
+        more: bool,
+        orders: (Ordering, Ordering),
     ) -> Result<(), Self::Word>;
+    /// How many chunks are held, read with no order.
     #[doc(hidden)]
-    fn held(count: &Self::Count) -> u32;
-    /// Count one more held (`true`) or one fewer.
-    #[doc(hidden)]
-    fn hold(count: &Self::Count, more: bool);
+    fn held(&self, count: &Self::Count) -> u32;
     /// The link of chunk `at`, `bytes` wide, read with no order.
     ///
     /// # Safety
@@ -146,18 +150,14 @@ pub trait HeadWord: sealed::Sealed + Sized {
 impl sealed::Sealed for Cell<u32> {}
 
 /// The head of a class one task alone takes from and gives back to: the chunk alone, its links and
-/// its count plain words.
+/// its count plain words beside it.
 impl HeadWord for Cell<u32> {
     type Word = u32;
     type Count = Cell<u32>;
     const MOST: u32 = u32::MAX - 1;
 
-    fn zero() -> Self {
-        Cell::new(0)
-    }
-
-    fn none_held() -> Cell<u32> {
-        Cell::new(0)
+    fn zero() -> (Self, Cell<u32>) {
+        (Cell::new(0), Cell::new(0))
     }
 
     fn read(&self, _order: Ordering) -> u32 {
@@ -168,21 +168,25 @@ impl HeadWord for Cell<u32> {
         word
     }
 
-    fn swap_to(&self, _seen: u32, at: u32, _: Ordering, _: Ordering) -> Result<(), u32> {
+    fn swap_to(
+        &self,
+        count: &Cell<u32>,
+        _seen: u32,
+        at: u32,
+        more: bool,
+        _orders: (Ordering, Ordering),
+    ) -> Result<(), u32> {
         self.set(at);
-        Ok(())
-    }
-
-    fn held(count: &Cell<u32>) -> u32 {
-        count.get()
-    }
-
-    fn hold(count: &Cell<u32>, more: bool) {
         count.set(if more {
             count.get().wrapping_add(1)
         } else {
             count.get().wrapping_sub(1)
         });
+        Ok(())
+    }
+
+    fn held(&self, count: &Cell<u32>) -> u32 {
+        count.get()
     }
 
     unsafe fn link(links: NonNull<u8>, bytes: usize, at: u32) -> u32 {
@@ -248,32 +252,29 @@ unsafe fn atomic_set_link(links: NonNull<u8>, bytes: usize, at: u32, link: u32) 
     }
 }
 
-/// The count of an atomic head's class.
-#[cfg(target_has_atomic = "32")]
-fn atomic_hold(count: &AtomicU32, more: bool) {
-    if more {
-        count.fetch_add(1, Ordering::Relaxed);
-    } else {
-        count.fetch_sub(1, Ordering::Relaxed);
-    }
-}
+/// The bits of a 64-bit head that name a chunk, and above them the bits of the count held.
+#[cfg(target_has_atomic = "64")]
+const WIDE_CHUNK: u32 = 20;
+/// The bits below a 64-bit head's tag: its chunk and its count.
+#[cfg(target_has_atomic = "64")]
+const WIDE_TAG: u32 = 2 * WIDE_CHUNK;
+/// The bits of a 64-bit head's chunk, or of its count.
+#[cfg(target_has_atomic = "64")]
+const WIDE_MASK: u64 = (1 << WIDE_CHUNK) - 1;
 
 #[cfg(target_has_atomic = "64")]
 impl sealed::Sealed for AtomicU64 {}
 
-/// The chunk in the low 32 bits, the tag in the high 32.
+/// The chunk in the low 20 bits, the count held in the 20 above, the tag in the high 24: a take or
+/// a give moves the three in one swap, and the record keeps no count beside the head.
 #[cfg(target_has_atomic = "64")]
 impl HeadWord for AtomicU64 {
     type Word = u64;
-    type Count = AtomicU32;
-    const MOST: u32 = u32::MAX - 1;
+    type Count = ();
+    const MOST: u32 = WIDE_MASK as u32;
 
-    fn zero() -> Self {
-        Self::new(0)
-    }
-
-    fn none_held() -> AtomicU32 {
-        AtomicU32::new(0)
+    fn zero() -> (Self, ()) {
+        (Self::new(0), ())
     }
 
     fn read(&self, order: Ordering) -> u64 {
@@ -281,21 +282,28 @@ impl HeadWord for AtomicU64 {
     }
 
     fn named(word: u64) -> u32 {
-        word as u32
+        (word & WIDE_MASK) as u32
     }
 
-    fn swap_to(&self, seen: u64, at: u32, success: Ordering, failure: Ordering) -> Result<(), u64> {
-        let tag = u64::from(((seen >> 32) as u32).wrapping_add(1));
-        self.compare_exchange_weak(seen, (tag << 32) | u64::from(at), success, failure)
+    fn swap_to(
+        &self,
+        (): &(),
+        seen: u64,
+        at: u32,
+        more: bool,
+        (success, failure): (Ordering, Ordering),
+    ) -> Result<(), u64> {
+        let held = (seen >> WIDE_CHUNK) & WIDE_MASK;
+        let held = if more { held + 1 } else { held.wrapping_sub(1) } & WIDE_MASK;
+        // The tag's carry past the word leaves it, so it wraps in its bits.
+        let tag = ((seen >> WIDE_TAG) + 1) << WIDE_TAG;
+        let next = tag | (held << WIDE_CHUNK) | u64::from(at);
+        self.compare_exchange_weak(seen, next, success, failure)
             .map(drop)
     }
 
-    fn held(count: &AtomicU32) -> u32 {
-        count.load(Ordering::Relaxed)
-    }
-
-    fn hold(count: &AtomicU32, more: bool) {
-        atomic_hold(count, more);
+    fn held(&self, (): &()) -> u32 {
+        ((self.load(Ordering::Relaxed) >> WIDE_CHUNK) & WIDE_MASK) as u32
     }
 
     unsafe fn link(links: NonNull<u8>, bytes: usize, at: u32) -> u32 {
@@ -316,19 +324,15 @@ const HALF: u32 = 16;
 #[cfg(target_has_atomic = "32")]
 impl sealed::Sealed for AtomicU32 {}
 
-/// The chunk in the low 16 bits, the tag in the high 16.
+/// The chunk in the low 16 bits, the tag in the high 16; the count held beside it.
 #[cfg(target_has_atomic = "32")]
 impl HeadWord for AtomicU32 {
     type Word = u32;
     type Count = AtomicU32;
     const MOST: u32 = (1 << HALF) - 1;
 
-    fn zero() -> Self {
-        Self::new(0)
-    }
-
-    fn none_held() -> AtomicU32 {
-        AtomicU32::new(0)
+    fn zero() -> (Self, AtomicU32) {
+        (Self::new(0), AtomicU32::new(0))
     }
 
     fn read(&self, order: Ordering) -> u32 {
@@ -339,19 +343,27 @@ impl HeadWord for AtomicU32 {
         word & <Self as HeadWord>::MOST
     }
 
-    fn swap_to(&self, seen: u32, at: u32, success: Ordering, failure: Ordering) -> Result<(), u32> {
+    fn swap_to(
+        &self,
+        count: &AtomicU32,
+        seen: u32,
+        at: u32,
+        more: bool,
+        (success, failure): (Ordering, Ordering),
+    ) -> Result<(), u32> {
         // The tag's carry past its half leaves the word, so it wraps in the half.
         let tag = (seen >> HALF).wrapping_add(1) << HALF;
-        self.compare_exchange_weak(seen, tag | at, success, failure)
-            .map(drop)
+        self.compare_exchange_weak(seen, tag | at, success, failure)?;
+        if more {
+            count.fetch_add(1, Ordering::Relaxed);
+        } else {
+            count.fetch_sub(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
-    fn held(count: &AtomicU32) -> u32 {
+    fn held(&self, count: &AtomicU32) -> u32 {
         count.load(Ordering::Relaxed)
-    }
-
-    fn hold(count: &AtomicU32, more: bool) {
-        atomic_hold(count, more);
     }
 
     unsafe fn link(links: NonNull<u8>, bytes: usize, at: u32) -> u32 {
@@ -365,7 +377,7 @@ impl HeadWord for AtomicU32 {
     }
 }
 
-// Every place and the place past the last fit the chunk's half, which the tag's swap leaves alone.
+// Every place and the place past the last fit the chunk's bits, which the tag's swap leaves alone.
 #[cfg(target_has_atomic = "32")]
 const _: () = assert!(<AtomicU32 as HeadWord>::MOST < 1 << HALF);
 
@@ -376,42 +388,25 @@ pub type NativeHead = AtomicU64;
 #[cfg(all(target_has_atomic = "32", not(target_has_atomic = "64")))]
 pub type NativeHead = AtomicU32;
 
-/// The free list of a class: its head and the count of chunks held. Its zeros are every chunk free
-/// in order, the links' zeros with them. Kept where its class's holders reach it: at the head of a
-/// [`SharedChunks`] span, or beside the links and the chunks of a table whose shape its type
-/// states.
+/// The free list of a class: its head and, where the head does not keep it, the count of chunks
+/// held. Eight bytes in every form, whose zeros are every chunk free in order, the links' zeros
+/// with them. Kept where its class's holders reach it: at the head of a [`SharedChunks`] span.
 #[repr(C)]
 pub struct FreeList<H: HeadWord> {
     head: H,
     held: H::Count,
 }
 
-impl FreeList<Cell<u32>> {
-    /// The free list of a class one task reaches, every chunk free: zero bytes, for a `static`.
-    pub const fn new() -> Self {
-        Self {
-            head: Cell::new(0),
-            held: Cell::new(0),
-        }
-    }
-}
-
-impl Default for FreeList<Cell<u32>> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<H: HeadWord> FreeList<H> {
     /// How many chunks are held now: a reading for reports, which a take or a give on another
     /// thread may have moved by the time it is read.
     pub fn held(&self) -> usize {
-        H::held(&self.held) as usize
+        self.head.held(&self.held) as usize
     }
 
     /// Whether a chunk of a class of `count` is free now, taking nothing.
-    pub fn has_free(&self, count: usize) -> bool {
-        (H::named(self.head.read(Ordering::Relaxed)) as usize) < count
+    pub fn has_free(&self, count: u32) -> bool {
+        count != 0 && H::named(self.head.read(Ordering::Relaxed)) < count
     }
 
     /// A free chunk of the `count` whose links lie from `links`, by its place, held until it is
@@ -424,6 +419,11 @@ impl<H: HeadWord> FreeList<H> {
     /// [`HeadWord::MOST`].
     #[inline(never)]
     pub unsafe fn take(&self, links: NonNull<u8>, count: u32) -> Option<u32> {
+        // A class of no chunk is read no further than its shape: its record may lie in memory
+        // nothing writes.
+        if count == 0 {
+            return None;
+        }
         let bytes = link_bytes(count as usize);
         let mask = link_mask(bytes);
         let mut seen = self.head.read(Ordering::Acquire);
@@ -434,14 +434,16 @@ impl<H: HeadWord> FreeList<H> {
             }
             // SAFETY: the caller's, `at` below the count.
             let next = next_of(at, unsafe { H::link(links, bytes, at) }) & mask;
-            match self
-                .head
-                .swap_to(seen, next, Ordering::Acquire, Ordering::Acquire)
-            {
+            match self.head.swap_to(
+                &self.held,
+                seen,
+                next,
+                true,
+                (Ordering::Acquire, Ordering::Acquire),
+            ) {
                 Ok(()) => {
                     // SAFETY: as above; the chunk is this take's, so its link is its mark alone.
                     unsafe { H::set_link(links, bytes, at, mask) };
-                    H::hold(&self.held, true);
                     return Some(at);
                 }
                 Err(now) => seen = now,
@@ -467,14 +469,14 @@ impl<H: HeadWord> FreeList<H> {
         loop {
             // SAFETY: as above.
             unsafe { H::set_link(links, bytes, at, past_of(at, H::named(seen)) & mask) };
-            match self
-                .head
-                .swap_to(seen, at, Ordering::Release, Ordering::Relaxed)
-            {
-                Ok(()) => {
-                    H::hold(&self.held, false);
-                    return true;
-                }
+            match self.head.swap_to(
+                &self.held,
+                seen,
+                at,
+                false,
+                (Ordering::Release, Ordering::Relaxed),
+            ) {
+                Ok(()) => return true,
                 Err(now) => seen = now,
             }
         }
@@ -489,6 +491,12 @@ struct Record<H: HeadWord> {
     size: u32,
     count: u32,
 }
+
+// The one layout of every form: the shape after the list's eight bytes.
+const _: () = assert!(
+    core::mem::offset_of!(Record<Cell<u32>>, size) == 8
+        && core::mem::offset_of!(Record<Cell<u32>>, count) == 12
+);
 
 /// A class of chunks of one size laid over a span with their record and their links: a handle of
 /// one word, copied by every holder, which reaches the span the class lies in. The span's owner
@@ -534,7 +542,7 @@ impl<H: HeadWord> SharedChunks<H> {
     /// The bytes of the record.
     pub const RECORD: usize = {
         let bytes = core::mem::size_of::<Record<H>>();
-        assert!(bytes.is_multiple_of(4) && core::mem::align_of::<Record<H>>() <= CHUNK_ALIGN);
+        assert!(bytes == CLASS_RECORD && core::mem::align_of::<Record<H>>() <= CHUNK_ALIGN);
         bytes
     };
 
@@ -587,10 +595,8 @@ impl<H: HeadWord> SharedChunks<H> {
         // follow; the shape is checked to fit a `u32` each (`Self::span`).
         unsafe {
             if !zeroed {
-                core::ptr::addr_of_mut!((*record).list).write(FreeList {
-                    head: H::zero(),
-                    held: H::none_held(),
-                });
+                let (head, held) = H::zero();
+                core::ptr::addr_of_mut!((*record).list).write(FreeList { head, held });
                 base.as_ptr()
                     .add(Self::RECORD)
                     .write_bytes(0, count.wrapping_mul(link_bytes(count)));
@@ -607,8 +613,10 @@ impl<H: HeadWord> SharedChunks<H> {
     /// The class whose record lies at `record`, laid by [`Self::lay`].
     ///
     /// # Safety
-    /// The record was laid by [`Self::lay`], of this head's form, or is zero bytes of a record (a
-    /// class of no chunk, which no call writes); it lives as long as the class and its chunks.
+    /// The record was laid by [`Self::lay`] of any form (the record is one layout in every form,
+    /// [`RECORD`]), or is zero bytes of a record: a class of no chunk, which no call writes or reads
+    /// past its shape, so it may lie in memory nothing writes. It lives as long as the class and
+    /// its chunks.
     pub const unsafe fn at(record: NonNull<u8>) -> Self {
         Self {
             record,
@@ -645,12 +653,15 @@ impl<H: HeadWord> SharedChunks<H> {
 
     /// How many chunks are held now ([`FreeList::held`]).
     pub fn held(&self) -> usize {
+        if self.laid().count == 0 {
+            return 0;
+        }
         self.laid().list.held()
     }
 
     /// Whether a chunk is free now, taking nothing.
     pub fn has_free(&self) -> bool {
-        self.laid().list.has_free(self.capacity())
+        self.laid().list.has_free(self.laid().count)
     }
 
     /// The first byte of chunk `at`, below the count.
@@ -940,22 +951,23 @@ mod tests {
         );
     }
 
-    /// A free list laid beside links of its own, as a table whose shape is its type's lays it,
-    /// answers its chunks in order from zero bytes. Turned red by a list whose zeros are not a list
-    /// of every chunk free.
+    /// A record is one layout in every form of its head: a span laid by the shape of one task's
+    /// class is taken from by an atomic head's, every chunk free in order. Turned red by a form
+    /// whose list is not eight bytes, or whose zeros are not every chunk free.
     #[test]
-    fn a_free_list_of_zero_bytes_is_every_chunk_free_in_order() {
-        let list = FreeList::<Cell<u32>>::new();
-        let mut links = [0u8; 3];
-        let at = NonNull::from(&mut links).cast::<u8>();
-        // SAFETY: three links of a byte, reached through the list alone.
-        let taken: Vec<u32> = core::iter::from_fn(|| unsafe { list.take(at, 3) }).collect();
-        assert_eq!(taken, [0, 1, 2]);
-        // SAFETY: as above; chunk one is held.
-        assert!(unsafe { list.give(at, 3, 1) });
-        // SAFETY: as above.
-        assert_eq!(unsafe { list.take(at, 3) }, Some(1));
-        assert_eq!(list.held(), 3);
+    fn a_record_is_one_layout_in_every_form_of_its_head() {
+        assert_eq!(
+            [Local::RECORD, Native::RECORD, Narrow::RECORD],
+            [CLASS_RECORD; 3]
+        );
+        let mut span = Span::of(Local::span(8, 3).expect("a shape"), 0);
+        let _laid: Local = laid_as(&mut span, 8, 3, true);
+        // SAFETY: a record laid above, of the one layout, which outlives the class in the test.
+        let native = unsafe { Native::at(span.base()) };
+        assert_eq!(all_taken(&native), [0, 1, 2]);
+        assert_eq!(native.held(), 3);
+        assert!(native.give(ChunkId::FIRST));
+        assert_eq!(native.held(), 2, "the count in the head");
     }
 
     /// A 32-bit head names at most 65,535 chunks, its chunk's half; a class of that many is laid,
