@@ -1961,10 +1961,17 @@ async fn drive_client(
     stop: Arc<AtomicBool>,
     gate: Arc<ReadGate>,
 ) {
+    // The one face is numbered by the connect row its link reached (`faces::link_slot_of_face`),
+    // which a re-dial may change.
+    let face_of = |endpoint: &str| {
+        let row = endpoints.iter().position(|listed| listed == endpoint);
+        DIAL_FACE_ID + row.unwrap_or(0) as u64
+    };
     let attempt = |endpoint: &str, _attempt: u32| {
         let dialer = dialer.clone();
+        let face = face_of(endpoint);
         let endpoint = endpoint.to_owned();
-        async move { dialer.open(&endpoint).await }
+        async move { dialer.open(&endpoint).await.map(|opened| (face, opened)) }
     };
     // R2948 — the RE-DIAL list, each endpoint on the re-dial schedule with its
     // own `#` tail on top, run unbounded as upstream's `peers_connector_retry`
@@ -1986,17 +1993,19 @@ async fn drive_client(
     // scouted one instead (`connect_first`), and nothing is re-dialled behind it: `rescheduled`
     // is empty because `endpoints` is, so a lost link ends the session as it would on the real
     // library, which scouts for no second node.
+    // A scouted link dials no row of the session's, which states none: it is the walk's first.
     #[cfg(feature = "node-scouting")]
     let scouted = match &scouting {
         Some((plan, zid)) => Some(
             connect_first(plan, zid, &dialer, shared.session_policy())
                 .await
+                .map(|opened| (DIAL_FACE_ID, opened))
                 .map_err(|e| log_open_failure("scouted connect", &e)),
         ),
         None => None,
     };
     #[cfg(not(feature = "node-scouting"))]
-    let scouted: Option<Result<OpenedSession, ()>> = None;
+    let scouted: Option<Result<(u64, OpenedSession), ()>> = None;
     // A scouted connect that finds nobody is no link this session was told of; the connect
     // phase names why its last attempt failed, a phase cut off before any answered being a link
     // that did not open.
@@ -2009,7 +2018,7 @@ async fn drive_client(
                 e.last.unwrap_or(OpenError::LinkFailed)
             }),
     };
-    let mut session = match first {
+    let (mut face, mut session) = match first {
         Ok(opened) => opened,
         Err(cause) => {
             let _ = tx.send(Err(cause));
@@ -2023,10 +2032,11 @@ async fn drive_client(
     let mut released = false;
 
     loop {
-        // A client's session has exactly one peer, so it occupies the single
-        // `DIAL_FACE_ID` slot; from here the C surface is role-agnostic (it fans
-        // over whatever faces the registry holds). A re-dialled session lands in
-        // the same slot, and `face_up` replays the declarations onto it.
+        // A client's session has exactly one peer, so it occupies one face, the
+        // one of the connect row its link reached; from here the C surface is
+        // role-agnostic (it fans over whatever faces the registry holds). A
+        // re-dialled session lands in the face of the row it reaches, and
+        // `face_up` replays the declarations onto it.
         //
         // R311y557 — the LOCAL PLANE's drain is an arm of THIS select, not a
         // `tokio::spawn`. Both placements keep the C application thread out of
@@ -2039,7 +2049,7 @@ async fn drive_client(
         let abandoned = Arc::new(AtomicBool::new(false));
         tokio::select! {
             _ = drive_face_on(
-                DIAL_FACE_ID,
+                face,
                 session,
                 shared.clone(),
                 shutdown_future(shutdown.clone(), stop.clone()),
@@ -2074,7 +2084,7 @@ async fn drive_client(
             &rescheduled,
             &attempt,
         );
-        session = tokio::select! {
+        (face, session) = tokio::select! {
             again = redialing => match again {
                 Ok(again) => again,
                 Err(_) => return,
@@ -2702,7 +2712,12 @@ async fn drive_peer(
                         configured: endpoints.clone(),
                         intents,
                         own_zid: zid,
-                        first_face: DIAL_FACE_ID + endpoints.len() as u64,
+                        // Past every connect row's face, so a scouted peer's names no slot.
+                        first_face: DIAL_FACE_ID
+                            + endpoints
+                                .len()
+                                .max(wz_session_core::caps::MAX_STATIC_CONNECT)
+                                as u64,
                         dialer: dialer.clone(),
                         shared: shared.clone(),
                         gate: gate.clone(),

@@ -1,0 +1,13 @@
+summary = '''
+In a build with `named-link-sets`, a set of a configuration document's `zext/link-sets` may name
+group rows by their ids, `{ groups: [ "<id>", ... ] }`, beside the slots of `links` or in their
+place, and bear a name of its own, `{ name: "<name>" }`, which no other set of the list bears; both
+follow the rule of a link's name. `z_open` turns each id into the slot of the group its row joins,
+in the order the session joins its groups (the group the listen key names, the rows of
+`zext/groups`, then the rows `zext_config_group` adds), and refuses with
+`_Z_ERR_CONFIG_INVALID_VALUE` a set that names an id no row has. A session reads its sets by
+number as before. A build without the capability refuses `name` and `groups` as members a set
+does not have.
+'''
+change = "addition"
+adds = ["named-link-sets"]

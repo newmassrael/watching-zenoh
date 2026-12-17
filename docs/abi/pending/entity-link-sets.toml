@@ -1,0 +1,27 @@
+summary = '''
+The set of links an entity declared with no set takes is the entity's, not its key's.
+`zext_config_set_link_sets` lends a config its sets of links, numbered from 1 in the order they are
+lent (at most 255), and each entity row of the closed key set names its set by that number in
+`zext_key_set_entity_t::link_set`, the byte that was reserved; 0 names none, and the entity is
+declared on every link, as zenoh-pico declares it. An entity declared by a call that states no
+set takes the set its own row names, the row of its kind on exactly its key, so a publisher on a
+pattern and a publisher on a key the pattern includes keep sets of their own. A configuration
+document states the same sets as `zext/link-sets`, a list of `{ links }`. `z_open` refuses with
+`_Z_ERR_CONFIG_INVALID_VALUE` a config that states sets or an entity naming one whose session
+resolves `entity-link-restriction` off, an entity naming a set past its sets, and sets with no
+closed key set; `zext_config_set_key_set` of a build without `entity-link-table` refuses a row
+that names a set with `ZEXT_ERR_UNSUPPORTED`. `zext_config_set_entity_links`,
+`zext_entity_links_row_t`, `zext_pfn_config_set_entity_links_t` and the document member
+`zext/entity-links` are gone.
+'''
+change = "break"
+reason = '''
+A table chosen by the first row whose key expression includes an entity's key cannot give two
+entities whose keys overlap sets of their own: a publisher on a pattern takes a row's set, and a
+publisher on a key the pattern includes takes the same row's set too. The set is a property of the
+entity, and the closed key set already holds one row for each entity a program declares, so the
+row names its set by number and the declaration reads that number with no search by key. A build
+composed from a fixed program names the same numbers in the same rows. Two ways of choosing would
+answer differently for one entity, so the table by key goes.
+'''
+approved_by = "the owner's delegate, 2026-12-15"

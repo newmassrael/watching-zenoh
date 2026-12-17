@@ -5548,6 +5548,53 @@ def check_wz_limit_uses(decl: dict, headers: dict[str, str]) -> list[str]:
             for name in sorted(set(ZEXT_LIMIT_TOKEN_RE.findall(text)) - known)]
 
 
+# The slots a session numbers its links by (`wz_session_core::link_restriction`, `LinkSlot`): one
+# range for each kind of row a link comes from, as wide as the build's limit on those rows, the
+# kinds in this order from slot 0. The engines read the limits as `caps`, and `link_slot` reads
+# the same limits, so a generator that names a link by its slot reads it here and nowhere else.
+LINK_SLOTS = 64
+LINK_SLOT_ROWS = (("dial", "MAX_STATIC_CONNECT"), ("listen", "MAX_ADMIN_LOCATORS"),
+                  ("multicast", "MAX_SESSION_GROUPS"))
+LINK_SLOT_SOURCE = ROOT / "crates" / "wz-session-core" / "src" / "link_restriction.rs"
+
+
+def link_slot(values: dict[str, int], role: str, row: int) -> int | None:
+    """The slot the engines number the link from row `row` of `role`'s rows by (`dial`, the
+    connect list; `listen`, the listen list; `multicast`, the session's groups), in a build whose
+    limits are `values` (`limit_build_values`, or a composition's resolved limits): connect row
+    `r` is `r`, listen row `n` is `MAX_STATIC_CONNECT + n`, group `k` is
+    `MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`. `None` for a row past its kind's limit, whose
+    link no slot names. A `ValueError` for a role that is none of these, and for limits whose rows
+    need more than `LINK_SLOTS` slots, which the build holding them refuses as it compiles."""
+    if role not in dict(LINK_SLOT_ROWS):
+        raise ValueError(f"{role!r} is no role a link slot is numbered by")
+    base, slot = 0, None
+    for kind, limit in LINK_SLOT_ROWS:
+        width = values[limit]
+        if kind == role and 0 <= row < width:
+            slot = base + row
+        base += width
+    if base > LINK_SLOTS:
+        raise ValueError(f"{' + '.join(limit for _, limit in LINK_SLOT_ROWS)} is {base}, "
+                         f"past the {LINK_SLOTS} link slots")
+    return slot
+
+
+def link_slot_source_problems(text: str) -> list[str]:
+    """Why the session core's numbering (`text`, `LINK_SLOT_SOURCE`) is not the one `link_slot`
+    reads: another count of slots, or a range whose end is not the sum of the limits of its kind
+    and the kinds before it, in `LINK_SLOT_ROWS`'s order."""
+    problems = []
+    if f"pub const LINK_SLOTS: u8 = {LINK_SLOTS};" not in text:
+        problems.append(f"LINK_SLOTS is not {LINK_SLOTS}")
+    for n, end in enumerate(("LISTENER_BASE", "GROUP_BASE", "GROUP_END")):
+        found = re.search(rf"const {end}: u8 =\s*slot_bound\(([^;]*)\);", text)
+        named = re.findall(r"caps::([A-Z_]+)", found.group(1)) if found else []
+        if named != [limit for _, limit in LINK_SLOT_ROWS[:n + 1]]:
+            problems.append(f"{end} is not the end of {' + '.join(l for _, l in LINK_SLOT_ROWS[:n + 1])}")
+    return problems
+
+
 def check_wz_feature_uses(decl: dict, headers: dict[str, str]) -> list[str]:
     """Each `ZEXT_FEATURE_*` name a header of the C ABIs (`headers`, its path to its text) tests
     that no rendered pico header defines: a test of a macro nobody defines hides its declarations
@@ -6454,8 +6501,8 @@ def emit_config_schema(decl: dict) -> str:
     document is checked against when it is applied, not here. `profile` is the enum of the
     declared profiles' ids, present only where the declaration states one. `key-ids` is the shape
     of the key ids every node shares, present where the declaration has `key-wire-form`, and
-    `entity-links` the rows that give an entity its set of links, where it has
-    `entity-link-restriction`.
+    `link-sets` the sets of links the entities of the closed key set name by number, where it
+    has `entity-link-restriction`.
     `version` is the version of the format the readers read, and `transport` what the links of a
     session open on, both in every schema. `owned-address` is the node's own IPv4 address, which
     a zid the `address-ports` value of `zid-derivation` derives is headed by."""
@@ -6547,28 +6594,44 @@ def emit_config_schema(decl: dict) -> str:
             },
             "additionalProperties": False,
         }
-    # `zext/entity-links`, read by the pico ABI's document door in a build with the
-    # `entity-link-table` capability: the rows `zext_config_set_entity_links` is lent, each a
-    # canonical key expression and the slots of its set, which the reader judges as that door does
-    # (a slot below 64, each once).
+    # `zext/link-sets`, read by the pico ABI's document door in a build with the
+    # `entity-link-table` capability: the sets `zext_config_set_link_sets` is lent, numbered from 1
+    # in the list's order, each the slots of a set, which the reader judges as that door does (a
+    # slot below 64, each once; at most 255 sets). With `named-link-sets` a set may name group rows
+    # by their ids beside its slots, or in their place, and bear a name no other set bears; each
+    # under the rule of a link's name (`LinkName`, at most 31 bytes).
+    link_name = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "maxLength": 31}
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
-        members["entity-links"] = {
-            "description": ("The set of links an entity declared with none takes: the first row "
-                            "whose key expression includes the entity's key gives its slots "
-                            "(the entity-link-table capability of the pico ABI)."),
+        members["link-sets"] = {
+            "description": ("The sets of links the entities of the closed key set name by number, "
+                            "from 1 in the list's order: an entity declared with none takes the "
+                            "set its own row names (the entity-link-table capability of the pico "
+                            "ABI)."),
             "type": "array",
+            "maxItems": 255,
             "items": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "minLength": 1},
                     "links": {
                         "type": "array",
                         "items": {"type": "integer", "minimum": 0, "maximum": 63},
-                        "minItems": 1,
                         "uniqueItems": True,
                     },
+                    "groups": {
+                        "description": ("The ids of the group rows whose groups the set names "
+                                        "(the named-link-sets capability of the pico ABI)."),
+                        "type": "array",
+                        "items": link_name,
+                        "uniqueItems": True,
+                    },
+                    "name": dict(link_name, description=(
+                        "The set's own name, which the document and the program composing it "
+                        "read (the named-link-sets capability of the pico ABI).")),
                 },
-                "required": ["key", "links"],
+                "anyOf": [
+                    {"required": ["links"], "properties": {"links": {"minItems": 1}}},
+                    {"required": ["groups"], "properties": {"groups": {"minItems": 1}}},
+                ],
                 "additionalProperties": False,
             },
         }
@@ -11158,6 +11221,33 @@ def cmd_selftest() -> int:
            check_wz_limit_uses(decl, {"a.h": f"#if ZEXT_LIMIT_{lim0['id']} > 1\n/* ZEXT_LIMIT_<ID> */\n",
                                       "b.h": "#define ZEXT_LIMIT_OWN_BYTES 4\nchar a[ZEXT_LIMIT_OWN_BYTES];\n"}) == []
            and len(check_wz_limit_uses(decl, {"a.h": "#if ZEXT_LIMIT_NO_SUCH_LIMIT\n"})) == 1)
+    # A link's slot is its row's, in the range of its kind the build's limits size, as the session
+    # core numbers it; a row past its limit has none, and limits past the slots are refused.
+    dials, ports, groups = (built[limit] for _, limit in LINK_SLOT_ROWS)
+    expect("a connect row is its own slot, a listen row and a group past the kinds before them",
+           [link_slot(built, "dial", r) for r in (0, dials - 1)] == [0, dials - 1]
+           and link_slot(built, "listen", 0) == dials and link_slot(built, "listen", ports - 1) == dials + ports - 1
+           and link_slot(built, "multicast", 0) == dials + ports
+           and link_slot(built, "multicast", groups - 1) == dials + ports + groups - 1)
+    expect("a row past its kind's limit names no slot",
+           [link_slot(built, role, values_row) for role, values_row in
+            (("dial", dials), ("listen", ports), ("multicast", groups), ("dial", -1))] == [None] * 4)
+    expect("a kind's slots move with the limit of a kind before it",
+           link_slot({**built, "MAX_STATIC_CONNECT": dials + 2}, "listen", 0) == dials + 2
+           and link_slot({**built, "MAX_ADMIN_LOCATORS": ports + 1}, "multicast", 0) == dials + ports + 1
+           and link_slot({**built, "MAX_ADMIN_LOCATORS": ports + 1}, "dial", 0) == 0)
+    for refused_values, refused_role in (({**built, "MAX_STATIC_CONNECT": LINK_SLOTS}, "dial"),
+                                         (built, "router")):
+        try:
+            link_slot(refused_values, refused_role, 0)
+            expect(f"link slots of {refused_role} past the slots or of no role are refused", False)
+        except ValueError:
+            pass
+    expect("the session core numbers its links as link_slot reads them",
+           link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")) == [])
+    expect("a core whose ranges are summed in another order is told apart",
+           len(link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")
+                                         .replace("caps::MAX_STATIC_CONNECT);", "caps::MAX_ADMIN_LOCATORS);", 1))) == 1)
     # The test doors stay out of every release: a release profile that turns on the test capability,
     # or one that reaches it, is refused, as is a reaching capability on by default or in an
     # original's build, and a declaration without the test capability.
