@@ -36,7 +36,7 @@ scale and not a cut of the same bodies.
 | fact | owner | held now | client L3 / engine | api L3 / engine | zenoh-pico family | folded by |
 |---|---|---|---:|---:|---|---|
 | F1 the session's own declarations: the row, the key step, the admission, the refusal taken back, the undeclaration and the holds it gives back | L3 | L3: `SessionTables::declare` 3,116, `undeclare_row` 1,272, `declare_keyexpr_on` 701, `admit_listener` 654, `admit_key` 604, `declare_own` 462, `write_listener` 325, `number_and_hold` 306; engine: `Session::declare_row` 2,075 (1,460 its own lines), `declare_filtered` 468, `declare_entity` + `declare_on` 378, `remove_row` 466, `declare_filter_matching_listener` 714, `unwatch_filter` 322, `acquire_keyexpr_on_links` 302, `undeclare_row_as` 276, `key` 237, `unwatch` 177, `release_keyexpr` 136, `give_back_refused` 98, `let_go_of_keyexpr` 87, `retract_keyexpr` 86, `take_entity` 73 | 11,368 / 5,983 | 16,723 / 12,749 | declare 4,763 / 5,544 | L3-1 |
-| F2 what each face's peer holds of them, and the writer that tells it the difference (the replay, the transfer, the groups' tell) | L3 | L3: the told sets (`session_tables::told`); engine: `replay::at_once::tell_rows` 1,209, `send_change` 323, `transfer` 316, `at_once::send` 269, `tell_keys` 262, `declared` 239, `retracted` 195; api adds `tell_faces` 3,650, `settle_groups` 2,233, `answer_owed` 1,357, `group::tell_group` 889 | 1,222 / 1,751 | 3,602 / 8,802 | interest-replay 5,824 / 8,092 | L3-2 |
+| F2 what each face's peer holds of them, and the writer that tells it the difference (the replay, the transfer, the groups' tell) | L3 | L3: the told sets (`session_tables::told`); engine: `replay::at_once::tell_rows` 1,209, `send_change` 323, `transfer` 316, `at_once::send` 269, `tell_keys` 262, `declared` 239, `retracted` 195; api adds `answer_owed` 1,357, `declared_value` 611, `OwedSend::send_to` 327, `group::tell_group` 889 (section 4: `tell_faces` and `settle_groups`, first read here, are not F2) | 1,222 / 1,751 | 3,602 / 8,802 | interest-replay 5,824 / 8,092 | L3-2 |
 | F3 which faces a put goes to: the write filters' verdicts and the plan of a put | L3 (the verdicts and the plan), L2 (each face's send) | L3: `planned_put`, `keep_plan`, `judge_filter`, `filter_verdicts` (in the bodies below); engine: `put_on_dial` 1,423, `decide_put` 1,403, `let_go_moved` 994 (`publish_verdicts_at`), `put_on_links` 644, `next_peer` 388, `pin_walk` 325, `keep_write_filter_plain` 295, `read_matching` 264, `write_filter_active` 213; api `put_on_faces` 2,961 | 2,147 / 4,509 | 3,987 / 8,644 | publish-tx 518 / 534, matching 2,848 / 3,227 | L3-3 |
 | F4 what a peer declared, and the delivery of what it sends to the session's rows | L3 | L3: `dispatch_declare_record` 1,083, `RemoteDeclTable::apply_declared` 357 and `apply_undeclared` 281, `PinReach::reaches` 393; engine: `hand_lent_push_held` 1,287, `deliveries::hand` 571, `take_record_apart` 343, `call_pinned` 154 | 3,043 / 1,643 | 5,213 / 3,329 | inbound 2,903 / 3,143 | L3-4 |
 | F5 a get, its legs, its replies; a query and its answers | L3 | api only: L3 9,749, engine `get_on` 6,379, `retire_gets_by` 2,838, `hand_reply` 1,698, `pin_request` 1,691, `run_peer_queryable` 1,226 | - | 9,749 / 10,933 | query 1,174 / 15,871 | L3-5 |
@@ -93,9 +93,10 @@ beside their receive, send, JOIN and counters, which transport already counted. 
 that lies in the L3 crate; zenoh-pico counts the same work in `src/transport/multicast`. F6's
 remainder in sessions is read again on that boundary.
 
-F1 overlaps the unmerged branches `pico-declare-hold` and `pico-declare-send` (2026-12-13/14), of
-which no measurement or refusal is recorded; L3-1 takes their commits by cherry-pick and completes
-them.
+F1 overlaps the unmerged branches `pico-declare-hold` and `pico-declare-send` (2026-12-13/14). Their
+own size receipts read them growing: from main at `6e81be7263` to `10c3141d24` nostd +683, pdef
++2,471, api +2,092, then -187, -1,198 and -736 at `7b260fc2f1`. Taken by cherry-pick onto main they
+grew each image (section 4), so L3-1 is built from main and takes none of them.
 
 ## 4. Steps and their acceptance
 
@@ -105,15 +106,30 @@ the step's tip against its merge base: the size verdict's four images (nostd, pd
 or below the base, and the sessions area's explain as stated. A step whose reading does not fall is
 not landed; its bodies are read by line and fixed.
 
+L3-1's acceptance is set by the structure it builds, not by a margin over its base: the engine's half
+of F1 is the declaration's protocol run outside the tables, so the step that moves it holds no more
+of it in the engine than the door. A branch that carries the old split over in new places (the
+unmerged branches of section 3, taken by cherry-pick on 2026-12-15 at `ff1921d35f`, grew each
+image: nostd +640, pdef +100, api +216, ship +1,924) is not the step.
+
 | step | structure | deletes | accepted when |
 |---|---|---|---|
-| L3-1 | F1 in L3: `SessionTables::declare(order)` and `SessionTables::undeclare(row)` are the declaration's and the undeclaration's one body each (key step, admission, row, a refusal taken back inside, holds given back, the retraction owed in the told sets and answered by value); the engine keeps one door each: the closing check, the lock, the order handed over whole, the sends of what L3 answers, and what is let go of after the lock | engine: `declare_row`, `declare_on`, `declare_filter_on`, the per-kind `declare_entity`/`declare_filtered` bodies as separate builders of an order, `Declarations::{remove_row, take_back_row, take_entity, unwatch_filter, let_go_of_keyexpr, give_back_refused, retract_keyexpr}`, `RowOrder`, `FilterAsk`, `RowMade`; L3: `untell_named` and `give_back_named` as entries the engine calls, `undeclare_entity`/`undeclare_retracted` as separate entries | client sessions -1,500 B or more (55,594 to at most 54,094), api -2,500 or more (to at most 190,064), on-use and peer sessions -1,000 or more each; the engine-owned bytes of F1's bodies on the client at most 2,500 (5,983 now) |
+| L3-1 | F1 in L3: `SessionTables::declare(order)` and `SessionTables::undeclare(row)` are the declaration's and the undeclaration's one body each (key step, admission, row, a refusal taken back inside, holds given back, the retraction owed in the told sets and answered by value); the engine keeps one door each: the closing check, the lock, the order handed over whole, the sends of what L3 answers, and what is let go of after the lock | engine: `declare_row`, `declare_on`, `declare_filter_on`, the per-kind `declare_entity`/`declare_filtered` bodies as separate builders of an order, `Declarations::{remove_row, take_back_row, take_entity, unwatch_filter, let_go_of_keyexpr, give_back_refused, retract_keyexpr}`, `RowOrder`, `FilterAsk`, `RowMade`, `NameAsk`, `KeyNamed`, `StatedNaming`; L3: `untell_named` and `give_back_named` as entries the engine calls, `undeclare_entity`/`undeclare_retracted` as separate entries | the engine's F1 bytes one door each of a few hundred B (client 5,983 now, api 12,749): client sessions -5,000 B or more (49,582 to at most 44,582 on the rebased rows of section 3), api -10,000 or more (155,986 to at most 145,986), on-use and peer sessions -5,000 or more each; the four images each at or below the base |
 | L3-2 | F2's writer in L3: one `write_owed(at, sink)` over the told sets, the engine its caller where a take is let go and a face comes up | `replay::at_once::{tell_rows, send, declared, retracted}`, `send_change`, the api's `tell_faces`, `answer_owed`, `settle_groups`' telling | client sessions -800 or more, api -3,000 or more; set once L3-1 is read |
 | L3-3 | F3's judgement in L3: `judge_filters` and the put's plan in the tables; the engine sends each face's leg | `publish_verdicts_at`'s judgement, `decide_put`'s reading of the rows, the per-form `put_on_*` walks | set after L3-2 |
 | L3-4 | F4: one record hand from L3's dispatch to the rows' callbacks | `take_record_apart`, the engine's per-kind hands | set after L3-3 |
 | L3-5 | F5 (api): the get one row with its legs in L3 | the engine's holders of a get | set after L3-4 |
 
 The figures of L3-2 onward are fixed again on the tip that L3-1 leaves, before their code.
+
+L3-2 is held as a debt (coordinator, 2026-12-15). Read by its bodies, F2 is below zenoh-pico's
+family in both images: about 2,700 B on the client against 5,824 and about 5,500 on the api against
+8,092. The api's `tell_faces` (3,529, the connectivity watchers' hand-out of the faces' changes)
+and `settle_groups` (1,208, the groups' open) were first read into its row and are not F2. Both
+images are built `wz_told_at_once`, so the kept form's `write_owed` is in neither. The one
+writer of both forms (`write_declared` beside `write_owed` in `wz-session-control`, the
+at-once walk deleted from the engine) is kept on the branch `l3-2a-writer` at `2b3ed2100e`.
+It deletes a second path at about neutral bytes, so it waits until F1 is done.
 
 The lanes (coordinator, 2026-12-15): this lane carries L3-1 and L3-2; L3-3 goes with the put's
 structure (perf-tx-struct-1215), L3-4 with the receive's (perf-rx-struct-1215), and L3-5 with the
@@ -131,3 +147,58 @@ image. By symbol, on nostd, pdef, api and ship, the declaring bodies read +2,093
 +4,289 and the give-back +338, +301, +336 and +801, because `declare_row` took the engine's
 branches in as one more body per order form and deleted none of the same size. Only (a) is kept, on
 its own branch. (b) is designed again from the relation of rows, with the order's forms gone first.
+
+(b1), the first step of (b), takes the order's naming forms away first. The door hands the tables
+one `DeclareOrder` whose key is stated as its caller states it (`KeyStated`: the caller's
+declaration, or the entity's own cut with its hold, its announcement and its key gate), and the
+tables cut and measure the key inside the take (`DeclareOrder::cut`). What a refusal before the
+key step is read at (closed, a rule the build does not read, a kind it keeps no row of) is the
+tables' (`DeclareOrder::refused`), and so is the retraction an entity's kind names
+(`RowAsk::retract`). Deleted: `StatedNaming`, `KeyNaming`, `OwnKey`, the engine's
+`refused_at` and `RowOrder::retraction`. Left for the next steps of (b): `RowOrder`,
+`FilterAsk` and `RowMade`, whose parts the take still reads in the engine (a filter's Interest
+asked by the session's peers, a subscriber hosted by the router, a liveliness subscriber's
+history), and `declare_row` itself, which goes when they do.
+
+(b2) takes the engine's two answer forms away: a write filter's order carries the Interest it
+asks and whether it asks only while some peer is a router (`routed`, read under the take), so
+`FilterAsk` goes; the declaration answers the tables' `Made` beside the entity, so `RowMade`
+goes.
+
+(b3) hands the tables' own order: each door makes the `DeclareOrder` (`Session::order_of`) and the
+tables' `RowAsk`, an entity's ask in the door's place, which the door lets go of past the lock,
+or a write filter's (`filter_row`), whose order carries beside the row its router rule and how
+the caller's key names it for the groups. `RowOrder` and its readers go. Left of (b):
+`declare_row` as the engine's one door, whose take still reads the router's hosting, the
+liveliness subscriber's history, the aggregates and the matching listeners off the order; the
+next step answers those from the tables' `Made` and leaves the door the lock and the sends.
+
+(b4) takes a write filter's Interest into the tables: the order states how the Interest names the
+key and when the faces are asked it (`Asking`: never, always, or while some peer is a router,
+read under the take through `router_among`), and the tables decide whether the row asks
+(`write-filter-scope`, then the router rule) and answer the name each group is asked by
+(`Made::interest`). `routed` and `named` leave `RowAsk`, and the engine's own read of the
+group scope goes, as does `entity_table`: whether a declaration moves a matching listener is
+read off the row's table once it stands. `order_of` is one out-of-line body for the three doors.
+Left of (b): the router's hosting, the liveliness subscriber's history and the aggregates, which
+the take still reads off the entity's ask.
+
+(b5) takes the take's reads of the entity's order away: the declaration answers what the row
+keeps beside its callback (`Made::listener`: kind, origin, completeness, history), which the
+router's hosting (`hosted_as`) and the liveliness subscriber's history read once the row stands,
+and the tables ask the session beside them (`DeclareSide`, the engine's `TakeSide`) whether a
+router is a peer and which aggregate an entity stands on, marking the subscriber untold or the
+publisher's filter unasked themselves. Deleted: the engine's `listener` read, its `hosted`,
+`subscribed` and `asks_now` reads and its aggregate lookup under the take. `name_key` is
+out of line again, a body apart from the row's. A write filter declared on a caller's key names
+its Interest as the wire names the key, to the faces and to the groups alike: the order's ask
+says only whether one is asked and whether its answer is aggregated.
+
+The boundary with the declarations' telling (decl-sync, 2026-12-17): the tables' side of rows,
+keys, admission and retraction is this lane's; telling a made row to the links (`replay`,
+`at_once`, `told`, `owed`, `write_retraction`) is decl-sync's, and the seam is one call
+into `told_now`, `retracted` or `owe_face`, whose inside this lane does not change. Read on
+the size ledger's explain of 2026-12-17, the telling bodies inside the declarations' family are
+110 B on the api, 79 on the peer and 82 on the client, and wz is below zenoh-pico in the
+interest-replay family (api 3,209 against 7,301; peer and client 2,477 and 2,509 against 5,173):
+L3-1's bytes are in the tables' side.

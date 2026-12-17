@@ -64,8 +64,20 @@ pub(crate) struct SeatMark {
     task_reads: u32,
 }
 
+// A seat nobody sits in or waits for, `Self::new`.
+wz_session_core::zero_empty!(SeatMark {
+    seated,
+    #[cfg(feature = "threads")]
+    waiting,
+    #[cfg(wz_leaders)]
+    program_reads,
+    #[cfg(wz_leaders)]
+    task_reads,
+});
+
 impl SeatMark {
-    /// The mark of a seat nobody sits in or waits for.
+    /// The mark of a seat nobody sits in or waits for, as an open leaves it zero (`ZeroEmpty`).
+    #[cfg(all(test, feature = "std"))]
     pub(crate) const fn new() -> Self {
         Self {
             seated: false,
@@ -388,6 +400,23 @@ mod tests {
     use std::time::Duration;
 
     use super::{ReaderSeat, SeatMark, SeatMonitor};
+
+    /// The mark an open leaves as its zeroed image holds it is the mark of a seat nobody sits in or
+    /// waits for. Turned red by a mark whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_mark_is_a_seat_nobody_sits_in() {
+        // SAFETY: the mark is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: SeatMark = unsafe { core::mem::zeroed() };
+        let made = SeatMark::new();
+        assert_eq!(zeroed.seated, made.seated);
+        #[cfg(feature = "threads")]
+        assert_eq!(zeroed.waiting, made.waiting);
+        #[cfg(wz_leaders)]
+        assert_eq!(
+            (zeroed.program_reads, zeroed.task_reads),
+            (made.program_reads, made.task_reads)
+        );
+    }
 
     /// The session's lock as a test holds it: a lock of the seat's mark and the condition paired
     /// with it, counting the tells.

@@ -27,7 +27,7 @@ mod multiclient {
     /// `MAX_LOCATOR_LEN` bytes less `unixpipe/` and the longest suffix of an end's FIFO.
     ///
     /// RED reproduction: on the cooperative engine, open the session over its sockets' links
-    /// alone (drop `coop_host::with_unixpipe` from `open_on_coop` in `src/session.rs`), and the
+    /// alone (drop `coop_host::with_unixpipe` from `session_links` in `src/session.rs`), and the
     /// `unixpipe/` locator is refused as `Unsupported`; on the tokio engine, make
     /// `BoundListener::supports_mesh_multi_peer` answer `false` for `Unixpipe`, and
     /// `drive_listen` refuses the listener at bind.

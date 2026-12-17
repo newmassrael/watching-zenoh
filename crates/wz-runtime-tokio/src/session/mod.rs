@@ -3988,7 +3988,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups announce by too.
-        let declare = wz_session_core::declare_build::build_group_announcement(
+        let declare = crate::owned_declare::build_group_announcement(
             self.policy().declare_qos_ext(),
             what,
             id,
@@ -4009,7 +4009,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups retract by too.
-        let declare = wz_session_core::declare_build::build_group_retraction(
+        let declare = crate::owned_declare::build_group_retraction(
             self.policy().declare_qos_ext(),
             what,
             id,
@@ -4030,7 +4030,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         mapping_id: core::num::NonZeroU16,
         keyexpr: &str,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-        let declare = wz_session_core::declare_build::build_declare_kexpr(
+        let declare = crate::owned_declare::build_declare_kexpr(
             self.policy().declare_qos_ext(),
             mapping_id.get(),
             keyexpr,
@@ -4051,7 +4051,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
         self.transport.keyexprs.retracted(mapping_id);
-        self.send_declare_to_group(wz_session_core::declare_build::build_undeclare_kexpr(
+        self.send_declare_to_group(crate::owned_declare::build_undeclare_kexpr(
             self.policy().declare_qos_ext(),
             mapping_id,
         ))
@@ -5944,19 +5944,27 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         payload: &[u8],
         opts: PublishOptions,
     ) -> Result<usize, PublishAliasError> {
-        let base = self
+        let loopback_keyexpr = self.outbound_key(mapping_id, inline_suffix)?;
+        Ok(self.publish_aliased(mapping_id, inline_suffix, &loopback_keyexpr, payload, opts)?)
+    }
+
+    /// The whole text of the key named by the declaration `mapping_id` of this session's outbound
+    /// table and the rest of the key, `inline_suffix`: what a link whose peer was not told that
+    /// declaration is sent (`Self::named_on_link`). An id the table does not hold is
+    /// [`PublishAliasError::UnknownMapping`].
+    fn outbound_key(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+    ) -> Result<String, PublishAliasError> {
+        let mut key = self
             .actions()
             .resolve_outbound_mapping(mapping_id)
             .ok_or(PublishAliasError::UnknownMapping(mapping_id))?;
-        let loopback_keyexpr = match inline_suffix {
-            None => base,
-            Some(s) => {
-                let mut composed = base;
-                composed.push_str(s);
-                composed
-            }
-        };
-        Ok(self.publish_aliased(mapping_id, inline_suffix, &loopback_keyexpr, payload, opts)?)
+        if let Some(suffix) = inline_suffix {
+            key.push_str(suffix);
+        }
+        Ok(key)
     }
 
     /// [`Self::publish`]'s wire leg for a caller that may not wait for room: the frame is offered
@@ -6024,17 +6032,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         payload: &[u8],
         opts: PublishOptions,
     ) -> Result<WireProbe, PublishAliasError> {
-        if self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .is_none()
-        {
-            return Err(PublishAliasError::UnknownMapping(mapping_id));
-        }
-        // The link holds the declaration, so the key goes as the caller names it and its text
-        // is not asked for.
+        let keyexpr = self.outbound_key(mapping_id, inline_suffix)?;
         Ok(self.probe_wire(
-            "",
+            &keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6086,8 +6086,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// dictionary of shared key ids) and it begins the key, and whole otherwise, as zenoh names a
     /// put on each face by the best declaration that face holds
     /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
-    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). A caller with no text
-    /// (`keyexpr` empty) found the link holds the declaration, and `wire` is sent as it is.
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
     #[cfg(any(feature = "codec-push", feature = "transport-shm"))]
     fn named_on_link<'k>(&self, keyexpr: &'k str, wire: GroupKey<'k>) -> GroupKey<'k> {
         if wire.mapping_id == 0 {
@@ -6234,16 +6233,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<WireRoom, PublishAliasError> {
-        if self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .is_none()
-        {
-            return Err(PublishAliasError::UnknownMapping(mapping_id));
-        }
-        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        let keyexpr = self.outbound_key(mapping_id, inline_suffix)?;
         Ok(self.reserve_staged(
-            "",
+            &keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6363,16 +6355,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         opts: PublishOptions,
         reservation: WireReservation,
     ) -> Result<(), PublishAliasError> {
-        if self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .is_none()
-        {
-            return Err(PublishAliasError::UnknownMapping(mapping_id));
-        }
-        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        let keyexpr = self.outbound_key(mapping_id, inline_suffix)?;
         Ok(self.reserved_wire(
-            "",
+            &keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6974,34 +6959,43 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 // the builder's `CodecError` maps to `SendWireError::Codec`.
                 // A selector of the id 0 and no text names no key: the bound the wire puts on a
                 // key's length refuses it.
-                let emit = wz_session_core::wire_key::WireKey::from_parts(
-                    selector.mapping_id,
-                    selector.suffix,
-                )
-                .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
-                .and_then(|key| {
-                    if meta.is_empty() {
-                        wz_session_core::request_build::build_request_query(rid, key)
-                    } else {
-                        wz_session_core::request_build::build_request_query_with_meta(
-                            rid,
-                            key,
-                            &meta,
-                            wz_session_core::policy::QueryForm::of(self.policy()),
-                        )
-                    }
-                })
-                .map_err(SendWireError::Codec)
-                .and_then(|request| {
-                    self.send_query_request(
-                        request,
-                        descriptor_value,
-                        opts.encoding
-                            .clone()
-                            .map(wz_session_core::sample::CarriedEncoding::into_hint)
-                            .as_ref(),
-                    )
-                });
+                // Named as the link's peer was told the declaration, whole until it was
+                // (`TransportState::named_by`); a transport that names no key sends it as asked.
+                let asked = GroupKey {
+                    mapping_id: selector.mapping_id,
+                    suffix: selector.suffix,
+                };
+                let named = match selector.mapping_id {
+                    0 => asked,
+                    id => Tp::named_by(&self.transport, selector.loopback_keyexpr, id)
+                        .map_or(asked, |named| named.wire().into()),
+                };
+                let emit =
+                    wz_session_core::wire_key::WireKey::from_parts(named.mapping_id, named.suffix)
+                        .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
+                        .and_then(|key| {
+                            if meta.is_empty() {
+                                wz_session_core::request_build::build_request_query(rid, key)
+                            } else {
+                                wz_session_core::request_build::build_request_query_with_meta(
+                                    rid,
+                                    key,
+                                    &meta,
+                                    wz_session_core::policy::QueryForm::of(self.policy()),
+                                )
+                            }
+                        })
+                        .map_err(SendWireError::Codec)
+                        .and_then(|request| {
+                            self.send_query_request(
+                                request,
+                                descriptor_value,
+                                opts.encoding
+                                    .clone()
+                                    .map(wz_session_core::sample::CarriedEncoding::into_hint)
+                                    .as_ref(),
+                            )
+                        });
                 // R311ln — roll the pending entry back on a failed wire
                 // emit (unregister-only; see the header comment).
                 if let Err(e) = emit {

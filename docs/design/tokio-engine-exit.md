@@ -1509,7 +1509,7 @@ uses. Every other row starts now.
 
 **The namespace of the two runs differs, and the tokio run's is the defect.** `--namespace` on the
 tokio run prefixes what the session sends and nothing else (`crates/wz-ap-demo/src/runner.rs` @
-`opened.actions.set_namespace(prefix);`). The cooperative run hands it to the zenoh crate's
+`fn initiator_namespace(role: &Role) -> io::Result<MadeIn> {`). The cooperative run hands it to the zenoh crate's
 `namespace`, which also strips it from what the session hears and drops what a node sends
 outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs` @
 `pub(crate) struct ENamespace {`). The

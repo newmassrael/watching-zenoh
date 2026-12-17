@@ -1078,6 +1078,20 @@ impl ShapeRegion {
     pub(crate) const fn cell_bytes(&self) -> usize {
         self.plan.transport.cell_bytes
     }
+
+    /// The bytes of each cell the region would lay out for links of `bytes` a cell, each written
+    /// in its holder's place where `links_in_place` says so ([`ArenaPlan::lay_cells`]): `bytes`,
+    /// or `0` where it would lay out no table.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn cells_for(&self, bytes: usize, links_in_place: bool) -> usize {
+        let mut transport = self.plan.transport;
+        transport.links_in_place = links_in_place;
+        if transport.cell_count() == 0 {
+            0
+        } else {
+            bytes
+        }
+    }
 }
 
 /// The region an open by it lays out nothing for, and the limits it was laid out under: a region
@@ -1688,6 +1702,10 @@ pub struct TransportRows {
     /// The bytes of the cell each link's driver is placed in, `0` where the plan holds no table
     /// of them ([`ArenaPlan::holding_cells`]).
     cell_bytes: usize,
+    /// Whether each link is written whole in its holder's place and takes no cell of the table,
+    /// which then holds the ports' cells alone (`SessionLinks::LINKS_TAKE_CELLS`,
+    /// [`ArenaPlan::lay_cells`]).
+    links_in_place: bool,
     /// How many publishes the session keeps for its other faces at once, each in a place of a
     /// link's batch (`HANDED_LEG_BYTES`).
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -1783,6 +1801,7 @@ impl TransportRows {
         face_chains: 0,
         endpoint_rows: (0, 0),
         cell_bytes: 0,
+        links_in_place: false,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         handed_legs: 0,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -1973,17 +1992,19 @@ impl TransportRows {
         self.slot_bytes.saturating_mul(LINK_TX_SLOTS)
     }
 
-    /// The cells of the links' table: one for each link the session may hold, and one for each
-    /// `udp/` port it listens on, whose port is placed in a cell of the table as a link is, so a
-    /// port listened on again after the open takes nothing of the heap.
+    /// The cells of the links' table: one for each link the session may hold, where its links
+    /// take one beside their holder's place (`Self::links_in_place`), and one for each `udp/`
+    /// port it listens on, whose port is placed in a cell of the table, so a port listened on
+    /// again after the open takes nothing of the heap.
     const fn cell_count(&self) -> usize {
+        let links = if self.links_in_place { 0 } else { self.links };
         #[cfg(feature = "udp-listen")]
         {
-            self.links.saturating_add(self.udp_ports)
+            links.saturating_add(self.udp_ports)
         }
         #[cfg(not(feature = "udp-listen"))]
         {
-            self.links
+            links
         }
     }
 
@@ -2040,6 +2061,14 @@ impl TransportRows {
     #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) const fn group_rows(&self) -> usize {
         self.group_rx.0
+    }
+
+    /// The rows of the ports the plan counts, one for each endpoint the session listens on
+    /// (`ArenaPlan::lay_port_rows`): what the open's lend takes them by, before any endpoint's
+    /// text is written in its row.
+    #[cfg(feature = "listen")]
+    pub(crate) const fn port_rows(&self) -> usize {
+        self.endpoint_rows.1
     }
 
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
@@ -2453,6 +2482,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             face_chains: 0,
             endpoint_rows: (shape.dials, shape.listens),
             cell_bytes: 0,
+            links_in_place: false,
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             handed_legs: 0,
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -3098,16 +3128,23 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// no table, as a stack that places its links on the heap asks. The plan is laid out where it
     /// lies; a refused one is no plan to open by.
     pub fn holding_cells(&mut self, bytes: usize) -> Result<(), ArenaRefused> {
-        self.lay_cells(bytes);
+        self.lay_cells(bytes, false);
         self.settled()
     }
 
-    /// The table of `Self::holding_cells`, the plan not settled.
-    pub(crate) const fn lay_cells(&mut self, bytes: usize) {
+    /// The table of `Self::holding_cells`, the plan not settled: where `links_in_place` says
+    /// each link is written whole in its holder's place, the ports' cells alone, and no table
+    /// where the session listens on none.
+    pub(crate) const fn lay_cells(&mut self, bytes: usize, links_in_place: bool) {
         if self.transport.cell_bytes != 0 || bytes == 0 {
             return;
         }
-        self.put_table(ArenaPart::LinkCells, self.transport.cell_count(), bytes);
+        self.transport.links_in_place = links_in_place;
+        let count = self.transport.cell_count();
+        if count == 0 {
+            return;
+        }
+        self.put_table(ArenaPart::LinkCells, count, bytes);
         self.transport.cell_bytes = bytes;
     }
 
@@ -3949,7 +3986,9 @@ pub(crate) const MAX_FACE_SETS: usize =
     not(wz_told_at_once),
     all(wz_send_lock, wz_in_place, feature = "push"),
     feature = "group",
-    all(wz_one_lock, feature = "listen")
+    all(wz_one_lock, feature = "listen"),
+    all(feature = "threads", feature = "listen"),
+    feature = "query"
 ))]
 pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as usize);
 
@@ -5690,6 +5729,43 @@ mod tests {
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(5));
         let rows = plan.transport().link_rows();
         assert_eq!((rows.cell_bytes, rows.cells), (48, 5));
+    }
+
+    /// A plan whose links are written whole in their faces' rows lays no cell out for them: with no
+    /// port that takes one, no table at all. CONTROL: the same plan with links that take a cell
+    /// lays one out for each link. Turned red by a table that counts the links whatever they take
+    /// (`TransportRows::cell_count`), or one laid out with no cell in it.
+    #[test]
+    fn a_plan_lays_out_no_cell_for_links_written_in_their_rows() {
+        let mut cells = empty_plan();
+        cells.transport.links = 3;
+        cells.lay_cells(48, false);
+        assert_eq!(
+            cells.rows().nth(1).map(|row| row.count),
+            Some(3),
+            "CONTROL: a cell for each link"
+        );
+
+        let mut in_place = empty_plan();
+        in_place.transport.links = 3;
+        in_place.lay_cells(48, true);
+        assert_eq!(in_place.rows().count(), 0, "no table");
+        assert_eq!(in_place.transport.cell_bytes, 0, "no cell's bytes");
+    }
+
+    /// A plan whose links are written in their faces' rows and whose session listens on `udp/`
+    /// ports lays a cell out for each port alone, lent as the plan counts it. Turned red by a table
+    /// that counts the links beside the ports.
+    #[cfg(all(feature = "udp-listen", wz_links_lent))]
+    #[test]
+    fn a_plan_whose_links_lie_in_their_rows_lays_out_the_ports_cells_alone() {
+        let mut plan = empty_plan();
+        plan.transport.links = 3;
+        plan.transport.udp_ports = 2;
+        plan.lay_cells(48, true);
+        assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(2));
+        let rows = plan.transport().link_rows();
+        assert_eq!((rows.cell_bytes, rows.cells), (48, 2));
     }
 
     /// The table of the links' drivers' cells is lent where the plan holds it, a cell of its size

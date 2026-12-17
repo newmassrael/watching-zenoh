@@ -4650,52 +4650,36 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
     );
 }
 
-/// A link taken while a send holds the place of the face row it is given waits for that send: the
-/// face whose place is held goes, the next client's link is given the same row, and its taking
-/// takes that place before the session's lock, so the link is placed only once the send lets go,
-/// no face up while the place is held, and its first write, the handshake's answer, goes on it:
-/// the face comes up. The CONTROL is the first client's face up at that row. Turned red by a taking
-/// that puts the link in a place a send holds (a face up while it is held) or one that loses the
-/// link (no face up after the send let go).
+/// A link taken while a send holds the parts of the last link of the first free row is taken into
+/// the next free row, the read waiting for no send: the face whose place is held goes, its row
+/// still holding that link's parts, so it is not a free place yet (`Session::row_for`), and the
+/// next client's link is taken into the second row and comes up while the first is still held.
+/// The CONTROL is the first client's face up at the first row. Turned red by a taking that waits
+/// for the held place (the next client never up while it is held), one that writes the link in the
+/// held row (no row passed over), or one that refuses the link though a row is free.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
-fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_go() {
-    let (listener, endpoint) = listening(|config| config.max_faces = 1);
+fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let mut first = Some(client(&endpoint, 0xc1));
     until("CONTROL: the first face", || listener.faces_up() == 1);
-    let (reached, waits) = std::sync::mpsc::channel();
-    *listener
-        .takes
-        .before_placing_wait
-        .lock()
-        .expect("the hook's lock") = Some(Box::new(move || {
-        let _ = reached.send(());
-    }));
+    let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
-        let mut opening = None;
+        let mut second = None;
         let held = holding_place_beside(scope, &listener, 1, || {
             first = None;
             until("the held face to go", || listener.faces_up() == 0);
-            // Opened on a thread of its own: the open returns once its link is up, which waits
-            // for the held place.
-            let endpoint = endpoint.as_str();
-            opening = Some(scope.spawn(move || client(endpoint, 0xc2)));
-            waits
-                .recv_timeout(STALL)
-                .expect("the taking reached the wait for the held place");
-            assert_eq!(
-                listener.faces_up(),
-                0,
-                "nothing placed while the place is held"
+            second = Some(client(&endpoint, 0xc2));
+            until(
+                "the next client's face up while the first row is held",
+                || listener.faces_up() == 1,
+            );
+            assert!(
+                listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
+                "the row holding the last link's parts passed over"
             );
         });
         assert!(held, "the first client's face holds its link at place 1");
-        let second = opening
-            .take()
-            .expect("the second client began")
-            .join()
-            .expect("the second client opens once the place is free");
-        until("the taken link up", || listener.faces_up() == 1);
         drop(second);
     });
 }

@@ -210,6 +210,8 @@ carries-query-replies-with-final = []
 carries-reassembly-router = []
 carries-multicast-send-hold = []
 carries-group-tx-coalesce = []
+# A group joined from a connect locator (`connect-joins-group`), read by the pico door's open.
+carries-connect-joins-group = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []

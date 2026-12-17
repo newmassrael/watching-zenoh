@@ -1,4 +1,0 @@
-step = "ADV-3"
-change = "Id575c0e6e126567c1e2f2d6a65113e4b42c4e199"
-commit = "bccfb15a93"
-unmeasured = "landed unfiled with ADV-1 and ADV-2; the three are measured together by the coordinator once the size verdict runs again"

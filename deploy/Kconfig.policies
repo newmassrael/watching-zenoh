@@ -100,6 +100,46 @@ config WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_UDP_INTERFACE_BIND
+	prompt "udp-interface-bind"
+	default WZ_POLICY_UDP_INTERFACE_BIND_ADDRESS
+	help
+	  Where a UDP socket whose endpoint names an interface (#iface=) is bound.
+	  `address`, as zenoh-pico does, binds a dial's socket to the interface's
+	  address and sends its multicast out of it, on a stack whose zenoh-pico port
+	  reads the name, and binds a listener's socket as one that names none.
+	  `device`, as zenoh does, binds the socket of a dial and of a listener to the
+	  interface itself where the system can (SO_BINDTODEVICE on Linux and Android),
+	  and passes the name over where it cannot.
+	  Upstream: Binds a UDP socket whose endpoint names an interface to that device
+	  by its name, a dial's socket bound on the unspecified address first, on Linux
+	  and Android, and passes the name over on other systems; a listener's socket is
+	  bound to it as a dial's is. zenoh and zenoh-c do so (`device`).
+
+config WZ_POLICY_UDP_INTERFACE_BIND_ADDRESS
+	bool "address"
+
+config WZ_POLICY_UDP_INTERFACE_BIND_DEVICE
+	bool "device"
+
+endchoice
+
+config WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_ADDRESS
+	bool "udp-interface-bind allows address" if !WZ_POLICY_UDP_INTERFACE_BIND_ADDRESS
+	default y
+	help
+	  Whether `address` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE
+	bool "udp-interface-bind allows device" if !WZ_POLICY_UDP_INTERFACE_BIND_DEVICE
+	default y
+	help
+	  Whether `device` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_TX_NO_PROGRESS_DEADLINE
 	bool "tx-no-progress-deadline"
 	default n
@@ -3227,6 +3267,44 @@ config WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_ON
 	bool "group-tx-coalesce allows on" if !WZ_POLICY_GROUP_TX_COALESCE
 	default y
 	depends on WZ_CAP_GROUP_TX_COALESCE
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONNECT_JOINS_GROUP
+	bool "connect-joins-group"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONNECT_JOINS_GROUP
+	help
+	  Whether a connect locator that names a group is joined. Off, as zenoh-pico's
+	  open, it is dialled as a unicast UDP endpoint, whose handshake no member of the
+	  group answers, so the open fails on it as on any endpoint nobody answers, and a
+	  group is joined only from the listen locator. On, the first locator the open
+	  opens a transport on is joined as the session's one transport when it names a
+	  group, the connect locator of a client or a peer too. A build without the
+	  connect-joins-group capability has only off.
+	  Upstream: zenoh-pico joins a group only from its listen locator: its connect
+	  opens a link of `_z_open_link`, which has no multicast link, so a group's
+	  locator is dialled as a unicast UDP endpoint whose handshake no member answers
+	  (`vendor/zenoh-pico/src/link/link.c` @
+	  `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`).
+	  zenoh refuses a multicast endpoint in its connect list
+	  (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `bail!("Forbidden multicast endpoint in connect list!")`).
+
+config WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_OFF
+	bool "connect-joins-group allows off" if WZ_POLICY_CONNECT_JOINS_GROUP
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_ON
+	bool "connect-joins-group allows on" if !WZ_POLICY_CONNECT_JOINS_GROUP
+	default y
+	depends on WZ_CAP_CONNECT_JOINS_GROUP
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

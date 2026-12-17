@@ -376,7 +376,7 @@ pub trait WireexprNonlocalForm: ::sce_forge_runtime::__private::Form {
     /// The `id` field.
     fn id(&self) -> u16;
     /// The `suffix` field.
-    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>>;
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 65535>>;
 
     /// Write the value into `w` by the form the build gives the codec: its
     /// printed body, or its table. A parent writes a value it holds
@@ -388,7 +388,7 @@ impl<T: WireexprNonlocalForm + ?Sized> WireexprNonlocalForm for &T {
     fn id(&self) -> u16 {
         (**self).id()
     }
-    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 65535>> {
         (**self).suffix()
     }
     #[inline]
@@ -408,7 +408,7 @@ pub trait WireexprNonlocalSource {
     /// The `id` field.
     fn id(&self) -> u16;
     /// The `suffix` field.
-    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>>;
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameTextRun<'_>, 65535>>;
 }
 
 /// A value of `WireexprNonlocal` held in the types a caller already has, which the
@@ -423,7 +423,7 @@ pub struct WireexprNonlocalParts<'a> {
     /// The `id` field.
     pub id: u16,
     /// The `suffix` field.
-    pub suffix: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Text<'a, 65535>>,
+    pub suffix: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameTextRun<'a>, 65535>>,
 }
 
 impl<'a> ::sce_forge_runtime::__private::Form for WireexprNonlocalParts<'a> {}
@@ -432,7 +432,7 @@ impl<'a> WireexprNonlocalForm for WireexprNonlocalParts<'a> {
     fn id(&self) -> u16 {
         self.id
     }
-    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 65535>> {
         self.suffix.as_option().copied()
     }
     #[inline]
@@ -482,7 +482,7 @@ impl<S: WireexprNonlocalWrite> WireexprNonlocalForm for WireexprNonlocalOwned<S>
     fn id(&self) -> u16 {
         self.id
     }
-    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Text<'_, 65535>> {
+    fn suffix(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 65535>> {
         self.suffix.as_option().map(::sce_forge_runtime::codec::Bounded::as_text)
     }
     #[inline]
@@ -532,7 +532,7 @@ impl WireexprNonlocalWire {
             w.write_vle_u64(_d_suffix_len)?;
         }
         if let Some(_v) = src.suffix() {
-            w.write_bytes(_v.into_inner().as_bytes())?;
+            _v.write_to(w)?;
         }
         Ok(())
     }
@@ -555,7 +555,7 @@ impl WireexprNonlocalWire {
             _n += ::sce_forge_runtime::codec::vle_width(_d_suffix_len, 64);
         }
         if let Some(_v) = src.suffix() {
-            _n += _v.into_inner().len();
+            _n += _v.len();
         }
         _n
     }

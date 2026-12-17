@@ -174,7 +174,7 @@ What is per target is only the library build: the host builds the pinned Mbed TL
 
 - Mbed TLS 4.1 carries no DTLS 1.3 (`docs/design/link-tls-psk-and-dtls.md` 2.1); the seat is a
   version the session is opened with: `Session::dial_dtls_psk` / `accept_dtls_psk` take a
-  `DtlsVersion` the profile names (one variant today), and `wz_tls_dtls_open_psk` sets min and
+  `DtlsVersion` the profile names (one variant today), and `wz_tls_session_open` sets min and
   max to it.
 - Nothing above the session reads 1.2's record: the link's MTU is `Session::payload_max`
   (`DTLS_PAYLOAD_MAX`, `datagram.rs:229`, becomes the 1.2 value of a per-version bound).
@@ -221,7 +221,7 @@ Each step lands on its own, its tests green; the off images stay at 0 at every s
 | 3 | Close: close_notify on a link's close, the port frees the peer whose link closed, the cookie lifetime on the engine's clock. | the peer reads the link's close as its peer closing; a port holds no place after its peer's link closed. |
 | 4 | No heap: a dial holds no datagram, its session reading its socket straight into the library's record buffer; a port serves its peers (its one datagram, its key, its peers' table) out of `PortMemory`, which whoever opens it lends it (a `&'static` an image keeps, a box of a host's heap), so a link's place holds the port as two words; `dtls` stops asking `alloc`; the cookie key is the port's own. The host's keys stay in its session's config, which is the host's heap already. | the slot form of `wz-tls-mbedtls` with `dtls` builds; the measured RAM of a `dtls/` link against a `udp/` one. |
 | 5 | One engine everywhere: the target refusal replaced by the library check (4) (5a); one sealing phase and one port for both engines, the slot profile's DTLS among them (5c, `docs/design/dtls-slot-profile.md`); Zephyr's `CONFIG_WZ_DTLS` and `wz_secure_channel` (5b); Windows built as the host. | a Zephyr qemu image dials a host `dtls/` listener; the Windows lane runs `tests::host_dtls`; the slot tests of the slot note. |
-| 6 | The named profile that turns it on; the on image's measured growth told. | profile census; size of the on image. |
+| 6 | The named profile that turns it on: `configs/profiles/host-dtls.conf`, host-peer with `link-dtls`, the pico arm the lanes hold the `dtls/` link with and measure it by, off in every preset and in the libraries a release ships (a repository that ships it turns it on in a profile of its own); an arm of the pico ABI, declared by `docs/abi/pending/host-dtls-arm.toml`. The on image's measured growth told. | profile census (the profile resolves strictly; the arm's capability macros are declared, its baselines written at the landing); size of the on image: the host-dtls library against host-peer's. |
 
 ## 9. What this deletes
 

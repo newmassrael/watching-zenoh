@@ -51,6 +51,7 @@ use wz_session_core::byte_cells::LentByteCells;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::link::LostCause;
+use wz_session_core::policy::UdpInterfaceBind;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::runtime_cell::FlagCell;
 
@@ -163,6 +164,43 @@ pub trait DatagramSocket: Sized {
     /// Open a socket of `at`'s family in `net` and bind it to `at`; port 0 has the stack choose
     /// one, as a dialling link needs, and [`Self::local`] then names the port it chose, never the 0.
     fn bind(net: &Self::Net, at: SocketAddr) -> Result<Self, Self::Error>;
+
+    /// [`Self::bind`] out of the NIC named `iface`: a socket of `at`'s family bound to that NIC's
+    /// address of the family, at `at`'s port, which sends its multicast out of that NIC too, as
+    /// zenoh-pico's POSIX open binds a unicast UDP socket whose endpoint names an interface
+    /// (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `static z_result_t _z_udp_posix_configure_interface(`). What a dial binds where its
+    /// endpoint names one ([`dial_socket`]). `None` for a stack that binds no socket to a NIC,
+    /// the provided answer: a dial that names one there is refused as a link the stack does not
+    /// carry, where binding it anywhere would drop what the endpoint asked for.
+    fn bind_on_interface(
+        net: &Self::Net,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, Self::Error>> {
+        let _ = (net, at, iface);
+        None
+    }
+
+    /// Whether a dial over these sockets passes over the NIC its endpoint names and binds as one
+    /// that names none ([`dial_socket`]), as zenoh-pico's open of a unicast UDP link on the
+    /// platform's stack reads no interface (`vendor/zenoh-pico/src/link/transport/udp/udp_windows.c`
+    /// @ `_ZP_UNUSED(iface);`). A constant, so a stack that passes it over links no reading of
+    /// [`Self::bind_on_interface`]. The provided answer is no.
+    const PASSES_OVER_INTERFACE: bool = false;
+
+    /// Bind this socket, bound already, to the device `iface` names, so it sends and receives by
+    /// that device alone: what zenoh's UDP link does to the socket of a dial and of a listener
+    /// whose endpoint names an interface (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+    /// `zenoh_util::net::set_bind_to_device_udp_socket(&socket, iface)?;`), under the
+    /// `udp-interface-bind` policy's `device` ([`dial_socket`], [`listen_socket`]). The
+    /// provided answer passes the name over, as zenoh does on a system that binds no socket to a
+    /// device (`commons/zenoh-util/src/net/mod.rs` @
+    /// `pub fn set_bind_to_device_udp_socket(socket: &UdpSocket, iface: &str) -> ZResult<()> {`).
+    fn bind_to_device(&self, iface: &str) -> Result<(), Self::Error> {
+        let _ = iface;
+        Ok(())
+    }
 
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
@@ -610,6 +648,67 @@ pub const fn dial_bind(local: IpAddr, peer: SocketAddr) -> SocketAddr {
         (_, other) => unspecified_like(other),
     };
     SocketAddr::new(ip, 0)
+}
+
+/// The NIC the socket of `endpoint` is bound by, the `iface` of its config, which the reader of
+/// the text of a link to open reads on a `udp/` text alone (`crate::locator_text`): `None` for
+/// an endpoint that names none, and for the empty text of a dial no endpoint names.
+pub fn endpoint_interface(endpoint: &str) -> Option<&str> {
+    use wz_session_core::locator_grammar::{config_value, endpoint_config};
+    config_value(
+        endpoint_config(endpoint),
+        wz_session_core::group_locator::IFACE_KEY,
+    )
+}
+
+/// The socket of a dial to `peer` from a node whose own address is `local`, of `endpoint`, the
+/// text dialled: bound where [`dial_bind`] says. Where the endpoint names a NIC
+/// ([`endpoint_interface`]), under `binding`'s `address`, as zenoh-pico's open, out of that NIC
+/// ([`DatagramSocket::bind_on_interface`]), on a stack that binds no socket to one refused as a
+/// link it does not carry, and on a stack whose zenoh-pico port passes the NIC over
+/// ([`DatagramSocket::PASSES_OVER_INTERFACE`]) where it names none; under `device`, as zenoh's,
+/// where it names none and then to the NIC itself ([`DatagramSocket::bind_to_device`]). A failed
+/// bind is the stack's refusal ([`bind_refused`]). Every `udp/` dial of a stack binds its socket
+/// here.
+pub fn dial_socket<S: DatagramSocket>(
+    net: &S::Net,
+    local: IpAddr,
+    peer: SocketAddr,
+    endpoint: &str,
+    binding: UdpInterfaceBind,
+) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let at = dial_bind(local, peer);
+    let bound = match (endpoint_interface(endpoint), binding) {
+        (None, _) => S::bind(net, at),
+        (Some(iface), UdpInterfaceBind::Device) => {
+            S::bind(net, at).and_then(|socket| socket.bind_to_device(iface).map(|()| socket))
+        }
+        (Some(_), UdpInterfaceBind::Address) if S::PASSES_OVER_INTERFACE => S::bind(net, at),
+        (Some(iface), UdpInterfaceBind::Address) => S::bind_on_interface(net, at, iface)
+            .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
+    };
+    bound.map_err(bind_refused::<S>)
+}
+
+/// The socket of a listener on `at`, of `endpoint`, the text listened on: bound to `at`, and,
+/// where the endpoint names a NIC ([`endpoint_interface`]) under `binding`'s `device`, to the
+/// NIC itself ([`DatagramSocket::bind_to_device`]), as zenoh's UDP listener is
+/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `async fn new_listener_inner(`). Under
+/// `address` the NIC is passed over, as zenoh-pico's listen reads none
+/// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+/// `return _z_udp_unicast_listen(&self->_socket._udp._sock, self->_socket._udp._rep, tout);`). A
+/// failed bind is the stack's refusal ([`bind_refused`]).
+pub fn listen_socket<S: DatagramSocket>(
+    net: &S::Net,
+    at: SocketAddr,
+    endpoint: &str,
+    binding: UdpInterfaceBind,
+) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
+    if let (Some(iface), UdpInterfaceBind::Device) = (endpoint_interface(endpoint), binding) {
+        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+    }
+    Ok(socket)
 }
 
 /// Whether a link of `proto` from `local` to `peer` names both its ends in the pair of locators a
@@ -1623,6 +1722,11 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         Err(PortPeerError::Unbound)
     }
 
+    // A share's socket is its port's, bound to its device, if at all, when the port was.
+    fn bind_to_device(&self, _iface: &str) -> Result<(), Self::Error> {
+        Err(PortPeerError::Unbound)
+    }
+
     fn local(&self) -> SocketAddr {
         self.port.local()
     }
@@ -1767,6 +1871,24 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         S::bind(net, at)
             .map(Self::Own)
             .map_err(PortPeerError::Socket)
+    }
+
+    fn bind_on_interface(
+        net: &S::Net,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, Self::Error>> {
+        S::bind_on_interface(net, at, iface)
+            .map(|bound| bound.map(Self::Own).map_err(PortPeerError::Socket))
+    }
+
+    const PASSES_OVER_INTERFACE: bool = S::PASSES_OVER_INTERFACE;
+
+    fn bind_to_device(&self, iface: &str) -> Result<(), Self::Error> {
+        match self {
+            Self::Own(socket) => socket.bind_to_device(iface).map_err(PortPeerError::Socket),
+            Self::Port(share) => share.bind_to_device(iface),
+        }
     }
 
     fn refuses_address(error: &Self::Error) -> bool {
@@ -3062,6 +3184,213 @@ mod tests {
         );
     }
 
+    /// A dial binds its socket out of the NIC its endpoint names, on a stack that binds one there,
+    /// and where it names none as `dial_bind` says; a stack that binds no socket to a NIC refuses
+    /// the dial as a link it does not carry, and a NIC the stack cannot bind out of is the stack's
+    /// refusal of the bind, tried again as a socket it had none of. Turned red by a dial that binds
+    /// anywhere for an endpoint that names a NIC, or reads a NIC of one that names none.
+    #[test]
+    fn a_dial_binds_out_of_the_nic_its_endpoint_names_or_is_refused() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        assert_eq!(
+            endpoint_interface("udp/10.0.0.1:7447#tout=5;iface=lo"),
+            Some("lo")
+        );
+        assert_eq!(endpoint_interface("udp/10.0.0.1:7447#tout=5"), None);
+        assert_eq!(endpoint_interface(""), None);
+        let plain = dial_socket::<Loop>(
+            &(),
+            node,
+            peer,
+            "udp/10.0.0.1:7447",
+            UdpInterfaceBind::Address,
+        )
+        .expect("CONTROL");
+        assert_eq!(plain.local(), LOCAL, "CONTROL");
+        let out_of_lo = dial_socket::<Loop>(
+            &(),
+            node,
+            peer,
+            "udp/10.0.0.1:7447#iface=lo",
+            UdpInterfaceBind::Address,
+        )
+        .expect("lo");
+        assert_eq!(out_of_lo.local(), SocketAddr::from(([127, 0, 0, 1], 0)));
+        assert_eq!(
+            dial_socket::<Loop>(
+                &(),
+                node,
+                peer,
+                "udp/10.0.0.1:7447#iface=eth9",
+                UdpInterfaceBind::Address
+            )
+            .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(
+            dial_socket::<Lending>(
+                &(),
+                node,
+                peer,
+                "udp/10.0.0.1:7447#iface=lo",
+                UdpInterfaceBind::Address
+            )
+            .err(),
+            Some(LinkOpenError::Unsupported)
+        );
+        assert!(
+            dial_socket::<Lending>(
+                &(),
+                node,
+                peer,
+                "udp/10.0.0.1:7447",
+                UdpInterfaceBind::Address
+            )
+            .is_ok(),
+            "CONTROL"
+        );
+    }
+
+    /// Under `device`, as zenoh's UDP link, a dial whose endpoint names a NIC binds its socket
+    /// where one that names none binds and then to the NIC itself, never out of the NIC's
+    /// address; a NIC the stack cannot bind to is its refusal, tried again; a stack that binds no
+    /// socket to a device passes the name over, as zenoh does on such a system. The CONTROL is
+    /// the dial that names none, bound to no device. Turned red by a `device` dial bound out of
+    /// the NIC's address, one bound to no device, or one refused over a stack that has none.
+    #[test]
+    fn a_device_dial_binds_its_socket_to_the_nic_itself() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let device = UdpInterfaceBind::Device;
+        let plain =
+            dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447", device).expect("CONTROL");
+        assert!(!plain.on_device.get(), "CONTROL");
+        let on_lo =
+            dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447#iface=lo", device).expect("lo");
+        assert!(on_lo.on_device.get());
+        assert_eq!(on_lo.local(), LOCAL, "bound as a dial that names none");
+        assert_eq!(
+            dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447#iface=eth9", device).err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert!(
+            dial_socket::<Lending>(&(), node, peer, "udp/10.0.0.1:7447#iface=lo", device).is_ok(),
+            "a stack with no device passes the name over"
+        );
+    }
+
+    /// A listener's socket is bound to the NIC its endpoint names under `device`, as zenoh's
+    /// listener, and bound as one that names none under `address`, as zenoh-pico's listen reads no
+    /// NIC; a NIC the stack cannot bind to is its refusal. Turned red by a listener bound to a
+    /// device under `address`, or to none under `device`.
+    #[test]
+    fn a_listener_binds_to_the_nic_its_endpoint_names_under_device_alone() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let at = SocketAddr::from(([0, 0, 0, 0], 7447));
+        let named = "udp/0.0.0.0:7447#iface=lo";
+        let device = listen_socket::<Loop>(&(), at, named, UdpInterfaceBind::Device).expect("lo");
+        assert!(device.on_device.get());
+        let address =
+            listen_socket::<Loop>(&(), at, named, UdpInterfaceBind::Address).expect("address");
+        assert!(!address.on_device.get());
+        let plain = listen_socket::<Loop>(&(), at, "udp/0.0.0.0:7447", UdpInterfaceBind::Device)
+            .expect("CONTROL");
+        assert!(!plain.on_device.get(), "CONTROL");
+        assert_eq!(
+            listen_socket::<Loop>(
+                &(),
+                at,
+                "udp/0.0.0.0:7447#iface=eth9",
+                UdpInterfaceBind::Device
+            )
+            .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+    }
+
+    /// A socket of a stack whose zenoh-pico port passes over the NIC a dial names: bound where it
+    /// is asked to be, and answering nothing.
+    struct Passing(SocketAddr);
+
+    impl DatagramSocket for Passing {
+        type Error = Refused;
+        type Carried = crate::erased_socket::Present;
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Waits = crate::session_drive::NoWaits;
+
+        type Net = ();
+
+        const PASSES_OVER_INTERFACE: bool = true;
+
+        fn bind(_net: &(), at: SocketAddr) -> Result<Self, Refused> {
+            Ok(Self(at))
+        }
+
+        // Never asked: the stack passes the NIC over.
+        fn bind_on_interface(
+            _net: &(),
+            _at: SocketAddr,
+            _iface: &str,
+        ) -> Option<Result<Self, Refused>> {
+            Some(Err(Refused::Failed))
+        }
+
+        fn local(&self) -> SocketAddr {
+            self.0
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Refused> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            false
+        }
+
+        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            Ok(None)
+        }
+
+        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            Ok(None)
+        }
+    }
+
+    /// A dial over a stack whose zenoh-pico port passes over the NIC an endpoint names binds where
+    /// a dial that names none binds, an absent NIC as well as a present one, as pico's open on
+    /// that stack dials unbound. Turned red by a dial that asks such a stack to bind out of the NIC
+    /// (refused here), or refuses the dial.
+    #[test]
+    fn a_dial_over_a_stack_that_passes_over_the_nic_binds_as_one_that_names_none() {
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let unnamed = dial_socket::<Passing>(
+            &(),
+            node,
+            peer,
+            "udp/10.0.0.1:7447",
+            UdpInterfaceBind::Address,
+        )
+        .expect("CONTROL")
+        .local();
+        assert_eq!(unnamed, dial_bind(node, peer), "CONTROL");
+        for endpoint in [
+            "udp/10.0.0.1:7447#iface=lo",
+            "udp/10.0.0.1:7447#iface=wz-no-such-if0;tout=5",
+        ] {
+            let bound =
+                dial_socket::<Passing>(&(), node, peer, endpoint, UdpInterfaceBind::Address)
+                    .expect(endpoint);
+            assert_eq!(bound.local(), unnamed, "{endpoint}");
+        }
+    }
+
     /// A datagram the test queues for the driver to receive: its bytes and its source.
     type Datagram = (Vec<u8>, SocketAddr);
     /// A datagram the driver sent: where it went and its bytes.
@@ -3086,6 +3415,8 @@ mod tests {
         arms: core::cell::RefCell<Vec<c_int>>,
         /// The address the socket names as its own; `None` is [`LOCAL`].
         local: Option<SocketAddr>,
+        /// Whether the socket was bound to the loopback device (`bind_to_device`).
+        on_device: Cell<bool>,
         /// What every send is refused with while set.
         refusing: Cell<Option<Refused>>,
         /// Whether the socket holds its caller (`hold_for`), and each hold it was asked for.
@@ -3145,6 +3476,30 @@ mod tests {
 
         fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
             Ok(Loop::default())
+        }
+
+        // Out of the loopback NIC a socket is bound to its address; the test's host has no other.
+        fn bind_on_interface(
+            _net: &(),
+            at: SocketAddr,
+            iface: &str,
+        ) -> Option<Result<Self, Refused>> {
+            Some(match iface {
+                "lo" => Ok(Loop::from(LoopState {
+                    local: Some(SocketAddr::from(([127, 0, 0, 1], at.port()))),
+                    ..LoopState::default()
+                })),
+                _ => Err(Refused::Failed),
+            })
+        }
+
+        // The test's host has the loopback device alone.
+        fn bind_to_device(&self, iface: &str) -> Result<(), Refused> {
+            if iface != "lo" {
+                return Err(Refused::Failed);
+            }
+            self.on_device.set(true);
+            Ok(())
         }
 
         fn local(&self) -> SocketAddr {

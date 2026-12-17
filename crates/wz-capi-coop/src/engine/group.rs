@@ -2836,8 +2836,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
-    /// answer among them (`StageReplies`), or a refused Request's Final the row's send place had
-    /// no room for (`Session::keep_refused_final`).
+    /// answer among them (`StageReplies`), or a refused Request's Final the row's mark had no
+    /// slot for (`owed::OwesMark::take_drops`).
     pub(super) fn count_reply_drop(&self) {
         self.stage().counts().count_reply_drop();
     }
@@ -4512,12 +4512,14 @@ fn ask(
     future: bool,
     key: wz_session_core::declare_form::GroupKey<'_>,
 ) {
+    // The Interest's parts lend the suffix where it is held here.
+    let suffix = key.suffix.map(sce_forge_runtime::codec::FrameText::new);
     if let Ok(interest) = interest_exact(
         interest_id,
         kinds,
         current,
         future,
-        Some((key.mapping_id, key.suffix)),
+        Some((key.mapping_id, suffix.as_ref())),
     ) {
         multicast_tx_interest(&interest, |message| push.push(message));
     }

@@ -102,7 +102,18 @@ impl Socket {
     fn open(domain: libc::c_int, kind: libc::c_int, protocol: libc::c_int) -> Option<Self> {
         // SAFETY: `socket` takes three integers and returns a descriptor or -1.
         let fd = unsafe { libc::socket(domain, kind | libc::SOCK_CLOEXEC, protocol) };
-        (fd >= 0).then_some(Self(fd))
+        Self::of(fd)
+    }
+
+    /// The socket `fd` names, or none where the call that made it failed (`fd` below zero). A
+    /// socket is made only of a descriptor that was made: one made of a failure and let go of would
+    /// close a descriptor no one owns, and leave `errno` naming that close and not the failure.
+    fn of(fd: libc::c_int) -> Option<Self> {
+        if fd < 0 {
+            None
+        } else {
+            Some(Self(fd))
+        }
     }
 
     /// The name and the flags of the interface `index` names, read into `name`: the name's
@@ -319,6 +330,22 @@ fn each_entry_in(buffer: &mut [u8], visit: &mut dyn FnMut(Entry<'_>)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A socket the system refused is none, and closes nothing: `errno` still names what the
+    /// failed call set. Turned red by a socket made of the failure and let go of, whose close of a
+    /// descriptor below zero sets `EBADF`.
+    #[test]
+    fn a_socket_the_system_refused_closes_nothing() {
+        // SAFETY: the calling thread's own `errno`, written once here.
+        unsafe { *libc::__errno_location() = libc::EMFILE };
+        assert!(Socket::of(-1).is_none());
+        // SAFETY: the calling thread's own `errno`, read.
+        let named = unsafe { *libc::__errno_location() };
+        assert_eq!(named, libc::EMFILE, "the failure is what errno names");
+        let made = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0)
+            .expect("CONTROL: the host makes a datagram socket");
+        assert!(made.0 >= 0);
+    }
 
     /// The room is the smaller of the host's page, asked of the system another way, and 8 KiB.
     /// Turned red by a room of the most on a host of 4 KiB pages.

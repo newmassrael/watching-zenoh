@@ -43,6 +43,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use wz_runtime_tokio::accept_loop::{FaceForwarder, FaceId};
+use wz_runtime_tokio::owned_declare::build_declare_subscriber;
 use wz_runtime_tokio::router_forward::{router_clock, TokioRouter};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session_glue::{
@@ -50,7 +51,6 @@ use wz_runtime_tokio::session_glue::{
 };
 use wz_runtime_tokio::Reliability;
 use wz_runtime_tokio_test_support::{established_session_actions, fixture_session_init_params};
-use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::push_build::{build_push_literal, build_push_literal_with_meta};

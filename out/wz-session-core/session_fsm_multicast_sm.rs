@@ -224,29 +224,29 @@ pub const SESSION_FSM_MULTICAST_TABLES: ::sce_rust_runtime::DocumentTables<'stat
     };
     DocumentTables {
         states: &[
-            // 0: Idle
+            // Idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: LinkOpening
+            // LinkOpening
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Running
+            // Running
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Stopped
+            // Stopped
             StateRow::new(None, StateKind::Final, StateId(3), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Idle, transition 0
+            // Idle, transition at 92:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: LinkOpening, transition 0
+            // LinkOpening, transition at 104:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 2: LinkOpening, transition 1
+            // LinkOpening, transition at 105:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 3: Running, transition 0
+            // Running, transition at 118:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 4: Running, transition 1
+            // Running, transition at 119:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 5: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -255,15 +255,15 @@ pub const SESSION_FSM_MULTICAST_TABLES: ::sce_rust_runtime::DocumentTables<'stat
         null_event: ::sce_rust_runtime::EventId(4),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(6)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Idle, transition at 92:5 */ EntryRow::at(0), /* LinkOpening, transition at 104:5 */ EntryRow::at(2), /* LinkOpening, transition at 105:5 */ EntryRow::at(4), /* Running, transition at 118:5 */ EntryRow::at(4), /* Running, transition at 119:5 */ EntryRow::at(4), /* the document's initial transition */ EntryRow::at(6)],
+        entry_paths: &[/* entering LinkOpening */ EntryStep::count(1), /* LinkOpening */ EntryStep::new(StateId(1), false), /* entering Running */ EntryStep::count(1), /* Running */ EntryStep::new(StateId(2), false), /* entering Stopped */ EntryStep::count(1), /* Stopped */ EntryStep::new(StateId(3), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 3, 5, 5],
-            cells: &[CandidateCell::new(EventId(2), 0), CandidateCell::new(EventId(0), 2), CandidateCell::new(EventId(1), 4), CandidateCell::new(EventId(0), 6), CandidateCell::new(EventId(3), 8)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(3))],
+            first_cell: &[/* Idle */ 0, /* LinkOpening */ 1, /* Running */ 3, /* Stopped */ 5, /* end */ 5],
+            cells: &[/* Idle on multicast.create */ CandidateCell::new(EventId(2), 0), /* LinkOpening on link.lost */ CandidateCell::new(EventId(0), 2), /* LinkOpening on link.ready */ CandidateCell::new(EventId(1), 4), /* Running on link.lost */ CandidateCell::new(EventId(0), 6), /* Running on multicast.stop */ CandidateCell::new(EventId(3), 8)],
+            candidates: &[/* Idle, transition at 92:5 */ Candidate::count(1), /* Idle, transition at 92:5 */ Candidate::new(TransitionId(0)), /* LinkOpening, transition at 105:5 */ Candidate::count(1), /* LinkOpening, transition at 105:5 */ Candidate::new(TransitionId(2)), /* LinkOpening, transition at 104:5 */ Candidate::count(1), /* LinkOpening, transition at 104:5 */ Candidate::new(TransitionId(1)), /* Running, transition at 119:5 */ Candidate::count(1), /* Running, transition at 119:5 */ Candidate::new(TransitionId(4)), /* Running, transition at 118:5 */ Candidate::count(1), /* Running, transition at 118:5 */ Candidate::new(TransitionId(3))],
         }),
     }
 };
@@ -622,13 +622,15 @@ impl<A: SessionFsmMulticastActions + 'static> StatePolicy for SessionFsmMulticas
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => SessionFsmMulticastState::Idle,
-            1 => SessionFsmMulticastState::LinkOpening,
-            2 => SessionFsmMulticastState::Running,
-            3 => SessionFsmMulticastState::Stopped,
+        match id {
+            SessionFsmMulticastState::ID_Idle => SessionFsmMulticastState::Idle,
+            SessionFsmMulticastState::ID_LinkOpening => SessionFsmMulticastState::LinkOpening,
+            SessionFsmMulticastState::ID_Running => SessionFsmMulticastState::Running,
+            SessionFsmMulticastState::ID_Stopped => SessionFsmMulticastState::Stopped,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -640,12 +642,12 @@ impl<A: SessionFsmMulticastActions + 'static> StatePolicy for SessionFsmMulticas
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => SessionFsmMulticastEvent::LinkLost,
-            1 => SessionFsmMulticastEvent::LinkReady,
-            2 => SessionFsmMulticastEvent::MulticastCreate,
-            3 => SessionFsmMulticastEvent::MulticastStop,
-            4 => SessionFsmMulticastEvent::Null,
+        match id {
+            SessionFsmMulticastEvent::ID_LinkLost => SessionFsmMulticastEvent::LinkLost,
+            SessionFsmMulticastEvent::ID_LinkReady => SessionFsmMulticastEvent::LinkReady,
+            SessionFsmMulticastEvent::ID_MulticastCreate => SessionFsmMulticastEvent::MulticastCreate,
+            SessionFsmMulticastEvent::ID_MulticastStop => SessionFsmMulticastEvent::MulticastStop,
+            SessionFsmMulticastEvent::ID_Null => SessionFsmMulticastEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -985,7 +987,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_3();
+        self.sce_effect_8559222810956a7c();
         Ok(())
     }
 
@@ -1043,7 +1045,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
             SessionFsmMulticastState::Idle => match event {
                 SessionFsmMulticastEvent::MulticastCreate => {
                     self.run.observe(SessionFsmMulticastState::Idle, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_945e16c0f0aeda21();
                     return;
                 }
                 _ => {}
@@ -1051,12 +1053,12 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
             SessionFsmMulticastState::LinkOpening => match event {
                 SessionFsmMulticastEvent::LinkLost => {
                     self.run.observe(SessionFsmMulticastState::LinkOpening, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_ba87bd57e25f9321();
                     return;
                 }
                 SessionFsmMulticastEvent::LinkReady => {
                     self.run.observe(SessionFsmMulticastState::LinkOpening, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_b388a480c90569c8();
                     return;
                 }
                 _ => {}
@@ -1064,12 +1066,12 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
             SessionFsmMulticastState::Running => match event {
                 SessionFsmMulticastEvent::LinkLost => {
                     self.run.observe(SessionFsmMulticastState::Running, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_ba87bd57e25f9321();
                     return;
                 }
                 SessionFsmMulticastEvent::MulticastStop => {
                     self.run.observe(SessionFsmMulticastState::Running, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_ba87bd57e25f9321();
                     return;
                 }
                 _ => {}
@@ -1091,36 +1093,40 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
+    // exits [], runs [], enters [], is in Idle
+    fn sce_effect_8559222810956a7c(&mut self) {
+        self.run.enter(SessionFsmMulticastState::Idle);
+    }
+
+    // exits [], runs [], enters [LinkOpening (enter true, initial false, invokes false)], is in LinkOpening
+    fn sce_effect_945e16c0f0aeda21(&mut self) {
+        self.sce_entries_3b23162f5a7c1aba();
         self.run.enter(SessionFsmMulticastState::LinkOpening);
     }
 
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_1();
+    // exits [], runs [], enters [Running (enter true, initial false, invokes false)], is in Running
+    fn sce_effect_b388a480c90569c8(&mut self) {
+        self.sce_entries_e175f60b29e5a628();
+        self.run.enter(SessionFsmMulticastState::Running);
+    }
+
+    // exits [], runs [], enters [Stopped (enter true, initial false, invokes false)], is in Stopped, ends, exits []
+    fn sce_effect_ba87bd57e25f9321(&mut self) {
+        self.sce_entries_842e8398b3565434();
         self.run.enter(SessionFsmMulticastState::Stopped);
         self.run.end_in(SessionFsmMulticastState::Stopped);
         self.run.exit();
     }
 
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_2();
-        self.run.enter(SessionFsmMulticastState::Running);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.run.enter(SessionFsmMulticastState::Idle);
-    }
-
-    fn sce_entries_0(&mut self) {
+    fn sce_entries_3b23162f5a7c1aba(&mut self) {
         self.policy.sce_enter_1();
     }
 
-    fn sce_entries_1(&mut self) {
+    fn sce_entries_842e8398b3565434(&mut self) {
         self.policy.sce_enter_3();
     }
 
-    fn sce_entries_2(&mut self) {
+    fn sce_entries_e175f60b29e5a628(&mut self) {
         self.policy.sce_enter_2();
     }
 }

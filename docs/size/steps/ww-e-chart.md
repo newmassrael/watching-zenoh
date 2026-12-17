@@ -151,6 +151,14 @@ The peers family is WW-R1's and the read-turn lane's (`Session::place_link_sessi
    So E1 is built before ADR 0168's revision only if SCE's model already havocs a host-written word
    of a statechart; otherwise it waits for that, and lands with the restated properties and the
    two alterations in one commit.
+
+   It waits (read on SCE's origin/main `faeb18764bf`, 2026-12-18). SCE's ADR 0172 decides the
+   reading (D6, amended 2026-11-30): the model chooses each input anew as each turn opens and
+   `_x.now_ms` never below the last turn's, which is the moving `heard_ms` this step asks for, and
+   every lane's runtime samples the inputs and the clock (its steps 2 to 5 and 7). Its model
+   generator still refuses an input and `_x.now_ms` in a `sce-static` document by name: their
+   translation comes after ADR 0156's order steps 2a to 2c. E1 is built once that translation is in
+   SCE's pin; the restated properties are wz's and are written with it.
 2. **E2, at the SCE pin move that compiles it.** The chart moves up beside the four documents it
    replaces, and in that one commit the four documents, their generated forms, the bodies of section
    3 and the hand reading of the deadlines are deleted (6.10 item 5: no image carries both).

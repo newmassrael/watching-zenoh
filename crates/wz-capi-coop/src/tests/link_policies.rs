@@ -13,7 +13,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
+use wz_runtime_coop::session_drive::{BodyPlace, Locator, SessionLinks};
 use wz_runtime_posix::host;
 #[cfg(feature = "dial-address-reader")]
 use wz_session_core::policy::DialAddressReader;
@@ -48,6 +48,8 @@ struct Told {
 }
 
 impl SessionLinks<LinkCount> for Told {
+    type Body = <HostLinks as SessionLinks<LinkCount>>::Body;
+
     type Pump = <HostLinks as SessionLinks<LinkCount>>::Pump;
 
     type Dial = <HostLinks as SessionLinks<LinkCount>>::Dial;
@@ -62,8 +64,12 @@ impl SessionLinks<LinkCount> for Told {
         self.inner.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-        self.inner.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.inner.open_acceptor_in(port, place)
     }
 
     fn lend_buffers(&mut self, tables: <LinkCount as CountKind>::Buffers) {
@@ -72,12 +78,18 @@ impl SessionLinks<LinkCount> for Told {
 
     const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
+    const LINKS_TAKE_CELLS: bool = <HostLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
+
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
     }
 
     fn lend_cells(&mut self, cells: <LinkCount as CountKind>::Cells) {
         self.inner.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> <LinkCount as CountKind>::Cells {
+        self.inner.link_cells()
     }
 
     #[cfg(feature = "dial-in-flight")]
@@ -134,10 +146,11 @@ impl SessionLinks<LinkCount> for Told {
         self.inner.hold_interfaces_to(bounds);
     }
 
-    fn open_initiator(
+    fn open_initiator_in(
         &self,
         _to: Locator,
-    ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
+        _: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Refused)
     }
 }

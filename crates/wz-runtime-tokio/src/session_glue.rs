@@ -224,6 +224,8 @@ pub use crate::runtime_impl::OsEntropy;
 /// The type of [`TxQueueConf::allocation`], so a caller that fills the queue's configuration
 /// names it where it names the configuration.
 pub use wz_session_core::link::QueueAllocation;
+/// The namespace a session is made in ([`new_session_actions_made_in`]).
+pub use wz_session_core::session_actions::MadeIn;
 /// The type of [`TxQueueConf::held_drop`], named where the configuration is.
 pub use wz_session_core::session_init_params::HeldDrop;
 /// The type of [`SessionInitParams::key_gate`], named where the bundle is.
@@ -447,13 +449,25 @@ pub fn new_session_actions<T: TimeSource>(
     params: SessionInitParams,
     clock: T,
 ) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
+    new_session_actions_made_in(driver, params, clock, MadeIn::default())
+}
+
+/// [`new_session_actions`] of a session made in `made_in`: the keys it originates are written
+/// under its namespace and what it receives is read out of it from its first byte, as upstream's
+/// session takes its namespace from its config at open. `MadeIn::default()` makes it in none.
+pub fn new_session_actions_made_in<T: TimeSource>(
+    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    params: SessionInitParams,
+    clock: T,
+    made_in: MadeIn,
+) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
     wz_session_core::fragment_pacing::admit(&params.policy, &params.limits)?;
     wz_session_core::link::LinkEndsText::ends_held_whole(&*driver)?;
-    // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic` now
-    // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),
-    // so neither the `Arc<dyn _>` driver arg nor the declared return type can
-    // back-infer `R` the way the former `Arc<Self>` return did.
-    let actions = SessionLinkActions::<TokioRuntime, T>::new_generic(driver, params, clock)?;
+    // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic_made_in` returns the
+    // non-injective `R::ActionsHandle<T>` (this profile's `Arc`), so neither the `Arc<dyn _>`
+    // driver arg nor the declared return type can back-infer `R`.
+    let actions =
+        SessionLinkActions::<TokioRuntime, T>::new_generic_made_in(driver, params, clock, made_in)?;
     // Declare this profile's reassembly budget to the TX side, so an
     // oversize send is refused where the caller can see it instead of being
     // fragmented into a chain this host's own dispatcher would drop
@@ -618,19 +632,17 @@ pub use wz_session_core::push_build::{
     build_push_del_literal_with_meta, build_push_literal_with_meta,
 };
 
-// build_declare_* / build_undeclare_* / build_declare_final moved to
-// wz-session-core::declare_build (shared DECLARE builders for the tokio
-// AP + lwIP MCU profiles). Re-exported so the action methods + the
-// crate::session_glue::* paths keep the bare names.
+// The engine's own declaration builders (`crate::owned_declare`), re-exported so the action
+// methods and the crate::session_glue::* paths keep the bare names.
 #[cfg(feature = "codec-declare")]
-pub use wz_session_core::declare_build::{
+pub use crate::owned_declare::{
     build_declare_kexpr, build_declare_queryable, build_declare_queryable_nonlocal,
     build_declare_subscriber, build_declare_subscriber_nonlocal, build_declare_token,
     build_declare_token_nonlocal, build_undeclare_kexpr, build_undeclare_queryable,
     build_undeclare_subscriber, build_undeclare_token,
 };
 // R2702 — `build_declare_final` carries its OWN gate upstream of here
-// (`declare_build.rs` @ `#[cfg(feature = "declare-final")]`) and was being
+// (`owned_declare.rs` @ `#[cfg(feature = "declare-final")]`) and was being
 // re-exported under `codec-declare` alone. That held only because every build
 // reaching this line happened to enable both: `declare-final` rides
 // `routing-peer`, and until this round `access-acl` did too. Decomposing that
@@ -638,7 +650,7 @@ pub use wz_session_core::declare_build::{
 // first time, and the import stopped resolving — the gap was always here, and
 // the feature combination that shows it is new.
 #[cfg(all(feature = "codec-declare", feature = "declare-final"))]
-pub use wz_session_core::declare_build::build_declare_final;
+pub use crate::owned_declare::build_declare_final;
 
 // build_interest_* moved to wz-session-core::interest_build (shared
 // INTEREST builders for the tokio AP + lwIP MCU profiles; the private
@@ -2683,8 +2695,10 @@ mod tests {
     /// (`next_input`), and hands that reading back for the loop's own use and its read. A control message the receive reads where it lies
     /// (a KeepAlive here) is stamped at the session's own clock, as the in-place read of every
     /// message that is not a `Frame` stamps it, and not at the turn's reading, which is far from
-    /// that clock. Turned red by a turn that reads the clock twice, or by a control read that
-    /// carries the turn's time down to its stamp.
+    /// that clock. A link takes a KeepAlive only once its session is open (the link's step,
+    /// `wz_session_core::link_step`), so the session is stood open first. Turned red by a turn
+    /// that reads the clock twice, or by a control read that carries the turn's time down to its
+    /// stamp.
     #[cfg(feature = "codec-keep-alive")]
     #[tokio::test]
     async fn a_turn_reads_the_clock_once_and_a_control_message_keeps_the_sessions_clock() {
@@ -2699,6 +2713,12 @@ mod tests {
         .expect("the heap has room");
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
+        assert_eq!(
+            actions.link.fact_last_inbound_at(|stamp| *stamp),
+            None,
+            "CONTROL: the session's establishment by its machine received nothing"
+        );
         let mut link = OneFrame(Some(vec![wz_codecs::wire_const::T_MID_KEEP_ALIVE]));
         let reads = core::cell::Cell::new(0u32);
         let (input, at) = next_input(&mut link, || {
@@ -7183,6 +7203,22 @@ mod link_congestion_tests {
         )
     }
 
+    /// [`session`] whose queue closes the session at a blocking message's expiry, as upstream's
+    /// does, `tx-expiry-keeps-session` off, named here as the build's default may be either
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
+    fn closing_session(link: Arc<CongestibleLink>) -> Arc<super::SessionLinkActions> {
+        session_with_queue(
+            link,
+            super::TxQueueConf {
+                expiry_keeps_session: false,
+                ..super::TxQueueConf::of_snapshot(
+                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_session_core::limits::SessionLimits::BUILD,
+                )
+            },
+        )
+    }
+
     /// [`session`] with the given outbound queue configuration.
     fn session_with_queue(
         link: Arc<CongestibleLink>,
@@ -7506,12 +7542,12 @@ mod link_congestion_tests {
 
     /// A Declare may not be dropped (its ext_qos says `Block`, upstream's
     /// `QoSType::DECLARE`). One that finds no room in `wait_before_close`
-    /// reaches no link either, and stages the session's congestion close for
-    /// the drive loop to raise — once.
+    /// reaches no link either, and, on a session whose queue closes at the expiry
+    /// (upstream's), stages its congestion close for the drive loop to raise — once.
     #[test]
     fn a_blocking_message_the_link_has_no_room_for_asks_the_loop_to_close_the_session() {
         let link = CongestibleLink::new();
-        let actions = session(link.clone());
+        let actions = closing_session(link.clone());
         link.set_room(LinkRoom::Congested);
         actions
             .send_declare_keyexpr(1, "home/k")
@@ -7825,14 +7861,15 @@ mod link_congestion_tests {
 
     /// zenoh 1.10.2 disables the transport's pipelines at the moment it decides to close an
     /// unresponsive transport, so that the next push fails at once and does not wait another
-    /// `wait_before_close`. Here the decision is the staged congestion close, and the next send
+    /// `wait_before_close`. Here the decision is the staged congestion close of a session whose
+    /// queue closes at the expiry (upstream's, [`closing_session`]), and the next send
     /// is refused before it asks the link for room: the loop that raises the close may be
     /// seconds away, and each message sent until then would wait the whole deadline.
     #[test]
     fn once_the_congestion_close_is_ordered_the_next_send_is_refused_without_waiting() {
         use wz_session_core::send_declare_error::SendDeclareError;
         let link = CongestibleLink::new();
-        let actions = session(link.clone());
+        let actions = closing_session(link.clone());
         link.set_room(LinkRoom::Congested);
         assert!(!actions.congestion_close_ordered());
         actions
@@ -8073,7 +8110,7 @@ mod link_congestion_tests {
     fn with_the_policy_off_an_expired_blocking_push_closes_the_session_and_the_sender_is_told_nothing(
     ) {
         let link = CongestibleLink::new();
-        let actions = session(link.clone());
+        let actions = closing_session(link.clone());
         link.set_room(LinkRoom::Congested);
         assert_eq!(blocking_push(&actions), Err(()), "the put returned Ok");
         assert!(
@@ -8480,6 +8517,112 @@ mod reconnect_tx_tests {
     fn reopened(actions: &super::SessionLinkActions) {
         actions.reset_for_reopen();
         actions.enter_established();
+    }
+
+    /// The id `actions` names `key`, declared under `id`, by: 0 where it goes whole.
+    fn named_id(
+        actions: &super::SessionLinkActions,
+        key: &str,
+        id: wz_session_core::wire_id::ExprId,
+    ) -> wz_session_core::wire_id::ExprId {
+        actions.named_by(key, id).expect("a key").wire().id()
+    }
+
+    /// From the loss of the link to the end of the replay on the next one, a key goes whole and not
+    /// by a declaration the new peer may not have been told: before the replay begins, while one
+    /// owes a declaration, and for a declaration made meanwhile; each by its id once the replay
+    /// ended. CONTROL: the first peer was sent it by its id. Turned red by a table of the
+    /// session's declarations read for what the link's peer was told (`LinkKeyexprs::told_space`).
+    #[test]
+    fn a_key_goes_whole_until_the_replay_told_the_new_peer_its_declaration() {
+        for paced in [false, true] {
+            let (actions, driver) = crate::test_fixtures::recording_actions();
+            paced_fixture_declarations(&actions, &driver, 1);
+            assert_eq!(named_id(&actions, "home/base/x", 7), 7, "CONTROL");
+            actions.reset_for_reopen();
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                0,
+                "paced {paced}: the link is gone"
+            );
+            actions.enter_established();
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                0,
+                "paced {paced}: no replay told the new peer"
+            );
+            if paced {
+                actions.begin_paced_replay();
+                assert_eq!(named_id(&actions, "home/base/x", 7), 0, "begun");
+                assert_eq!(actions.replay_turn(1).expect("turn").emitted, 1);
+                actions
+                    .send_declare_keyexpr(8, "home/new")
+                    .expect("a declaration made during the replay");
+                assert_eq!(named_id(&actions, "home/new", 8), 0, "owed");
+                while actions.paced_replay_running() {
+                    actions.replay_turn(1).expect("turn");
+                }
+                assert_eq!(named_id(&actions, "home/new", 8), 8, "told in its turn");
+            } else {
+                assert_eq!(actions.replay_declarations().expect("replay"), 3);
+            }
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                7,
+                "paced {paced}: the replay ended"
+            );
+        }
+    }
+
+    /// A replay names a key by its declaration from the turn that sent it, while entries are still
+    /// owed, and a declaration made after a replay that owed nothing is named at once. Turned red
+    /// by a replayed declaration the link does not count told (`SessionLinkActions::told_if_sent`).
+    #[test]
+    fn a_replay_names_each_key_by_its_declaration_from_its_turn() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        paced_fixture_declarations(&actions, &driver, 1);
+        reopened(&actions);
+        actions.begin_paced_replay();
+        assert_eq!(
+            named_id(&actions, "home/base/x", 7),
+            0,
+            "CONTROL: not sent yet"
+        );
+        assert_eq!(actions.replay_turn(1).expect("turn").emitted, 1);
+        assert!(
+            actions.paced_replay_running(),
+            "CONTROL: two entries are owed"
+        );
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7, "told in its turn");
+
+        for paced in [false, true] {
+            let (actions, _driver) = crate::test_fixtures::recording_actions();
+            reopened(&actions);
+            if paced {
+                actions.begin_paced_replay();
+            } else {
+                assert_eq!(actions.replay_declarations().expect("replay"), 0);
+            }
+            actions.send_declare_keyexpr(7, "home").expect("declared");
+            assert_eq!(named_id(&actions, "home/temp", 7), 7, "paced {paced}");
+        }
+    }
+
+    /// An unpaced replay its link refused is no replay under way, so a declaration after it is sent
+    /// as it is made, and its keys go whole, as its peer was not told all of them. Turned red by a
+    /// refused replay left running with nothing to turn it (`replay_declarations`).
+    #[test]
+    fn an_unpaced_replay_that_was_refused_is_left_to_the_next_link() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        paced_fixture_declarations(&actions, &driver, 1);
+        reopened(&actions);
+        actions.link.tx.transport_available.close();
+        assert!(actions.replay_declarations().is_err(), "CONTROL: refused");
+        assert!(!actions.paced_replay_running());
+        assert_eq!(named_id(&actions, "home/base/x", 7), 0);
+        reopened(&actions);
+        assert_eq!(actions.replay_declarations().expect("replay"), 3);
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7);
     }
 
     /// With the policy off nothing is paced, and a paced replay that sends everything in one turn
@@ -8977,7 +9120,6 @@ mod reconnect_tx_tests {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
-        actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
         actions.link.set_keepalive_armed(true);
         actions
@@ -9246,21 +9388,33 @@ mod init_advertisement_tests {
     /// The width a session's parameters carry is the width its InitSyn offers, for each of the
     /// four, with the request-id half of the byte left alone: what
     /// `transport/link/tx/sequence_number_resolution` reaches is this field, and before the key
-    /// was read only the 32-bit code was ever put on the wire.
+    /// was read only the 32-bit code was ever put on the wire. The 32-bit width, beside the
+    /// 32-bit request id and the default batch, is offered by leaving the sizes out (S clear),
+    /// as both upstreams write an Init (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `if resolution != &Resolution::default() || batch_size != &batch_size::UNICAST {`, and
+    /// `vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+    /// `if ((msg._body._init._batch_size != _Z_DEFAULT_UNICAST_BATCH_SIZE) ||`); every other
+    /// width is written.
     #[test]
     fn an_initsyn_offers_each_width_its_params_carry() {
+        let bits32 = crate::policy::SnResolution::Bits32.wire_code();
         for code in 0..=3u8 {
             let mut params = fixture_session_init_params();
             params.seq_num_res = crate::policy::SnResolution::from_wire_code(code);
-            params.req_id_res = 2;
+            params.req_id_res = bits32;
             let wire = encode_init(&params, false, &[], None).expect("encode InitSyn");
             let InboundFrame::Init { body, .. } = parse_inbound(&wire).expect("parse own InitSyn")
             else {
                 panic!("encoded InitSyn must parse as Init");
             };
-            let sn_res = body.s.map(|s| s.sn_res).expect("a sized InitSyn");
-            assert_eq!(sn_res & 0x03, code, "the frame SN width");
-            assert_eq!(sn_res >> 2, 2, "the request-id width is not moved");
+            match body.s {
+                None => assert_eq!(code, bits32, "only the default width leaves the sizes out"),
+                Some(s) => {
+                    assert_ne!(code, bits32, "the default width is not written");
+                    assert_eq!(s.sn_res & 0x03, code, "the frame SN width");
+                    assert_eq!(s.sn_res >> 2, bits32, "the request-id width is not moved");
+                }
+            }
         }
     }
 

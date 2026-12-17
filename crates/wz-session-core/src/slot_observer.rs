@@ -3253,16 +3253,10 @@ mod tests {
     fn the_record_fan_hands_a_declare_to_the_declaration_planes_by_its_kind() {
         use sce_forge_runtime::codec::SceCursor;
         let mut f = fixture(false);
-        let wire = crate::declare_build::build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            9,
-            0,
-            Some("home/sub"),
-        )
-        .expect("build")
-        .try_as_borrowed()
-        .expect("a borrowed view")
-        .encode_to_vec();
+        let wire = fx::stamped(fx::declare(fx::decl_subscriber(9, 0, Some("home/sub"))))
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         let record = crate::driver_loop::InPlaceRecord::of_frame(
@@ -3408,12 +3402,9 @@ mod tests {
     ))]
     #[test]
     fn two_members_one_id_stay_two_declarations() {
-        use crate::declare_build::{build_declare_subscriber, build_undeclare_subscriber};
-        use crate::policy::DeclareQosExt;
         let mut f = fixture(false);
         for (sender, key) in [(1, "home/one"), (2, "home/two")] {
-            let declare = build_declare_subscriber(DeclareQosExt::Stamped, 2, 0, Some(key))
-                .expect("a subscriber");
+            let declare = fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some(key))));
             take_from_member(&mut f, sender, &declare);
         }
         assert_eq!(
@@ -3424,7 +3415,7 @@ mod tests {
         take_from_member(
             &mut f,
             1,
-            &build_undeclare_subscriber(DeclareQosExt::Stamped, 2),
+            &fx::stamped(fx::declare(fx::undecl_subscriber(2))),
         );
         assert_eq!(
             f.peers.remote_subscribers().declared_count(),
@@ -3463,30 +3454,24 @@ mod tests {
     ))]
     #[test]
     fn a_departed_member_retracts_kind_by_kind_in_id_order() {
-        use crate::declare_build::{
-            build_declare_kexpr, build_declare_queryable, build_declare_subscriber,
-            build_declare_token, build_undeclare_kexpr, build_undeclare_queryable,
-        };
         use crate::multicast_member_scope::MemberRows;
-        use crate::policy::DeclareQosExt::Stamped;
         let subscriber =
-            |id| build_declare_subscriber(Stamped, id, 0, Some("home/sub")).expect("a subscriber");
-        let queryable =
-            |id| build_declare_queryable(Stamped, id, 0, Some("home/ask")).expect("a queryable");
-        let keyexpr = |id| build_declare_kexpr(Stamped, id, "home/key").expect("a keyexpr");
+            |id| fx::stamped(fx::declare(fx::decl_subscriber(id, 0, Some("home/sub"))));
+        let queryable = |id| fx::stamped(fx::declare(fx::decl_queryable(id, 0, Some("home/ask"))));
+        let keyexpr = |id: u64| fx::stamped(fx::declare(fx::decl_kexpr(id, "home/key")));
         let mut f = fixture(false);
         for declare in [
             keyexpr(9),
-            build_declare_token(Stamped, 4, 0, Some("home/alive")).expect("a token"),
+            fx::stamped(fx::declare(fx::decl_token(4, 0, Some("home/alive")))),
             subscriber(5),
             queryable(3),
             subscriber(2),
             subscriber(5),
             queryable(1),
-            build_undeclare_queryable(Stamped, 3),
+            fx::stamped(fx::declare(fx::undecl_queryable(3))),
             keyexpr(6),
             keyexpr(8),
-            build_undeclare_kexpr(Stamped, 8),
+            fx::stamped(fx::declare(fx::undecl_kexpr(8))),
         ] {
             take_from_member(&mut f, 1, &declare);
         }

@@ -1,0 +1,9 @@
+title = "the lease and the keep-alive as zenoh-pico's two tasks: one send, one word each"
+design = "docs/size/steps/lease-two-tasks.md"
+section = "4"
+status = "folded"
+into = ["LO-1", "LO-2", "LO-3", "LO-4"]
+families = ["lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "lease-one"
+estimate = [320, 580]

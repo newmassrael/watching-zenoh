@@ -30,8 +30,9 @@ mod state;
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedWire, PumpPlace, RowSession, RowSessionOf,
-    StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
+    RowSession, RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState,
+    WireMaking,
 };
 
 /// Bind the actions of the session at `at` to the kernel of the session at `face`, in the

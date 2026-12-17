@@ -6100,10 +6100,12 @@ pub(crate) fn source_info_of(info: &wz_session_core::sample::SourceInfo) -> z_so
 }
 
 /// Build a global entity id from a zid and an entity id (pico
-/// `z_entity_global_id_new`).
+/// `z_entity_global_id_new`). A null `gid` or `zid` is `Z_ERR_NULL` and nothing is written:
+/// pico reads the zid unchecked (`vendor/zenoh-pico/src/api/api.c` @ `gid->zid = *zid;`), so a null
+/// one has no answer of its own to keep, and an empty zid in its place would name no entity.
 ///
 /// # Safety
-/// `gid` must be valid and writable; `zid` must be null or a valid `z_id_t`.
+/// `gid` must be null or valid and writable; `zid` must be null or a valid `z_id_t`.
 #[no_mangle]
 pub unsafe extern "C" fn z_entity_global_id_new(
     gid: *mut crate::entity::z_entity_global_id_t,
@@ -6111,17 +6113,10 @@ pub unsafe extern "C" fn z_entity_global_id_new(
     eid: u32,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if gid.is_null() {
+        if gid.is_null() || zid.is_null() {
             return crate::result::Z_ERR_NULL;
         }
-        *gid = crate::entity::z_entity_global_id_t {
-            zid: if zid.is_null() {
-                crate::zid::z_id_t::empty()
-            } else {
-                *zid
-            },
-            eid,
-        };
+        *gid = crate::entity::z_entity_global_id_t { zid: *zid, eid };
         crate::result::Z_OK
     })
 }
@@ -6326,6 +6321,33 @@ pub unsafe extern "C" fn z_sample_clone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A global id is built of the zid and the eid it is given, and a null zid or gid is refused
+    /// with nothing written. The CONTROL is the id built of a zid. Turned red by a null zid read
+    /// as the empty one.
+    #[test]
+    fn a_global_id_of_no_zid_is_refused() {
+        let zid = crate::zid::z_id_t { id: [7; 16] };
+        let mut gid = crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t { id: [1; 16] },
+            eid: 9,
+        };
+        // SAFETY: `gid` and `zid` are live locals.
+        let built = unsafe { z_entity_global_id_new(&mut gid, &zid, 3) };
+        assert_eq!(built, crate::result::Z_OK);
+        assert_eq!(
+            (gid.zid.id, gid.eid),
+            ([7; 16], 3),
+            "CONTROL: built of what it was given"
+        );
+        // SAFETY: `gid` is a live local and the zid is null, which the door refuses.
+        let refused = unsafe { z_entity_global_id_new(&mut gid, core::ptr::null(), 5) };
+        assert_eq!(refused, crate::result::Z_ERR_NULL);
+        assert_eq!((gid.zid.id, gid.eid), ([7; 16], 3), "nothing written");
+        // SAFETY: the gid is null, which the door refuses.
+        let refused = unsafe { z_entity_global_id_new(core::ptr::null_mut(), &zid, 5) };
+        assert_eq!(refused, crate::result::Z_ERR_NULL);
+    }
 
     /// pico's `_z_declared_keyexpr_t` field for field, as its header declares it: the
     /// declaration's rc (`_z_keyexpr_wire_declaration_rc_t`, a value pointer and a count

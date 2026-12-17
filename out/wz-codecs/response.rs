@@ -1275,17 +1275,6 @@ impl<'a> Default for ResponseViewVariant<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const RESPONSE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "response", field: "extensions" };
 
-/// The read of the body of an entry of the identity 0x42 the chain `extensions`
-/// knows, by `codec_zenoh_timestamp_ext` (docs/adr/0199, D4).
-fn read_response_extensions_body_0x42(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
-    let _ = super::timestamp_ext::TimestampExtView::read(reader);
-}
-/// The read of the body of an entry of the identity 0x43 the chain `extensions`
-/// knows, by `codec_zenoh_responder_ext` (docs/adr/0199, D4).
-fn read_response_extensions_body_0x43(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
-    let _ = super::responder_ext::ResponderExtView::read(reader);
-}
-
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
@@ -1294,7 +1283,7 @@ pub type ResponseExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
 /// the value of its entries' carrier it reserves and the read of each body a
 /// codec of its own reads, which its admission is ruled by.
-const RESPONSE_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: read_response_extensions_body_0x42 }, ::sce_forge_runtime::codec::KnownBody { id: 0x43, read: read_response_extensions_body_0x43 }]);
+const RESPONSE_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: ::sce_forge_runtime::codec::read_body::<super::timestamp_ext::TimestampExtWalk> }, ::sce_forge_runtime::codec::KnownBody { id: 0x43, read: ::sce_forge_runtime::codec::read_body::<super::responder_ext::ResponderExtWalk> }]);
 
 /// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
 /// the identities it knows, ascending, each with what a second entry of it does;
@@ -1431,7 +1420,7 @@ impl<'a> ResponseView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &RESPONSE_EXTENSIONS_SCAN, RESPONSE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&RESPONSE_EXTENSIONS_ADMIT, 0, &[(0x21, 0), (0x43, 1), (0x47, 2)], &mut _slots_extensions)));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &RESPONSE_EXTENSIONS_SCAN, RESPONSE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { RESPONSE_EXTENSIONS_ADMIT.by_rank::<4>(&[(0x21, 0), (0x43, 1), (0x47, 2)]) }, &mut _slots_extensions), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

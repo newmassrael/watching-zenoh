@@ -553,9 +553,9 @@ pub struct Held<'a, Pl, S> {
 impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Held<'a, Pl, S> {
     type Item = (usize, &'a Pl);
 
-    // Out of line, as the step it takes is: a walk of the faces is a loop in each of the session's
-    // passes, and each that inlined the step's call and its checks carried a copy of them.
-    #[inline(never)]
+    // Inlined into the walk that reads what each place holds, which is out of line itself (the
+    // engines' walks of their faces and of their rows): the step is `next_held`, one body.
+    #[inline]
     fn next(&mut self) -> Option<(usize, &'a Pl)> {
         let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
         // SAFETY: a held place holds a whole value (`FaceTable::take`), borrowed as the table is,
@@ -576,8 +576,8 @@ pub struct HeldMut<'a, Pl, S> {
 impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for HeldMut<'a, Pl, S> {
     type Item = (usize, &'a mut Pl);
 
-    // Out of line, as `Held::next` is.
-    #[inline(never)]
+    // Inlined, as `Held::next` is.
+    #[inline]
     fn next(&mut self) -> Option<(usize, &'a mut Pl)> {
         let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
         // SAFETY: a held place holds a whole value (`FaceTable::take`); no two places overlap (the

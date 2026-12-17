@@ -1,7 +1,8 @@
 # One writer of every declaration a session sends (one-declaration-writer)
 
 Status: 2026-12-17, lane pp-send. Step DW-A (section 3) landed; its group's replies (DW-B's
-first part, section 5) landed with it; the rest of DW-B and DW-N (section 4) are not landed.
+first part, section 5) landed with it. The rest of DW-B is built on `pp-dwb2r2-1217`: no owned
+or borrowed declaration builder is left beside the writer. DW-N (section 4) waits on SR23.
 DW-A measured against its base: pico-client-coop-nostd +80 B, pico-api-coop-nostd +88 B,
 pico-default -1,064 B, the release library +96 B; its row in `deploy/size-steps/register` holds
 the two ledger cases.
@@ -94,11 +95,20 @@ After DW-A lands, on a branch of its own:
   carry the lent pieces of a declaration, not an owned `Declare`;
 - every owned builder of `declare_build` is deleted, and their calls in `wz-capi-coop`,
   `wz-capi-core` and `wz-session-core` (the group's sends and answers, the peer tables);
+  so are the token responder's borrowed replies (`declare::local_token::build_token_reply`,
+  `build_final_reply`), which only tests still called beside the writer's `TokenReply` and
+  `FinalReply`, and the lent declaration functions of `lent_control`; the tests hold the writer
+  to a peer's declarations (`wz-session-core-test-support`) and to zenoh-pico's bytes;
   the group's answers to an Interest stay below the face's push that step G0-L lifts the link's
   writers above (`docs/size/steps/group-one-face.md`), so their owned build
   (`MulticastReply::owned`, `DeclarationReply::owned`) is this step's, not G0's;
 - the builders the leaving engine (`wz-runtime-tokio`) still calls move into that crate until its
-  exit lane deletes it, and nothing else of it is touched;
+  exit lane deletes it, and nothing else of it is touched; the copy
+  (`crates/wz-runtime-tokio/src/owned_declare.rs`) is not a second path beside the writer at
+  the verdict: no other crate calls it, none of the four measured images links that engine,
+  and the engine's exit lane deletes it with the crate, not kept as a body of its own;
+- the peer tables' hand-over to the router is a relay of the peer's declarations, built with
+  `declare-relay` as the router's own relays are;
 - the tools (`wz-capture`, `wz-capi-dissect`, `wz-analyze`) keep the owned types and make them by
   reading the lent writer's bytes.
 

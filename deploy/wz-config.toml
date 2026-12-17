@@ -2211,29 +2211,52 @@ abis = ["core", "pico"]
 implies = ["link-tls"]
 help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
-# A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates,
-# stated on the endpoint alone; a wz extension, off by default.
+# A `tls/` endpoint whose link is made of a pre-shared key in place of certificates,
+# stated on the endpoint alone; a wz extension, off by default. It asks the operating system for
+# nothing of its own: the key is the endpoint's bytes, not a file
+# (`crates/wz-capi-coop/src/tls/mbedtls.rs` @ `fn psk(key: &[u8], identity: &[u8])`), and a key
+# has no validity a clock is read for. The file system and the wall clock are `tls-mbedtls`'s, which
+# it implies, for the certificate material that channel reads where a config names it.
 [[capability]]
 id = "link-tls-psk"
 kconfig = "WZ_CAP_LINK_TLS_PSK"
 default = "off"
-os_needs = ["filesystem", "wall-clock"]
+os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["tls-mbedtls"]
-help = "A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
+help = "A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
+
+# A tls/ endpoint's pre-shared key on TLS 1.2 and its one suite in place of TLS 1.3's, for a peer
+# that speaks no other; a wz extension, off by default. It asks the operating system for nothing
+# of its own: the key is read as `link-tls-psk` reads it, and only the protocol it is spoken on
+# differs.
+[[capability]]
+id = "link-tls-psk-legacy-suite"
+kconfig = "WZ_CAP_LINK_TLS_PSK_LEGACY_SUITE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-tls-psk"]
+help = "A tls/ endpoint of a pre-shared key (link-tls-psk) spoken on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), in place of TLS 1.3 with the ephemeral exchange beside the key, for a peer that speaks no other: no forward secrecy, and neither end meets an end of a build without it. The keys are read as link-tls-psk reads them."
 
 # A `dtls/` endpoint: the session's batches as the datagrams of a DTLS session over UDP, sealed
-# with the endpoint's pre-shared key; a wz extension, off by default.
+# with the endpoint's pre-shared key; a wz extension, off by default. Of its own it asks for the
+# UDP sockets it binds alone: its key is the endpoint's, as `link-tls-psk`'s, and its handshake's
+# timer and its cookies' lifetime are read on the engine's clock
+# (`crates/wz-tls-mbedtls/src/datagram.rs` @ `impl<S: DatagramSocket, C: ClockSource, const HELD: usize> Datagrams for Below<S, C, HELD>`),
+# not the wall clock. The file system and the wall clock a build with it may ask for are
+# `tls-mbedtls`'s, which it implies.
 [[capability]]
 id = "link-dtls"
 kconfig = "WZ_CAP_LINK_DTLS"
 default = "off"
-os_needs = ["sockets-udp", "filesystem", "wall-clock"]
+os_needs = ["sockets-udp"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls-psk", "udp-listen"]
-help = "A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open."
+help = "A dtls/ endpoint, or a tls/ endpoint whose transport key is dtls (tls, the default, being its stream), to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open."
 
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
@@ -3595,6 +3618,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
+
+# A group a session joins from a locator it connects to (the `connect-joins-group` policy). No
+# original joins one there: zenoh-pico's connect opens a link of `_z_open_link`, which has no
+# multicast or raweth link, so a group's locator is dialled as a unicast UDP endpoint
+# (`vendor/zenoh-pico/src/link/link.c` @
+# `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`),
+# and zenoh refuses a multicast endpoint in its connect list
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!("Forbidden multicast endpoint in connect list!")`).
+# A behaviour of the pico door's open, not a door of its own.
+[[capability]]
+id = "connect-joins-group"
+kconfig = "WZ_CAP_CONNECT_JOINS_GROUP"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multicast-transport"]
+help = "A connect locator that names a group joined as the session's one transport, under the connect-joins-group policy (wz-own). Off, as zenoh-pico's connect has no multicast link, such a locator is dialled as a unicast UDP endpoint and a group is joined only from the listen locator."
 
 
 # Two groups of a session on one port, told apart by where each datagram was sent. A host that
@@ -9402,6 +9443,44 @@ zenoh = "os-default"
 zenoh-c = "os-default"
 
 [[policy]]
+id = "udp-interface-bind"
+kind = "choice"
+kconfig = "WZ_POLICY_UDP_INTERFACE_BIND"
+choices = ["address", "device"]
+default = "address"
+upstream = "Binds a UDP socket whose endpoint names an interface to that device by its name, a dial's socket bound on the unspecified address first, on Linux and Android, and passes the name over on other systems; a listener's socket is bound to it as a dial's is. zenoh and zenoh-c do so (`device`)."
+scope = "link"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides which interface carries a link, not a byte a peer receives.
+wire = "none"
+since = 2
+help = '''
+Where a UDP socket whose endpoint names an interface (#iface=) is bound.
+`address`, as zenoh-pico does, binds a dial's socket to the interface's
+address and sends its multicast out of it, on a stack whose zenoh-pico port
+reads the name, and binds a listener's socket as one that names none.
+`device`, as zenoh does, binds the socket of a dial and of a listener to the
+interface itself where the system can (SO_BINDTODEVICE on Linux and Android),
+and passes the name over where it cannot.
+'''
+
+[policy.original_default]
+# zenoh-pico's unicast UDP open binds the socket to the interface's address
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+# `static z_result_t _z_udp_posix_configure_interface(`), and its listen reads no interface
+# (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+# `return _z_udp_unicast_listen(&self->_socket._udp._sock, self->_socket._udp._rep, tout);`).
+# zenoh binds a dial's and a listener's socket to the device
+# (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+# `zenoh_util::net::set_bind_to_device_udp_socket(&socket, iface)?;`), on Linux and Android
+# alone (`commons/zenoh-util/src/net/mod.rs` @ `socket.bind_device(Some(iface.as_bytes()))?;`),
+# and zenoh-c opens its links through it.
+zenoh-pico = "address"
+zenoh = "device"
+zenoh-c = "device"
+
+[[policy]]
 id = "tx-no-progress-deadline"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_NO_PROGRESS_DEADLINE"
@@ -11794,6 +11873,34 @@ zenoh = "on"
 zenoh-pico = "off"
 
 [[policy]]
+id = "connect-joins-group"
+kind = "bool"
+kconfig = "WZ_POLICY_CONNECT_JOINS_GROUP"
+default = "off"
+capability = "connect-joins-group"
+upstream = "zenoh-pico joins a group only from its listen locator: its connect opens a link of `_z_open_link`, which has no multicast link, so a group's locator is dialled as a unicast UDP endpoint whose handshake no member answers (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`). zenoh refuses a multicast endpoint in its connect list (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!(\"Forbidden multicast endpoint in connect list!\")`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a joined group sends JOINs where a dial sends an InitSyn.
+wire = "visible"
+since = 2
+help = '''
+Whether a connect locator that names a group is joined. Off, as zenoh-pico's
+open, it is dialled as a unicast UDP endpoint, whose handshake no member of the
+group answers, so the open fails on it as on any endpoint nobody answers, and a
+group is joined only from the listen locator. On, the first locator the open
+opens a transport on is joined as the session's one transport when it names a
+group, the connect locator of a client or a peer too. A build without the
+connect-joins-group capability has only off.
+'''
+
+[policy.original_default]
+# zenoh-pico's connect opens no multicast link
+# (`vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_open_link(zl, locator, session_cfg);`).
+zenoh-pico = "off"
+
+[[policy]]
 id = "govern-multicast"
 kind = "bool"
 kconfig = "WZ_POLICY_GOVERN_MULTICAST"
@@ -13090,6 +13197,7 @@ one wz had before the policy existed.
 [profile.policies]
 multicast-loopback = "os-default"
 tcp-keepalive = "on"
+udp-interface-bind = "address"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
 send-without-link = "refuse"
@@ -13167,6 +13275,7 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+connect-joins-group = "off"
 govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
@@ -13212,6 +13321,7 @@ policy's help says, and every other policy at its default, as in standard. A bui
 [profile.policies]
 multicast-loopback = "os-default"
 tcp-keepalive = "on"
+udp-interface-bind = "address"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
 send-without-link = "refuse"
@@ -13289,6 +13399,7 @@ accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
+connect-joins-group = "on"
 govern-multicast = "on"
 reassembly-router = "on"
 link-admission = "on"

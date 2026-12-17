@@ -224,29 +224,29 @@ pub const MULTICAST_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Free
+            // Free
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Discovered
+            // Discovered
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Active
+            // Active
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Expired
+            // Expired
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Free, transition 0
+            // Free, transition at 82:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Discovered, transition 0
+            // Discovered, transition at 93:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 2: Discovered, transition 1
+            // Discovered, transition at 94:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 3: Active, transition 0
+            // Active, transition at 102:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 4: Expired, transition 0
+            // Expired, transition at 112:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(0)), false, false),
-            // 5: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -255,15 +255,15 @@ pub const MULTICAST_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(4),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::at(6), EntryRow::at(6)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Free, transition at 82:5 */ EntryRow::at(0), /* Discovered, transition at 93:5 */ EntryRow::at(2), /* Discovered, transition at 94:5 */ EntryRow::at(4), /* Active, transition at 102:5 */ EntryRow::at(4), /* Expired, transition at 112:5 */ EntryRow::at(6), /* the document's initial transition */ EntryRow::at(6)],
+        entry_paths: &[/* entering Discovered */ EntryStep::count(1), /* Discovered */ EntryStep::new(StateId(1), false), /* entering Active */ EntryStep::count(1), /* Active */ EntryStep::new(StateId(2), false), /* entering Expired */ EntryStep::count(1), /* Expired */ EntryStep::new(StateId(3), false), /* entering Free */ EntryStep::count(1), /* Free */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 3, 4, 5],
-            cells: &[CandidateCell::new(EventId(1), 0), CandidateCell::new(EventId(0), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(2), 6), CandidateCell::new(EventId(3), 8)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(4))],
+            first_cell: &[/* Free */ 0, /* Discovered */ 1, /* Active */ 3, /* Expired */ 4, /* end */ 5],
+            cells: &[/* Free on peer.discovered */ CandidateCell::new(EventId(1), 0), /* Discovered on peer.activated */ CandidateCell::new(EventId(0), 2), /* Discovered on peer.lost */ CandidateCell::new(EventId(2), 4), /* Active on peer.lost */ CandidateCell::new(EventId(2), 6), /* Expired on peer.recycle */ CandidateCell::new(EventId(3), 8)],
+            candidates: &[/* Free, transition at 82:5 */ Candidate::count(1), /* Free, transition at 82:5 */ Candidate::new(TransitionId(0)), /* Discovered, transition at 93:5 */ Candidate::count(1), /* Discovered, transition at 93:5 */ Candidate::new(TransitionId(1)), /* Discovered, transition at 94:5 */ Candidate::count(1), /* Discovered, transition at 94:5 */ Candidate::new(TransitionId(2)), /* Active, transition at 102:5 */ Candidate::count(1), /* Active, transition at 102:5 */ Candidate::new(TransitionId(3)), /* Expired, transition at 112:5 */ Candidate::count(1), /* Expired, transition at 112:5 */ Candidate::new(TransitionId(4))],
         }),
     }
 };
@@ -621,13 +621,15 @@ impl<A: MulticastPeerActions + 'static> StatePolicy for MulticastPeerPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => MulticastPeerState::Free,
-            1 => MulticastPeerState::Discovered,
-            2 => MulticastPeerState::Active,
-            3 => MulticastPeerState::Expired,
+        match id {
+            MulticastPeerState::ID_Free => MulticastPeerState::Free,
+            MulticastPeerState::ID_Discovered => MulticastPeerState::Discovered,
+            MulticastPeerState::ID_Active => MulticastPeerState::Active,
+            MulticastPeerState::ID_Expired => MulticastPeerState::Expired,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -639,12 +641,12 @@ impl<A: MulticastPeerActions + 'static> StatePolicy for MulticastPeerPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => MulticastPeerEvent::PeerActivated,
-            1 => MulticastPeerEvent::PeerDiscovered,
-            2 => MulticastPeerEvent::PeerLost,
-            3 => MulticastPeerEvent::PeerRecycle,
-            4 => MulticastPeerEvent::Null,
+        match id {
+            MulticastPeerEvent::ID_PeerActivated => MulticastPeerEvent::PeerActivated,
+            MulticastPeerEvent::ID_PeerDiscovered => MulticastPeerEvent::PeerDiscovered,
+            MulticastPeerEvent::ID_PeerLost => MulticastPeerEvent::PeerLost,
+            MulticastPeerEvent::ID_PeerRecycle => MulticastPeerEvent::PeerRecycle,
+            MulticastPeerEvent::ID_Null => MulticastPeerEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -960,7 +962,7 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_3();
+        self.sce_effect_8d6837a55627ca3b();
         Ok(())
     }
 
@@ -1018,7 +1020,7 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
             MulticastPeerState::Free => match event {
                 MulticastPeerEvent::PeerDiscovered => {
                     self.run.observe(MulticastPeerState::Free, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_a639646d701b1a7f();
                     return;
                 }
                 _ => {}
@@ -1026,12 +1028,12 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
             MulticastPeerState::Discovered => match event {
                 MulticastPeerEvent::PeerActivated => {
                     self.run.observe(MulticastPeerState::Discovered, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_d83a09ada28dbabe();
                     return;
                 }
                 MulticastPeerEvent::PeerLost => {
                     self.run.observe(MulticastPeerState::Discovered, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_4a6fa671998389a8();
                     return;
                 }
                 _ => {}
@@ -1039,7 +1041,7 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
             MulticastPeerState::Active => match event {
                 MulticastPeerEvent::PeerLost => {
                     self.run.observe(MulticastPeerState::Active, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_4a6fa671998389a8();
                     return;
                 }
                 _ => {}
@@ -1047,7 +1049,7 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
             MulticastPeerState::Expired => match event {
                 MulticastPeerEvent::PeerRecycle => {
                     self.run.observe(MulticastPeerState::Expired, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_8d6837a55627ca3b();
                     return;
                 }
                 _ => {}
@@ -1069,30 +1071,34 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(MulticastPeerState::Discovered);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.run.enter(MulticastPeerState::Active);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_1();
+    // exits [], runs [], enters [Expired (enter true, initial false, invokes false)], is in Expired
+    fn sce_effect_4a6fa671998389a8(&mut self) {
+        self.sce_entries_01b2039eb54856fd();
         self.run.enter(MulticastPeerState::Expired);
     }
 
-    fn sce_effect_3(&mut self) {
+    // exits [], runs [], enters [], is in Free
+    fn sce_effect_8d6837a55627ca3b(&mut self) {
         self.run.enter(MulticastPeerState::Free);
     }
 
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_1();
+    // exits [], runs [], enters [Discovered (enter true, initial false, invokes false)], is in Discovered
+    fn sce_effect_a639646d701b1a7f(&mut self) {
+        self.sce_entries_4b1aee9b35e3086e();
+        self.run.enter(MulticastPeerState::Discovered);
     }
 
-    fn sce_entries_1(&mut self) {
+    // exits [], runs [], enters [], is in Active
+    fn sce_effect_d83a09ada28dbabe(&mut self) {
+        self.run.enter(MulticastPeerState::Active);
+    }
+
+    fn sce_entries_01b2039eb54856fd(&mut self) {
         self.policy.sce_enter_3();
+    }
+
+    fn sce_entries_4b1aee9b35e3086e(&mut self) {
+        self.policy.sce_enter_1();
     }
 }
 

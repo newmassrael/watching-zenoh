@@ -102,6 +102,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
     ("link-tls-psk", &["core", "pico"]),
+    ("link-tls-psk-legacy-suite", &["core", "pico"]),
     ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
@@ -192,6 +193,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("group-tx-coalesce", &["core", "pico"]),
     ("group-rx-burst", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
+    ("connect-joins-group", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
@@ -726,6 +728,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "udp-interface-bind",
+        "WZ_POLICY_UDP_INTERFACE_BIND",
+        &["address", "device"],
+        "address",
+    ),
+    (
         "tx-no-progress-deadline",
         "WZ_POLICY_TX_NO_PROGRESS_DEADLINE",
         &["off", "on"],
@@ -1183,6 +1191,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "connect-joins-group",
+        "WZ_POLICY_CONNECT_JOINS_GROUP",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "govern-multicast",
         "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
@@ -1468,6 +1482,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
+    ("WZ_POLICY_CONNECT_JOINS_GROUP", "connect-joins-group"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
@@ -1507,6 +1522,8 @@ pub const ORIGINALS: &[(&str, &str)] =
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh-c", "os-default"),
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh", "os-default"),
+    ("WZ_POLICY_UDP_INTERFACE_BIND", "zenoh-c", "device"),
+    ("WZ_POLICY_UDP_INTERFACE_BIND", "zenoh", "device"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
     ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh-c", "accept"),

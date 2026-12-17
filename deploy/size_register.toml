@@ -135,7 +135,7 @@ about = "the faces of a session: accept, the second link to a node, the face tab
 id = "open-close"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["assemble", "lend_session", "open_links", "CoreGuard", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "open_request", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "place_requested", "open_besides", "credential_identity::"]
+wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b"]
 pico = ["^_z_open$", "_z_session_init", "_z_close", "_z_session_clear", "_z_session_close", "_z_open_locators", "^z_open$", "^z_close$", "_z_config", "_z_open_socket", "_z_info", "fetch_zid", "info_session", "z_session_drop", "_z_session_is_closed", "_z_session_generate_zid", "_z_session_weak_upgrade", "_z_init_logger"]
 about = "the session opened and closed, its arena and its plan"
 
@@ -175,7 +175,7 @@ about = "keep-alives, leases and the session's dues"
 id = "platform"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["host_sync", "RawLock", "init_core", "::block\\b", "futex", "sleep", "executor", "runtime_impl", "wz_cdylib_runtime", "platform", "os::", "timestamp", "CoopLocks", "plane_lock", "ClockSource", "DrawsEntropy", "PosixClock", "^z_(?:mutex|condvar|task)_", "sync::destroy_", "sync::detach_task", "PosixWaits", "fd_waker", "net::call_at", "net::set_flag", "CoopTime", "\\bz_random_fill\\b", "\\bz_clock_now\\b", "\\bz_time_now", "wz_heap::", "lodge::"]
+wz = ["host_sync", "RawLock", "CoreGuard", "init_core", "::block\\b", "futex", "sleep", "executor", "runtime_impl", "wz_cdylib_runtime", "platform", "os::", "timestamp", "CoopLocks", "plane_lock", "ClockSource", "DrawsEntropy", "PosixClock", "^z_(?:mutex|condvar|task)_", "sync::destroy_", "sync::detach_task", "PosixWaits", "fd_waker", "net::call_at", "net::set_flag", "CoopTime", "\\bz_random_fill\\b", "\\bz_clock_now\\b", "\\bz_time_now", "wz_heap::", "lodge::"]
 pico = ["_z_executor", "z_sleep", "z_clock", "z_time", "_z_mutex", "_z_condvar", "_z_task", "_z_socket_set", "zp_spin", "z_random", "_z_runtime", "clock_elapsed", "_z_get_time", "background_executor", "^z_(?:mutex|condvar|task)_", "^z_internal_(?:condvar|mutex|task)_null$", "^z_(?:malloc|free|realloc)$"]
 about = "the host: locks, clocks, the executor"
 
@@ -403,6 +403,10 @@ path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
 [[document]]
+path = "docs/size/steps/lease-two-tasks.md"
+about = "lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each"
+
+[[document]]
 path = "docs/size/steps/link-slots-area.md"
 about = "the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy"
 
@@ -417,6 +421,10 @@ about = "the heap cell under a per-session bound: one allocation body against th
 [[document]]
 path = "docs/size/steps/one-give-of-objects.md"
 about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
+
+[[document]]
+path = "docs/size/steps/open-close-one-image.md"
+about = "OI: the open and the close as one image, the open-close cell's replacement"
 
 [[document]]
 path = "docs/size/steps/one-session-config.md"
@@ -441,6 +449,10 @@ about = "The peer step in proportion: what it adds over the client, by owner, an
 [[document]]
 path = "docs/size/steps/peer-rows.md"
 about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
+
+[[document]]
+path = "docs/size/steps/peers-one-row.md"
+about = "The peers cell read against zenoh-pico's add and end: a face one row, written once and ended once"
 
 [[document]]
 path = "docs/size/steps/row-latch.md"

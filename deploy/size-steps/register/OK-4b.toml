@@ -1,0 +1,9 @@
+title = "the all-zero promise a kernel trait, made only by naming every field"
+design = "docs/design/own-kernel.md"
+section = "7.3"
+status = "not-started"
+families = ["rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "own-kernel-1217"
+estimate = [0, 0]
+after = ["OK-1"]
