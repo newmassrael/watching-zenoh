@@ -4799,11 +4799,11 @@ binding_fixed = "build"
 read = "snapshot"
 wire = "none"
 help = '''
-How many callback invocations a delivery lane owes at once. A host that admits
-a sample once for each subscription it reaches owes one callback per sample, so
-this binds only past the event limit and is left larger than it; a host that
-admits a sample once for all its subscriptions owes several. It must be at
-least 1.
+How many callback invocations a delivery lane owes at once. Every lane charges
+a sample one callback, whether it is one subscription's or a path's dispatch
+lane, whose task finds the subscribers a sample reaches as it hands it on, so
+this binds only where it is set below the event limit and is left larger than
+it. It must be at least 1.
 '''
 
 [limit.pico]

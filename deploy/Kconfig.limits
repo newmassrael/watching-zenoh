@@ -134,11 +134,11 @@ config WZ_LIMIT_DELIVERY_LANE_CALLBACKS
 	int "DELIVERY_LANE_CALLBACKS"
 	default 256
 	help
-	  How many callback invocations a delivery lane owes at once. A host that admits
-	  a sample once for each subscription it reaches owes one callback per sample, so
-	  this binds only past the event limit and is left larger than it; a host that
-	  admits a sample once for all its subscriptions owes several. It must be at
-	  least 1.
+	  How many callback invocations a delivery lane owes at once. Every lane charges
+	  a sample one callback, whether it is one subscription's or a path's dispatch
+	  lane, whose task finds the subscribers a sample reaches as it hands it on, so
+	  this binds only where it is set below the event limit and is left larger than
+	  it. It must be at least 1.
 
 config WZ_LIMIT_MAX_QUERYABLES
 	int "MAX_QUERYABLES"
