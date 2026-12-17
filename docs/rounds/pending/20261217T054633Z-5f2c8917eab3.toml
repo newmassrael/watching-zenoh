@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The pre-push hook and the landing preflight read the feature-gate tables (gate 1k), so a commit that adds a feature without its row is refused before it lands.
+'''
+changes = '''
+.githooks/pre-push gate 1k; scripts/lib/land_preflight.py TIP_GATES 1k; tools/wz-verify hook_default_region_gate Required row; docs lists.
+'''
+verification = '''
+land_preflight.py --selftest OK; feature_gate_diagnostic --check rc0; wz-verify hook_default_region 12 passed; bash -n on the hook rc0.
+'''
+carry = '''
+none
+'''
