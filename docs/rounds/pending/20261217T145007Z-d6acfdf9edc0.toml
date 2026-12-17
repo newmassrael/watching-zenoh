@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement L3 read turn step K2: the rows a wait found are one bit per face row, stepped off a set of rows with no search.
+'''
+changes = '''
+- found faces are FaceSlots<FACE_SLOT_WORDS> (the DroppedOn body); LinkWait.face widens to u16 so every face row is named; KeptWaits::serve hands a row and refuses nothing.
+- Deleted old bodies: direct::ReadyRun and its helpers, QUIET_RUN and the overflow branches, serve's WaitOn hand and run refusal.
+'''
+verification = '''
+- capi T kept 41, quiet 10, owner 33; runtime-coop wait 69; NT-L listen 8 passed; clippy seven forms rc0; static gates rc0.
+- Kind: structural replacement L3 read turn, step K2.
+'''
+carry = '''
+- K3 after K2 is measured; ended_session kept-query red (owned by reds).
+'''
