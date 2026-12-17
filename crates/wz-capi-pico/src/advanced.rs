@@ -61,7 +61,9 @@ use wz_ext_pubsub::advanced_subscriber::{
 use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-lent-storage")]
 use wz_session_core::bounded::ZeroOption;
-use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
+#[cfg(feature = "entity-link-table")]
+use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::WhatAmI;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -378,7 +380,7 @@ unsafe fn advanced_publisher_options<'a>(
         heartbeat: None,
         metadata: None,
         // The options state no set; the door gives the one its session's config gives the key.
-        links: wz_session_core::link_restriction::LinkRestriction::Any,
+        links: wz_session_core::link_restriction::EntityLinks::ANY,
         // The options state no reading; the door gives the one its session's policy gives.
         time_grammar: false,
         // The options state no gate; the door gives the one its session holds.
@@ -645,7 +647,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
         }
         #[cfg(feature = "entity-link-table")]
         {
-            block_options.links = links;
+            block_options.links = wz_session_core::link_restriction::EntityLinks::of(links);
         }
         match declare_advanced_in(
             slot,
@@ -1206,7 +1208,7 @@ struct PlainEntities {
     /// The links every entity of the subscriber is declared on: the set its session's config gives
     /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
     /// where the subscription is not.
-    links: LinkRestriction,
+    links: EntityLinks,
     /// The code of the plain declaration refused, which ends the subscriber's: what the subscriber
     /// answers, as the host's error carries no code of this ABI.
     refused: core::cell::Cell<ZResult>,
@@ -1222,7 +1224,7 @@ impl PlainEntities {
         caller: *const z_loaned_keyexpr_t,
         mode: WhatAmI,
         keys: crate::session_ext::EntityKeys,
-        links: LinkRestriction,
+        links: EntityLinks,
     ) -> Self {
         Self {
             caller,
@@ -1259,7 +1261,7 @@ impl Declarer<EngineHold> for PlainEntities {
         // the entity is told to.
         let announced_on = facts.announced_on(self.keys, || {
             let session = EngineHold::as_ref(engine);
-            let told = RowLinks::keeping(self.links);
+            let told = RowLinks::keeping(self.links.set());
             match role {
                 // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
                 EntityRole::Heartbeat => unsafe {
@@ -1278,7 +1280,7 @@ impl Declarer<EngineHold> for PlainEntities {
             self.existing(),
             announced_on,
             order,
-            wz_session_core::link_restriction::EntityLinks::of(self.links),
+            self.links,
         )
         .map(|declared| declared.id)
         .map_err(|code| {
@@ -1606,9 +1608,7 @@ unsafe fn declare_subscriber_state(
     // the subscriber's own row of the closed key set names is read with its key, and every entity
     // of it takes it.
     #[cfg(feature = "entity-link-table")]
-    let mut links = LinkRestriction::Any;
-    #[cfg(not(feature = "entity-link-table"))]
-    let links = LinkRestriction::Any;
+    let mut set = LinkRestriction::Any;
     let (handle, ke) = crate::session::declaration_prologue(
         zs,
         keyexpr,
@@ -1616,9 +1616,13 @@ unsafe fn declare_subscriber_state(
         #[cfg(feature = "entity-link-table")]
         (
             Some(wz_session_core::key_gate::EntityKind::Subscriber),
-            &mut links,
+            &mut set,
         ),
     )?;
+    #[cfg(feature = "entity-link-table")]
+    let links = EntityLinks::of(set);
+    #[cfg(not(feature = "entity-link-table"))]
+    let links = EntityLinks::ANY;
     let engine = engine_held(handle);
     // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
     #[cfg(feature = "advanced-lent-storage")]
@@ -3941,7 +3945,7 @@ mod tests {
             listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
             EngineHold,
         };
-        use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::link_restriction::EntityLinks;
 
         /// Answers no query.
         unsafe fn answers_nothing(
@@ -3976,7 +3980,7 @@ mod tests {
             let sink = unsafe {
                 crate::callbacks::PicoQueryable::raw(answers_nothing, core::ptr::null_mut(), None)
             };
-            match PlainQueryable::declare_cache(pico, "demo/filler", sink, LinkRestriction::Any) {
+            match PlainQueryable::declare_cache(pico, "demo/filler", sink, EntityLinks::ANY) {
                 Ok(queryable) => fillers.push(queryable),
                 Err(code) => break code,
             }

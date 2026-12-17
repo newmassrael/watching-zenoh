@@ -998,8 +998,8 @@ mod dtls {
         let cookies = Cookies::new().unwrap();
         let pipe = Pipe::default();
         let (client_end, server_end) = (pipe.client(), pipe.server());
-        let mut client = Session::dial_dtls_psk(&psk).unwrap();
-        let mut server = Session::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
+        let mut client = Session::<Port<'_>>::dial_dtls_psk(&psk).unwrap();
+        let mut server = Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
         assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
         assert_eq!(server.handshake(&server_end), Ok(Step::Wait(Want::Read)));
         assert_eq!(server.cookie_requests(), 1);
@@ -1013,7 +1013,7 @@ mod dtls {
         // the client by another address.
         assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
         let elsewhere = [198, 51, 100, 9, 0x1f, 0x90];
-        let mut other = Session::accept_dtls_psk(&psk, &cookies, &elsewhere).unwrap();
+        let mut other = Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &elsewhere).unwrap();
         assert_eq!(other.handshake(&server_end), Ok(Step::Wait(Want::Read)));
         assert_eq!(other.cookie_requests(), 1);
         let answer = pipe.to_client.datagrams.borrow_mut().pop_front().unwrap();
@@ -1029,8 +1029,8 @@ mod dtls {
         let cookies = Cookies::new().unwrap();
         let pipe = Pipe::default();
         let client_end = pipe.client();
-        let mut client = Session::dial_dtls_psk(&psk).unwrap();
-        let mut server = Session::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
+        let mut client = Session::<Port<'_>>::dial_dtls_psk(&psk).unwrap();
+        let mut server = Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
         pipe.to_server.lose.set(1);
         assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
         assert_eq!(pipe.to_server.sent.get(), 1);

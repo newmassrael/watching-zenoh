@@ -68,6 +68,8 @@ use alloc::boxed::Box;
 #[cfg(feature = "dissect")]
 use alloc::string::String;
 use alloc::sync::Arc;
+#[cfg(feature = "dissect")]
+use alloc::vec::Vec;
 
 use wz_session_core::sorted_chunks::SortedChunks;
 
@@ -418,7 +420,7 @@ impl E2eJudgements {
     }
 
     /// How many transfers it keeps where they began.
-    #[cfg(all(test, feature = "network-codecs"))]
+    #[cfg(all(test, feature = "dissect"))]
     pub(crate) fn transfers_met(&self) -> usize {
         self.begun.len()
     }

@@ -3158,8 +3158,8 @@ mod mandatory_ext_tests {
         use crate::ext_admit::ChainRules;
         let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
         let rules = [
-            (ChainRules::Pico, ExtAdmission::Admissible),
-            (ChainRules::Body, refused),
+            (ChainRules::PICO, ExtAdmission::Admissible),
+            (ChainRules::BODY, refused),
         ];
         let wire = frame_with_chain(&[0x6F]);
         let frame = parse_inbound(&wire).expect("the frame decodes");
@@ -3195,11 +3195,11 @@ mod mandatory_ext_tests {
         ];
         for (rules, expected) in [
             (
-                ChainRules::Pico,
+                ChainRules::PICO,
                 ExtAdmission::UnknownMandatory { eid: 0x14 },
             ),
             (
-                ChainRules::Body,
+                ChainRules::BODY,
                 ExtAdmission::ReservedEncoding { eid: 0x6F },
             ),
         ] {
