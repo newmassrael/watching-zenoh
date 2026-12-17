@@ -355,18 +355,17 @@ use wz_routing_graph::LinkEdgeWeight;
 use wz_routing_graph::{
     AutoConnect, Changes, LinkId, LinkWeights, LinksInfo, LinkstateNetwork, WhatAmI, Zid,
 };
+// The tests build the records they hand the router by the owned builders; the router writes
+// every declaration it sends by the session's one writer (`LentDeclaration`).
+#[cfg(test)]
 use wz_session_core::declare_build::{
-    build_declare_final_reply, build_declare_queryable_reply,
-    build_declare_queryable_reply_with_id, build_declare_queryable_with_id_info,
-    build_declare_subscriber, build_declare_subscriber_reply,
-    build_declare_subscriber_reply_with_id, build_undeclare_queryable,
-    build_undeclare_queryable_with_keyexpr, build_undeclare_subscriber,
+    build_declare_final_reply, build_declare_queryable_with_id_info, build_declare_subscriber,
+    build_undeclare_queryable, build_undeclare_queryable_with_keyexpr, build_undeclare_subscriber,
     build_undeclare_subscriber_with_keyexpr,
 };
-#[cfg(feature = "routing-token-tables")]
+#[cfg(all(test, feature = "routing-token-tables"))]
 use wz_session_core::declare_build::{
-    build_declare_token, build_declare_token_reply, build_declare_token_reply_with_id,
-    build_undeclare_token, build_undeclare_token_with_keyexpr,
+    build_declare_token, build_declare_token_reply, build_undeclare_token_with_keyexpr,
 };
 use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
@@ -379,6 +378,7 @@ use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::keyexpr_canon::{into_canon_form, is_canon, KeyexprDialect};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
+use wz_session_core::lent_control::{LentDeclaration, LiteralKeyexpr};
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
 };
@@ -589,6 +589,20 @@ struct Egress {
     reliable: bool,
     priority: Priority,
     express: bool,
+}
+
+/// A declaration that names no key (the close of an interest's answer, a retraction by id), as
+/// the session's one writer writes it in `form`, read back as the message the egress carries. The
+/// writer refuses only a key past the protocol's length, so every one of them is written.
+fn keyless_declaration(
+    form: DeclareQosExt,
+    declaration: &LentDeclaration<'_>,
+) -> Option<NetworkMessage> {
+    declaration
+        .written_as(form)
+        .read_back()
+        .ok()
+        .map(|declare| NetworkMessage::Declare(Box::new(declare)))
 }
 
 /// Whether a queryable declared on `declared`, held in the hat of `region`, meets a querier's key
@@ -1819,10 +1833,21 @@ impl DeclPlane for SubPlane {
         fwd.self_advertises_sub_into(target, keyexpr).then_some(())
     }
     fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
-        build_declare_subscriber(form, 0, 0, Some(keyexpr))
+        LentDeclaration::Subscriber {
+            id: 0,
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(form)
+        .read_back()
     }
     fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_subscriber_with_keyexpr(form, keyexpr)
+        LentDeclaration::UndeclareSubscriber {
+            id: 0,
+            key: Some(LiteralKeyexpr::new(keyexpr).ext()),
+        }
+        .written_as(form)
+        .read_back()
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -1896,7 +1921,12 @@ impl DeclPlane for QablPlane {
         build_declare_queryable_with_info(form, keyexpr, info)
     }
     fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_queryable_with_keyexpr(form, keyexpr)
+        LentDeclaration::UndeclareQueryable {
+            id: 0,
+            key: Some(LiteralKeyexpr::new(keyexpr).ext()),
+        }
+        .written_as(form)
+        .read_back()
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -1947,10 +1977,21 @@ impl DeclPlane for TokenPlane {
             .then_some(())
     }
     fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
-        build_declare_token(form, 0, 0, Some(keyexpr))
+        LentDeclaration::Token {
+            id: 0,
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(form)
+        .read_back()
     }
     fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_token_with_keyexpr(form, keyexpr)
+        LentDeclaration::UndeclareToken {
+            id: 0,
+            key: Some(LiteralKeyexpr::new(keyexpr).ext()),
+        }
+        .written_as(form)
+        .read_back()
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -9042,7 +9083,15 @@ impl<
                 sourced,
                 MeshHat::subs_mut,
                 (),
-                |ke| build_declare_subscriber(form, 0, 0, Some(ke)),
+                |ke| {
+                    LentDeclaration::Subscriber {
+                        id: 0,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .read_back()
+                },
             ),
             Declared::Face(keyexpr) => {
                 let store = self.tables.owner_broker_mut(region).subs_mut();
@@ -9126,7 +9175,14 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::subs_mut,
-                |ke| build_undeclare_subscriber_with_keyexpr(form, ke),
+                |ke| {
+                    LentDeclaration::UndeclareSubscriber {
+                        id: 0,
+                        key: Some(LiteralKeyexpr::new(ke).ext()),
+                    }
+                    .written_as(form)
+                    .read_back()
+                },
             ),
             Declared::Face(_) => self
                 .tables
@@ -9297,7 +9353,14 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::qabls_mut,
-                |ke| build_undeclare_queryable_with_keyexpr(form, ke),
+                |ke| {
+                    LentDeclaration::UndeclareQueryable {
+                        id: 0,
+                        key: Some(LiteralKeyexpr::new(ke).ext()),
+                    }
+                    .written_as(form)
+                    .read_back()
+                },
             ),
             Declared::Face(keyexpr) => {
                 let store = this.tables.owner_broker_mut(region).qabls_mut();
@@ -9436,7 +9499,15 @@ impl<
                 sourced,
                 MeshHat::tokens_mut,
                 (),
-                |ke| build_declare_token(form, 0, 0, Some(ke)),
+                |ke| {
+                    LentDeclaration::Token {
+                        id: 0,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .read_back()
+                },
             ),
             Declared::Face(keyexpr) => {
                 // A same-id/same-ke re-declare changes nothing, so it is answered before the
@@ -9552,7 +9623,14 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::tokens_mut,
-                |ke| build_undeclare_token_with_keyexpr(form, ke),
+                |ke| {
+                    LentDeclaration::UndeclareToken {
+                        id: 0,
+                        key: Some(LiteralKeyexpr::new(ke).ext()),
+                    }
+                    .written_as(form)
+                    .read_back()
+                },
             ),
             Declared::Face(_) => self
                 .tables
@@ -9862,10 +9940,11 @@ impl<
             {
                 return;
             }
-            self.send_one_to_face(
-                inbound,
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
-            );
+            if let Some(message) =
+                keyless_declaration(form, &LentDeclaration::FinalReply { interest_id })
+            {
+                self.send_one_to_face(inbound, message);
+            }
         } else if future {
             // A FUTURE-only interest has nothing to answer now, and is routed to the gateways in
             // its own mode as the pin's peer hat routes it ([`Self::broker_future_interest`]).
@@ -9876,10 +9955,11 @@ impl<
             // `fn route_interest`, which answers `ResolvedCurrentInterest` whatever the mode),
             // the peer hat one from a north-bound face, and the client hat none.
             if self.owes_future_final(inbound) {
-                self.send_one_to_face(
-                    inbound,
-                    NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
-                );
+                if let Some(message) =
+                    keyless_declaration(form, &LentDeclaration::FinalReply { interest_id })
+                {
+                    self.send_one_to_face(inbound, message);
+                }
             }
         }
     }
@@ -10120,9 +10200,23 @@ impl<
                         self.tables
                             .future_subs_mut()
                             .intern_current_reply(inbound, ke, ());
-                    build_declare_subscriber_reply_with_id(form, id, sub_id, ke)
+                    LentDeclaration::Subscriber {
+                        id: sub_id,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .in_interest(Some(id))
+                    .read_back()
                 } else {
-                    build_declare_subscriber_reply(form, id, ke)
+                    LentDeclaration::Subscriber {
+                        id: 0,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .in_interest(Some(id))
+                    .read_back()
                 }
             },
             |msg| replies.push(msg),
@@ -10205,9 +10299,25 @@ impl<
                         .tables
                         .future_qabls_mut()
                         .intern_current_reply(inbound, ke, info);
-                    build_declare_queryable_reply_with_id(form, id, qabl_id, ke, info)
+                    LentDeclaration::Queryable {
+                        id: qabl_id,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                        info: info,
+                    }
+                    .written_as(form)
+                    .in_interest(Some(id))
+                    .read_back()
                 } else {
-                    build_declare_queryable_reply(form, id, ke, info)
+                    LentDeclaration::Queryable {
+                        id: 0,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                        info: info,
+                    }
+                    .written_as(form)
+                    .in_interest(Some(id))
+                    .read_back()
                 }
             },
             |msg| replies.push(msg),
@@ -10267,9 +10377,23 @@ impl<
                         self.tables
                             .future_tokens_mut()
                             .intern_current_reply(inbound, ke, ());
-                    build_declare_token_reply_with_id(form, id, token_id, ke)
+                    LentDeclaration::Token {
+                        id: token_id,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .in_interest(Some(id))
+                    .read_back()
                 } else {
-                    build_declare_token_reply(form, id, ke)
+                    LentDeclaration::Token {
+                        id: 0,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .in_interest(Some(id))
+                    .read_back()
                 }
             },
             |msg| replies.push(msg),
@@ -11490,7 +11614,15 @@ impl<
             psid_of,
             hat.subs.entries(),
             new_children,
-            |ke, _: &()| build_declare_subscriber(form, 0, 0, Some(ke)),
+            |ke, _: &()| {
+                LentDeclaration::Subscriber {
+                    id: 0,
+                    mapping_id: 0,
+                    suffix: Some(ke),
+                }
+                .written_as(form)
+                .read_back()
+            },
             |children, declare| self.flood_delta_tier(tier, children, declare),
         );
         re_advertise_interest_into(
@@ -11510,7 +11642,15 @@ impl<
                 psid_of,
                 hat.tokens.entries(),
                 new_children,
-                |ke, _: &()| build_declare_token(form, 0, 0, Some(ke)),
+                |ke, _: &()| {
+                    LentDeclaration::Token {
+                        id: 0,
+                        mapping_id: 0,
+                        suffix: Some(ke),
+                    }
+                    .written_as(form)
+                    .read_back()
+                },
                 |children, declare| self.flood_delta_tier(tier, children, declare),
             );
         }
@@ -11551,7 +11691,14 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_subscriber(form, id, 0, Some(&reply_ke)) {
+            match (LentDeclaration::Subscriber {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
@@ -11614,7 +11761,14 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_token(form, id, 0, Some(&reply_ke)) {
+            match (LentDeclaration::Token {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
@@ -11655,7 +11809,15 @@ impl<
             },
         );
         for (face, reply_ke, id, info) in pushes {
-            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
+            match (LentDeclaration::Queryable {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+                info: info,
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
@@ -11703,11 +11865,12 @@ impl<
             },
         );
         for (face, reply_ke, id) in forgets {
-            self.send_one_to_face_about(
-                face,
-                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(form, id))),
-                &reply_ke,
-            );
+            if let Some(message) = keyless_declaration(
+                form,
+                &LentDeclaration::UndeclareSubscriber { id, key: None },
+            ) {
+                self.send_one_to_face_about(face, message, &reply_ke);
+            }
         }
     }
 
@@ -11751,14 +11914,22 @@ impl<
             (forgets, re_pushes)
         };
         for (face, reply_ke, id) in forgets {
-            self.send_one_to_face_about(
-                face,
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(form, id))),
-                &reply_ke,
-            );
+            if let Some(message) =
+                keyless_declaration(form, &LentDeclaration::UndeclareQueryable { id, key: None })
+            {
+                self.send_one_to_face_about(face, message, &reply_ke);
+            }
         }
         for (face, reply_ke, id, info) in re_pushes {
-            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
+            match (LentDeclaration::Queryable {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+                info: info,
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl))),
                 Err(e) => wz_session_core::diag_warn!(
                     "router forward: qabl downgrade re-push build failed for {reply_ke:?}: {e:?}"
@@ -12101,7 +12272,14 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_subscriber(form, id, 0, Some(&reply_ke)) {
+            match (LentDeclaration::Subscriber {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
@@ -12138,7 +12316,15 @@ impl<
             },
         );
         for (face, reply_ke, id, info) in pushes {
-            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
+            match (LentDeclaration::Queryable {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+                info: info,
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
@@ -12167,11 +12353,12 @@ impl<
             |reply_ke, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
-            self.send_one_to_face_about(
-                face,
-                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(form, id))),
-                &reply_ke,
-            );
+            if let Some(message) = keyless_declaration(
+                form,
+                &LentDeclaration::UndeclareSubscriber { id, key: None },
+            ) {
+                self.send_one_to_face_about(face, message, &reply_ke);
+            }
         }
     }
 
@@ -12190,11 +12377,11 @@ impl<
             |reply_ke, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
-            self.send_one_to_face_about(
-                face,
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(form, id))),
-                &reply_ke,
-            );
+            if let Some(message) =
+                keyless_declaration(form, &LentDeclaration::UndeclareQueryable { id, key: None })
+            {
+                self.send_one_to_face_about(face, message, &reply_ke);
+            }
         }
     }
 
@@ -12217,7 +12404,14 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_token(form, id, 0, Some(&reply_ke)) {
+            match (LentDeclaration::Token {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(&reply_ke),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
@@ -12267,7 +12461,13 @@ impl<
             .map(|(face, reply_ke, _)| (face, reply_ke))
             .chain(told.into_iter().map(|face| (face, keyexpr.to_owned())));
         for (face, reply_ke) in withdrawals {
-            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(form, &reply_ke) {
+            if let Ok(undeclare) = (LentDeclaration::UndeclareToken {
+                id: 0,
+                key: Some(LiteralKeyexpr::new(&reply_ke).ext()),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 self.send_one_to_face(face, NetworkMessage::Declare(Box::new(undeclare)));
             }
         }
@@ -12583,11 +12783,11 @@ impl<
         );
         let announced: Vec<FaceId> = forgets.iter().map(|(face, _, _)| *face).collect();
         for (face, reply_ke, id) in forgets {
-            self.send_one_to_face_about(
-                face,
-                NetworkMessage::Declare(Box::new(build_undeclare_token(form, id))),
-                &reply_ke,
-            );
+            if let Some(message) =
+                keyless_declaration(form, &LentDeclaration::UndeclareToken { id, key: None })
+            {
+                self.send_one_to_face_about(face, message, &reply_ke);
+            }
         }
         // R3334 — the second arm of upstream's `maybe_unpropagate_token`: a face
         // that asked for tokens and was never declared this one (it predates a
@@ -12602,7 +12802,13 @@ impl<
             .future_tokens
             .unannounced_withdrawals(withdrawn_ke, &announced);
         for face in told {
-            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(form, withdrawn_ke) {
+            if let Ok(undeclare) = (LentDeclaration::UndeclareToken {
+                id: 0,
+                key: Some(LiteralKeyexpr::new(withdrawn_ke).ext()),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 self.send_one_to_face(face, NetworkMessage::Declare(Box::new(undeclare)));
             }
         }
@@ -12755,7 +12961,13 @@ impl<
             return;
         }
         for keyexpr in self.derived_cross_tier_subs_into(tier) {
-            let Ok(declare) = build_declare_subscriber(form, 0, 0, Some(&keyexpr)) else {
+            let Ok(declare) = LentDeclaration::Subscriber {
+                id: 0,
+                mapping_id: 0,
+                suffix: Some(&keyexpr),
+            }
+            .written_as(form)
+            .read_back() else {
                 continue;
             };
             self.flood_delta_tier(tier, self_delta, &declare);
@@ -12774,7 +12986,13 @@ impl<
         // self's derived cross-tier tokens to self's NEW tree children.
         #[cfg(feature = "routing-token-tables")]
         for keyexpr in self.derived_cross_tier_tokens_into(tier) {
-            let Ok(declare) = build_declare_token(form, 0, 0, Some(&keyexpr)) else {
+            let Ok(declare) = LentDeclaration::Token {
+                id: 0,
+                mapping_id: 0,
+                suffix: Some(&keyexpr),
+            }
+            .written_as(form)
+            .read_back() else {
                 continue;
             };
             TokenPlane::remember(self, tier, &keyexpr, Some(()));
@@ -15943,7 +16161,14 @@ impl<
             self.derived_cross_tier_subs_into(tier)
         };
         for keyexpr in subscribers {
-            match build_declare_subscriber(form, 0, 0, Some(&keyexpr)) {
+            match (LentDeclaration::Subscriber {
+                id: 0,
+                mapping_id: 0,
+                suffix: Some(&keyexpr),
+            })
+            .written_as(form)
+            .read_back()
+            {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
@@ -16028,7 +16253,14 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if !is_leaf(tier, self.tables.node_mode) && !told_what_it_asks {
             for keyexpr in self.derived_cross_tier_tokens_into(tier) {
-                match build_declare_token(form, 0, 0, Some(&keyexpr)) {
+                match (LentDeclaration::Token {
+                    id: 0,
+                    mapping_id: 0,
+                    suffix: Some(&keyexpr),
+                })
+                .written_as(form)
+                .read_back()
+                {
                     Ok(decl) => {
                         TokenPlane::remember(self, tier, &keyexpr, Some(()));
                         self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
@@ -16064,13 +16296,14 @@ impl<
         if !self.exchanges_initial_declarations(tier, &state.runtime.actions) {
             return;
         }
-        self.send_one_to_face(
-            face,
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(
-                form,
-                INITIAL_INTEREST_ID,
-            ))),
-        );
+        if let Some(message) = keyless_declaration(
+            form,
+            &LentDeclaration::FinalReply {
+                interest_id: INITIAL_INTEREST_ID,
+            },
+        ) {
+            self.send_one_to_face(face, message);
+        }
     }
 
     /// Whether this node and the remote of a face of `tier` end their initial declarations to each
@@ -16390,13 +16623,14 @@ impl<
                 self.send_one_to_face(id, NetworkMessage::ResponseFinal(closing));
             }
             NetworkMessage::Interest(interest) => {
-                self.send_one_to_face(
-                    id,
-                    NetworkMessage::Declare(Box::new(build_declare_final_reply(
-                        form,
-                        interest.interest_id,
-                    ))),
-                );
+                if let Some(message) = keyless_declaration(
+                    form,
+                    &LentDeclaration::FinalReply {
+                        interest_id: interest.interest_id,
+                    },
+                ) {
+                    self.send_one_to_face(id, message);
+                }
             }
             _ => {}
         }
