@@ -1865,6 +1865,11 @@ unsafe fn write_stated(
             }
         }
         (Some(members), WriteSource::Publisher(_)) => retry_shaped(members.retry),
+        // An advanced publisher writes through its publisher, whose retry is shaped as a plain
+        // one's. No door here hands one in (its doors call `write_family` themselves), but the
+        // source is one type for every write.
+        #[cfg(feature = "advanced")]
+        (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
     };
     // SAFETY: the caller's.
     let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, stated) };
