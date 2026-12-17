@@ -126,13 +126,38 @@ A watcher's state is kept in one place, so the plane keeps none of a listener's.
 
 **What stays, read.** The history is read with no lock held, so each announced row is still copied
 out under the session's lock one at a time (`Session::announced_face_link_at`); moving the walk
-into the engine moves that round trip, it deletes nothing. The queue of untold changes (each
-place's `Untold`) stays too: a change made while a history is read must be held for after it
+into the engine moves that round trip, it deletes nothing. The changes untold held in their cells
+(each place's `Untold`, ordered by the plane's ring of seats) stay too: a change made while a history is read must be held for after it
 (the held test `a_history_is_one_state_whatever_changes_while_it_is_read`).
 
-**Not done: a ring of the changes in place of the places' columns.** Read against the code
-(the session's `Mutex` holds the places, so a take of the lock per change stays), an epoch ring
-read estimated at about 200 B either way: no structural win, so it is not a step.
+**Step 2 of 3 of the CONN replacement (WS-1s): a queue of seats in place of the stamps.** The
+earlier reading ("an epoch ring, about 200 B either way, no structural win") assumed the stamps and
+the walk that orders by them stay beside a ring. They do not: the plane keeps one ring of seats,
+a seat a change, each naming the cell (a face's place, a joined link's place, a member's row) whose
+change it is, and the hand-out pops the front seat and takes the first change of that cell. Deleted
+with it: `Order::next` and `Order::stamp`, the stamp in each `Untold` (`came: Option<u64>`,
+`went: Option<(u64, T)>` become `bool` and `Option<T>`), `Untold::first` and
+`MemberChanges::first`, and the walk of every place and member row that picked the lowest stamp
+(`Pick::offer`'s stamp arm). A cell holds its arrival and its departure at most, so two seats a
+cell (`SEATS_PER_CELL`) bound the ring and it has no full case: the seats are lent beside the
+plane (`SeatedPlace`, `told::FACE_SEATS` in the cooperative engine) and a member table that
+grows its rows past the build's asks the ring for two seats more as it grows each row
+(`EventSink::room_for_member`), so a push never allocates.
+
+Target: code at or under the stamps' (the ring's push and pop against the stamp, the lowest-stamp
+walk and the two `first`s); measured against the merge-base, the numbers in the register row.
+RAM per cell, 32-bit target (u64 aligned to 8): a face's or a joined link's `Untold<T>` loses 24
+less the alignment of `T` (16 to 20 B), a member's `Untold<()>` 32 to 2 B (30 B), and each
+cell gains two 4-byte seats (8 B): at least 8 B less a cell. Once a plane: `Order` loses its
+`u64` stamp and gains the ring's pointer and three 32-bit counts, its heap flag beside its other
+flags: 32 to 40 B (+8). So no build grows: one cell, the least a build holds, is 0 B, and each
+cell more is 8 B less or better. On a 64-bit host `Order` is 48 B (+16) and a face cell at least
+8 B less, so a host build of one face is +8 B and of two or more is no more. The ship image (an
+x64 host) reads that +8 B; the replacement ends at or under 0 there by either way: the host build
+holds two cells or more (its dial role's face and one taken beside it, or a joined link's), or the
+order's flags (`owed`, `telling`, `seats_of_heap`) fold into the top bits of the ring's 32-bit
+counts, which never reach them (`MOST_SEATS` is 2^31), and the ring's fields lie flat in the order:
+`Order` is then 40 B, its stamp's bytes and no more.
 
 **Why at most zenoh-pico's.** zenoh-pico's watchers are a list the transport calls at the change
 plus a door each to declare, undeclare and drop them. After WS-1 a program's listeners are one list
