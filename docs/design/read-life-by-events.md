@@ -345,7 +345,11 @@ The walk over the record's places stays for (a)2, which builds the wait from the
   a link placed with no handle is told so (`SiteFacts::tell_wait`), and a link whose pump went while
   its wire stays placed (a face carried over its joined links, the engine's drop) is told none
   (`SiteFacts::end_wait`), so the wait passes its row over where it waited on the dead link's
-  socket before: no input is lost, as no pump reads that socket. Deletes the walk of the record's
+  socket before: no input is lost, as no pump reads that socket. Such a row is let go of by its
+  life's due, not by input: the last joined link's loss arms the carried face's life now
+  (`DirectIo::lose`'s `ends_face`, `arm_life`), and the look it wakes lets the face go
+  (`multilink_join::a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_last`);
+  the engine's drop lets go of every row with no wait. Deletes the walk of the record's
   wires in `LinkSupervisor::idle_wait` and its `own_loop` branch on the wire.
 - **(a)2B, the session's half in the seat.** The session's entries (its ports, its dials' answer
   words, its groups, its scouting socket, its wake) are written to the reader's seat by the session's
