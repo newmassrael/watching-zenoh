@@ -874,9 +874,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
 /// `event` for the engine and `outcome` under `fail`, and the message dropped with nothing of it
 /// recorded, the step waiting on for one it takes, under `ignore`.
-#[cfg(any(
-    feature = "codec-init-body",
-    all(feature = "session-unicast-accept", feature = "codec-open-body")
+#[cfg(all(
+    wz_frame_admission,
+    any(
+        feature = "codec-init-body",
+        all(feature = "session-unicast-accept", feature = "codec-open-body")
+    )
 ))]
 fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
@@ -2696,6 +2699,22 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
+    // A first sync of the peer's that outlasted its time ends the link however long the lease
+    // still has: lost where this node dialled it, which the session's reconnect dials again, and
+    // closed with a generic Close where it accepted it, which nothing dials again.
+    #[cfg(feature = "declaration-sync-lose-link")]
+    if deadlines
+        .episode
+        .is_some_and(|deadline_ms| now_ms >= deadline_ms)
+    {
+        let event = if actions.link_accepted() {
+            E::SessionClose
+        } else {
+            E::LinkLost
+        };
+        step_session(engine, event);
+        return LeaseCheckOutcome::DeclarationsStalled;
+    }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
         actions.note_end_cause(crate::link::LinkCause::new(
@@ -3158,16 +3177,22 @@ pub(crate) struct LeaseDeadlines {
     /// one (`declaration-sync-watch`).
     #[cfg(feature = "declaration-sync-watch")]
     watch: Option<u64>,
+    /// When the peer's first declaration sync is taken as one that will not end, under the
+    /// `lose-link` value of `declaration-sync-timeout`, in a build that carries it
+    /// (`declaration-sync-lose-link`).
+    #[cfg(feature = "declaration-sync-lose-link")]
+    episode: Option<u64>,
 }
 
 impl LeaseDeadlines {
-    /// The earlier of the two: when a driver wakes for the lease.
+    /// The earliest of them: when a driver wakes for the lease.
     pub(crate) fn wake(self) -> u64 {
+        let wake = self.expiry;
         #[cfg(feature = "declaration-sync-watch")]
-        if let Some(watch) = self.watch {
-            return self.expiry.min(watch);
-        }
-        self.expiry
+        let wake = self.watch.map_or(wake, |watch| wake.min(watch));
+        #[cfg(feature = "declaration-sync-lose-link")]
+        let wake = self.episode.map_or(wake, |episode| wake.min(episode));
+        wake
     }
 }
 
@@ -3211,6 +3236,8 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
         ),
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(word_stamp(established)),
+        #[cfg(feature = "declaration-sync-lose-link")]
+        episode: actions.declaration_episode_deadline_after(word_stamp(established)),
     })
 }
 

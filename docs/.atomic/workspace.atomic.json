@@ -5596,6 +5596,159 @@
       "carry_forward_bullets": [
         "l3-group: member expiry per member (multicast lease), then G0-f."
       ]
+    },
+    "Round 6064": {
+      "decision_summary": "Record the design for producing generated output at build or landing time so that no lane commits it and merges stop meeting it.",
+      "changes_bullets": [
+        "docs/design/generated-output-at-build.md: inventory of committed generated files, the three merge paths M1-M3, classes a/b/c, decisions Q1-Q4 and the files shared with a consumer."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 2 and 3 of the design land as their own items."
+      ]
+    },
+    "Round 6065": {
+      "decision_summary": "Repay the main red in wz-capi-c clippy --all-targets: a let binding of a unit value in a publisher test.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/publisher.rs: the test calls count.retain(row).expect(..) without binding its unit value."
+      ],
+      "verification_bullets": [
+        "bx cargo clippy -p wz-capi-c --all-targets -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6066": {
+      "decision_summary": "Repay the multilink red: a stats build compiled the push-run machinery although the core walk never lends repeats there.",
+      "changes_bullets": [
+        "wz-session-core build.rs states walk_repeats and sets cfg wz_walk_repeats; lends_repeats and its tests read that one cfg.",
+        "wz-capi-coop build.rs turns wz_push_runs on only when the core states walk_repeats=1, as interest_answer does.",
+        "dep_statements gains the Nobody row for the new statement."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop (connectivity,listen,transport-multilink,transport-stats) rc0, and with read-team rc0.",
+        "multilink_join:: 16 passed in the leg form and read-team+stats form; session-counts form rc0.",
+        "dep_statements:: 11 passed; clippy wz-session-core --features transport-stats rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "walk red in the listen form: cause not yet found (dial life after an InitAck refusal)."
+      ]
+    },
+    "Round 6067": {
+      "decision_summary": "Replacement WW-L is finished: a link is one StreamFlow that carries the datagram framing as data, opened by one LinkPlace::link.",
+      "changes_bullets": [
+        "Deleted old bodies: DatagramFlow, LinkBody::Datagram, LinkPlace::stream, LinkPlace::datagram, LinkPlace::udp, LinkPlace::peer.",
+        "Main's datagram work is carried onto the one flow."
+      ],
+      "verification_bullets": [
+        "clippy wz-runtime-coop (default, alloc link-interfaces dtls, alloc fragment-pacing), wz-session-core, wz-capi-coop rc0.",
+        "wz-runtime-coop sealing-socket, datagram-sort and dtls_link tests ran=5 passed; capi-coop fragment_pacing:: ran=4 passed.",
+        "Kind: replacement WW-L (finished)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The register row WW-L records its measured bytes and landed status in the next item; WW-U and WW-ROW follow on the link-slots lane."
+      ]
+    },
+    "Round 6068": {
+      "decision_summary": "Session open builds in one body: the region and on-use lend bodies fold into the assembly they alone call.",
+      "changes_bullets": [
+        "region::lend_session and on_use::lend_session are inlined into their one caller; state_parts folds into assemble.",
+        "Deleted old bodies: region::lend_session, on_use::lend_session, the separate state_parts symbol."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop -D warnings rc0; check wz-capi-pico and wz-capi-pico-lib (api features) rc0.",
+        "test wz-capi-coop open: 58+1 passed; static gates rc0.",
+        "Kind: replacement WW-H step (session store one body)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next steps: link width as an associated type, link_cells head into the store, StaticBlocks deleted."
+      ]
+    },
+    "Round 6069": {
+      "decision_summary": "Declaration sync: a session waits a bounded time for its peer declarations to settle (declaration-sync-timeout policy), merged with main by conflict resolution alone, the generated files in their own commit; refuse_awaited takes the wz_frame_admission cfg its callers have.",
+      "changes_bullets": [
+        "crates/wz-session-core (declaration sync, refuse_awaited cfg), crates/wz-capi-coop, deploy/wz-config.toml and generated files"
+      ],
+      "verification_bullets": [
+        "merge_keeps_parents_gate origin/main..a88921145a rc0; tree of a88921145a equals a20d8c5b57; link_stamps declaration watch 1/1 under codec-init-body,session-unicast and +declaration-sync-lose-link; clippy -p wz-session-core 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "replay_room defect fix follows as its own tip."
+      ]
+    },
+    "Round 6070": {
+      "decision_summary": "Verification judges the tree the landing will have: a merged tree is derived first, the way the landing derives it, and the lanes run on that commit.",
+      "changes_bullets": [
+        "scripts/verify-once.sh: in run mode, after the dirty check, derive_first runs the [land] derive actions (wz-config-write, regen-codegen) through bx, numbers the ABI register for the verify tree, and commits what changed before planning lanes.",
+        "A bx.toml without those derive actions stops the run (exit 2).",
+        "Deleted old body: the second copy of the bx lookup, now find_bx."
+      ],
+      "verification_bullets": [
+        "shellcheck 0; bash -n rc0; static gates rc0.",
+        "Kind: replacement gen-out step 2 of 5 (build plumbing, no image moves)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 makes the ABI files, out/** and fixtures landing-only with keep-main merges."
+      ]
+    },
+    "Round 6071": {
+      "decision_summary": "Each multicast group member leaves at its own lease, and a source index that names another member's row is read as no member, in release builds too.",
+      "changes_bullets": [
+        "multicast_dispatch: every member carries its own expiry (last receipt plus its lease, capped by link-lease); the next wake is the earliest expiry; a joining member pulls the wake to its own.",
+        "find_by_src answers a row only when it holds that address; a mismatch reads as UnknownPeer and the next JOIN rewrites the index; the debug_assert is gone.",
+        "Deleted old bodies: MulticastConfig::lease_expiry, the OnceALease sweep arms and group verdict period, hold_lapse rule branch, MulticastDispatcher::walk_to, PeerRx::take_heard and the UNHEARD mark."
+      ],
+      "verification_bullets": [
+        "session-core multicast form: multicast_dispatch:: group_step:: multicast_rx:: peer_rx:: 131 passed, both defect tests included.",
+        "session-mcu the_pump_is_due 1 passed; clippy session-core default, multicast+keepalive form, session-mcu rc0; static gates rc0.",
+        "Kind: defect fix (stronger guarantee: per-member expiry)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Peer stage replacement: design note and register rows land next."
+      ]
+    },
+    "Round 6072": {
+      "decision_summary": "Record the design that makes DTLS one implementation for host and MCU, driven by engine time with no heap.",
+      "changes_bullets": [
+        "docs/design/dtls-one-engine.md: where DTLS still waits on OS time or the heap (file:line), the engine seam it uses (step_due_ms), the six steps, the place for DTLS 1.3 and the RFC 7925 differences."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves.",
+        "Kind: required release feature, design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 1 drives the port timer from the engine and deletes the blocking handshake."
+      ]
     }
   },
   "inventory_entries": {

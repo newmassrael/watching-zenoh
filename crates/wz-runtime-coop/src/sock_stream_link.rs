@@ -143,6 +143,7 @@ pub struct SockStream<T> {
 
 impl<T: FamilySocket> StreamSocket for SockStream<T> {
     type Error = T::Error;
+    type Carried = crate::erased_socket::Present;
 
     const WRITES_NOW: bool = T::WRITES_NOW;
 

@@ -2064,7 +2064,7 @@ mod tests {
 
     /// A step owes a JOIN of its own at the first step, a beacon's interval after the last, and at
     /// once after one is asked, and a member's JOIN read between two beacons, which brings the due
-    /// down to the member's lapse where the build judges each member by its own, owes none. The
+    /// down to the member's lapse, owes none. The
     /// CONTROL is the due the member's JOIN left, and the beacon each step that owed one sent.
     /// Turned red by a JOIN owed wherever the due came (`GroupStep::owes_sends`), by a member's
     /// lapse not brought to the due, or by a due left to be read anew for it (`GroupStep::settle`).
@@ -2093,12 +2093,7 @@ mod tests {
         wire.inbound.push_back((join, at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(dispatcher.active_peers(), 1, "the member admitted");
-        let due_ms = crate::policy::LeaseExpiry::of_the_build(501, interval_ms);
-        assert_eq!(
-            step.held_due_ms(),
-            Some(due_ms),
-            "CONTROL: the member's lapse, or the beacon where the group judges together"
-        );
+        assert_eq!(step.held_due_ms(), Some(501), "CONTROL: the member's lapse");
         assert!(
             !step.owes_sends(100) && !step.owes_sends(501),
             "a member's JOIN and its lapse owe the session's own beacon nothing"
@@ -2780,13 +2775,10 @@ mod tests {
             (1, 0),
             "the one JOIN"
         );
-        // Judged once a lease, the group's next judgment, its cap after the one made at 30 s, comes
-        // before the JOIN.
-        let due_ms = crate::policy::LeaseExpiry::of_the_build(mine.join_interval_ms, 35_000);
         assert_eq!(
             step.held_due_ms(),
-            Some(due_ms),
-            "the due is the next JOIN, or the judgment before it, and no tick's end"
+            Some(mine.join_interval_ms),
+            "the due is the next JOIN, and no tick's end"
         );
     }
 

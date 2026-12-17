@@ -37,6 +37,7 @@ struct Pipe(Rc<Wire>);
 
 impl StreamSocket for Pipe {
     type Error = core::convert::Infallible;
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {

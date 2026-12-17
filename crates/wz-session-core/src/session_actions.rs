@@ -1042,12 +1042,16 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     #[cfg(feature = "transport-closed-whole")]
     closed_whole: core::sync::atomic::AtomicBool,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
-    /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
-    /// and `u64::MAX` while no engine has noted the session's inbound events
-    /// ([`SessionLinkActions::note_declare_finals_in`]), so an engine that cannot see the peer's
-    /// final never runs a watch that only the final could end. Reset with the flag above. Only a
-    /// build with the watch (`declaration-sync-watch`) keeps it.
-    #[cfg(feature = "declaration-sync-watch")]
+    /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`) and the `lose-link` time of
+    /// `declaration-sync-timeout`: `0` while it has sent none, and `u64::MAX` while no engine has
+    /// noted the session's inbound events ([`SessionLinkActions::note_declare_finals_in`]), so an
+    /// engine that cannot see the peer's final never runs a watch that only the final could end.
+    /// Reset with the flag above. Only a build with the watch (`declaration-sync-watch`) or the
+    /// time (`declaration-sync-lose-link`) keeps it.
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
     peer_declaration_progress_ms: AtomicU64,
     /// The facts `until-declarations-synced-when-begun` reads of this link's sync, as bits:
     /// [`SYNC_ACCEPTED`] this node answered the link's InitSyn (it accepted the link, where a
@@ -3012,19 +3016,6 @@ fn push_qos(qos: Option<crate::sample::QosLevel>) -> crate::sample::QosLevel {
     }
 }
 
-/// What a blocking message's wait for room on its link, made before its send
-/// ([`SessionLinkActions::wait_for_wire_room`]), came to.
-#[cfg(all(feature = "codec-push", feature = "alloc"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WireRoom {
-    /// Send it: the link has room, or what it lacks is the send's own to answer (an outbound slot
-    /// another link's frame holds, a link that is down, a close already ordered, a deferral).
-    Send,
-    /// No room within `wait_before_close`: the message is the congestion drop the send would
-    /// have made, counted and its expiry settled as the send settles it, and is not sent.
-    Expired,
-}
-
 /// Room a link promised for the frames of one message ([`SessionLinkActions::promise_frames`]): of
 /// every frame where its ring takes them together, or, to a sender that comes back for the rest
 /// ([`SessionLinkActions::set_chain_sender`]), of the first frame of a longer chain. The message's
@@ -4656,7 +4647,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 unwritable_replies: AtomicU32::new(0),
                 #[cfg(feature = "transport-closed-whole")]
                 closed_whole: core::sync::atomic::AtomicBool::new(false),
-                #[cfg(feature = "declaration-sync-watch")]
+                #[cfg(any(
+                    feature = "declaration-sync-watch",
+                    feature = "declaration-sync-lose-link"
+                ))]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
                 peer_sync_bits: AtomicU8::new(0),
@@ -12921,48 +12915,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// send asks again and finds the room at once, since only a holder of the send part writes the
     /// link.
     ///
-    /// No room in that time is settled here as the send settles it: counted as a congestion drop
-    /// and the expiry judged by the `tx-expiry-keeps-session` policy, answered `Expired` where the
-    /// session closes and [`SendWireError::Expired`] where it is kept, as the send answers then.
-    /// A link with no outbound slot claimable is `Send`: its stack is not what it waits for, and
-    /// the sender's own send finds the slot or waits for it its own way.
+    /// `false` where the link made no room in that time: its sender sends as one whose wait was
+    /// spent ([`RoomAsk::Spent`]), and that send settles the congestion as every send whose wait
+    /// is spent settles it, once, where it still finds no room. `true` too where what the link
+    /// lacks is the send's own to answer: no outbound slot claimable, a link that is down, a close
+    /// already ordered, a deferral.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn wait_for_wire_room(&self, priority: Priority) -> Result<WireRoom, SendWireError> {
+    pub fn wait_for_wire_room(&self, priority: Priority) -> bool {
         if self.congestion_close_ordered() || !self.session_send_available() {
-            return Ok(WireRoom::Send);
+            return true;
         }
         // A deferred send waits for no room here, so it is not waited for ahead of it either.
         #[cfg(not(feature = "tx-lend-only"))]
         if self.deferred_sends.engaged() {
-            return Ok(WireRoom::Send);
+            return true;
         }
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
-        let deadline = PushDeadline::new(false, &self.params.tx_queue);
-        let answer = self
-            .route()
-            .with_conduit_link(reliability, priority, |link| match link.hold() {
-                Some(driver) => driver.wait_for_room_for(
-                    reliability,
-                    priority,
-                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
-                ),
-                None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
-            });
-        if answer.room != crate::link::LinkRoom::Congested || !self.tx_slot_claimable() {
-            return Ok(WireRoom::Send);
-        }
-        #[cfg(feature = "transport-stats")]
-        self.count_congestion_drop(
-            reliability,
-            priority,
-            &crate::stats::NetworkStatsClass::unread(),
-        );
-        if self.settle_blocking_expiry() == TxExpiry::Kept {
-            return Err(SendWireError::Expired);
-        }
-        Ok(WireRoom::Expired)
+        let mut deadline = PushDeadline::new(false, &self.params.tx_queue);
+        self.route()
+            .room_within(reliability, priority, false, &mut deadline)
+            != crate::link::LinkRoom::Congested
+            || !self.tx_slot_claimable()
     }
 
     /// [`Self::send_network_message_qos`] for a message whose sender already holds the room it
@@ -16578,6 +16553,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let declared = text
             .get(..text.len().saturating_sub(rest))
             .unwrap_or_default();
+        // Under `south-on-interest` a node south of this one is told only what it asked for.
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if !self.asked_for_on_link(declared) {
+            return Some(crate::named_key::NamedKey::literal(text).unwrap_or(key));
+        }
         if self.send_declare_keyexpr(id, declared).is_ok() {
             self.with_facts(|facts| {
                 let keys = &mut facts.link_keys;
@@ -16586,6 +16566,48 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Some(key);
         }
         Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+    }
+
+    /// Whether the key expression this session declared as `declared` may be told to this link
+    /// (`LinkKeys::asked_for`), whose peer the session stands north of as their announcements
+    /// say (`shared_key_ids::stands_north_of`).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn asked_for_on_link(&self, declared: &str) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let peer = facts
+                .handshake
+                .peer_whatami
+                .and_then(crate::WhatAmI::from_wire);
+            let keys = &facts.link_keys;
+            keys.asked_for(declared, crate::shared_key_ids::stands_north_of(own, peer))
+        })
+    }
+
+    /// Whether this link keeps its peer's Interests in key expressions: it is under
+    /// `south-on-interest` (`LinkKeys::on_interest`) and the session stands north of its peer,
+    /// the one link whose declarations they gate.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn keeps_key_interests(&self) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let peer = facts
+                .handshake
+                .peer_whatami
+                .and_then(crate::WhatAmI::from_wire);
+            let keys = &facts.link_keys;
+            keys.keeps_key_interests() && crate::shared_key_ids::stands_north_of(own, peer)
+        })
+    }
+
+    /// Read `interest`, an Interest of the peer's in key expressions, into what the link keeps
+    /// of them (`LinkKeys::note_key_interest`): whether it keeps it now.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn note_key_interest(&self, interest: crate::shared_key_ids::KeyInterest<'_>) -> bool {
+        self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.note_key_interest(interest)
+        })
     }
 
     /// Whether this link declares a key expression of the session only before the first message
@@ -19429,7 +19451,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.end_cause.store(0, Ordering::Release);
             #[cfg(feature = "transport-closed-whole")]
             self.closed_whole.store(false, Ordering::Release);
-            #[cfg(feature = "declaration-sync-watch")]
+            #[cfg(any(
+                feature = "declaration-sync-watch",
+                feature = "declaration-sync-lose-link"
+            ))]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);
             #[cfg(feature = "alloc")]
@@ -19503,6 +19528,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn note_declare_finals_in(&self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         #[cfg(feature = "declaration-sync-watch")]
         self.note_declaration_progress(event);
+        #[cfg(all(
+            feature = "declaration-sync-lose-link",
+            not(feature = "declaration-sync-watch"),
+            feature = "codec-declare"
+        ))]
+        if crate::declaration_sync::declaration_progress_in(event).declared {
+            let _ = self.stamp_declaration_progress();
+        }
         #[cfg(all(feature = "alloc", feature = "codec-declare"))]
         crate::declaration_sync::finals_in_event(event, |interest_id| {
             #[cfg(feature = "session-reconnect")]
@@ -19525,6 +19558,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// so a final under it is the peer's.
     #[cfg(feature = "codec-declare")]
     pub fn note_peer_final_in(&self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        // Every Declare is progress of the sync the `lose-link` time waits on, its final too. The
+        // first one noted begins the watch where the build keeps one, as an event noted does.
+        #[cfg(feature = "declaration-sync-lose-link")]
+        if self.stamp_declaration_progress() {
+            #[cfg(feature = "declaration-sync-watch")]
+            self.link.rearm();
+        }
         crate::declaration_sync::finals_in_event(
             crate::driver_loop::IterationEvent::InPlace(record),
             |interest_id| {
@@ -19554,9 +19594,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The first event begins the watch, which gives the lease a deadline it did not have;
         // a later one moves the watch only later.
         let begun = if progress.declared {
-            self.peer_declaration_progress_ms
-                .swap(self.clock.now_monotonic_ms(), Ordering::AcqRel)
-                == u64::MAX
+            self.stamp_declaration_progress()
         } else {
             self.peer_declaration_progress_ms
                 .compare_exchange(u64::MAX, 0, Ordering::AcqRel, Ordering::Acquire)
@@ -19565,6 +19603,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if begun {
             self.link.rearm();
         }
+    }
+
+    /// Stamp a declaration of the peer's as the sync's last progress, now: whether it is the first
+    /// an engine noted on the session, the stamp unset before.
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
+    fn stamp_declaration_progress(&self) -> bool {
+        self.peer_declaration_progress_ms.swap(
+            self.clock.now_monotonic_ms(),
+            core::sync::atomic::Ordering::AcqRel,
+        ) == u64::MAX
     }
 
     /// When the no-progress watch of the peer's initial declarations ends this session's link
@@ -19595,6 +19646,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.watch_deadline(
             established,
             self.params.limits.declaration_sync_rx_no_progress_ms() as u64,
+        )
+    }
+
+    /// When this link is taken as lost because its peer's first declaration sync made no progress
+    /// for `DECLARATION_SYNC_FINAL_TIMEOUT_MS`, as the session's snapshot holds it, under the
+    /// `lose-link` value of `declaration-sync-timeout`
+    /// ([`crate::declaration_sync::episode_deadline`]), for a link established at `established`:
+    /// the lease reads the stamps once for all its deadlines.
+    #[cfg(feature = "declaration-sync-lose-link")]
+    pub(crate) fn declaration_episode_deadline_after(
+        &self,
+        established: Option<u64>,
+    ) -> Option<u64> {
+        let progress = self
+            .peer_declaration_progress_ms
+            .load(core::sync::atomic::Ordering::Acquire);
+        crate::declaration_sync::episode_deadline(
+            self.params.policy.declaration_sync_timeout(),
+            self.peer_declarations_settled(),
+            established,
+            (progress != u64::MAX).then_some(progress),
+            self.params.limits.declaration_sync_final_timeout_ms() as u64,
         )
     }
 

@@ -151,7 +151,7 @@ about = "the read: the session's turn, the waits and a link's receive"
 id = "links"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["StreamFlow", "DatagramFlow", "begin_initiator", "dial::", "::bind\\b", "hand_over", "erased_socket", "LinkBody", "LinkPlace", "PosixUdpSocket", "PosixTcp", "link_region", "link_storage", "udp_link", "stream_link", "ip_stack", "RawAddr", "name_of", "link_of_row", "socket_addr_at", "set_nonblocking"]
+wz = ["StreamFlow", "begin_initiator", "dial::", "::bind\\b", "hand_over", "erased_socket", "LinkBody", "LinkPlace", "PosixUdpSocket", "PosixTcp", "link_region", "link_storage", "udp_link", "stream_link", "ip_stack", "RawAddr", "name_of", "link_of_row", "socket_addr_at", "set_nonblocking"]
 pico = ["_z_open_link", "_z_listen_link", "_z_tcp_", "_z_udp_", "_z_link_", "_z_new_link", "_z_f_link_", "_z_socket", "_z_noop_link"]
 about = "a link: its sockets, its dial, its regions"
 
