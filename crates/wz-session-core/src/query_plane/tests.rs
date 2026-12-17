@@ -338,15 +338,13 @@ impl PlaneCalls for Counted {
 }
 
 /// The Finals a dispatch left unsent are let go of under one take of the plane's holds each and
-/// one more, and noted for the walk that sends them: the note is taken once, and each Final is
-/// owed at its place until it left. The CONTROL is an end with no Final due, which notes nothing.
-/// Turned red by a dispatch's end that takes the holds twice for a Final, by a Final left with no
-/// note of it, or by a note that outlives the walk that took it.
+/// one more, and said to be left, for the engine to mark their face: each Final is owed at its
+/// place until it left. The CONTROL is an end with no Final due, which says none is left. Turned
+/// red by a dispatch's end that takes the holds twice for a Final, or by a Final left unsaid.
 #[test]
-fn a_dispatchs_finals_are_left_unsent_under_one_take_each_and_noted_once() {
+fn a_dispatchs_finals_are_left_unsent_under_one_take_each() {
     let plane = plane::<Counted>(holds(4));
     assert!(!plane.end_arrivals_unsent(5), "CONTROL: none due");
-    assert!(!plane.unsent_noted(), "CONTROL: nothing noted");
     let mut arrivals = plane.arrivals(5, 0);
     for rid in 1..=3 {
         assert!(arrivals.arrive(rid));
@@ -359,9 +357,6 @@ fn a_dispatchs_finals_are_left_unsent_under_one_take_each_and_noted_once() {
     );
     assert_eq!(takes().0 - before, 4, "three Finals, four takes");
     assert!(!takes().1, "no hold is held after it");
-    assert!(plane.unsent_noted());
-    assert!(plane.take_unsent_note(), "the walk takes the note");
-    assert!(!plane.take_unsent_note(), "once");
     let mut walked = std::vec::Vec::new();
     while let Some(unsent) = plane.with_holds(|holds| holds.owed_at(0)) {
         walked.push(unsent.rid());

@@ -82,7 +82,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
-        super::direct::keep_final(
+        let left = super::direct::keep_final(
             self.plane,
             self.generation,
             self.face.at(),
@@ -90,6 +90,12 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
             qos,
             &self.refused,
         );
+        #[cfg(wz_owes_answers)]
+        if left {
+            self.left_unsent.set(true);
+        }
+        #[cfg(not(wz_owes_answers))]
+        let _ = left;
     }
 
     fn hold_answers(&self) -> bool {

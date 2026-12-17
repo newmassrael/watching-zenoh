@@ -405,6 +405,18 @@ impl SampleMarshal {
         }
     }
 
+    /// Write the payload's view again from the sample the marshal views, whose payload and the
+    /// buffer it lies in changed since; every other view stands, as the rest of the sample does.
+    ///
+    /// # Safety
+    /// The sample stands, as [`Self::viewing`] asks, and no accessor of the marshal runs.
+    unsafe fn view_payload_again(&mut self) {
+        // SAFETY: the caller's.
+        let parts = unsafe { &*self.sample };
+        self.pico_payload =
+            z_owned_bytes_t::borrowed(&ByteBuf::lent_in(parts.payload, parts.payload_cell));
+    }
+
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
     #[cfg(test)]
     pub(crate) fn unbound() -> Self {
@@ -1011,6 +1023,41 @@ pub(crate) unsafe fn marshal_sample(
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
     // for its length (pico's contract).
     unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
+}
+
+/// [`marshal_sample`] of a stretch of samples that differ in their payload and the buffer it lies
+/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, its payload's view written
+/// again for each sample `next` writes over it, and the thread marked inside a callback once for
+/// the stretch. A view an accessor wrote of the first sample is every sample's, as nothing it
+/// reads differs.
+///
+/// # Safety
+/// [`marshal_sample`]'s, for every sample of the stretch.
+pub(crate) unsafe fn marshal_samples<'s>(
+    call: wz_capi_port::CCall,
+    ctx: *mut c_void,
+    sample: &mut SampleRef<'s>,
+    shows_timestamp: bool,
+    mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+) {
+    // The marshal and `next` both reach the sample through `at`, so neither's access ends the
+    // other's.
+    let at: *mut SampleRef<'s> = sample;
+    // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
+    let mut marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
+    crate::ffi::InCallback::run(|| loop {
+        // SAFETY: the caller's; the marshal outlives the call.
+        unsafe {
+            crate::ffi::InCallback::call_marked(call, marshal.as_loaned().cast::<c_void>(), ctx)
+        };
+        // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
+        // through the marshal returned.
+        if !next(unsafe { &mut *at }) {
+            break;
+        }
+        // SAFETY: the sample stands, its payload written anew, and no accessor runs.
+        unsafe { marshal.view_payload_again() };
+    });
 }
 
 /// A C subscriber's closure as the engine's row holds it: its C function, context and drop,
@@ -6076,6 +6123,61 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+    }
+
+    /// What a C callback read of each sample of a stretch: its payload, and the sample it was lent.
+    unsafe extern "C" fn read_stretch(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let read = &mut *context.cast::<Vec<(Vec<u8>, usize)>>();
+        let payload = crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload");
+        read.push((payload.as_slice().to_vec(), sample as usize));
+    }
+
+    /// A subscriber's row hands a stretch of samples that differ in their payload to its C
+    /// callback through one marshal, its payload read anew for each, the thread marked inside a
+    /// callback once for the stretch; a stretch whose step writes no sample hands its first alone.
+    /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
+    /// whose payload view is not written again.
+    #[test]
+    fn a_stretch_is_handed_through_one_marshal_marked_once() {
+        use wz_session_core::callbacks::SampleCallback;
+        let mut read: Vec<(Vec<u8>, usize)> = Vec::new();
+        let context = core::ptr::from_mut(&mut read).cast::<c_void>();
+        let sink = subscriber_sink(CClosure::uncounted(context, Some(read_stretch), None), None);
+        let payloads: [&[u8]; 3] = [b"one", b"two-two", b"3"];
+        let mut sample = SampleRef::new(
+            "demo/run",
+            payloads[0],
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        let mut at = 1;
+        let marks = crate::ffi::InCallback::marks();
+        sink.hand_each(&mut sample, true, |sample| {
+            let Some(payload) = payloads.get(at) else {
+                return false;
+            };
+            at += 1;
+            sample.payload = payload;
+            true
+        });
+        assert_eq!(
+            crate::ffi::InCallback::marks(),
+            marks + 1,
+            "one mark for the stretch"
+        );
+        let heard: Vec<&[u8]> = read.iter().map(|(payload, _)| payload.as_slice()).collect();
+        assert_eq!(heard, payloads, "each sample's payload, in order");
+        assert!(
+            read.iter().all(|&(_, lent)| lent == read[0].1),
+            "one marshal lent for the stretch"
+        );
+        read.clear();
+        let mut alone =
+            SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
+        sink.hand_each(&mut alone, true, |_| false);
+        assert_eq!(read.len(), 1, "the first sample is handed alone");
+        assert_eq!(read[0].0, b"alone");
+        drop(sink);
     }
 
     /// What a C callback read of the sample it was handed, through the program's accessors.

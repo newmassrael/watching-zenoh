@@ -396,6 +396,7 @@ compile_error!(
 );
 
 pub mod abi;
+mod owned_rule;
 // The registry of the doors of every owned type, which the test of the one rule after a move walks.
 #[cfg(test)]
 mod owned_rows;
