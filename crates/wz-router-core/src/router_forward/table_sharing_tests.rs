@@ -97,22 +97,25 @@ fn bring_records(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessa
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            0,
-            0,
-            Some(keyexpr),
-        )
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
+            id: 0,
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build declare"),
     ))
 }
 
 fn undeclare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_undeclare_subscriber_with_keyexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            keyexpr,
-        )
+        wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+            id: 0,
+            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build undeclare"),
     ))
 }
@@ -420,12 +423,13 @@ fn the_writes_of_an_admission_measured_against_the_faces_already_up() {
         waits[4].time(|| bring(&fwd, face, NetworkMessage::Interest(interest)));
         #[cfg(feature = "routing-token-tables")]
         {
-            let token = build_declare_token(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                1,
-                0,
-                Some(&own),
-            )
+            let token = wz_session_core::lent_control::LentDeclaration::Token {
+                id: 1,
+                mapping_id: 0,
+                suffix: Some(&own),
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build token");
             waits[5].time(|| bring(&fwd, face, NetworkMessage::Declare(Box::new(token))));
         }
@@ -1081,19 +1085,24 @@ fn the_declarations_of_one_face_measured_against_their_count() {
             let mut frame = Vec::with_capacity(per_frame);
             for _ in 0..total / 2 {
                 last_id += 1;
-                let declare = build_declare_queryable_with_id_info(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    last_id,
-                    "demo/beside/admin",
-                    QueryableInfo::local(false),
-                )
+                let declare = wz_session_core::lent_control::LentDeclaration::Queryable {
+                    id: last_id,
+                    mapping_id: 0,
+                    suffix: Some("demo/beside/admin"),
+                    info: QueryableInfo::local(false),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("build queryable");
                 for message in [
                     declare,
-                    build_undeclare_queryable(
-                        wz_session_core::policy::DeclareQosExt::Stamped,
-                        last_id,
-                    ),
+                    wz_session_core::lent_control::LentDeclaration::UndeclareQueryable {
+                        id: last_id,
+                        key: None,
+                    }
+                    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                    .read_back()
+                    .expect("a retraction"),
                 ] {
                     frame.push(NetworkMessage::Declare(Box::new(message)));
                     if frame.len() == per_frame {
@@ -1157,20 +1166,26 @@ fn subscriber_and_publisher() -> (
 fn declarations_in_order() -> Vec<NetworkMessage> {
     let declare = |id: u64, keyexpr: &str| {
         NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                id,
-                0,
-                Some(keyexpr),
-            )
+            wz_session_core::lent_control::LentDeclaration::Subscriber {
+                id: id,
+                mapping_id: 0,
+                suffix: Some(keyexpr),
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build declare"),
         ))
     };
     let undeclare = |id: u64| {
-        NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            id,
-        )))
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+                id: id,
+                key: None,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("a retraction"),
+        ))
     };
     vec![
         declare(1, "demo/a"),
@@ -1252,12 +1267,13 @@ fn a_frame_of_more_declarations_than_a_write_holds_is_published_once_per_bound()
     let frame = (1..=count as u64)
         .map(|id| {
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    0,
-                    Some(format!("demo/bound/{id}").as_str()),
-                )
+                wz_session_core::lent_control::LentDeclaration::Subscriber {
+                    id: id,
+                    mapping_id: 0,
+                    suffix: Some(format!("demo/bound/{id}").as_str()),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("build declare"),
             ))
         })
@@ -1285,11 +1301,12 @@ fn a_put_between_declarations_of_one_frame_is_routed_by_the_one_before_it() {
     sink.reset();
     let alias = |id: wz_session_core::wire_id::ExprId, keyexpr: &str| {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                id,
-                keyexpr,
-            )
+            wz_session_core::lent_control::LentDeclaration::Keyexpr {
+                mapping_id: core::num::NonZero::new(id).expect("a keyexpr id"),
+                suffix: keyexpr,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("kexpr"),
         ))
     };
@@ -1374,11 +1391,12 @@ fn a_declaration_between_puts_of_one_frame_ends_the_read() {
     bring(&fwd, SUBSCRIBER, declare_sub("demo/a"));
     let (reads, sent) = (fwd.frame_table_reads(), fwd.data_sent());
     let alias = NetworkMessage::Declare(Box::new(
-        wz_session_core::declare_build::build_declare_kexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            5,
-            "demo/a",
-        )
+        wz_session_core::lent_control::LentDeclaration::Keyexpr {
+            mapping_id: core::num::NonZero::new(5).expect("a keyexpr id"),
+            suffix: "demo/a",
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("kexpr"),
     ));
     let aliased = NetworkMessage::Push(Box::new(
