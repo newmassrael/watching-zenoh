@@ -159,6 +159,10 @@ face took between the two holds is passed for the next free one. Estimate 150 to
 **AC-4, the accepted socket's options as one row.** The options a connection takes (close-on-exec,
 non-blocking, `TCP_NODELAY`, keep-alive) are one table walked by the call that sets the dialled
 socket's (`net::set_flag`), as zenoh-pico's are a row of calls of one form. Estimate 50 to 150 B.
+Written: `connection_options` sets Nagle off and keep-alive, one body for both dials and the
+accept; close-on-exec and non-blocking are not socket options, so on Linux the accept itself sets
+them (`accept4` with `SOCK_CLOEXEC | SOCK_NONBLOCK`), deleting the two `fcntl` calls there; a
+kernel whose accept takes no flags keeps them.
 
 ## 6. Targets, by case
 

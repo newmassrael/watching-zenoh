@@ -44,11 +44,13 @@ use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 
+#[cfg(not(target_os = "linux"))]
+use crate::net::set_close_on_exec;
 #[cfg(target_os = "macos")]
 use crate::net::set_no_sigpipe;
 use crate::net::{
-    call_at, errno, family_of, name_of, open_socket, poll_writable, set_close_on_exec, set_flag,
-    set_nonblocking, set_option, PosixNetError,
+    call_at, errno, family_of, name_of, open_socket, poll_writable, set_flag, set_nonblocking,
+    set_option, PosixNetError,
 };
 
 /// One connected TCP socket on the host, of the family of the address it connected to.
@@ -93,6 +95,18 @@ fn keep_alive(fd: c_int, keepalive: TcpKeepalive) -> Result<(), PosixNetError> {
         }
         TcpKeepalive::OsDefault => Ok(()),
     }
+}
+
+/// Set the options every TCP connection of this host takes, dialled or accepted, in one row of
+/// calls of one form (`set_flag`): Nagle off (`TCP_NODELAY`), then the kernel's probes where
+/// `keepalive` is on (`keep_alive`), as zenoh-pico sets an accepted connection's options in a row
+/// of `setsockopt`s (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `if (setsockopt(con_socket, IPPROTO_TCP, TCP_NODELAY, (void *)&flags, sizeof(flags)) < 0) {`).
+/// Out of line: each dial and the accept set them by this one body.
+#[inline(never)]
+fn connection_options(fd: c_int, keepalive: TcpKeepalive) -> Result<(), PosixNetError> {
+    set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
+    keep_alive(fd, keepalive)
 }
 
 /// The flags of a stream's send: a peer that closed the stream is the send's `EPIPE` and not a
@@ -153,8 +167,7 @@ impl PosixTcpSocket {
             peer: to,
         };
         size_buffers(fd, buffers)?;
-        set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
-        keep_alive(fd, keepalive)?;
+        connection_options(fd, keepalive)?;
         call_at(fd, to, libc::connect).map_err(PosixNetError::Connect)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         this.learn_ends()?;
@@ -209,8 +222,7 @@ impl PosixTcpSocket {
             peer: to,
         };
         size_buffers(fd, buffers)?;
-        set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
-        keep_alive(fd, keepalive)?;
+        connection_options(fd, keepalive)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         match call_at(fd, to, libc::connect) {
             // Under way, which `connected` reads; a signal does not stop it either.
@@ -573,6 +585,20 @@ impl StreamListen for PosixTcpListener {
     }
 
     fn accept(&self, into: &mut Option<PosixTcpSocket>) -> Taken {
+        // Linux's accept makes the connection close-on-exec and non-blocking in the same call, as
+        // a dialled socket is (`net::open_socket`, `set_nonblocking`).
+        #[cfg(target_os = "linux")]
+        // SAFETY: a null address and length ask for no peer name; the descriptor is this
+        // listener's own.
+        let fd = unsafe {
+            libc::accept4(
+                self.fd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
         // SAFETY: a null address and length ask for no peer name; the descriptor is this
         // listener's own.
         let fd = unsafe { libc::accept(self.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
@@ -587,13 +613,14 @@ impl StreamListen for PosixTcpListener {
             peer: self.local,
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to
-        // take, and the close is the answer its peer already has. The accepted socket is
-        // close-on-exec and non-blocking, as a dialled one is; the flag is set, not inherited,
-        // since a BSD accept passes the listener's `O_NONBLOCK` on and Linux's does not.
-        let set = set_close_on_exec(fd).is_ok()
-            && set_nonblocking(fd, true).is_ok()
-            && set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).is_ok()
-            && keep_alive(fd, self.keepalive).is_ok();
+        // take, and the close is the answer its peer already has. Where the accept takes no flags
+        // (Neutrino's, the BSDs'), the accepted socket is made close-on-exec and non-blocking here,
+        // the flag set, not inherited, since a BSD accept passes the listener's `O_NONBLOCK` on.
+        #[cfg(not(target_os = "linux"))]
+        let set = set_close_on_exec(fd).is_ok() && set_nonblocking(fd, true).is_ok();
+        #[cfg(target_os = "linux")]
+        let set = true;
+        let set = set && connection_options(fd, self.keepalive).is_ok();
         // And on macOS kept from SIGPIPE as a dialled one is (`net::open_socket`), whatever the
         // listener's own setting passed on.
         #[cfg(target_os = "macos")]
@@ -1939,6 +1966,26 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("no connection arrived");
+    }
+
+    /// An accepted connection is close-on-exec and non-blocking, as a dialled one is, whichever
+    /// call of the kernel's made it so (Linux's accept itself, the others' `fcntl`). Turned red by
+    /// an accept that leaves either flag off (the `accept4` flags, or the calls where the accept
+    /// takes none).
+    #[test]
+    fn an_accepted_connection_is_close_on_exec_and_non_blocking() {
+        let (listener, port) = listening();
+        let _far = std_connect(port);
+        let near = accepted(&listener);
+        // SAFETY: plain system calls on the accepted socket's own descriptor.
+        let (fd_flags, status) = unsafe {
+            (
+                libc::fcntl(near.fd, libc::F_GETFD),
+                libc::fcntl(near.fd, libc::F_GETFL),
+            )
+        };
+        assert!(fd_flags & libc::FD_CLOEXEC != 0, "close-on-exec");
+        assert!(status & libc::O_NONBLOCK != 0, "non-blocking");
     }
 
     #[test]
