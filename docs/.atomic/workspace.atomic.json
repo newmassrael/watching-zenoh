@@ -6313,6 +6313,39 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6104": {
+      "decision_summary": "Replacement WW-ROW step 2 of 5 (R1b): a pump reads its clock off its session's actions, so one epoch holds by structure and the clock argument leaves the public API.",
+      "changes_bullets": [
+        "LinkSession loses its clock field; PumpFields.clock, SessionPump constructors, run_session, session_task, PumpSlots::claim, OwnedPump::try_new, spawn_owned_session and lwip spawn_session lose the clock argument.",
+        "Tests that gave pump and actions different clocks now give one."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets in 15 forms rc0; named tests in runtime-coop, lwip, mcu, acceptor and capi-coop pass; static gates rc0; no merges.",
+        "Kind: structural replacement WW-ROW, step 2 of 5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "mcu dial::tests::a_dial_for_a_node_holds_the_session_to_that_node fails before this step too; owned by this lane."
+      ]
+    },
+    "Round 6105": {
+      "decision_summary": "A lane runs the heap tests of a face's loss in the build where faces are watched.",
+      "changes_bullets": [
+        "nondefault_test_legs.toml gains the row wz-capi-coop:tests::redial_heap::, hook, token connectivity; c1bnl_leg_weights.tsv a weight-0 row."
+      ],
+      "verification_bullets": [
+        "bx test --features connectivity tests::redial_heap:: 8 passed; row_table --check, nondefault_feature_legs_gate --check, static gates rc0.",
+        "Kind: defect fix (lane gap); carries the loss-test fix it needs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
