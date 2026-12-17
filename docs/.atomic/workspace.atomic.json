@@ -6778,6 +6778,22 @@
       "carry_forward_bullets": [
         "Regenerate the transport models for the clock lease (E1)."
       ]
+    },
+    "Round 6131": {
+      "decision_summary": "Repay a main red: the interest form is imported only where it is built, so a session core built without alloc has no unused import.",
+      "changes_bullets": [
+        "session-core interest_build.rs: the InterestForm import moves under cfg(feature = \"alloc\") with its users."
+      ],
+      "verification_bullets": [
+        "check wz-runtime-coop session-slot,dtls without defaults rc0; clippy wz-session-core --all-targets rc0.",
+        "Kind: defect fix (warning red from 6138b01add), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
