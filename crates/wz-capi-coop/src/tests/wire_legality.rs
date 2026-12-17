@@ -80,6 +80,7 @@ fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
 /// A session of a router's role with no routing node, listening at [`LISTENER_AT`] and holding a
 /// subscriber on [`CONTROL_KEY`]: what a document of mode `router` opens in a build without the
 /// router (`open_plan`), which tells its faces what it declares as a peer does.
+#[cfg(feature = "liveliness")]
 fn a_router_listener(sim: &Sim) -> HandedSession {
     holding_the_control(sim.open_handed(
         SESSION_HOST,
