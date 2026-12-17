@@ -74,8 +74,8 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::FoundPorts;
 pub use wait::{
-    face_waits, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent, RowsLent, WaitRoom,
-    WaitedFaces,
+    face_waits, seat_wait, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent, RowsLent,
+    SeatWaits, WaitRoom, WaitedFaces,
 };
 
 /// The number a session knows one of its faces by.
@@ -3727,6 +3727,14 @@ where
     }
 }
 
+/// Count one change of a port in the supervisor's two counts, `moves` and `ports`
+/// (`LinkSupervisor::port_moved`), reached field by field where the ports are borrowed apart.
+#[cfg(feature = "listen")]
+fn count_port(moves: &mut u32, ports: &mut u32) {
+    *moves = moves.wrapping_add(1);
+    *ports = ports.wrapping_add(1);
+}
+
 /// A session's faces, dials and ports over the network `L`, each face kept as the session's
 /// record `F` at a place of its own in the table `P`. The first place is the dial role's face's,
 /// which is never taken out.
@@ -3751,6 +3759,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// session that moved its links on compares, to move them again only once one may have
     /// changed ([`Self::moves`]). Wraps; only its change is read.
     moves: u32,
+    /// How often a port was changed or came to be asked: what the session's own entries of a
+    /// read's wait are read off beside the dials (`Self::entries_moves`). Wraps; only its change
+    /// is read.
+    #[cfg(feature = "listen")]
+    ports_moves: u32,
     /// The node the dial role's face stands by for while another face holds it: read where its
     /// handshake ended, kept until no other face holds the node. Only the dial role stands by.
     #[cfg(feature = "listen")]
@@ -3848,6 +3861,8 @@ impl<
             port_waker: None,
             next_face: 1,
             moves: 0,
+            #[cfg(feature = "listen")]
+            ports_moves: 0,
             generation: RisingCount::default(),
             #[cfg(feature = "listen")]
             stood_by: None,
@@ -4052,6 +4067,15 @@ impl<
     /// Count one reach of a face or a port to change it ([`Self::moves`]).
     fn moved(&mut self) {
         self.moves = self.moves.wrapping_add(1);
+    }
+
+    /// Count one change of a port, or of the dials and ports together, as a reach ([`Self::moves`])
+    /// and as a change of the session's own entries of a read's wait (`Self::entries_moves`).
+    fn port_moved(&mut self) {
+        #[cfg(feature = "listen")]
+        count_port(&mut self.moves, &mut self.ports_moves);
+        #[cfg(not(feature = "listen"))]
+        self.moved();
     }
 
     /// The count of the changes of the faces' links since the session began: what a send planned
@@ -4264,7 +4288,7 @@ impl<
         row: usize,
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
-        self.moved();
+        self.port_moved();
         #[cfg(any(feature = "quic", feature = "serial"))]
         if let Some(waker) = &self.port_waker {
             listener.wake_on_progress(waker);
@@ -4393,13 +4417,13 @@ impl<
                 listening.pace = Some(pace);
                 listening.on = None;
                 listening.sleep(false);
-                self.moves = self.moves.wrapping_add(1);
+                count_port(&mut self.moves, &mut self.ports_moves);
             }
             // A port that never listened has no listener to hold its row: it is kept apart.
             #[cfg(feature = "listen-in-background")]
             _ => {
                 Self::keep_apart(ports.rows(), row, pace, at_us);
-                self.moves = self.moves.wrapping_add(1);
+                self.port_moved();
             }
             #[cfg(not(feature = "listen-in-background"))]
             _ => {}
@@ -4434,7 +4458,7 @@ impl<
     /// Let go of the port in `row`.
     #[cfg(feature = "listen")]
     pub fn let_go_port(&mut self, row: usize) {
-        self.moved();
+        self.port_moved();
         if let Some(slot) = self.ports.edit().rows().get_mut(row) {
             *slot = PortRow::Free;
         }
@@ -4493,8 +4517,15 @@ impl<
         }
         if self.ports.held() != held {
             self.ports.edit().hold(held);
-            self.moved();
+            self.port_moved();
         }
+    }
+
+    /// Whether a hold of the ports as `held` asks would change them ([`Self::hold_ports`]): what
+    /// a session that keeps its own entries of a wait apart reads to know they moved.
+    #[cfg(feature = "listen")]
+    pub fn hold_owed(&self, held: bool) -> bool {
+        self.holds_ports() && self.ports.held() != held
     }
 
     /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready
@@ -4554,14 +4585,15 @@ impl<
             .map(|(made, ())| made);
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
-        // gathered anew reads it, which a read on its kept set would not gather. A port whose
-        // accept starts no work is not asked again (`LinkListener::accept_may_start_work`).
+        // gathered anew reads it, which a wait on the seat written before would not name. A
+        // port whose accept starts no work is not asked again
+        // (`LinkListener::accept_may_start_work`).
         if listener.accept_may_start_work()
             && listening.on.is_some()
             && !listener.asked_when_ready()
         {
             listening.on = None;
-            self.moves = self.moves.wrapping_add(1);
+            count_port(&mut self.moves, &mut self.ports_moves);
         }
         Some(match accepted {
             Ok(Some(opened)) => {
@@ -5399,7 +5431,7 @@ impl<
 
     /// Let go of every dial under way, whose connection is then not made, and of every port.
     pub fn end_dials_and_ports<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P) {
-        self.moved();
+        self.port_moved();
         for (_, place) in faces.placed_mut() {
             if place.face.link_mut().end_dialing() {
                 Dial::let_go_in(place.dials);
@@ -5440,7 +5472,7 @@ impl<
         mut each: impl FnMut(&mut F),
     ) {
         self.regenerated();
-        self.moved();
+        self.port_moved();
         #[cfg(feature = "listen")]
         self.ports.edit().rows().clear();
         for (_, place) in faces.placed_mut() {
@@ -7737,7 +7769,7 @@ mod tests {
 
     /// A port whose accept, asked once a wait found it ready, set work of its own under way is
     /// asked at every step from then on, before any wait reads it again: what the work waits for
-    /// is no wait the port named, and a read on its kept set gathers none anew. CONTROL: a port
+    /// is no wait the port named, and a wait on the seat written before names none. CONTROL: a port
     /// whose accept starts nothing is asked again only once a wait finds it ready, and so is one
     /// that says no accept of its starts work (`LinkListener::accept_may_start_work`), which is not
     /// asked how it stands after an accept. Turned red by an `accept_at` that leaves the port named
@@ -13621,7 +13653,8 @@ mod tests {
     /// # Control
     ///
     /// The entry found ready is named. A wait that cut its buffer to what it found reds the
-    /// buffer's length, and the second wait would wait on one entry.
+    /// buffer's length, and the second wait would wait on one entry. A `IdleWait::found_any` that
+    /// read the entries rather than what the wait found reds the second wait's answer.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it() {
@@ -13658,11 +13691,24 @@ mod tests {
         wait.wait(&stack, |_| panic!("no sleep"));
         assert_eq!(wait.found(), [last], "CONTROL: the entry found ready");
         assert!(
+            wait.found_any(),
+            "a wait that found an entry found something"
+        );
+        assert!(
             matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
             "the buffer kept whole"
         );
         wait.wait(&stack, |_| panic!("no sleep"));
         assert!(wait.found().is_empty(), "the next wait found nothing");
+        assert!(
+            !wait.found_any(),
+            "a wait that ended at its time found nothing"
+        );
+        assert!(
+            IdleWait::None.found_any(),
+            "input held already is something"
+        );
+        assert!(!IdleWait::Sleep(1).found_any(), "a sleep finds nothing");
         assert!(
             matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
             "and waited on both"
@@ -13803,13 +13849,11 @@ mod tests {
     }
 
     /// A face's entry names its row as a port's does, a row past what a port's tag holds among
-    /// them, and a wait gathered over the faces is steady where every face names its input by its
-    /// row and no entry waits for room. CONTROL: a face that owes nothing, with room for its entry,
-    /// is steady. Turned red by an entry gathered with no row (`LinkWait::of_face` unread in
-    /// `LinkSupervisor::idle_wait`), by a face's tag as narrow as a port's, by a wait that asks
-    /// for room read as steady, or by one that left an entry out for want of room read so.
+    /// them, in a wait gathered over the faces whatever the face owes. Turned red by an entry
+    /// gathered with no row (`LinkWait::of_face` unread in `FaceEntry::of`), or by a face's tag
+    /// as narrow as a port's.
     #[test]
-    fn a_faces_wait_names_its_row_and_a_wait_over_every_face_is_steady() {
+    fn a_faces_wait_names_its_row() {
         let on = WaitOn::Socket(3);
         assert_eq!(LinkWait::input(on).of_face(4).face_row(), Some(4));
         assert_eq!(LinkWait::input(on).of_face(4).port_row(), None);
@@ -13837,7 +13881,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let group = LinkWait::input(WaitOn::Socket(9));
-        for (owes, room, steady) in [(false, 2, true), (true, 2, false), (false, 1, false)] {
+        for (owes, room) in [(false, 2), (true, 2), (false, 1)] {
             let link = Link::Placed(waited_wire(&local, on, owes));
             let mut faces: Supervised<Net> = Supervised::new(
                 Net,
@@ -13856,15 +13900,13 @@ mod tests {
                 Some(0),
                 "the face's entry names its row (owes {owes}, room {room})"
             );
-            assert_eq!(wait.steady(), steady, "owes {owes}, room {room}");
             faces.waited(wait);
         }
     }
 
-    /// The ports a read's waits found ready are asked in the order the waits found them, its own
-    /// wait's before its kept set's, each until it is passed, the entries that name no port passed
-    /// over; a wait not made on entries finds none. Turned red by a pass that skips the port after
-    /// the one passed, or a second wait not read once the first is done.
+    /// The ports a read's wait found ready are asked in the order the wait found them, each until
+    /// it is passed, the entries that name no port passed over; a wait not made on entries finds
+    /// none. Turned red by a pass that skips the port after the one passed.
     #[cfg(feature = "listen")]
     #[test]
     fn the_ports_the_waits_found_are_asked_in_turn() {
@@ -13874,26 +13916,26 @@ mod tests {
                 LinkWait::port(WaitOn::Socket(9), 2, false),
                 LinkWait::input(WaitOn::Wake(1)),
                 LinkWait::port(WaitOn::Socket(8), 0, false),
+                LinkWait::port(WaitOn::Socket(7), 1, true),
             ],
             0,
         );
-        let kept = IdleWait::on(vec![LinkWait::port(WaitOn::Socket(7), 1, true)], 0);
-        let mut found = FoundPorts::of([Some(&own), Some(&kept)]);
+        let mut found = FoundPorts::of(Some(&own));
         assert_eq!(found.row(), Some(2));
         assert_eq!(found.row(), Some(2), "asked again until passed");
         found.pass();
         assert_eq!(found.row(), Some(0), "the wake passed over");
         found.pass();
-        assert_eq!(found.row(), Some(1), "the kept set's after the read's own");
+        assert_eq!(found.row(), Some(1), "the last entry's port");
         found.pass();
         assert_eq!(found.row(), None);
         let sleep = IdleWait::Sleep(5);
         assert_eq!(
-            FoundPorts::of([Some(&sleep), None]).row(),
+            FoundPorts::of(Some(&sleep)).row(),
             None,
             "a sleep finds no port"
         );
-        assert_eq!(FoundPorts::of([None, None]).row(), None);
+        assert_eq!(FoundPorts::of(None).row(), None);
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as
@@ -14454,7 +14496,9 @@ mod tests {
     /// on as before. Each change of the hold is a move of the ports; holding them again is none.
     /// CONTROL: before the hold, the port, asked at every look, is asked and waited on. Turned red
     /// by a held port that is asked (`accept_at`), waited on or looked at again (`idle_wait`), or
-    /// counted to ask, or by a hold that is not let go.
+    /// counted to ask, or by a hold that is not let go. A hold the ports do not have is owed
+    /// (`hold_owed`), which a seat that keeps the session's own entries reads to know they moved
+    /// before the hold is made; turned red too by a `hold_owed` that reads the hold asked alone.
     #[cfg(feature = "listen")]
     #[test]
     fn held_ports_are_neither_asked_nor_waited_on_until_let_go() {
@@ -14491,9 +14535,19 @@ mod tests {
         assert!(faces.ports_to_ask(), "CONTROL: a port asked at every look");
         assert_eq!(wait_of(&mut faces), (true, false), "CONTROL: waited on");
 
+        assert!(
+            faces.links.hold_owed(true),
+            "a hold the ports do not have is owed"
+        );
+        assert!(!faces.links.hold_owed(false), "nor one they have");
         let moves = faces.moves();
         faces.links.hold_ports(true);
         assert_ne!(faces.moves(), moves, "a hold is a move of the ports");
+        assert!(
+            !faces.links.hold_owed(true),
+            "held, the hold is owed no more"
+        );
+        assert!(faces.links.hold_owed(false), "and a let-go is");
         let moves = faces.moves();
         faces.links.hold_ports(true);
         assert_eq!(faces.moves(), moves, "held again, nothing moves");
@@ -14523,10 +14577,15 @@ mod tests {
         let mut faces = supervisor(Link::Idle, 1);
         assert!(!faces.listens(), "CONTROL: no port");
         let moves = faces.moves();
+        assert!(
+            !faces.links.hold_owed(true),
+            "a hold of no port is owed nothing"
+        );
         faces.links.hold_ports(true);
         assert_eq!(faces.moves(), moves, "a hold of no port moves nothing");
         assert!(!faces.links.ports.held(), "nor is it kept");
     }
+
     /// A wake beside the links joins the wait they make, after them; a sleep to the next dial
     /// becomes a wait on the wake for the same time, and so does the sleep of a read the links give
     /// nothing to wait for, for the read's whole bound. CONTROL: without it the same faces sleep.

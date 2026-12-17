@@ -115,12 +115,12 @@ fn put_until_heard(from: &Engine, key: &str, payload: &[u8], heard: &Heard) {
     }
 }
 
-/// A `ws/` listener's read waits on the set it kept between the puts of a client: its port, with
+/// A `ws/` listener's read waits on its seat between the puts of a client: its port, with
 /// no handshake under way, is asked once a wait finds a connection on it, and waited on by its
 /// queue. Turned red by a WebSocket port asked at every step (`WsListener::asked_when_ready`
-/// false), which owes the session a look at each step and keeps every read off its kept set.
+/// false), which owes the session a look at each step and keeps every read off its seat.
 #[test]
-fn a_ws_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn a_ws_listener_s_read_waits_on_its_seat_between_puts() {
     let listener = Stepped::new(open_on(CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
@@ -138,13 +138,13 @@ fn a_ws_listener_s_read_waits_on_its_kept_set_between_puts() {
         ..client_config()
     }));
     put_until_heard(&client, "lab/first", b"first", &at_lab);
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for n in 0u32..20 {
         put_until_heard(&client, "lab/n", &n.to_le_bytes(), &at_lab);
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
 }

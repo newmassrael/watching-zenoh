@@ -245,6 +245,11 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
     fn hold_ports_while_handshaking(&mut self);
 
+    /// Whether the ports are to be held as the handshakes under way stand
+    /// (`Self::hold_ports_while_handshaking`), read where the session's due asks whether the
+    /// reader's seat still holds them as they are (`Timing::seat_moved`).
+    fn ports_held_wanted(&self) -> bool;
+
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
     /// the face is refused, and counted apart when the departures untold alone fill the table
@@ -512,9 +517,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(never)]
     fn hold_ports_while_handshaking(&mut self) {
-        let held = self.engine.config.whatami == WhatAmI::Client
-            || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
+        let held = self.ports_held_wanted();
         self.engine.transport.links.hold_ports(held);
+    }
+
+    fn ports_held_wanted(&self) -> bool {
+        self.engine.config.whatami == WhatAmI::Client
+            || (self.handshakes_full() && !self.engine.policy.accept_pending_close())
     }
 
     // A place whose face went keeps it, its departure untold, until the watchers are told: no
