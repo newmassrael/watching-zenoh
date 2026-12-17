@@ -508,7 +508,7 @@ alloc = [
     "dep:foldhash",
     "dep:zeroize",
     "zeroize/alloc",
-    "dep:wz-heap",
+    "wz-heap/heap",
     "wz-keyexpr-match/alloc",
 ]
 
@@ -572,7 +572,7 @@ action-trace = []
 # test that runs this crate's code on threads under the checker has every access of them searched
 # under the orders it names. Outside a model's run each access is `core`'s. A crate's tests turn it
 # on; no library a program links carries it.
-model = ["dep:wz-host-sync", "wz-host-sync/model"]
+model = ["dep:wz-host-sync", "wz-host-sync/model", "wz-heap/model"]
 
 # `reply-egress-gate` compiles in the egress admission of the replies a session sends
 # (`SessionLinkActions::set_egress_reply_gate`): the access policy's verdict, asked of every
@@ -828,7 +828,7 @@ session-extcompression = ["transport-compression", "codec-frame", "session-unica
 # (the descriptor Vec); NO new external dep at the core (mmap is std, AP-only).
 # R3a is the inert machinery (is_shm always false); the live swap + the Z_EXT_SHM
 # challenge handshake + the zero-copy e2e are R3b (session-extshm).
-transport-shm = ["alloc"]
+transport-shm = ["alloc", "wz-codecs/shm"]
 
 # session-extshm — the scoped Z_EXT_SHM (0x2) establishment handshake (the wz
 # mirror of zenoh's SHM negotiation). Gates the establishment ext codec
@@ -1349,7 +1349,7 @@ pool-monitor = []
 # region policy keeps how far its rows are committed and asks where it adds a slot, a description
 # says which columns are such a map's rows (`bounded::commit_laid_out`), and a pool of chunks may be
 # held to the chunks committed. Off, nothing of it is built and a growth asks nothing.
-commit-rows = []
+commit-rows = ["wz-heap/commit-rows"]
 
 # declarations-synced-event — the observer holds the sinks that are told, once, that the peer's
 # initial declarations are final. Heap closures, so it needs the heap; the host session raises the
@@ -2015,11 +2015,11 @@ link-loss-count = []
 link-loss-detail = ["link-loss-count"]
 
 # `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
-# address, a pipe, a device) or a locator written whole, as an engine that reports its faces by
-# their snapshots keeps one (`face::RowEnds::Written`), and a face's row and what is handed with it
-# hold the two texts in place (`face::EndNames`, `face::LinkTexts`). Named by the links whose ends
-# are names and by the engines that keep snapshots; a build whose links are all IP sockets writes
-# each locator from its address and holds neither text. On by default.
+# address, a pipe, a device), which a face's record keeps beside its row, in place
+# (`face::EndNames`), and an engine that reports its faces by their snapshots reads a row of each
+# link of a snapshot (`face::FaceLinkRow::of_snapshot`). Named by the links whose ends are names
+# and by the engines that keep snapshots; a build whose links are all IP sockets writes each
+# locator from its address and keeps no name. On by default.
 link-end-names = []
 
 # `row-said-at`: each row of a face's link names where the engine that made it keeps what the link
@@ -2134,6 +2134,12 @@ process-runtime = ["dep:wz-platform"]
 # listeners; a build without it has no set.
 listener-sets = ["alloc", "dep:wz-platform"]
 
+# A program's listeners of the session's faces, each a row of the face plane (`face_listener_rows`):
+# its closure behind the row's gate, which every call holds and an undeclaration takes it out
+# under, under the platform's lock (`wz-platform`). The zenoh-pico ABI names it for its transport
+# and link events listeners; a build without it has no rows.
+face-listener-rows = ["alloc", "dep:wz-platform"]
+
 # The queries an engine keeps on the heap past their callbacks (`held_slab`), for an engine whose
 # runtime holds a kept query as a value of its own (the tokio registry's faces, a router node),
 # under the platform's lock (`wz-platform`). The cooperative engine keeps a kept query in the row
@@ -2179,8 +2185,9 @@ wz-runtime-core = { path = "../wz-runtime-core" }
 # nothing outside the two.
 wz-package-face = { path = "../wz-package-face" }
 wz-package-slot = { path = "../wz-package-slot" }
-# The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
-wz-heap = { path = "../wz-heap", optional = true }
+# The heap's one body (`on_use::take_block` / `give_block` re-export it), its heap under `alloc`;
+# and the tables of chunks and the late commits every build lays its pools by, which need no heap.
+wz-heap = { path = "../wz-heap", default-features = false }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
 # statechart (`Engine<ReassemblySlotPolicy<A>>`). Optional, pulled only by
 # the `reassembly` feature. No feature is forced here: the std default
@@ -2323,6 +2330,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The door a test's memory commits through, which records what it was asked
+# (`late_commit::recorded`), for the tests of the tables committed late.
+wz-heap = { path = "../wz-heap", default-features = false, features = ["test-doors"] }
 # The section the tests run the 64-bit word of a core with no 64-bit atomic under
 # (`atomic64::Sectioned`): critical-section's own over the host's lock.
 critical-section = { version = "1", features = ["std"] }

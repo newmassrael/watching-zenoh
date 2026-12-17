@@ -210,7 +210,7 @@ where
     /// starts at zero. A field of another kind has to be read against this, which the pattern below makes
     /// the compiler ask of whoever adds one.
     #[cfg(feature = "alloc")]
-    pub fn try_boxed() -> Option<alloc::boxed::Box<Self>> {
+    pub fn try_boxed() -> Option<wz_heap::Block<Self>> {
         // Exhaustive on purpose: see above.
         let _fields_are_read = |planner: Self| {
             let Self {
@@ -223,16 +223,10 @@ where
             } = planner;
             table.fields_are_read_by_the_boxed_planner();
         };
-        let layout = core::alloc::Layout::new::<Self>();
-        // A planner holds a length and a generation at the least, so its size is never zero, for
-        // which the heap's body would answer no block.
-        let at = crate::on_use::take_block(layout, true)?.cast::<Self>();
-        // SAFETY: the block is zeroed and of the layout of `Self`. Each field of `Self` is valid as
-        // all-zero bytes and is then the field of `new()`: a `heapless::Vec` of length zero (its
-        // buffer is never read below its length), a `usize` count of zero, a `u64` generation of
-        // zero, and `table` is a vector and a count. The block is the global allocator's for that
-        // layout, which `Box` frees with the same one.
-        Some(unsafe { alloc::boxed::Box::from_raw(at.as_ptr()) })
+        // SAFETY: each field of `Self` is valid as all-zero bytes and is then the field of `new()`:
+        // a `heapless::Vec` of length zero (its buffer is never read below its length), a `usize`
+        // count of zero, a `u64` generation of zero, and `table` is a vector and a count.
+        unsafe { wz_heap::Block::try_zeroed() }
     }
 
     /// `open` for `key`, which the authority admitted. A peer already held or being

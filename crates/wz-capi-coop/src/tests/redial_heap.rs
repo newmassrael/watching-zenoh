@@ -480,7 +480,10 @@ enum Watching {
 
 /// The allocations of the reads that take a session's face as lost and tell it, with `watching`
 /// watching the faces, and how many departures the watcher was told, in a world of `seed`. Every
-/// dial after the loss is refused at once, so what is counted is the loss and its telling.
+/// dial after the loss is refused at once, so what is counted is the loss and its telling. The
+/// reads run until the face's life walks its endpoints again, which it does only once the loss
+/// is told: a client's lost link first writes its Close and stands closing until its timeout,
+/// which the reads' waits spend.
 #[cfg(feature = "connectivity")]
 fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     use wz_session_core::face::{
@@ -528,12 +531,20 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
         "the session stands on a face"
     );
 
+    sim.spend_idle_waits();
     lose(router, &dials);
     let allocations = counted(|| {
-        sim.reads_until(&engine, "the face to be lost", || {
-            wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_none()
+        sim.reads_until(&engine, "the face to be lost and told", || {
+            matches!(
+                engine.dial_phase(),
+                Some(LinkPhase::Backoff { .. } | LinkPhase::Dialing { .. })
+            )
         });
     });
+    assert!(
+        wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_none(),
+        "the lost face holds no link"
+    );
     (allocations, downs.load(Ordering::SeqCst))
 }
 
@@ -575,7 +586,7 @@ fn a_face_lost_is_told_to_its_watchers_with_nothing_allocated() {
 
 /// A session watched only after its open holds a face's change in the face's place and tells its
 /// watcher with no memory of the heap: the watch takes a row of the plane's table of watchers, a
-/// change is stamped in the place that holds it, and a hand-out tells it from there. Turned red by
+/// change is held in the place that holds it, and a hand-out tells it from there. Turned red by
 /// a watch that allocates its entry, or by a change held or told through anything but its place.
 #[cfg(feature = "connectivity")]
 #[test]
@@ -583,7 +594,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
     use wz_session_core::face::{
         FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, LinkTexts, NumberedRow, RowEnds,
     };
-    use wz_session_core::face_plane::{Untold, UntoldChange};
+    use wz_session_core::face_plane::{Seat, Untold, UntoldChange};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -632,19 +643,20 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
         let went = row;
         let mut place = Untold::new();
         let allocations = counted(|| {
-            plane.came(&mut place);
-            plane.went(&mut place, went);
-            // Each change told by its stamp, as the plane's hand-out numbers it.
-            while let Some(at) = place.first() {
-                let Some(change) = place.take_first() else {
-                    break;
-                };
+            // The place stands as the dial face's cell, which holds nothing untold of its own.
+            plane.came(&mut place, Seat::new(0));
+            plane.went(&mut place, went, Seat::new(0));
+            // Each change told by the count taken before it, as the plane's hand-out numbers it,
+            // its seat taken out of the plane's queue first.
+            let mut at = 0;
+            while let Some(change) = plane.next_seat().and_then(|_| place.take_first()) {
                 let (kind, row) = match change {
                     UntoldChange::Came(of) => (FaceEventKind::Up, of.unwrap_or(row)),
                     UntoldChange::Went(of) => (FaceEventKind::Down, of),
                 };
                 let told = NumberedRow::new(at, row, LinkTexts::none());
                 plane.tell(kind, &told);
+                at += 1;
             }
         });
         assert_eq!(

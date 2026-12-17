@@ -983,8 +983,8 @@ impl wz_capi_port::SessionApi for RouterState {
     }
 
     // Every watch of the port is the record's, which watches the node once: the node tells a face
-    // from the thread that released the tables, so only the record orders what a history reads
-    // against what is told after it.
+    // from the thread that released the tables, so only the record orders the changes two threads
+    // tell.
     fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Refusal> {
         if RouterState::is_closed(self) {
             return Err(Refusal::Closed);
@@ -1001,18 +1001,6 @@ impl wz_capi_port::SessionApi for RouterState {
 
     fn unwatch_faces(&self, id: u64) -> bool {
         self.engine.face_record.unwatch(id)
-    }
-
-    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        self.engine.face_record.begin_history(self, register);
-    }
-
-    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.engine.face_record.announced_face_link_at(at)
-    }
-
-    fn end_face_history(&self) {
-        self.engine.face_record.end_history();
     }
 
     fn listen_locators(&self) -> Vec<String> {

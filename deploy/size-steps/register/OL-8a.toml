@@ -1,0 +1,10 @@
+title = "DECL to its bound: the core's declare, the engine's row and admission"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-decl"
+estimate = [14872, 16087]
+deletes = ["registry::admit_to", "SessionTables::undeclare_row", "SessionTables::admit_listener", "SessionTables::declare_keyexpr_on"]
+after = ["OL-2a", "OL-3e"]

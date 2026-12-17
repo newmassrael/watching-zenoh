@@ -1306,7 +1306,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: node.role,
@@ -6362,6 +6361,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PlacedCallbacks {
 
 impl wz_capi_port::EngineCallbacks for PlacedCallbacks {
     type Places = TwoPlaces;
+    type FaceListeners = ();
 }
 
 /// A session of the engine over the callbacks `Abi`, opened to `router` by its config's rows.
@@ -6522,6 +6522,7 @@ impl wz_session_core::callbacks::AbiCallbacks for OrderedCallbacks {
 #[cfg(feature = "connectivity")]
 impl wz_capi_port::EngineCallbacks for OrderedCallbacks {
     type Places = OrderedPlaces;
+    type FaceListeners = ();
 }
 
 /// The ABI's places go after every watcher of the session's faces, each copy of its sink let go

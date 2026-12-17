@@ -64,6 +64,13 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
         self.sink.event(event);
     }
 
+    /// Whether the host has room for what it keeps beside a member's row grown past the most the
+    /// table grew to ([`EventSink::room_for_member`]), asked with the lock held.
+    #[inline(always)]
+    pub fn room_for_member(&self) -> bool {
+        self.sink.room_for_member()
+    }
+
     /// The sink, to hand records to.
     #[inline(always)]
     pub fn lend(self) -> &'s mut F {
