@@ -219,7 +219,7 @@ Each step lands on its own, its tests green; the off images stay at 0 at every s
 | 2 | The dial on engine time: `DtlsDial` names its socket's input as its answer wait and its timer as its next look, so a read sleeps until the peer answers or the timer falls due, in place of the 1 ms dial look. | a dial whose peer is silent is looked at at its timer, not every look; a dial is answered at the server's flight. |
 | 3 | Close: close_notify on a link's close, the port frees the peer whose link closed, the cookie lifetime on the engine's clock. | the peer reads the link's close as its peer closing; a port holds no place after its peer's link closed. |
 | 4 | No heap: a dial holds no datagram, its session reading its socket straight into the library's record buffer; a port serves its peers (its one datagram, its key, its peers' table) out of `PortMemory`, which whoever opens it lends it (a `&'static` an image keeps, a box of a host's heap), so a link's place holds the port as two words; `dtls` stops asking `alloc`; the cookie key is the port's own. The host's keys stay in its session's config, which is the host's heap already. | the slot form of `wz-tls-mbedtls` with `dtls` builds; the measured RAM of a `dtls/` link against a `udp/` one. |
-| 5 | One engine everywhere: `dtls_link` in the slot profile, the target refusal replaced by the library check (4), Zephyr's `CONFIG_WZ_DTLS` and `wz_secure_channel`, Windows built as the host. | a Zephyr qemu image dials a host `dtls/` listener; the Windows lane runs `tests::host_dtls`. |
+| 5 | One engine everywhere: the target refusal replaced by the library check (4) (5a); one sealing phase and one port for both engines, the slot profile's DTLS among them (5c, `docs/design/dtls-slot-profile.md`); Zephyr's `CONFIG_WZ_DTLS` and `wz_secure_channel` (5b); Windows built as the host. | a Zephyr qemu image dials a host `dtls/` listener; the Windows lane runs `tests::host_dtls`; the slot tests of the slot note. |
 | 6 | The named profile that turns it on; the on image's measured growth told. | profile census; size of the on image. |
 
 ## 9. What this deletes
@@ -229,4 +229,6 @@ Each step lands on its own, its tests green; the off images stay at 0 at every s
 - The 1 ms dial look for a `dtls/` dial (step 2).
 - `Box` in `datagram.rs`, the dial's datagram buffer, the process's leaked cookie key and its
   mutex (`dtls_cookies`) (step 4).
-- The Linux/QNX `compile_error!` and the Linux/QNX lines of the feature docs (step 5).
+- The Linux/QNX `compile_error!` and the Linux/QNX lines of the feature docs (step 5a).
+- The heap engine's own DTLS dial stage, which steps 1 and 2 built: the pending DTLS dial, the
+  dial's input and timer forwards, `DialAwaiting` (step 5c; the slot note, section 2).
