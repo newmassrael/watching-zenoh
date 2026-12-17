@@ -10869,9 +10869,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut row = row;
             if let Some(tx) = joined {
                 if row.is_none() {
-                    let turn = self.place_turn();
-                    face.place_group_tx(turn.key(), tx);
-                    drop(turn);
+                    {
+                        let turn = self.place_turn();
+                        face.place_group_tx(turn.key(), tx);
+                    }
                     row = self.group_row_place(face);
                 }
                 if let Some(tx) = row.as_mut().and_then(|hold| hold.tx()) {
