@@ -220,11 +220,18 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
         actions.trace_snapshot()
     }));
     std::assert_eq!(handshake, 4, "InitSyn, InitAck, OpenSyn, OpenAck");
+    // Each side's opening keep-alive tick ends at its establishment, so a keep-alive may follow
+    // the handshake in the same turns.
+    let keep_alives_sent = || {
+        read(&runtime, initiator, |actions| actions.trace_snapshot()).send_keep_alive
+            + read(&runtime, acceptor, |actions| actions.trace_snapshot()).send_keep_alive
+    };
+    let opening = keep_alives_sent();
     let after_handshake = pool.stats();
     std::assert_eq!(
         after_handshake.lent,
-        handshake,
-        "each handshake frame left from a slot: {after_handshake:?}"
+        handshake + opening,
+        "each handshake frame and opening keep-alive left from a slot: {after_handshake:?}"
     );
 
     // Idle, established: the only frames now are keep-alives, on each side's own
@@ -241,8 +248,7 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
         read(&runtime, initiator, |actions| actions.trace_snapshot()),
         read(&runtime, acceptor, |actions| actions.trace_snapshot())
     );
-    let keep_alives = read(&runtime, initiator, |actions| actions.trace_snapshot()).send_keep_alive
-        + read(&runtime, acceptor, |actions| actions.trace_snapshot()).send_keep_alive;
+    let keep_alives = keep_alives_sent() - opening;
     std::assert!(
         keep_alives >= 4,
         "CONTROL: the interval carried keep-alives on both sides ({keep_alives})"

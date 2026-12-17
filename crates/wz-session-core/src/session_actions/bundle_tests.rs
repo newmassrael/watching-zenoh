@@ -8902,8 +8902,9 @@ mod link_stamps {
     }
 
     /// An established bundle whose keepalive worker runs, as the machine's `Established` entry
-    /// leaves it, and the session's keepalive interval. The still clock stands at 0, the
-    /// establishment with it, so the first tick ends at the interval.
+    /// leaves it, and the session's keepalive interval, its opening tick judged. The still clock
+    /// stands at 0, the establishment with it, so the tick after the opening one ends at the
+    /// interval.
     #[cfg(feature = "transport-keepalive")]
     fn keeping_alive() -> (
         alloc::sync::Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
@@ -8913,8 +8914,69 @@ mod link_stamps {
         let (actions, link) = bundle();
         actions.enter_established();
         actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 0),
+            crate::lease::KeepAliveCheckOutcome::Emitted,
+            "CONTROL: the opening tick ends at the establishment"
+        );
         let interval = actions.keepalive_interval_ms();
         (actions, link, interval)
+    }
+
+    /// The first tick ends at the establishment, as zenoh-pico's keep-alive task first turns as
+    /// the transport starts: a line silent since then gets its KeepAlive at once, and the ticks
+    /// after end at each interval. Turned red by a first deadline an interval after the
+    /// establishment (`drive::keepalive_deadlines` adding the interval to no tick).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_first_keepalive_tick_ends_at_the_establishment() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        let interval = actions.keepalive_interval_ms();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(0),
+            "the opening tick ends at the establishment"
+        );
+        let before = written();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(check(0), K::Emitted, "the line was silent since the start");
+        assert_eq!(written(), before + 1, "one keepalive for it");
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(interval),
+            "the next tick ends an interval later"
+        );
+        assert_eq!(
+            check(interval - 1),
+            K::WithinInterval,
+            "and runs until then"
+        );
+        assert_eq!(check(interval), K::Emitted);
+        assert_eq!(written(), before + 2);
+    }
+
+    /// A frame the session sent once established, before its opening tick was judged, is speech
+    /// in that tick: no KeepAlive goes with it, as the frame reset the peer's lease. Turned red by
+    /// an opening tick that sends whatever the line said in it.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_frame_sent_at_the_establishment_holds_back_the_opening_keepalive() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        actions.link.tx.transmitted.mark();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let before = written();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(check(0), K::WithinInterval, "the line spoke in it");
+        assert_eq!(written(), before, "no keepalive");
+        let interval = actions.keepalive_interval_ms();
+        assert_eq!(check(interval), K::Emitted, "the next tick was silent");
     }
 
     /// A tick the line was silent in ends in one keepalive, at its end and not before, and that
@@ -9067,7 +9129,7 @@ mod link_stamps {
         assert_eq!(put, Some(Ok(())), "CONTROL: the put left");
         assert_eq!(
             actions.link.stamps().keepalive_tick_at,
-            None,
+            Some(0),
             "a frame writes no stamp"
         );
         let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
@@ -9315,6 +9377,11 @@ mod link_stamps {
             .expect("the heap has room");
         actions.enter_established();
         actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 0),
+            K::Emitted,
+            "CONTROL: the link's opening tick ends at the establishment, its companion's does not"
+        );
         let interval = actions.keepalive_interval_ms();
         let marks = |class, priority| {
             actions.link.tx.transmitted.clear();
@@ -9389,6 +9456,9 @@ mod keep_alive_pace {
             .expect("the heap has room");
         actions.enter_established();
         actions.link.arm_keepalive();
+        // Under `tick` the opening tick ends at the establishment; under `after-last-send` no due
+        // is there yet.
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
         let interval = actions.keepalive_interval_ms();
         (actions, link, interval)
     }

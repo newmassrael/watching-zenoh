@@ -3243,7 +3243,7 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's
 /// keepalive tick, `max(established_at, keepalive_tick_at) + keepalive_interval_ms`,
-/// or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
+/// the establishment itself while no tick has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
 /// the lease deadline watches the PEER's silence, this one watches OURS —
 /// zenoh-pico's keep-alive task wakes every
 /// `_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR` and emits when nothing was
@@ -3324,20 +3324,33 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         .link
         .stamps_while(LinkState::keepalive_armed, LinkState::line_words)?;
     let (_, tick, line) = words;
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    let after_send = paces_after_last_send(actions);
+    #[cfg(not(feature = "carries-keep-alive-after-send"))]
+    let after_send = false;
+    let interval = actions.keepalive_interval_ms();
+    // The first tick ends at the establishment, as zenoh-pico's keep-alive task first turns as the
+    // transport starts (`vendor/zenoh-pico/src/net/session.c` @
+    // `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and then after
+    // each interval: its ticks end at 0, i, 2i.
+    let first = if word_stamp(tick).is_none() && !after_send {
+        0
+    } else {
+        interval
+    };
     // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
     #[cfg(feature = "carries-keep-alive-after-send")]
-    let (tick, line) = if paces_after_last_send(actions) {
+    let (tick, line) = if after_send {
         let sent = actions.link.tx.sent_word();
         (sent, crate::session_actions::later_word(words.0, sent))
     } else {
         (tick, line)
     };
-    let interval = actions.keepalive_interval_ms();
     let line = word_stamp(line);
     // A driver whose hand-over is its write has every frame mark the tick (`emit_on_link`), so
     // the establishment and the tick are all the speech its line has, and no clock is read.
     #[cfg(not(feature = "link-wire-reports"))]
-    let link = line.map(|b| b.saturating_add(interval));
+    let link = line.map(|b| b.saturating_add(first));
     #[cfg(feature = "link-wire-reports")]
     let (link, companion) = {
         let now = actions.clock.now_monotonic_ms();
@@ -3356,7 +3369,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
             None
         };
         // No stamp is below every stamp, so each `max` is the later of those there are.
-        let link = line.max(written).map(|b| b.saturating_add(interval));
+        let link = line.max(written).map(|b| b.saturating_add(first));
         // The companion's line is its own last write and nothing the session marks: its frames
         // never mark the link's tick (`emit_on_link`), and the link's never stand in for it.
         let class = crate::reliability::Reliability::BestEffort;
