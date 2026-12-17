@@ -18,7 +18,8 @@
 //! tell them which links to read run here as they run on a host. The stand-in's end waits in its
 //! own loop, as the stand-in of the host tests does.
 //!
-//! An end receives as the host's datagram link does (`DatagramFlow`): it lends each datagram from a
+//! An end receives as the host's datagram link does (`StreamFlow` over a datagram socket): it lends
+//! each datagram from a
 //! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
 //! told to keep again from there, as the session reads a record's parts where its link lent them
 //! (`tests::in_place`).
@@ -1219,7 +1220,8 @@ impl Net {
 
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
 /// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
-/// link it stands in for (`DatagramFlow`) does: a socket takes a datagram whole, so what fills is a
+/// link it stands in for (`StreamFlow` over a datagram socket) does: a socket takes a datagram
+/// whole, so what fills is a
 /// stream's (`SimStream`).
 pub(super) struct SimEnd {
     net: Net,
@@ -1329,7 +1331,7 @@ impl BoxedLinkDriver for SimEnd {
         Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local, peer))
     }
 
-    // The end reports itself as the UDP link it stands in for reports itself (`DatagramFlow`), so a
+    // The end reports itself as the UDP link it stands in for reports itself (`StreamFlow`), so a
     // face's row reads its kind from the link the world gives as it reads it on a host.
     fn link_subject(&self) -> Option<&LinkSubject> {
         Some(LinkProto::Udp.subject())
@@ -2200,6 +2202,7 @@ impl SimUdpSocket {
 
 impl DatagramSocket for SimUdpSocket {
     type Error = AddressHeld;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     // The world a socket is made in is the thread's, so a stack holds no value of it.
     type Net = ();
@@ -2368,6 +2371,7 @@ pub(super) struct SimStream {
 
 impl StreamSocket for SimStream {
     type Error = StreamReset;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 
@@ -5281,7 +5285,8 @@ fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
 }
 
 /// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
-/// for does (`DatagramFlow`): a socket takes a datagram whole, so the room the test withholds from a
+/// for does (`StreamFlow` over a datagram socket): a socket takes a datagram whole, so the room
+/// the test withholds from a
 /// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
 /// to the same peer, which the same withholding leaves with none. Turned red by an end that names
 /// a wait for room, which a session holds a room's place for where the host's datagram link makes
