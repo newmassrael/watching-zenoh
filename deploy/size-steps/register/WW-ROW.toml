@@ -9,5 +9,7 @@ estimate = [1750, 2600]
 # R2 read by line against api: only the loop's runtime handed to a step and its cap leave the
 # read, so -50 to -150 and not the note's -200 to -400; a row keeps 4 words fewer of RAM.
 # R3 keeps the link cell's bodies, which ports and groups call: -150 to -400 (note 6.1).
-deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced", "OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with"]
+# R5 withdrawn: a row read by its place measured +509 B api against -388 B with the record's one
+# handle (e2d-face-site-steps.md 8.7, 3e925ea266), so DirectPlaced stays (note 6).
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with"]
 after = ["WW-L"]

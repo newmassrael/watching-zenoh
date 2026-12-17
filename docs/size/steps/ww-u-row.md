@@ -126,9 +126,19 @@ the handle in the session's record.
 | R2 | the read column holds the session and its transport as the row's record (`LinkRecord`): the loop's runtime and its iteration cap stay with `SessionPump`, which only a driver that runs a loop holds | `SessionPump` in the direct engine, and in each row its runtime, its count of iterations and its cap (4 words of RAM) | -50 to -150 |
 | R3 | the face's link written in the row's place and not a cell of the session's table: the row is chosen before the link is opened | the link's cell, `CellOwner`/`CellRef` of a face's link, `RowCell` | -150 to -400 (6.1) |
 | R4 | the send half a field of the record under the row's send lock, not parts lent through a place | `FaceSite`'s lend of the parts (with WW-R2's change of it) | -500 to -900 |
-| R5 | the session's record names the row by its place in the table it already walks | `DirectPlaced`'s handle | -100 to -300 |
+| R5 | withdrawn: the session's record names the row by its place in the table it already walks | none | none |
 
-Sum -900 to -2,050 B api. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
+Sum -800 to -1,750 B api, R5 withdrawn.
+
+R5 is withdrawn on a measurement. Naming the row by its place is the form
+`e2d-face-site-steps.md` 8.2 built first and measured in 8.7: each read by place checks the place
+against the rows' count, reads the row's made mark and multiplies by the row's stride, about 35 B
+inlined at 46 reads in api, so that step stood at +509 B api by place and at -388 B with the one
+handle on the row (`3e925ea266`), nostd +1,203 against +31. `DirectPlaced` keeps that handle
+(`faces.rs` @ `pub struct PlacedLink<R: SiteRow> {`). A record that needs no handle is one that lies
+in its row, so a walk of the rows hands it the row: that joins the faces' records, kept under the
+session's lock, to the rows' fields, kept apart from it, and is read again once R4 has cleared
+`FaceSite`'s lend, not as a step of this table. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
 (`reassembly-router`), and where the Router is not lent (api) it is inlined and has no body. Each step lands as it is built, its measured change in the register.
 Every step keeps the tests that read a link's life, its receive and its close green. R1 changes
 `wz-runtime-coop` and the direct engine's making of a pump; it comes first because each later step
