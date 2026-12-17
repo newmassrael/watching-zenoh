@@ -6846,6 +6846,58 @@
       "carry_forward_bullets": [
         "The ship number for this step once measurement works."
       ]
+    },
+    "Round 6135": {
+      "decision_summary": "Repay a main red: the loop's locator directory is made on the heap, so building a loop's peers needs no large stack; the test's 256 KiB limit is kept.",
+      "changes_bullets": [
+        "session-core LocatorDirectory::boxed (alloc) allocates zeroed and writes only locator_len; rows and refused are checked zero-empty by the compiler.",
+        "Six callers move to boxed: FaceLoopIo::new, four accept_loop tests and loop_peers directory_with; the by-value new stays for the MCU static owner."
+      ],
+      "verification_bullets": [
+        "the_peers_of_a_loop_are_built_without_a_large_stack 1 passed (SIGABRT before); new locator_directory test 1 passed; clippy session-core two forms and runtime-tokio two forms rc0; static gates and merge_keeps_parents rc0.",
+        "Kind: defect fix (180 KB frames from ca94e28ad6), pico images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "PeerPlanner::face_down<LoopPorts> has a 41,432 B frame outside the open path."
+      ]
+    },
+    "Round 6136": {
+      "decision_summary": "Repay three main reds in capi-coop and the integration tests: the test router reads an undeclared subscriber's key from the view's kept wire expression, and two all-features compile reds and one clippy red are fixed at their cause.",
+      "changes_bullets": [
+        "capi-coop tests: the router reads UndeclSubscriber's key from gone.wire_expr, the way judged.rs does since 570f2c56c3.",
+        "fragment_pacing.rs and sim.rs items move under cfg(not tx-lend-only) with their readers; registry.rs names SessionLimits by its full path.",
+        "integration noncanon_keys_through_zenohd.rs passes library without a needless deref."
+      ],
+      "verification_bullets": [
+        "capi-coop all-features subscribers_retraction ran=4; clippy capi-coop all-features all-targets rc0; the integration clippy rest is the join_rule red repaid by 6d9564aaa0.",
+        "Kind: defect fix (test and compile reds from 570f2c56c3 and others), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6137": {
+      "decision_summary": "Repay a main red: a batch window around a put on a group takes the session for the put alone; batch_written answers a group-only peer without the lock.",
+      "changes_bullets": [
+        "capi-coop Session::batch_written first reads without the lock: joins_groups, groups_joined and, in the multicast-beside-unicast form, no awake face answer !closed, the reading has_transport and puts_to_groups_alone already use.",
+        "The woken test names each take by its call site."
+      ],
+      "verification_bullets": [
+        "capi-coop group,connectivity,app-transport,listen tests::group and short_writes 124 passed; clippy capi-coop two forms rc0; static gates rc0.",
+        "Kind: defect fix (extra session take from 1f4ec74f8b)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
