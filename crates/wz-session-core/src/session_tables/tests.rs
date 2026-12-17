@@ -8139,6 +8139,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
 #[test]
 fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
     use crate::interest_build::{build_interest_composed, InterestKinds};
+    #[cfg(feature = "declare-relay")]
     use crate::network_message::NetworkMessage;
     use crate::peer_tables::PeerTables;
     use crate::table_view::TableView;
@@ -8179,27 +8180,31 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
         .interest_keys()
         .collect();
     assert_eq!(listed, ["a/**"], "the keyless one is listed by no key");
-    let handed: Vec<Vec<u8>> = peer
-        .hand_over(crate::policy::DeclareQosExt::Stamped)
-        .into_iter()
-        .filter_map(|message| match message {
-            NetworkMessage::Interest(interest) => Some(
-                interest
-                    .try_as_borrowed()
-                    .expect("a borrowed view")
-                    .encode_to_vec(),
-            ),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        handed.contains(&wire(8, Some("a/**"))),
-        "CONTROL: the keyed one is handed over by its key"
-    );
-    assert!(
-        handed.contains(&wire(7, None)) && !handed.contains(&wire(7, Some("**"))),
-        "the keyless one is handed over with no key, not under `**`"
-    );
+    // Handed over by a relay of the peer's declarations, which a build without one has not.
+    #[cfg(feature = "declare-relay")]
+    {
+        let handed: Vec<Vec<u8>> = peer
+            .hand_over(crate::policy::DeclareQosExt::Stamped)
+            .into_iter()
+            .filter_map(|message| match message {
+                NetworkMessage::Interest(interest) => Some(
+                    interest
+                        .try_as_borrowed()
+                        .expect("a borrowed view")
+                        .encode_to_vec(),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            handed.contains(&wire(8, Some("a/**"))),
+            "CONTROL: the keyed one is handed over by its key"
+        );
+        assert!(
+            handed.contains(&wire(7, None)) && !handed.contains(&wire(7, Some("**"))),
+            "the keyless one is handed over with no key, not under `**`"
+        );
+    }
 }
 
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a

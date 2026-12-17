@@ -3988,7 +3988,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups announce by too.
-        let declare = wz_session_core::declare_build::build_group_announcement(
+        let declare = crate::owned_declare::build_group_announcement(
             self.policy().declare_qos_ext(),
             what,
             id,
@@ -4009,7 +4009,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups retract by too.
-        let declare = wz_session_core::declare_build::build_group_retraction(
+        let declare = crate::owned_declare::build_group_retraction(
             self.policy().declare_qos_ext(),
             what,
             id,
@@ -4030,7 +4030,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         mapping_id: core::num::NonZeroU16,
         keyexpr: &str,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-        let declare = wz_session_core::declare_build::build_declare_kexpr(
+        let declare = crate::owned_declare::build_declare_kexpr(
             self.policy().declare_qos_ext(),
             mapping_id.get(),
             keyexpr,
@@ -4051,7 +4051,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
         self.transport.keyexprs.retracted(mapping_id);
-        self.send_declare_to_group(wz_session_core::declare_build::build_undeclare_kexpr(
+        self.send_declare_to_group(crate::owned_declare::build_undeclare_kexpr(
             self.policy().declare_qos_ext(),
             mapping_id,
         ))

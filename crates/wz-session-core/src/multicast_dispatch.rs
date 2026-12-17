@@ -4645,15 +4645,9 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn ns_decl_sub(keyexpr: &str, id: u64) -> crate::network_message::NetworkMessage {
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                0,
-                Some(keyexpr),
-            )
-            .expect("the subscriber builds"),
-        ))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(fx::stamped(
+            fx::declare(fx::decl_subscriber(id, 0, Some(keyexpr))),
+        )))
     }
 
     /// R311y107b — one id-only UndeclareSubscriber `id` (dropped iff `id` is still blocked in
@@ -4667,12 +4661,9 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn ns_undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-            ),
-        ))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(fx::stamped(
+            fx::declare(fx::undecl_subscriber(id)),
+        )))
     }
 
     /// R311y107b §5.21 routing-namespace — a re-JOIN to a KNOWN address with a
@@ -7394,7 +7385,6 @@ mod tests {
     ))]
     #[test]
     fn declared_alias_resolves_inbound_push_to_literal() {
-        use crate::declare_build::build_declare_kexpr;
         use crate::driver_loop::RecordKind;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
@@ -7408,10 +7398,10 @@ mod tests {
             &mut d,
             SRC_A,
             &[
-                NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
-                        .unwrap(),
-                )),
+                NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(fx::decl_kexpr(
+                    5,
+                    "demo/keyexpr",
+                ))))),
                 NetworkMessage::Push(Box::new(build_push_aliased(5, None, b"payload").unwrap())),
             ],
         );
@@ -7468,7 +7458,6 @@ mod tests {
     ))]
     #[test]
     fn each_member_names_its_own_key_by_a_shared_id() {
-        use crate::declare_build::{build_declare_kexpr, build_declare_queryable};
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
         #[cfg(feature = "request-query")]
@@ -7483,13 +7472,10 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
         let mut named = |src, key: &str| -> Vec<Option<String>> {
             let mut messages = vec![
-                NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 2, key).unwrap(),
-                )),
-                NetworkMessage::Declare(Box::new(
-                    build_declare_queryable(crate::policy::DeclareQosExt::Stamped, 3, 2, None)
-                        .unwrap(),
-                )),
+                NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(fx::decl_kexpr(2, key))))),
+                NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(fx::decl_queryable(
+                    3, 2, None,
+                ))))),
             ];
             // A Request is made only where its Query is: a build that writes none has no owned
             // Request to hand the dispatcher.
@@ -7536,7 +7522,6 @@ mod tests {
     ))]
     #[test]
     fn evict_clears_peer_aliases() {
-        use crate::declare_build::build_declare_kexpr;
         use crate::driver_loop::RecordKind;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
@@ -7548,10 +7533,9 @@ mod tests {
         let _ = lent_from(
             &mut d,
             SRC_A,
-            &[NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
-                    .unwrap(),
-            ))],
+            &[NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(
+                fx::decl_kexpr(5, "demo/keyexpr"),
+            ))))],
         );
         assert!(d.close_by_src(SRC_A), "peer A must evict");
 
@@ -7584,7 +7568,6 @@ mod tests {
     ))]
     #[test]
     fn per_peer_alias_table_is_capped() {
-        use crate::declare_build::build_declare_kexpr;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
         use alloc::boxed::Box;
@@ -7596,14 +7579,9 @@ mod tests {
         // Fill the cap with distinct-id DeclKexpr (ids 1..=MAX_ALIASES_PER_PEER).
         let mut fill = vec![];
         for id in 1..=MAX_ALIASES_PER_PEER as crate::wire_id::ExprId {
-            fill.push(NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(
-                    crate::policy::DeclareQosExt::Stamped,
-                    id,
-                    &format!("demo/{id}"),
-                )
-                .unwrap(),
-            )));
+            fill.push(NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(
+                fx::decl_kexpr(id.into(), &format!("demo/{id}")),
+            )))));
         }
         let _ = lent_from(&mut d, SRC_A, &fill);
 
@@ -7614,14 +7592,10 @@ mod tests {
             &mut d,
             SRC_A,
             &[
-                NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(
-                        crate::policy::DeclareQosExt::Stamped,
-                        over,
-                        "demo/overflow",
-                    )
-                    .unwrap(),
-                )),
+                NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(fx::decl_kexpr(
+                    over.into(),
+                    "demo/overflow",
+                ))))),
                 NetworkMessage::Push(Box::new(build_push_aliased(over, None, b"x").unwrap())),
                 NetworkMessage::Push(Box::new(build_push_aliased(1, None, b"x").unwrap())),
             ],
@@ -7730,15 +7704,9 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn decl_sub_literal(id: u64, ke: &str) -> crate::network_message::NetworkMessage {
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                0,
-                Some(ke),
-            )
-            .expect("the subscriber builds"),
-        ))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(fx::stamped(
+            fx::declare(fx::decl_subscriber(id, 0, Some(ke))),
+        )))
     }
 
     /// An ALIASED `DeclareSubscriber(id)` whose keyexpr references the declared
@@ -7755,15 +7723,9 @@ mod tests {
         alias_id: crate::wire_id::ExprId,
         suffix: Option<&str>,
     ) -> crate::network_message::NetworkMessage {
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                alias_id,
-                suffix,
-            )
-            .expect("the subscriber builds"),
-        ))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(fx::stamped(
+            fx::declare(fx::decl_subscriber(id, alias_id, suffix)),
+        )))
     }
 
     /// An id-only `UndeclareSubscriber(id)` (wz undeclare bodies carry no keyexpr).
@@ -7775,12 +7737,9 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-            ),
-        ))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(fx::stamped(
+            fx::declare(fx::undecl_subscriber(id)),
+        )))
     }
 
     /// Drive a message batch through the member's ingress as the group's receive lends a frame
@@ -7830,7 +7789,6 @@ mod tests {
     ))]
     #[test]
     fn mcast_sub_ingest_resolves_alias() {
-        use crate::declare_build::build_declare_kexpr;
         use alloc::boxed::Box;
         use alloc::string::ToString;
         let mut d = running_dispatcher::<4>(5_000);
@@ -7840,10 +7798,9 @@ mod tests {
             &mut d,
             SRC_A,
             alloc::vec![
-                crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/data")
-                        .unwrap(),
-                )),
+                crate::network_message::NetworkMessage::Declare(Box::new(fx::stamped(
+                    fx::declare(fx::decl_kexpr(7, "demo/data"))
+                ),)),
                 decl_sub_aliased(3, 7, None),
             ],
         );
@@ -7921,7 +7878,6 @@ mod tests {
     ))]
     #[test]
     fn mcast_in_place_rejoin_with_new_zid_drops_dead_peer_declarations() {
-        use crate::declare_build::build_declare_kexpr;
         use alloc::boxed::Box;
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
@@ -7930,10 +7886,9 @@ mod tests {
             &mut d,
             SRC_A,
             alloc::vec![
-                crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/aliased")
-                        .unwrap(),
-                )),
+                crate::network_message::NetworkMessage::Declare(Box::new(fx::stamped(
+                    fx::declare(fx::decl_kexpr(7, "demo/aliased"))
+                ),)),
                 decl_sub_literal(3, "demo/data"),
             ],
         );

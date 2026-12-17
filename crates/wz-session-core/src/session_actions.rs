@@ -200,66 +200,15 @@ use crate::handshake_encode::encode_open_chain;
 #[cfg(feature = "session-extauth")]
 use crate::auth_dispatch::AuthDispatch;
 
-// single-source borrowed reply builders (liveliness-token ResponseSink leg).
-// R311y530 — `build_final_reply` dropped: the `DeclFinal` terminator now comes
-// from the UNGATED `declare_build` twin so the same seam serves the
-// session-local subscriber chain (which exists without `liveliness-token`).
-#[cfg(all(feature = "liveliness-token", feature = "routing-namespace"))]
-use crate::declare::local_token::build_token_reply;
-
-// Builder + frame-encode modules are imported by glob. The wire-emit action
-// methods are signature-stable (R311j): their signatures are codec-agnostic
-// and only the bodies are gated, so which builders a given subset actually
-// calls varies by the fine declare-* / pubsub-* / query-* feature, not just
-// the module-level codec. A glob import (exempt from the unused-import lint)
-// absorbs that variation; a per-symbol cfg block would have to mirror every
-// body gate and would silently break under the run-ci subset matrix (the
-// documented hazard the move plan warns about). Each glob is gated only on its
-// module's presence feature; the alloc-only `interest_build` / `frame_encode`
-// modules are always present when this (alloc + session-unicast) module is.
-// Each glob is gated on the union of features under which AT LEAST ONE of its
-// symbols is used (a glob that brings in zero used names is itself flagged
-// unused — the individual-name exemption does not cover an empty glob). The
-// unions mirror the consuming method bodies' gates, NOT the module-presence
-// codec, since a codec can be on while every method that calls the module is
-// gated off (e.g. `liveliness-token` pulls `codec-declare` but uses none of
-// the `declare_build` action builders).
-// R311y350 — `declare-final` LEFT this list when R311y346 deleted
-// `send_declare_final` (138f842), which was the only thing in this file that
-// reached `declare_build` under that feature alone. The list names the features under
-// which the glob IS used; a feature that no longer does belongs out of it, or the
-// import is dead in exactly the subset the comment above predicts (C4c's
-// `liveliness-sub-only` = codec-declare + declare-interest + liveliness-subscriber
-// pulls `declare-final` and reaches no builder).
-// R2386 — the SAME claim survived in this file's TWELVE OTHER `any(..)` gates,
-// which R311y350 did not sweep: the send plumbing (`send_wire`, `emit_on_link`,
-// `select_link`, `session_send_available`, `dispatch_network_message_at`,
-// the frame-or-chain writer, `FrameEmit`, the fragment-credit taker and the two
-// outbound `Declare` match arms) each listed `declare-final` as a feature that
-// ORIGINATES an outbound message. None of them did after 138f842 — the deletion
-// left the feature naming a send seam it can no longer reach, which is the same
-// fossil `declare-final` had just been removed from four lines above. All twelve
-// are gone. The consequence is confined to a build where `declare-final` is the
-// SOLE list member (C4c `liveliness-sub-only`, whose only other declare plane is
-// `declare-interest`): there the outbound `Declare` arm now falls to the no-emit
-// catch arm, which is what the arm's own note already says a build with no
-// origination feature does.
-#[cfg(all(
-    any(
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-    ),
-    feature = "alloc"
-))]
-use crate::declare_build::*;
 // What an interest asks, which the one send of every interest (`send_interest`) takes: gated on
 // `alloc` alone, as that send's signature names it in a build with no `declare-interest` too.
 #[cfg(feature = "alloc")]
 pub use crate::interest_build::InterestAsk;
 #[cfg(feature = "alloc")]
 use crate::interest_build::InterestKinds;
+// The push builders are imported by glob: which of them a build calls varies with the fine
+// pubsub-* and query-* features of the bodies, and a glob absorbs that where a per-name import
+// would have to mirror every body's gate.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 use crate::push_build::*;
 // The answers of the counting accessors, gated as each accessor is.
@@ -3731,21 +3680,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 }
 
-// R283 / R311hn (Track 2) — drain targets for the declarer-side
-// interest-response borrowed emit seam. The registry/observer pass
-// borrowed args (no owned `DeclareOwned` crosses the seam); this AP
-// sink owns the encode by building a `DeclareOwned` and routing it
-// through the inherent `Self::send_declare` (encode via `VecSink` +
-// enqueue). An MCU sink would instead encode through `SliceSink` over
-// a stack buffer. Inherent-method resolution shadows nothing here
-// (these are distinct names from the inherent `send_declare`).
-// R311ho — the reply wire shape has a single source in
-// `wz-session-core::declare::local_token` (`build_token_reply` /
-// `build_final_reply`, borrowed). The AP sink derives the owned form
-// via `Declare::into_owned` and routes it through the inherent
-// `Self::send_declare` (encode via `VecSink` + enqueue); an MCU sink
-// encodes the same borrowed value through `SliceSink`. No reply-shape
-// duplication across profiles.
+// An Interest's answers, written by the one writer of the link's declarations
+// (`LentDeclaration`); a session whose namespace decorates the key reads the answer back as an
+// owned record and decorates that.
 impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R, T> {
     // An Interest's answer leaves as one frame, in the window a drain's replies take.
     fn begin_answer(&self) -> bool {
@@ -3779,9 +3716,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         // A namespace decorates the answer's key, which is done to the owned answer.
         #[cfg(feature = "routing-namespace")]
         if self.rewrites_originated_keys() {
-            return match build_token_reply(token_id, keyexpr, interest_id).and_then(|reply| {
-                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-            }) {
+            let reply = LentDeclaration::TokenReply {
+                token_id,
+                keyexpr,
+                interest_id,
+            };
+            return match reply.written_as(self.declare_form()).read_back() {
                 Ok(declare) => self.send_declare(declare),
                 // An answer that cannot be built is consumed unsent, as one past the bound is.
                 Err(_) => Ok(()),
@@ -3801,10 +3741,11 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
         #[cfg(feature = "routing-namespace")]
         if self.rewrites_originated_keys() {
-            return self.send_declare(crate::declare_build::build_declare_final_reply(
-                self.declare_form(),
-                interest_id,
-            ));
+            let reply = LentDeclaration::FinalReply { interest_id };
+            return match reply.written_as(self.declare_form()).read_back() {
+                Ok(declare) => self.send_declare(declare),
+                Err(_) => Ok(()),
+            };
         }
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Final, None) {
@@ -3853,12 +3794,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         }
         #[cfg(feature = "routing-namespace")]
         if self.rewrites_originated_keys() {
-            return match crate::declare_build::build_declare_subscriber_reply_with_id(
-                self.declare_form(),
+            let reply = LentDeclaration::SubscriberReply {
                 interest_id,
                 subscriber_id,
                 keyexpr,
-            ) {
+            };
+            return match reply.written_as(self.declare_form()).read_back() {
                 Ok(declare) => self.send_declare(declare),
                 Err(_) => Ok(()),
             };
@@ -3904,17 +3845,13 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     ) -> crate::response_sink::ReplySent {
         #[cfg(feature = "routing-namespace")]
         if self.rewrites_originated_keys() {
-            let info = crate::queryable_info::QueryableInfo {
-                complete,
-                distance: 0,
-            };
-            return match crate::declare_build::build_declare_queryable_reply_with_id(
-                self.declare_form(),
+            let reply = LentDeclaration::QueryableReply {
                 interest_id,
                 queryable_id,
                 keyexpr,
-                info,
-            ) {
+                complete,
+            };
+            return match reply.written_as(self.declare_form()).read_back() {
                 Ok(declare) => self.send_declare(declare),
                 Err(_) => Ok(()),
             };
@@ -9125,6 +9062,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => Ok(()),
         })?;
         Ok(d)
+    }
+
+    /// The declaration `written` sent decorated by the session's namespace: the decoration
+    /// rewrites an owned record, so the record is read back from the one writer's bytes.
+    #[cfg(all(
+        feature = "routing-namespace",
+        any(
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn dispatch_decorated(
+        &self,
+        written: crate::lent_control::WrittenDeclaration<'_, '_>,
+    ) -> Result<(), SendDeclareError> {
+        let declare = self.namespace_egress_declare(written.read_back()?)?;
+        self.dispatch_declare(declare, /*reliable=*/ true)
+            .map_err(SendDeclareError::from)
     }
 
     /// §5.21 routing-namespace — the interest counterpart of
@@ -15072,14 +15029,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reconnect replay re-applies the same via `replay_one`.
         #[cfg(feature = "routing-namespace")]
         if self.rewrites_originated_keys() {
-            let declare = crate::declare_build::in_envelope_of(
-                build_declare_kexpr(self.declare_form(), declared.get(), suffix)?,
-                interest,
+            return self.dispatch_decorated(
+                LentDeclaration::Keyexpr {
+                    mapping_id: declared,
+                    suffix,
+                }
+                .written_as(self.declare_form())
+                .in_interest(interest),
             );
-            let declare = self.namespace_egress_declare(declare)?;
-            return self
-                .dispatch_declare(declare, /*reliable=*/ true)
-                .map_err(SendDeclareError::from);
         }
         self.dispatch_written(
             LentDeclaration::Keyexpr {
@@ -15399,6 +15356,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The declaration of the entity `id` of `kind` on `key`, a queryable's completeness with it.
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn entity_declaration(
+        kind: DeclaredKind,
+        id: crate::wire_id::EntityId,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+    ) -> LentDeclaration<'_> {
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        let (id, mapping_id, suffix) = (u64::from(id), key.wire().id(), key.wire().suffix());
+        match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
+                id,
+                mapping_id,
+                suffix,
+            },
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => LentDeclaration::Queryable {
+                id,
+                mapping_id,
+                suffix,
+                info: crate::queryable_info::QueryableInfo::local(complete),
+            },
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => LentDeclaration::Token {
+                id,
+                mapping_id,
+                suffix,
+            },
+        }
+    }
+
     /// Declare the entity `id` of `kind` on `key` by its owned declaration, recorded for the
     /// reconnect replay and sent: the send of a session whose namespace decorates the key. The
     /// cache keeps the key as the session holds it; the declaration on the wire is decorated
@@ -15422,37 +15420,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         complete: bool,
         interest: Option<u64>,
     ) -> Result<(), SendDeclareError> {
-        #[cfg(not(feature = "declare-queryable"))]
-        let _ = complete;
         // A declaration the link's egress gate refuses is consumed, and kept for no replay.
         #[cfg(wz_egress_gate)]
         if self.declaration_refused(kind, key) {
             return Ok(());
         }
+        key.check_outbound(self.params.key_gate)?;
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-        let send = |declare: crate::transport_profile::owned::DeclareOwned| -> Result<(), SendDeclareError> {
-            let declare = crate::declare_build::in_envelope_of(declare, interest);
-            #[cfg(feature = "routing-namespace")]
-            let declare = self.namespace_egress_declare(declare)?;
-            self.dispatch_declare(declare, /*reliable=*/ true)
-                .map_err(SendDeclareError::from)
-        };
+        let what = Self::entity_declaration(kind, id, key, complete);
+        let send =
+            || self.dispatch_decorated(what.written_as(self.declare_form()).in_interest(interest));
         match kind {
             #[cfg(feature = "declare-subscriber")]
             DeclaredKind::Subscriber => {
-                let declare = self.prepare_declare_subscriber(id, key)?;
-                self.declare_subscriber_recorded(id, mapping_id, suffix, || send(declare))
+                self.declare_subscriber_recorded(id, mapping_id, suffix, send)
             }
             #[cfg(feature = "declare-queryable")]
             DeclaredKind::Queryable => {
-                let declare = self.prepare_declare_queryable(id, key, complete)?;
-                self.declare_queryable_recorded(id, mapping_id, suffix, complete, || send(declare))
+                self.declare_queryable_recorded(id, mapping_id, suffix, complete, send)
             }
             #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => {
-                let declare = self.prepare_declare_token(id, key)?;
-                self.declare_token_recorded(id, mapping_id, suffix, || send(declare))
-            }
+            DeclaredKind::Token => self.declare_token_recorded(id, mapping_id, suffix, send),
         }
     }
 
@@ -15545,11 +15533,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let (DeclaredKind::Queryable, Some((mapping_id, suffix)), true) =
             (kind, names, self.rewrites_originated_keys())
         {
-            // A key that cannot be named goes by the id alone, as the heap form's does.
-            let declare =
-                build_undeclare_queryable_on_wire(self.declare_form(), id, mapping_id, suffix)
-                    .and_then(|declare| self.namespace_egress_declare(declare))
-                    .unwrap_or_else(|_| build_undeclare_queryable(self.declare_form(), id));
+            // A key that cannot be named, or decorated, goes by the id alone.
+            let form = self.declare_form();
+            let mut body = crate::lent_control::NamedKeyexpr::empty();
+            let key = self
+                .named_key_body(&mut body, Some((mapping_id, suffix)))
+                .map(crate::lent_control::NamedKeyexpr::ext);
+            let declare = LentDeclaration::UndeclareQueryable { id, key }
+                .written_as(form)
+                .read_back()
+                .and_then(|declare| self.namespace_egress_declare(declare))
+                .or_else(|_| {
+                    LentDeclaration::UndeclareQueryable { id, key: None }
+                        .written_as(form)
+                        .read_back()
+                })?;
             return self.dispatch_declare(declare, /*reliable=*/ true);
         }
         let mut body = crate::lent_control::NamedKeyexpr::empty();
@@ -15719,12 +15717,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // build half is reachable under bare `declare-token` (the `send_declare_token` wrapper
         // path).
         key.check_outbound(self.params.key_gate)?;
-        Ok(build_declare_token(
-            self.declare_form(),
-            u64::from(token_id),
-            key.wire().id(),
-            key.wire().suffix(),
-        )?)
+        Ok(
+            Self::entity_declaration(DeclaredKind::Token, token_id, key, false)
+                .written_as(self.declare_form())
+                .read_back()?,
+        )
     }
 
     /// R311ou — the BUILD half of [`Self::send_declare_subscriber`], mirroring
@@ -15748,12 +15745,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
-        Ok(build_declare_subscriber(
-            self.declare_form(),
-            u64::from(subscriber_id),
-            key.wire().id(),
-            key.wire().suffix(),
-        )?)
+        Ok(
+            Self::entity_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
+                .written_as(self.declare_form())
+                .read_back()?,
+        )
     }
 
     /// A4 — record a declared key expression for reconnect replay and send its declaration, as one
@@ -15872,20 +15868,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
-        let mut declare = build_declare_queryable(
-            self.declare_form(),
-            u64::from(queryable_id),
-            key.wire().id(),
-            key.wire().suffix(),
-        )?;
-        // Stamp the local QueryableInfo completeness (the BestMatching producer
-        // input). DEFAULT / incomplete omits the ext, so a plain queryable stays
-        // byte-identical to before.
-        set_declare_queryable_info(
-            &mut declare,
-            crate::queryable_info::QueryableInfo::local(complete),
-        )?;
-        Ok(declare)
+        Ok(
+            Self::entity_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
+                .written_as(self.declare_form())
+                .read_back()?,
+        )
     }
 
     /// R311ow — record a declared queryable for reconnect replay and send its declaration, as one
@@ -15942,7 +15929,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// declare-subscriber)`-gated, so a build with `declare-subscriber` ON and
     /// `liveliness-token` OFF compiled two callers of a method that did not
     /// exist (E0599). R311y530 fixed the BUILDER half of exactly this — it
-    /// routed the final reply through the ungated `declare_build` twin
+    /// routed the final reply through an ungated writer
     /// precisely so the arm would compile without `liveliness-token` — and
     /// left the SINK it calls still gated on the old feature. Fixing the
     /// producer and not auditing the consumer is the recurring shape; the rule
@@ -17050,20 +17037,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Interest replies need to close a multi-DECLARE reply batch".
     //
     // R311y346 DELETES it. That future arrived and took the other road:
-    // `build_declare_final_reply` (declare_build.rs) is the interest-response
-    // terminator, live in the router (router_forward.rs),
-    // and it stamps the id the wire requires. The stub had ZERO callers and
-    // could not have acquired a correct one -- it dispatched `build_declare_final`
+    // the final reply (`LentDeclaration::FinalReply`) is the interest-response
+    // terminator, and it stamps the id the wire requires. The stub had ZERO callers
+    // and could not have acquired a correct one -- it dispatched `build_declare_final`
     // NEAT, i.e. `interest_id: None`, and pico HARD-ERRORS on a DeclFinal with no
-    // interest_id (`_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN`, declare_build.rs's
-    // own :944-951 note). pico never emits that shape either: every emit runs
-    // through `_z_optional_id_make_some(interest_id)`
+    // interest_id (`_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN`). pico never emits that
+    // shape either: every emit runs through `_z_optional_id_make_some(interest_id)`
     // (vendor/zenoh-pico/src/session/interest.c:185), so even the UNSOLICITED
     // peer-push sends `Some(0)`, not None. So this was not dead code awaiting a
     // caller; it was unreachable code that was wrong by construction.
-    //
-    // `build_declare_final` does NOT orphan on this deletion --
-    // `build_declare_final_reply` reuses it and the codec tests name it.
     //
     // What the stub GESTURED at is real and wz does not have it: pico pushes its
     // whole declaration set to a freshly accepted peer and closes it with
@@ -19690,22 +19672,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let declared = core::num::NonZero::new(mapping_id).ok_or(
                         ReplayDeclarationsError::Declare(SendDeclareError::ReservedMappingIdZero),
                     )?;
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let declare = build_declare_kexpr(self.declare_form(), mapping_id, &suffix)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
-                    self.dispatch_declare_lent(&LentDeclaration::Keyexpr {
+                    let what = LentDeclaration::Keyexpr {
                         mapping_id: declared,
                         suffix: &suffix,
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    #[cfg(feature = "routing-namespace")]
+                    if self.rewrites_originated_keys() {
+                        return self
+                            .dispatch_decorated(what.written_as(self.declare_form()))
+                            .map_err(ReplayDeclarationsError::Declare);
+                    }
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-keyexpr"))]
                 let _ = (mapping_id, suffix);
@@ -19717,28 +19695,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let declare = build_declare_subscriber(
-                            self.declare_form(),
-                            subscriber_id,
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
-                    self.dispatch_declare_lent(&LentDeclaration::Subscriber {
+                    let what = LentDeclaration::Subscriber {
                         id: subscriber_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    #[cfg(feature = "routing-namespace")]
+                    if self.rewrites_originated_keys() {
+                        return self
+                            .dispatch_decorated(what.written_as(self.declare_form()))
+                            .map_err(ReplayDeclarationsError::Declare);
+                    }
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-subscriber"))]
                 let _ = (subscriber_id, mapping_id, suffix);
@@ -19751,38 +19720,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-queryable")]
                 {
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let mut declare = build_declare_queryable(
-                            self.declare_form(),
-                            queryable_id,
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        // Re-stamp the completeness so a complete queryable replays
-                        // complete, not silently incomplete (R311up).
-                        set_declare_queryable_info(
-                            &mut declare,
-                            crate::queryable_info::QueryableInfo::local(complete),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
                     // The completeness is written with it, so a complete queryable replays
                     // complete, not silently incomplete (R311up).
-                    self.dispatch_declare_lent(&LentDeclaration::Queryable {
+                    let what = LentDeclaration::Queryable {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
                         info: crate::queryable_info::QueryableInfo::local(complete),
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    #[cfg(feature = "routing-namespace")]
+                    if self.rewrites_originated_keys() {
+                        return self
+                            .dispatch_decorated(what.written_as(self.declare_form()))
+                            .map_err(ReplayDeclarationsError::Declare);
+                    }
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-queryable"))]
                 let _ = (queryable_id, mapping_id, suffix, complete);
@@ -19794,28 +19747,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let declare = build_declare_token(
-                            self.declare_form(),
-                            token_id,
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
-                    self.dispatch_declare_lent(&LentDeclaration::Token {
+                    let what = LentDeclaration::Token {
                         id: token_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    #[cfg(feature = "routing-namespace")]
+                    if self.rewrites_originated_keys() {
+                        return self
+                            .dispatch_decorated(what.written_as(self.declare_form()))
+                            .map_err(ReplayDeclarationsError::Declare);
+                    }
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-token"))]
                 let _ = (token_id, mapping_id, suffix);
@@ -20921,12 +20865,10 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let declaration = crate::declare::local_token::build_token_reply(3, "lv/a", 7)
-            .expect("a short key is a declaration");
-        let mut want_bytes = [0u8; 64];
-        let mut want = SliceTxBuf::new(&mut want_bytes);
-        wz_codecs::declare::DeclareWire::encode_form(&declaration, &mut TxSink::new(&mut want))
-            .expect("the declaration is written");
+        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
+            .try_as_borrowed()
+            .expect("a fixture has a borrowed view")
+            .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;

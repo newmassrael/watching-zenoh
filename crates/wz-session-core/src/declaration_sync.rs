@@ -324,7 +324,6 @@ mod tests {
     ))]
     #[test]
     fn a_lent_declaration_is_read_as_the_owned_one_is() {
-        use crate::declare_build::build_declare_final_reply;
         use crate::driver_loop::{InPlaceRecord, IterationEvent};
         use sce_forge_runtime::codec::SceCursor;
 
@@ -334,10 +333,10 @@ mod tests {
                 .expect("a borrowed view")
                 .encode_to_vec()
         };
-        let wire = lent(&build_declare_final_reply(
-            crate::policy::DeclareQosExt::Stamped,
+        let wire = lent(&fx::stamped(fx::answering(
+            fx::declare(fx::decl_final()),
             7,
-        ));
+        )));
         let view =
             wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("decodes");
         let record = || {
@@ -355,10 +354,10 @@ mod tests {
         assert!(progress.declared, "a lent declaration is progress");
         assert!(!progress.initial_scope, "interest 7 is not the initial one");
 
-        let initial = lent(&build_declare_final_reply(
-            crate::policy::DeclareQosExt::Stamped,
+        let initial = lent(&fx::stamped(fx::answering(
+            fx::declare(fx::decl_final()),
             crate::extbound::INITIAL_INTEREST_ID,
-        ));
+        )));
         let view = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&initial))
             .expect("decodes");
         let progress = declaration_progress_in(IterationEvent::InPlace(InPlaceRecord::of_frame(

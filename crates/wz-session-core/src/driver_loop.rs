@@ -3690,13 +3690,7 @@ mod record_view_tests {
     ))]
     #[test]
     fn a_lent_declare_made_whole_is_the_declaration_its_frame_carried() {
-        let sent = crate::declare_build::build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            7,
-            0,
-            Some("a/b"),
-        )
-        .expect("a subscriber declaration");
+        let sent = fx::stamped(fx::declare(fx::decl_subscriber(7, 0, Some("a/b"))));
         let wire = sent.try_as_borrowed().expect("a view").encode_to_vec();
         let view = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
@@ -4151,16 +4145,10 @@ mod admission_tests {
     #[test]
     fn a_record_the_host_refuses_is_handed_nowhere() {
         use sce_forge_runtime::codec::SceCursor;
-        let wire = crate::declare_build::build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            9,
-            0,
-            Some("home/sub"),
-        )
-        .expect("build")
-        .try_as_borrowed()
-        .expect("a borrowed view")
-        .encode_to_vec();
+        let wire = fx::stamped(fx::declare(fx::decl_subscriber(9, 0, Some("home/sub"))))
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         for refuses in [false, true] {
@@ -4203,16 +4191,10 @@ mod admission_tests {
     #[test]
     fn a_record_admitted_with_a_qos_is_handed_carrying_it() {
         use sce_forge_runtime::codec::SceCursor;
-        let wire = crate::declare_build::build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            9,
-            0,
-            Some("home/sub"),
-        )
-        .expect("build")
-        .try_as_borrowed()
-        .expect("a borrowed view")
-        .encode_to_vec();
+        let wire = fx::stamped(fx::declare(fx::decl_subscriber(9, 0, Some("home/sub"))))
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         let gives = crate::sample::QosLevel::from_parts(
