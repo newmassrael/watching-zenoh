@@ -172,11 +172,14 @@ async fn a_blocking_put_past_its_deadline_on_a_kept_session_is_refused_and_answe
 /// put (`SharedSession::put_plain_to`).
 #[tokio::test]
 async fn a_plain_put_one_face_took_is_sent_though_another_expired() {
-    let Some(params) = blocking().plain_put_params() else {
-        assert!(
-            !wz_session_core::publish_options::SENDS_PLAIN_PUTS,
-            "a build with the lane sends a plain put"
-        );
+    let params = blocking().plain_put_params();
+    assert_eq!(
+        params.is_some(),
+        wz_session_core::publish_options::SENDS_PLAIN_PUTS,
+        "the build's answer for a plain Put is the build's one answer"
+    );
+    // No plain lane in this build: what the test holds here is that the build says so.
+    let Some(params) = params else {
         return;
     };
     let (shared, face, link) = kept_face().await;
