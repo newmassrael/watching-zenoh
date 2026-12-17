@@ -71,6 +71,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("local-subscriber", &["core", "pico", "c"]),
     ("local-queryable", &["core", "pico", "c"]),
     ("reconnect-pace", &["core", "pico", "c"]),
+    ("keep-alive-after-send", &["core", "pico", "c"]),
     ("peer-close-final", &["core", "pico", "c"]),
     ("connect-holds-endpoint", &["core", "c"]),
     ("locality-options-sub", &["core", "pico"]),
@@ -1155,7 +1156,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "loss-close",
         "WZ_POLICY_LOSS_CLOSE",
-        &["client-sessions", "never"],
+        &["client-sessions", "never", "every-session"],
         "client-sessions",
     ),
     (
@@ -1416,6 +1417,24 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["zenoh", "pico"],
         "pico",
     ),
+    (
+        "peer-asks-peers-entities",
+        "WZ_POLICY_PEER_ASKS_PEERS_ENTITIES",
+        &["never", "when-a-router"],
+        "when-a-router",
+    ),
+    (
+        "peer-ends-asks-on-peers",
+        "WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS",
+        &["never", "always"],
+        "always",
+    ),
+    (
+        "keep-alive-pace",
+        "WZ_POLICY_KEEP_ALIVE_PACE",
+        &["tick", "after-last-send"],
+        "tick",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1498,6 +1517,7 @@ pub const CARRIED: &[(&str, &str)] = &[
         "congestion-control-check",
     ),
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
+    ("WZ_POLICY_KEEP_ALIVE_PACE", "keep-alive-after-send"),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions
@@ -1634,6 +1654,12 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh", "end-transport"),
     ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh-c", "zenoh"),
     ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh", "zenoh"),
+    ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh-c", "never"),
+    ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
+    ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
+    ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
+    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh-c", "after-last-send"),
+    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh", "after-last-send"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.
