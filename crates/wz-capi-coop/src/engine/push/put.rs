@@ -1460,21 +1460,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::Unlinked => return self.unlinked(),
             Answer::Through(_) => {}
         }
-        // A put whose retry was spent with no link taking it goes on to the session's own
-        // subscribers, as one no link is up for does, and is told unsent where none of them took
-        // it either.
-        #[cfg(all(
-            feature = "admission-retry",
-            feature = "listen",
-            feature = "local-subscriber"
-        ))]
-        let spent = sent == Err(FanoutError::RetrySpent);
-        #[cfg(all(
-            feature = "admission-retry",
-            feature = "listen",
-            feature = "local-subscriber"
-        ))]
-        let sent = if spent { Ok(0) } else { sent };
+        // A put no link took that goes on to the session's own subscribers (`Self::hands_on`) is
+        // told unsent where none of them took it either.
+        #[cfg(feature = "local-subscriber")]
+        let (sent, unsent) = match sent {
+            Ok(sent) => (sent, None),
+            Err(error) if self.hands_on(error) => (0, Some(error)),
+            Err(error) => return FilteredPut::Sent(Err(error)),
+        };
+        #[cfg(not(feature = "local-subscriber"))]
         let sent = match sent {
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
@@ -1509,15 +1503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-shm")]
                 if let Some(owed) = put.own {
                     owed.set(true);
-                    #[cfg(all(
-                        feature = "admission-retry",
-                        feature = "listen",
-                        feature = "local-subscriber"
-                    ))]
-                    if spent {
-                        return FilteredPut::Sent(Err(FanoutError::RetrySpent));
-                    }
-                    return FilteredPut::Sent(Ok(sent));
+                    return FilteredPut::Sent(unsent.map_or(Ok(sent), Err));
                 }
                 match self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm) {
                     Ok(more) => sent.saturating_add(more),
@@ -1526,15 +1512,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             PutBy::Options(_) | PutBy::Plain { .. } => sent,
         };
-        #[cfg(all(
-            feature = "admission-retry",
-            feature = "listen",
-            feature = "local-subscriber"
-        ))]
-        if spent && sent == 0 {
-            return FilteredPut::Sent(Err(FanoutError::RetrySpent));
+        #[cfg(feature = "local-subscriber")]
+        if let Some(unsent) = unsent.filter(|_| sent == 0) {
+            return FilteredPut::Sent(Err(unsent));
         }
         FilteredPut::Sent(Ok(sent))
+    }
+
+    /// Whether a put no link took, `error` being what its links came to, goes on to the session's
+    /// own subscribers, as one no link is up for does: one whose retry was spent with no link
+    /// having room for it, and, under `send-without-link = accept`, one a link failed
+    /// (`of_a_link`), as zenoh's put hands its own subscribers what it wrote to no
+    /// link (`zenoh/src/api/session.rs` @ `let has_local_callbacks = !callbacks.is_empty();`).
+    /// Under `refuse` that one is told its failure and handed to none of them, as zenoh-pico's put
+    /// delivers locally only once its remote send succeeded
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    #[cfg(feature = "local-subscriber")]
+    fn hands_on(&self, error: FanoutError) -> bool {
+        #[cfg(all(feature = "admission-retry", feature = "listen"))]
+        if error == FanoutError::RetrySpent {
+            return true;
+        }
+        crate::engine::room_wait::of_a_link(&Err(error))
+            && !(wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+                && self
+                    .live()
+                    .is_none_or(|core| core.0.engine.policy.send_without_link().refuses_unlinked()))
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
@@ -4201,6 +4205,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A pass after the first offers the put only to a link that admitted it and had no room.
         let mut again: Option<DroppedOn> = None;
         let mut ask = EgressAsk::Admission;
+        // Whether a link or a group took the put on any pass.
+        let mut took = false;
         // What the groups beside the links came to, which the first pass sends the put.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut groups: Result<usize, FanoutError> = Ok(0);
@@ -4289,6 +4295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 if sent.took {
                     passes.note(Offered::Took);
+                    took = true;
                 }
                 groups = sent.answer();
             }
@@ -4311,8 +4318,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg.settle_offer(at, offered, &sent);
                 if let Some(offered) = offered {
                     passes.note(offered);
-                    if offered == Offered::NoRoom {
-                        no_room.insert(at);
+                    match offered {
+                        Offered::NoRoom => no_room.insert(at),
+                        Offered::Took => took = true,
                     }
                 }
                 if sent.is_err() {
@@ -4330,7 +4338,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if listed && outcome.is_err() {
                 told = core::mem::replace(&mut outcome, Ok(0));
             }
-            let sent = outcome?;
+            // A link that failed ends the put, answered as sent where another link or a group took
+            // it, as `SendWait::answer` answers a link's failure.
+            let sent = match outcome {
+                Ok(sent) => sent,
+                Err(_) if took && crate::engine::room_wait::of_a_link(&outcome) => return Ok(0),
+                Err(error) => return Err(error),
+            };
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
                 AfterPass::Ended => return groups.and(told).and(Ok(sent)),
@@ -5223,9 +5237,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owed.get() {
             let more = self.publish_handed_to_subscribers(keyexpr, payload, opts)?;
             return match sent {
-                // Taken by one of them, where no link took it on any pass of its retry.
-                #[cfg(all(feature = "admission-retry", feature = "listen"))]
-                Err(FanoutError::RetrySpent) if more > 0 => Ok(more),
+                // Taken by one of them, where no link took it: the leg is owed past no other
+                // failure (`Self::hands_on`).
+                Err(_) if more > 0 => Ok(more),
                 sent => sent.map(|sent| sent.saturating_add(more)),
             };
         }

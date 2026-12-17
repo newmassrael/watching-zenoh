@@ -103,6 +103,32 @@ pub(super) struct SendWait {
     whole: bool,
 }
 
+/// Whether `outcome` is a link's failure to take a message, which leaves the message to the
+/// other links of its send: one dropped behind another sender (`FanoutError::HeldConduit`), a
+/// group lost (`FanoutError::LinkLost`), a wait for room spent (`FanoutError::Expired`), a send
+/// the link refused (`FanoutError::ExceedsCapacity`), no room for a sender that waits for none
+/// (`FanoutError::NoRoom`) and a chain a retried send would begin on a link whose queue is too
+/// short for it (`FanoutError::RetriedChain`). Where another link took the message it is answered
+/// as sent (`SendWait::answer`); where none did, the session's `send-without-link` policy
+/// says whether its own subscribers are handed it (`Session::put_on_links`).
+#[cfg(all(
+    feature = "push",
+    any(
+        feature = "local-subscriber",
+        all(any(wz_send_waits, wz_send_legs), not(wz_one_link), not(wz_dial_alone)),
+        all(feature = "admission-retry", feature = "listen", not(wz_face_places))
+    )
+))]
+pub(in crate::engine) fn of_a_link(outcome: &Result<usize, FanoutError>) -> bool {
+    // Equalities, not one pattern of them all: the pattern decodes the error's niche first.
+    *outcome == Err(FanoutError::HeldConduit)
+        || *outcome == Err(FanoutError::LinkLost)
+        || *outcome == Err(FanoutError::Expired)
+        || *outcome == Err(FanoutError::ExceedsCapacity)
+        || *outcome == Err(FanoutError::NoRoom)
+        || *outcome == Err(FanoutError::RetriedChain)
+}
+
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.
@@ -267,20 +293,15 @@ impl SendWait {
     /// it wrote the message to no peer: it writes each peer of its transport and answers by none
     /// of their writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`),
-    /// and hands its own subscribers what it so sent. A retry spent
+    /// and hands its own subscribers what it so sent. A chain a retried send would begin on a link
+    /// whose queue is too short for it (`FanoutError::RetriedChain`) is one more such failure
+    /// ([`of_a_link`]). A retry spent
     /// with no face's link taking the message (`FanoutError::RetrySpent`) is answered so too where
     /// a group beside the faces took it. A caller told of
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        // Two equalities, not one pattern of both: the pattern decodes the error's niche first.
-        if self.took.get()
-            && (outcome == Err(FanoutError::HeldConduit)
-                || outcome == Err(FanoutError::LinkLost)
-                || outcome == Err(FanoutError::Expired)
-                || outcome == Err(FanoutError::ExceedsCapacity)
-                || outcome == Err(FanoutError::NoRoom))
-        {
+        if self.took.get() && of_a_link(&outcome) {
             return Ok(0);
         }
         #[cfg(all(feature = "admission-retry", feature = "listen"))]
