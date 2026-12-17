@@ -20,12 +20,12 @@ use core::alloc::Layout;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
+#[cfg(wz_rows_late)]
+use wz_heap::late_commit::{commit_span, LateBlock, LateRef};
 use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::Arena;
 use wz_session_core::bounded::{ZeroEmpty, ARENA_ALIGN};
-#[cfg(wz_rows_late)]
-use wz_session_core::late_commit::{commit_span, LateBlock, LateRef};
 
 use crate::arena::{ArenaMemory, ArenaRefused};
 

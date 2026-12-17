@@ -1343,7 +1343,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: node.role,

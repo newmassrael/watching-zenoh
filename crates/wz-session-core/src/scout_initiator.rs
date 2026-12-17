@@ -76,6 +76,8 @@ use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::ScoutingScoutView;
 #[cfg(feature = "scout-rx-verdicts")]
 use wz_codecs::wire_const;
+#[cfg(feature = "scout-rx-verdicts")]
+use wz_codecs::Observer;
 
 /// Why a datagram observed during a scouting window advanced nothing.
 ///
@@ -184,7 +186,9 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
     };
     match header & 0x1F {
         wire_const::S_MID_SCOUT => {
-            let Ok(scout) = ScoutingScoutView::decode(&mut SceCursor::new(datagram)) else {
+            let Ok(scout) = SceCursor::new(datagram)
+                .read_frame(|reader| ScoutingScoutView::read_with(reader, &mut Observer))
+            else {
                 return ScoutRxIgnored::Undecodable;
             };
             match scout
@@ -199,7 +203,9 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
             }
         }
         wire_const::S_MID_HELLO => {
-            let Ok(hello) = ScoutingHelloView::decode(&mut SceCursor::new(datagram)) else {
+            let Ok(hello) = SceCursor::new(datagram)
+                .read_frame(|reader| ScoutingHelloView::read_with(reader, &mut Observer))
+            else {
                 return ScoutRxIgnored::Undecodable;
             };
             // A Hello the cycle COULD read and still declined; see the precondition above. The

@@ -45,7 +45,7 @@ fn a_request_that_finds_no_row_is_refused_and_admits_no_call() {
     );
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(
-        holds.end_arrival(1, 7),
+        holds.release(1, 7),
         Some(QosLevel::DEFAULT),
         "CONTROL: the dispatch, its last hold, hands back the Final owed"
     );
@@ -68,11 +68,11 @@ fn a_request_that_arrives_again_holds_nothing_more() {
             .iter()
             .map(|h| usize::from(h.holds))
             .sum::<usize>(),
-        0,
-        "and no hold counted for the second arrival"
+        1,
+        "the dispatch's one hold, and none counted for the second arrival"
     );
     holds.owe(1, 7, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 7), Some(QosLevel::DEFAULT));
+    assert_eq!(holds.release(1, 7), Some(QosLevel::DEFAULT));
     assert!(holds.is_empty(), "the row went with the one dispatch");
 }
 
@@ -92,7 +92,7 @@ fn a_hold_past_the_counts_bound_is_refused_and_the_final_stays_held() {
     assert!(!holds.admit(1, 7), "no count past the bound");
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
-        holds.end_arrival(1, 7).is_none(),
+        holds.release(1, 7).is_none(),
         "the Final waits for the holds counted"
     );
     assert!(
@@ -134,7 +134,7 @@ fn a_kept_query_holds_its_final_until_its_last_keep() {
     assert!(holds.is_kept(1, 7));
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
-        holds.end_arrival(1, 7).is_none(),
+        holds.release(1, 7).is_none(),
         "the call and the keeps hold the Final"
     );
     assert_eq!(holds.release_kept(1, 7), None);
@@ -165,11 +165,7 @@ fn a_keep_is_taken_while_its_callbacks_may_run_and_not_after() {
     assert_eq!(holds.keep(1, 7), Some(true), "the dispatch holds it");
     assert!(holds.admit(1, 7), "a call's hold");
     holds.owe(1, 7, QosLevel::DEFAULT);
-    assert_eq!(
-        holds.end_arrival(1, 7),
-        None,
-        "the keep and the call hold it"
-    );
+    assert_eq!(holds.release(1, 7), None, "the keep and the call hold it");
     assert_eq!(holds.keep(1, 7), Some(true), "CONTROL: a call holds it");
     assert_eq!(
         holds.release(1, 7),
@@ -232,7 +228,7 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
     assert_eq!(holds.answer_of(1, 8), None, "nor one of another request id");
     assert_eq!(holds.keep(1, 7), Some(true));
     holds.owe(1, 7, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 7), None, "the keep holds it");
+    assert_eq!(holds.release(1, 7), None, "the keep holds it");
     let kept = holds.answer_of(1, 7).expect("the kept row");
     assert!(!kept.in_call, "a keep alone is no call");
     assert_eq!(
@@ -327,7 +323,7 @@ fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
     assert!(!holds.is_kept(1, 7), "CONTROL: a query no program keeps");
     let aligned = |holds: &FinalHolds<Lent, Kept<OnUse>>| holds.kept.rows.len() == holds.len();
     holds.owe(1, 7, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
+    assert_eq!(holds.release(1, 7), None, "the call holds the Final");
     assert_eq!(
         holds.release(1, 7),
         Some(QosLevel::DEFAULT),
@@ -347,7 +343,7 @@ fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
         "the call still holds the Final"
     );
     holds.owe(1, 8, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 8), None);
+    assert_eq!(holds.release(1, 8), None);
     let due = holds.keeping_finals(|holds| holds.release(1, 8));
     assert_eq!(due, Some(QosLevel::DEFAULT), "the Final is owed in its row");
     let unsent = holds
@@ -395,7 +391,7 @@ fn a_final_owed_keeps_its_row_until_its_link_takes_it() {
     assert!(holds.arrive(1, 7, 3));
     assert!(holds.admit(1, 7));
     holds.owe(1, 7, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
+    assert_eq!(holds.release(1, 7), None, "the call holds the Final");
     let due = holds.keeping_finals(|holds| holds.release(1, 7));
     assert_eq!(due, Some(QosLevel::DEFAULT), "the Final leaves");
     assert_eq!(holds.len(), 1, "its row stays");
@@ -434,7 +430,7 @@ fn a_final_owed_keeps_its_row_until_its_link_takes_it() {
     assert!(!holds.final_left(&unsent), "no row owes it");
     assert!(holds.arrive(1, 9, 0));
     holds.owe(1, 9, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 9), Some(QosLevel::DEFAULT));
+    assert_eq!(holds.release(1, 9), Some(QosLevel::DEFAULT));
     assert!(
         holds.is_empty(),
         "CONTROL: outside keeping_finals the row goes with its Final"
@@ -452,7 +448,7 @@ fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     assert!(holds.arrive(1, 8, 4));
     assert!(holds.admit(1, 7));
     holds.owe(1, 7, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
+    assert_eq!(holds.release(1, 7), None, "the call holds the Final");
     assert_eq!(
         holds.owed_at(3),
         None,
@@ -464,7 +460,7 @@ fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     assert_eq!(holds.owed_at(4), None, "and nothing of the other place");
     assert!(holds.arrive(1, 9, 1));
     holds.owe(1, 9, QosLevel::DEFAULT);
-    let due = holds.keeping_finals(|holds| holds.end_arrival(1, 9));
+    let due = holds.keeping_finals(|holds| holds.release(1, 9));
     assert_eq!(due, Some(QosLevel::DEFAULT));
     assert!(holds.owed_at(1).is_some(), "each place its own");
     let unsent = holds.owed_at(3).expect("the Final owed");
@@ -505,7 +501,7 @@ fn a_request_by_the_id_of_an_owed_final_takes_a_row_of_its_own() {
     assert!(holds.arrive(1, 7, 0));
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(
-        holds.keeping_finals(|holds| holds.end_arrival(1, 7)),
+        holds.keeping_finals(|holds| holds.release(1, 7)),
         Some(QosLevel::DEFAULT)
     );
     assert!(holds.arrive(1, 7, 0), "a row of its own");
@@ -563,7 +559,7 @@ fn a_request_its_dispatch_neither_owes_nor_closes_is_forgotten_and_owed_its_fina
     );
     assert_eq!(rows.forgotten(), 1, "the forgotten request is counted");
     let mut sent = std::vec::Vec::new();
-    rows.end_owed(1, |rid, qos| sent.push((rid, qos)));
+    rows.take_owed(1, |rid, qos| sent.push((rid, qos)));
     assert_eq!(
         sent,
         [(1, QosLevel::DEFAULT), (4, QosLevel::DEFAULT)],
@@ -641,8 +637,15 @@ fn rows_take_their_bound_and_keep_their_count<P: crate::bounded::SeqsGrow>(
         "the one past the bound is refused"
     );
     assert_eq!(rows.refused(), 1);
+    for rid in 0..bound {
+        assert_eq!(
+            rows.keeping_finals(|rows| rows.release(1, rid)),
+            Some(QosLevel::DEFAULT),
+            "request {rid}'s dispatch lets go of it"
+        );
+    }
     let mut sent = std::vec::Vec::new();
-    rows.end_owed(1, |rid, _| sent.push(rid));
+    rows.take_owed(1, |rid, _| sent.push(rid));
     assert_eq!(sent, (0..bound).collect::<std::vec::Vec<_>>());
     assert_eq!(rows.refused(), 1, "letting go keeps the count");
     assert!(rows.arrive(1, bound, 0), "and the room the rows had");
@@ -758,7 +761,7 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     assert_eq!(holds.keep(1, 7), Some(true));
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(
-        holds.end_arrival(1, 7),
+        holds.release(1, 7),
         None,
         "the call and the keep hold the Final"
     );
@@ -782,7 +785,7 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     assert!(holds.owed_at(3).is_some());
     assert!(holds.arrive(1, 8, 4));
     holds.owe(1, 8, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 8), Some(QosLevel::DEFAULT));
+    assert_eq!(holds.release(1, 8), Some(QosLevel::DEFAULT));
     assert_eq!(
         holds.len(),
         1,
@@ -791,7 +794,7 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     assert!(holds.arrive(1, 9, 5));
     assert!(holds.admit(1, 9), "the callback's hold");
     holds.owe(1, 9, QosLevel::DEFAULT);
-    assert_eq!(holds.end_arrival(1, 9), None);
+    assert_eq!(holds.release(1, 9), None);
     assert_eq!(
         holds.end_turn(1, 9, Some(false), false),
         (Some(5), Some(QosLevel::DEFAULT)),

@@ -411,7 +411,6 @@ mod placing_in_slot {
             link,
             actions.clone(),
             entropy,
-            CoopTime::new(runtime),
             config(role),
         )
         .expect("the heap has room")
@@ -466,14 +465,7 @@ mod placing_on_the_heap {
         entropy: SessionEntropy,
         role: SessionRole,
     ) -> Pump {
-        Pump::try_new(
-            runtime.clone(),
-            link,
-            entropy,
-            CoopTime::new(runtime),
-            config(role),
-        )
-        .expect("the heap has room")
+        Pump::try_new(runtime.clone(), link, entropy, config(role)).expect("the heap has room")
     }
 
     /// No slot table on this profile: nothing to come back.

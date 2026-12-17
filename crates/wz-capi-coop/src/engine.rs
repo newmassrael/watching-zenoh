@@ -3717,8 +3717,9 @@ pub(crate) struct Takes {
     /// The reads that found the one link holding input it had already taken from its stack, and
     /// so worked out no wait (`direct`).
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
-    /// The turns of a face a read or the open made, each a look at the face's life where it is due
-    /// and a step of its pump (`direct`).
+    /// The turns of a face a read or the open made that looked at the face's life for its own sake
+    /// (`direct`): its entry came, its link's end is over or the open waits for it, where faces may
+    /// be many; every turn, made before the step, where the dial role's face is the only face.
     pub(crate) face_turns: core::sync::atomic::AtomicUsize,
     /// The turns of a group's row a read or the open made through the one turn of a row, each a
     /// look at the group and a step of its session where it runs (`direct`).
@@ -3729,7 +3730,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_walk_units: core::sync::atomic::AtomicUsize,
     /// The looks at a face's life a turn made after its step, each where the step moved the link
-    /// (its session established, its pump ended) or the life's time came (`direct`).
+    /// (its session established, its pump ended), in the read that made the step (`direct`).
     pub(crate) walk_looks: core::sync::atomic::AtomicUsize,
     /// The steps of a face's pump that found its link's due word to be read anew (re-armed since
     /// the last step read it, or never read), each a step that reads it and holds it again
@@ -3956,7 +3957,7 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) served_at_us: core::sync::atomic::AtomicU64,
     /// The faces a read stepped with no look (`direct`, `Session::row_turn`).
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The passes of the read task the kept set served with no walk of the rows (`direct`,
     /// `Session::turn_rows`).
@@ -13512,8 +13513,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             group_took,
         } = dues;
-        // A group's burst waits for nothing: the move that ends it has each link read again
-        // (`LinkSupervisor::links_moved`).
+        // A group's burst waits for nothing: each link's step reads its stack whatever a wait
+        // found there, so no link waits on the burst for its input to be read.
         #[cfg(feature = "group")]
         if group_took {
             return IdleWait::None;
@@ -15600,7 +15601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup
-            // is the dial of until the lookup writes the node's (`direct`'s `step_look`).
+            // is the dial of until the lookup writes the node's (`direct`'s `lookup_turn`).
             unsafe { (*at).engine.transport.endpoints.dials() }.max(usize::from(config.looks_up())),
         );
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -20063,11 +20064,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::Retraction::Retracted
             }
             Some(None) => wz_capi_port::Retraction::Unknown,
-            // The close took the session's rows: this one is out of its table once the close's walk
-            // reached it, and let go of once its last call ended. Out of its table, the row is
-            // dropped by whoever took it, after the lock: settled, no drop is under way.
+            // The close took the session's rows of the one table of entities: this one is out of
+            // its table once the close's walk reached it, and let go of once its last call ended.
+            // Out of its table, the row is dropped by whoever took it, after the lock: settled, no
+            // drop is under way. A write filter's row is of no such table
+            // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
+            // table, where no call of it runs, so its going waits for nothing.
             None => {
-                if !DETACHED {
+                if !DETACHED && row.table.listener().is_some() {
                     self.join(&mut || {
                         let still_held = {
                             let guard = self.lock_called();

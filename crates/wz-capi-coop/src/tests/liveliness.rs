@@ -708,9 +708,14 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
 
         router.send(Command::Close);
         drop(router);
-        sim.reads_until(&engine, "the router's token to go with its link", || {
-            *heard.lock().unwrap() == [put("demo/theirs"), delete("demo/theirs")]
-        });
+        // The client's lost link writes its own Close and stands closing until its timeout before
+        // the router's tokens go, so the clock moves on as the session is stepped.
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the router's token to go with its link",
+            || *heard.lock().unwrap() == [put("demo/theirs"), delete("demo/theirs")],
+        );
 
         let router = sim.stand_in(CatchAll::None);
         sim.steps_with_time(

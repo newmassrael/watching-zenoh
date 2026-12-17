@@ -253,9 +253,9 @@ impl KeptNaming {
 /// owned path drops too (an unknown body tag, or a kind this build does not
 /// deliver), and the fallback for a Put whose payload is sliced.
 ///
-/// The body's chain is not walked: its attachment and source info are the entries the reader
-/// kept as it decoded the chain, which lie in the frame, so the bytes those fields hand out stay
-/// there.
+/// The body's chain is not walked: its attachment and source info are the entries the body's view
+/// kept as its read decoded the chain, which lie in the frame, so the bytes those fields hand out
+/// stay there.
 fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
     match push.body() {
         #[cfg(feature = "pubsub-put")]
@@ -278,15 +278,13 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
                 attachment: crate::attachment::decode_attachment_ext_in(
-                    push.exts().attachment.as_ref(),
+                    put.attachment.as_option(),
                     crate::attachment::ATTACHMENT_EXT_ID_PUSH,
                 ),
                 #[cfg(not(feature = "pubsub-attachment"))]
                 attachment: None,
                 #[cfg(feature = "pubsub-source-info")]
-                source_info: crate::sample::extract_source_info_in(
-                    push.exts().source_info.as_ref(),
-                ),
+                source_info: crate::sample::extract_source_info_in(put.source_info.as_option()),
                 #[cfg(not(feature = "pubsub-source-info"))]
                 source_info: None,
             }))
@@ -294,7 +292,11 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
         #[cfg(feature = "pubsub-delete")]
         PublicationBody::Del(del) => {
             // A build that reads none of the Del's own fields reads only its kind.
-            #[cfg(not(feature = "pubsub-timestamp"))]
+            #[cfg(not(any(
+                feature = "pubsub-timestamp",
+                feature = "pubsub-attachment",
+                feature = "pubsub-source-info"
+            )))]
             let _ = del;
             Ok(Some(LentBody {
                 kind: SampleKind::Del,
@@ -307,15 +309,13 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
                 attachment: crate::attachment::decode_attachment_ext_in(
-                    push.exts().attachment.as_ref(),
+                    del.attachment.as_option(),
                     crate::attachment::ATTACHMENT_EXT_ID_DEL,
                 ),
                 #[cfg(not(feature = "pubsub-attachment"))]
                 attachment: None,
                 #[cfg(feature = "pubsub-source-info")]
-                source_info: crate::sample::extract_source_info_in(
-                    push.exts().source_info.as_ref(),
-                ),
+                source_info: crate::sample::extract_source_info_in(del.source_info.as_option()),
                 #[cfg(not(feature = "pubsub-source-info"))]
                 source_info: None,
             }))
@@ -329,7 +329,7 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
 
 /// [`lent_body`], and the fallback for a Push that carries a timestamp stack, which the
 /// delivering node adds to: what every lend of a Push reads before its key. The Push's own chain
-/// is not walked: what is read of it the reader kept as it decoded it.
+/// is not walked: what is read of it the view kept as its read decoded it.
 fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
     let body = lent_body(push)?;
     #[cfg(feature = "pubsub-ts-stack")]
@@ -942,20 +942,27 @@ mod tests {
         push.try_as_borrowed().expect("a view").encode_to_vec()
     }
 
-    /// `wire` read as the in-place receive path's reader reads it: the view, and the extensions
-    /// its delivery reads, kept as the reader decoded them. The verdict on the chains is not asked:
-    /// a test hands the delivery a Push the walk refuses as well (a sliced Put without shared
-    /// memory).
+    /// `wire` read as the in-place receive path's reader reads it: the view, which keeps the
+    /// extensions its delivery reads as the read decoded them. A Push whose chain the reader
+    /// refuses is read as an observer reads it, so the verdict is not asked: a test hands the
+    /// delivery a Push the walk refuses as well (a sliced Put without shared memory).
     fn view_of(wire: &[u8]) -> PushRead<'_> {
         let mut read = PushRead::default();
-        let PushRead { view, exts, .. } = &mut read;
-        let _verdict = crate::network_message::push_read::read_push(
+        let PushRead { view, .. } = &mut read;
+        if crate::network_message::push_read::read_push(
             crate::ext_admit::ChainRules::BUILD,
             &mut SceCursor::new(wire),
             view,
-            exts,
         )
-        .expect("the reader reads it");
+        .is_err()
+        {
+            wz_codecs::push::PushView::decode_with(
+                &mut SceCursor::new(wire),
+                view,
+                &mut wz_codecs::Observer,
+            )
+            .expect("an observer reads it");
+        }
         read
     }
 

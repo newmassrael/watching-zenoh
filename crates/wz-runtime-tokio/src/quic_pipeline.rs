@@ -963,8 +963,8 @@ impl BoxedLinkDriver for QuicWriteDriver {
         self.streams.open_blocking()
     }
 
-    fn close_blocking(&self) {
-        self.streams.close_blocking()
+    fn close(&self, wait: wz_session_core::link::CloseWait) {
+        self.streams.close(wait)
     }
 }
 

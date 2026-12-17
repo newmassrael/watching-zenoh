@@ -168,7 +168,6 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
         acceptor_link,
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
-        CoopTime::new(&runtime),
         SessionDriveConfig {
             timeouts: SessionTimeouts::spec_defaults(),
             role: SessionRole::Acceptor,
@@ -192,7 +191,6 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
         initiator_link,
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
             .expect("the heap has room"),
-        CoopTime::new(&runtime),
         SessionDriveConfig {
             timeouts: SessionTimeouts::spec_defaults(),
             role: SessionRole::Initiator,

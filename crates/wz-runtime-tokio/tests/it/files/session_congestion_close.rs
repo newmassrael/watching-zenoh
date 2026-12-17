@@ -56,7 +56,7 @@ impl BoxedLinkDriver for FullLink {
         RoomAnswer::at_once(LinkRoom::Congested)
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// An inbound link that never delivers, so the loop parks until woken.
@@ -193,7 +193,7 @@ impl BoxedLinkDriver for RoomyLink {
         RoomAnswer::at_once(LinkRoom::Free)
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// A blocking sender that waits for its link's room before its send, holding nothing else, is

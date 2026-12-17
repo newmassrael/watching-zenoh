@@ -31,6 +31,9 @@
     <sce:flag-bind input="A" source="header.A"/>
   </sce:import>
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x02"/>
@@ -41,6 +44,37 @@
     <sce:embed id="body" type="codec_zenoh_open_body" sce:byte="1"/>
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="2"
                    sce:present-if="header.Z"
-                   terminate-on="entry-flag" entry-flag-name="Z"/>
+                   terminate-on="entry-flag" entry-flag-name="Z"
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x01: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type QoS = zextunit!(0x1, false);`
+           0x42: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type Shm = zextzbuf!(0x2, false);`
+           0x43: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type Auth = zextzbuf!(0x3, false);`
+           0x44: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type MultiLinkSyn = zextzbuf!(0x4, false);`
+           0x04: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type MultiLinkAck = zextunit!(0x4, false);`
+           0x05: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type LowLatency = zextunit!(0x5, false);`
+           0x06: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type Compression = zextunit!(0x6, false);`
+           0x27: `commons/zenoh-protocol/src/transport/open.rs` @
+             `pub type RemoteBound = zextz64!(0x7, false);` -->
+      <sce:known id="0x01" mandatory="false"/>
+      <sce:known id="0x42" mandatory="false"/>
+      <sce:known id="0x43" mandatory="false"/>
+      <sce:known id="0x44" mandatory="false"/>
+      <sce:known id="0x04" mandatory="false"/>
+      <sce:known id="0x05" mandatory="false"/>
+      <sce:known id="0x06" mandatory="false"/>
+      <sce:known id="0x27" mandatory="false"/>
+    </sce:tlv-chain>
   </datamodel>
 </scxml>
