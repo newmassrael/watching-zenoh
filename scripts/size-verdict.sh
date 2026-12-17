@@ -5,11 +5,12 @@
 # size-verdict.sh -- the size of HEAD's judged images against its merge base with origin/main, each
 # image a product bx makes once in the fleet for what it is built from.
 #
-# Usage: bash scripts/size-verdict.sh [--base REV] [--head REV] [nostd|pdef|api|ship ...]
+# Usage: bash scripts/size-verdict.sh [nostd|pdef|api|ship ...]
 #        (every image when none is named)
 #
-# --base measures against REV in place of the merge base; --head measures REV in place of HEAD, so a
-# commit already landed is read against its parent without moving the caller's checkout.
+# The base is the merge base a command computes, never one named by hand. A commit that landed is
+# read against its first parent by the postsubmit tier, at every landing of main (Layer C1ls,
+# scripts/lib/landing_size.py, docs/design/size-per-landing.md), and not here.
 #
 # A landing is judged by four images: pico-client-coop-nostd (nostd), pico-default (pdef),
 # pico-api-coop-nostd (api) and the release's own DLL (ship), host-peer-ext-admin for x64 Windows,
@@ -76,35 +77,21 @@ die() { echo "size-verdict: $*" >&2; exit 2; }
 scratch="$(mktemp -d)"
 trap 'chmod -R u+w "$scratch" 2>/dev/null || true; rm -rf "$scratch"' EXIT
 
-base_rev="" head_rev=""
-cases=()
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --base) [ $# -ge 2 ] || die "--base takes a revision"; base_rev="$2"; shift 2 ;;
-        --head) [ $# -ge 2 ] || die "--head takes a revision"; head_rev="$2"; shift 2 ;;
-        *) cases+=("$1"); shift ;;
-    esac
-done
+cases=("$@")
 [ ${#cases[@]} -gt 0 ] || cases=(nostd pdef api ship)
 for c in "${cases[@]}"; do
     [ -n "${ACTION[$c]:-}" ] || die "no image '$c': name nostd, pdef, api or ship"
 done
 
-if [ -z "$head_rev" ]; then
-    [ -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ] \
-        || die "HEAD has uncommitted changes; a receipt is keyed by a commit's tree, so commit first"
-fi
+[ -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ] \
+    || die "HEAD has uncommitted changes; a receipt is keyed by a commit's tree, so commit first"
 
 # Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
 git fetch -q --refmap= origin main || die "could not fetch origin main"
 main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" || die "the fetch of origin main left no FETCH_HEAD"
 driver="$(git rev-parse --verify 'HEAD^{commit}')" || die "HEAD is no commit"
-head="$(git rev-parse --verify "${head_rev:-HEAD}^{commit}")" || die "no commit '${head_rev:-HEAD}'"
-if [ -n "$base_rev" ]; then
-    base="$(git rev-parse --verify "$base_rev^{commit}")" || die "no commit '$base_rev'"
-else
-    base="$(git merge-base "$head" "$main_tip")" || die "HEAD has no merge base with origin main ($main_tip)"
-fi
+head="$driver"
+base="$(git merge-base "$head" "$main_tip")" || die "HEAD has no merge base with origin main ($main_tip)"
 base_tree="$(git rev-parse "$base^{tree}")"
 head_tree="$(git rev-parse "$head^{tree}")"
 
@@ -228,7 +215,7 @@ ship_verdict() {
 mkdir -p "$RECEIPTS/diff"
 [ "$toolchain_moved" -eq 0 ] \
     || echo "size-verdict: the toolchain moves ($base_channel -> $head_channel): the base is judged built by $head_channel"
-echo "size-verdict: ${head_rev:-HEAD} $(git rev-parse --short=10 "$head") against ${base_rev:+base}${base_rev:-merge base} $(git rev-parse --short=10 "$base"), every build bound to toolchain ${BX_TOOLCHAIN:-none}"
+echo "size-verdict: HEAD $(git rev-parse --short=10 "$head") against merge base $(git rev-parse --short=10 "$base"), every build bound to toolchain ${BX_TOOLCHAIN:-none}"
 for c in "${cases[@]}"; do
     lay "$c" "$c" "$base" "$head"
     base_sym="$kept"

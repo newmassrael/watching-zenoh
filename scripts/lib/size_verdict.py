@@ -899,7 +899,7 @@ def selftest_script(expect: Callable[..., None]) -> None:
         for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "row_table.py", "tool_memory.py"):
             (lib / tool).write_text((Path(__file__).resolve().parent / tool).read_text())
 
-        rc, said, calls, store = _script_verdict(root, "plain", ["--base", "HEAD~1", "nostd"])
+        rc, said, calls, store = _script_verdict(root, "plain", ["nostd"])
         expect("a base and a head are products of HEAD's action, of the commit measured, by the head's "
                "toolchain file, every one bound to the toolchain bx would choose",
                rc == 0 and "delta -96" in said and calls == [
@@ -912,21 +912,32 @@ def selftest_script(expect: Callable[..., None]) -> None:
         expect("... and the diff is written where it was",
                any(p.name.endswith("-nostd.txt") for p in (store / "diff").iterdir()), list((store / "diff").iterdir()))
 
-        rc, said, calls, _ = _script_verdict(root, "unbound", ["--base", "HEAD~1", "nostd"], chosen=None)
+        rc, said, calls, _ = _script_verdict(root, "unbound", ["nostd"], chosen=None)
         expect("a fleet that records no toolchain leaves the builds unbound",
                rc == 0 and calls[1].endswith("bound=-") and "every build bound to toolchain none" in said, (rc, calls))
-        rc, said, calls, _ = _script_verdict(root, "failed", ["--base", "HEAD~1", "nostd"], fail=True)
+        rc, said, calls, _ = _script_verdict(root, "failed", ["nostd"], fail=True)
         expect("a product bx could not make is exit 2, with what bx said",
                rc == 2 and "could not be measured" in said and "the run of the action failed" in said
                and len(calls) == 2, (rc, said))
-        rc, said, _, _ = _script_verdict(root, "unlike", ["--base", "HEAD~1", "nostd"], cc="each")
+        rc, said, _, _ = _script_verdict(root, "unlike", ["nostd"], cc="each")
         expect("images of two fingerprints are not compared, though bx bound both to one toolchain",
                rc == 2 and "built by different tools" in said and "delta" not in said, said)
-        rc, said, _, _ = _script_verdict(root, "nothing", ["--base", "HEAD~1", "other"])
+        rc, said, _, _ = _script_verdict(root, "nothing", ["other"])
         expect("an image the verdict does not judge is refused", rc == 2 and "no image 'other'" in said, said)
+        # Red if a base can be named by hand again: a landed change is read against its first
+        # parent by the postsubmit tier (scripts/lib/landing_size.py).
+        rc, said, calls, _ = _script_verdict(root, "named", ["--base", "HEAD", "nostd"])
+        expect("a base named by hand is refused, and nothing is measured",
+               rc == 2 and "no image '--base'" in said and calls == [], (rc, said, calls))
 
+        def land() -> None:
+            """origin's main moved to HEAD, as a landing moves it, so HEAD's merge base is HEAD."""
+            subprocess.run(["git", "-C", str(root / "origin"), "fetch", "-q", str(repo), "HEAD:refs/heads/main"],
+                           env=env, check=True, capture_output=True)
+
+        land()
         commit("C", 4000, channel="1.101.0")
-        rc, said, calls, _ = _script_verdict(root, "moved", ["--base", "HEAD~1", "nostd"])
+        rc, said, calls, _ = _script_verdict(root, "moved", ["nostd"])
         expect("when the toolchain moves, the base is built by the head's and its share by its own",
                rc == 0 and "toolchain moves (1.100.0 -> 1.101.0)" in said and "delta +0" in said
                and "toolchain share: flash +0" in said and calls[1:] == [
@@ -934,8 +945,9 @@ def selftest_script(expect: Callable[..., None]) -> None:
                    f"--product size-nostd --at C --source measured=C --source toolchain=C bound={ta}",
                    f"--product size-nostd --at C --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
 
+        land()
         commit("D", 4000, channel="1.101.0", caps="a b")
-        rc, said, calls, _ = _script_verdict(root, "ship", ["--base", "HEAD~1", "ship"])
+        rc, said, calls, _ = _script_verdict(root, "ship", ["ship"])
         expect("a capability turned on judges the DLLs of the common ones, the head's built with the base as "
                "its peer and the base's its whole one, and asks for the row of its value",
                rc == 1 and "share the capabilities a" in said and "turned on b: flash +100" in said
@@ -944,11 +956,6 @@ def selftest_script(expect: Callable[..., None]) -> None:
                    f"--product size-ship --at D --source measured=D --source toolchain=D --source peer=D bound={ta}",
                    f"--product size-ship --at D --source measured=D --source toolchain=D --source peer=C bound={ta}"],
                (rc, said, calls))
-        rc, said, calls, _ = _script_verdict(root, "head", ["--base", "HEAD~2", "--head", "HEAD~1", "nostd"])
-        expect("--head measures that commit by HEAD's action", rc == 0 and calls[1:] == [
-            f"--product size-nostd --at D --source measured=B --source toolchain=C bound={ta}",
-            f"--product size-nostd --at D --source measured=C --source toolchain=C bound={ta}",
-            f"--product size-nostd --at D --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
 
 
 def selftest_instrumented(expect: Callable[..., None]) -> None:

@@ -280,7 +280,7 @@ row; the replacement is judged when all have landed (section 5).
 | SAMPLE | 3,337 | 3,971 | ADV-2 | 3,337 |
 | MISS | 887 | 1,497 | ADV-2 | 887 |
 | CACHE and STORE | 2,500 + 4,281 of 4.5 | 8,694 | ADV-1 | 6,781 |
-| PUB | 5,048 | 7,064 | ADV-3 | 5,048 |
+| PUB | 5,048 | 7,064 | ADV-3, OL-8h | 5,048 |
 | DECLARE | 4,539 | 4,888 | WS-4 | 4,539 |
 | UNDECLARE | 1,171 | 1,569 | WS-4 | 1,171 |
 | DETECT | 2,084 | 2,355 | WS-4 | 2,084 |
@@ -376,14 +376,25 @@ entry go. It owns DECLARE, UNDECLARE and DETECT.
 
 ### 4.4 Step ADV-3: the advanced put is the plain put with its cache handed in
 
-**Deletes.** `Block::publish` and its closures, `ze_advanced_publisher_put`'s own body,
-`time_head`; with `OL-8h` (`stamp_and_send`, owner `preset-api-b`), which this step meets
-and does not take.
+**Deletes.** `ze_advanced_publisher_put`'s and `ze_advanced_publisher_delete`'s own bodies
+(493 and 75 B in section 2's reading: each read its options, took its payload, resolved the
+publisher and called the block), and `Block::publish` as a body of its own beside them.
 
 **Replaces with.** zenoh-pico's: `ze_advanced_publisher_put` is `_z_publisher_put_impl(...,
-pub->_cache)` (`src/api/advanced_publisher.c` @ `ze_advanced_publisher_put`). The plain put's
-one body takes the block's cache and sequence as an argument and writes the record in the put's
-body.
+pub->_cache)` (`src/api/advanced_publisher.c` @ `ze_advanced_publisher_put`). Both doors are
+the plain write's one body (`pubsub::write_family`) with a source of their own
+(`WriteSource::Advanced`) and a row of the options they read (`ADVANCED_PUT_SEND`,
+`ADVANCED_DELETE_SEND`): the moved payload, encoding and attachment are read and spent there, as
+every plain write's are, and its last arm hands them to one out-of-line send
+(`advanced_block::send_on_advanced`), which resolves the publisher and runs the one put body
+(`publish_sample`) with the block's cache and stamps. A lent payload is read where it lies: the
+door no longer copies it, as the cache copies what it keeps.
+
+**What stays, and whose it is.** `stamp_and_send` and the closures `publish_sample` takes are
+`OL-8h`'s (owner `preset-api-b`), which this step meets and does not take. `time_head` stays: it
+is the cache's reader of a query's `_time` over the C library's `strtod`, as zenoh-pico's cache
+reads it, a CACHE body that section 2's reading listed under PUB by its file. So PUB reaches its
+target with `OL-8h` (section 4's table), not with this step alone.
 
 ### 4.5 The bodies zenoh-pico counts outside the cell, paired
 
