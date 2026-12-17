@@ -4690,6 +4690,49 @@ fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_g
     });
 }
 
+/// A link taken off a port whose place another face took between the walk that picked it and the
+/// take that holds it is taken at the next free place: a face dialled beside, begun while the take
+/// waits for the place's send place, takes the place the walk picked, and the client's link comes
+/// up beside it, both faces up. The CONTROL is the place picked and taken by the dialled face
+/// before the client's face is placed (none up while the take waits). Turned red by a take that
+/// puts the face in a place another face holds (the look at the place's kind in
+/// `Session::take_link`), which refuses the client's link and leaves one face up.
+#[cfg(all(wz_place_waits, feature = "std"))]
+#[test]
+fn a_link_whose_picked_place_another_face_took_is_taken_at_the_next_free_one() {
+    let (other, other_endpoint) = listening(|_| {});
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let (reached, waits) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    *listener
+        .takes
+        .before_placing_wait
+        .lock()
+        .expect("the hook's lock") = Some(Box::new(move || {
+        let _ = reached.send(());
+        // Held at the take until the test let the dialled face take the place.
+        let _ = gone.recv();
+    }));
+    std::thread::scope(|scope| {
+        let endpoint = endpoint.as_str();
+        let opening = scope.spawn(move || client(endpoint, 0xc1));
+        waits
+            .recv_timeout(STALL)
+            .expect("the take reached the wait for its place");
+        assert_eq!(listener.faces_up(), 0, "CONTROL: nothing placed yet");
+        listener
+            .attach_face(&other_endpoint)
+            .expect("the dial beside begins");
+        drop(go);
+        let first = opening
+            .join()
+            .expect("the client opens at the next free place");
+        until("both faces up", || listener.faces_up() == 2);
+        assert_eq!(other.faces_up(), 1, "the dialled face's peer holds it");
+        drop(first);
+    });
+}
+
 /// A get's leg to a face that went between the decision and the write is taken back by the face's
 /// place: the get counts the staying face's leg alone as issued, is answered by it, and ends once,
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying
