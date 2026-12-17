@@ -7887,6 +7887,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`Session::name_peers`]): none until the ABI hands one, read as each face comes up.
     #[cfg(feature = "link-sets")]
     peer_slots: &'static [PeerSlotRow],
+    /// The slots `peer_slots` gives, one bit each (`link_sets::table_of`): what a rule reads an
+    /// entity's set against, made once as the table is handed rather than at each declaration.
+    #[cfg(feature = "entity-link-rules")]
+    peer_table: u64,
     /// The aggregates the session declares its subscribers and publishers under, which the ABI
     /// hands after the open ([`Session::set_declaration_aggregation`]), and those whose
     /// declaration stands.
@@ -11048,12 +11052,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     }
 
     /// The row an entity's statement `links` makes: its set, read by its rule against the slots
-    /// the session's table of peers gives (`link_sets::of_entity`), read once at the declaration
-    /// as the table stands from the open.
+    /// the session's table of peers gives (`link_sets::of_entity`), as the table stands from the
+    /// open.
     fn entity_links(&self, links: EntityLinks) -> RowLinks {
         #[cfg(feature = "entity-link-rules")]
         {
-            link_sets::of_entity(links, link_sets::table_of(self.peer_slots))
+            link_sets::of_entity(links, self.peer_table)
         }
         #[cfg(not(feature = "entity-link-rules"))]
         {
@@ -15646,6 +15650,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.key_set).write(None);
             #[cfg(feature = "link-sets")]
             addr_of_mut!((*at).engine.peer_slots).write(&[]);
+            #[cfg(feature = "entity-link-rules")]
+            addr_of_mut!((*at).engine.peer_table).write(0);
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
@@ -15814,6 +15820,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             key_set: _,
                         #[cfg(feature = "link-sets")]
                             peer_slots: _,
+                        #[cfg(feature = "entity-link-rules")]
+                            peer_table: _,
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
@@ -26355,6 +26363,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_sets::numbered_by_session(slot, dials, ports, groups)
         })?;
         core.0.engine.peer_slots = rows;
+        #[cfg(feature = "entity-link-rules")]
+        {
+            core.0.engine.peer_table = link_sets::table_of(rows);
+        }
         Ok(true)
     }
 
