@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement l3-W1, step L5: the read never waits on the send; a look that finds the place held leaves its placing on the place, and the empty place keeps its reader so the holder's let go wakes it.
+'''
+changes = '''
+- PlaceLock in sync.rs; FaceSite holds Placed{Parts|Gone(waker)}, its size equal to the old place by const assert in every form; begin_handshake tries and leaves placing with NEXT_TELL.
+- Deleted old bodies: Session::owe_placing, FaceRecord::handshake_owed, the arm_life re-arm at the look end, place_first and PlaceFirst.
+'''
+verification = '''
+- capi listen_host 50/50, owner 33, face_order 3; runtime faces 122, searches 22, reader_in_the_place 3, sync 18; other failures match the base and go with item 2617; check and clippy rc0 across forms.
+- Kind: structural replacement l3-W1, step L5.
+'''
+carry = '''
+- take_link placing still waits on the send place (next step).
+'''
