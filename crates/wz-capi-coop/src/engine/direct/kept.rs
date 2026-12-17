@@ -316,15 +316,14 @@ impl OnKept<'_> {
         self.set.found()
     }
 
-    /// Whether the set served the pass: what its last wait found is faces' entries alone, each
-    /// naming its row, each handed to `each`. An entry of a port, of the session's wake or of a
-    /// dial is served by a pass gathered whole, as is every entry found where `each` refuses one (a
-    /// run of ready entries with no room left). The pass ends here, its loan of the seat given back.
-    pub(super) fn serve(self, mut each: impl FnMut(WaitOn) -> bool) -> bool {
+    /// Whether the set served the pass: what its last wait found is faces' entries alone, the row
+    /// each names handed to `found`. An entry of a port, of the session's wake or of a dial is
+    /// served by a pass gathered whole. The pass ends here, its loan of the seat given back.
+    pub(super) fn serve(self, mut found: impl FnMut(usize)) -> bool {
         self.set
             .found()
             .iter()
-            .all(|entry| entry.face_row().is_some() && each(entry.on))
+            .all(|entry| entry.face_row().map(&mut found).is_some())
     }
 }
 
@@ -428,18 +427,23 @@ mod tests {
     }
 
     /// A wait on the held set whose entries found all name a face's row serves its pass, each
-    /// face's entry handed on, and the pass's end finds nothing for the session; one that found
-    /// the session's wake does not, and the end finds it.
+    /// face's row handed on, and the pass's end finds nothing for the session; one that found the
+    /// session's wake does not, and the end finds it.
     ///
     /// # Control
     ///
-    /// The served case. A `serve` that read no entry's row reds the refusal of the wake; a
-    /// `found_unowned` that read no row reds the last assertion.
+    /// The served case. A `serve` that read no entry's row reds the refusal of the wake, and one
+    /// that handed the row of an entry not found reds the row handed; a `found_unowned` that read
+    /// no row reds the last assertion.
     #[test]
     fn a_set_whose_wait_found_its_faces_alone_served_its_pass() {
         let mut kept = stepping();
-        let on = [face(), LinkWait::input(WAKE)];
-        assert!(kept.keep(Some(1), Some(set(&on, 2, true)), true).is_none());
+        let on = [
+            face(),
+            LinkWait::input(FACE).of_face(7),
+            LinkWait::input(WAKE),
+        ];
+        assert!(kept.keep(Some(1), Some(set(&on, 3, true)), true).is_none());
         let mut pass = kept.begin_wait().expect("steady");
         assert!(
             pass.found().is_empty(),
@@ -447,28 +451,14 @@ mod tests {
         );
         pass.wait(5, &Finds(1), |_| {});
         assert_eq!(pass.found().len(), 1);
-        let mut refused = 0;
-        assert!(
-            !pass.serve(|_| {
-                refused += 1;
-                false
-            }),
-            "a run with no room serves nothing"
+        assert!(matches!(&*pass.set, IdleWait::Input { us: 5, .. }));
+        let mut handed = [false; 8];
+        assert!(pass.serve(|at| handed[at] = true), "CONTROL: served");
+        assert_eq!(
+            handed,
+            [true, false, false, false, false, false, false, false],
+            "the row found alone"
         );
-        assert_eq!(refused, 1);
-        assert!(matches!(kept.set, Some(IdleWait::Input { us: 5, .. })));
-
-        let mut pass = kept.begin_wait().expect("steady");
-        pass.wait(5, &Finds(1), |_| {});
-        let mut handed = None;
-        assert!(
-            pass.serve(|on| {
-                handed = Some(on);
-                true
-            }),
-            "CONTROL: served"
-        );
-        assert_eq!(handed, Some(FACE));
         assert!(kept.found_unowned().is_none());
         assert!(
             kept.settle(Some(2), true).is_none(),
@@ -477,11 +467,11 @@ mod tests {
 
         let mut pass = kept.begin_wait().expect("steady");
         if let IdleWait::Input { on, .. } = &mut *pass.set {
-            on.swap(0, 1);
+            on.swap(0, 2);
         }
         pass.wait(5, &Finds(1), |_| {});
         assert!(
-            !pass.serve(|_| true),
+            !pass.serve(|_| {}),
             "the wake found is served by a pass gathered whole"
         );
         assert!(kept.found_unowned().is_some());

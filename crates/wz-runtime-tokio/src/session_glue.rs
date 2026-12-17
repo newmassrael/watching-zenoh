@@ -8482,6 +8482,107 @@ mod reconnect_tx_tests {
         actions.enter_established();
     }
 
+    /// The id `actions` names `key`, declared under `id`, by: 0 where it goes whole.
+    fn named_id(
+        actions: &super::SessionLinkActions,
+        key: &str,
+        id: wz_session_core::wire_id::ExprId,
+    ) -> wz_session_core::wire_id::ExprId {
+        actions.named_by(key, id).expect("a key").wire().id()
+    }
+
+    /// From the loss of the link to the end of the replay on the next one, a key goes whole and not
+    /// by a declaration the new peer may not have been told: before the replay begins, while one
+    /// owes a declaration, and for a declaration made meanwhile; each by its id once the replay
+    /// ended. CONTROL: the first peer was sent it by its id. Turned red by a table of the
+    /// session's declarations read for what the link's peer was told (`LinkKeyexprs::told`).
+    #[test]
+    fn a_key_goes_whole_until_the_replay_told_the_new_peer_its_declaration() {
+        for paced in [false, true] {
+            let (actions, driver) = crate::test_fixtures::recording_actions();
+            paced_fixture_declarations(&actions, &driver, 1);
+            assert_eq!(named_id(&actions, "home/base/x", 7), 7, "CONTROL");
+            actions.reset_for_reopen();
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                0,
+                "paced {paced}: the link is gone"
+            );
+            actions.enter_established();
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                0,
+                "paced {paced}: no replay told the new peer"
+            );
+            if paced {
+                actions.begin_paced_replay();
+                assert_eq!(named_id(&actions, "home/base/x", 7), 0, "begun");
+                assert_eq!(actions.replay_turn(1).expect("turn").emitted, 1);
+                actions
+                    .send_declare_keyexpr(8, "home/new")
+                    .expect("a declaration made during the replay");
+                assert_eq!(named_id(&actions, "home/new", 8), 0, "owed");
+                while actions.paced_replay_running() {
+                    actions.replay_turn(1).expect("turn");
+                }
+                assert_eq!(named_id(&actions, "home/new", 8), 8, "told in its turn");
+            } else {
+                assert_eq!(actions.replay_declarations().expect("replay"), 3);
+            }
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                7,
+                "paced {paced}: the replay ended"
+            );
+        }
+    }
+
+    /// A replay that ends with no turn sent names keys by their declarations again: one whose last
+    /// owed entry is retracted, and one of a session that had declared nothing. Turned red by a
+    /// replay's end told only by the turn that sends its last entry.
+    #[test]
+    fn a_replay_that_ends_unsent_names_keys_by_their_declarations_again() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        paced_fixture_declarations(&actions, &driver, 1);
+        reopened(&actions);
+        actions.begin_paced_replay();
+        assert_eq!(actions.replay_turn(2).expect("turn").emitted, 2);
+        assert!(actions.paced_replay_running(), "CONTROL: one entry is owed");
+        assert_eq!(named_id(&actions, "home/base/x", 7), 0, "CONTROL");
+        let _ = actions.send_undeclare_subscriber(11);
+        assert!(!actions.paced_replay_running(), "nothing is owed");
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7);
+
+        for paced in [false, true] {
+            let (actions, _driver) = crate::test_fixtures::recording_actions();
+            reopened(&actions);
+            if paced {
+                actions.begin_paced_replay();
+            } else {
+                assert_eq!(actions.replay_declarations().expect("replay"), 0);
+            }
+            actions.send_declare_keyexpr(7, "home").expect("declared");
+            assert_eq!(named_id(&actions, "home/temp", 7), 7, "paced {paced}");
+        }
+    }
+
+    /// An unpaced replay its link refused is no replay under way, so a declaration after it is sent
+    /// as it is made, and its keys go whole, as its peer was not told all of them. Turned red by a
+    /// refused replay left running with nothing to turn it (`replay_declarations`).
+    #[test]
+    fn an_unpaced_replay_that_was_refused_is_left_to_the_next_link() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        paced_fixture_declarations(&actions, &driver, 1);
+        reopened(&actions);
+        actions.link.tx.transport_available.close();
+        assert!(actions.replay_declarations().is_err(), "CONTROL: refused");
+        assert!(!actions.paced_replay_running());
+        assert_eq!(named_id(&actions, "home/base/x", 7), 0);
+        reopened(&actions);
+        assert_eq!(actions.replay_declarations().expect("replay"), 3);
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7);
+    }
+
     /// With the policy off nothing is paced, and a paced replay that sends everything in one turn
     /// is that same replay: the bytes of the frames are the unpaced replay's, in its order.
     #[test]

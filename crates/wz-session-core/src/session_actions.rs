@@ -5954,6 +5954,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// Answer the peer's Close with a Close of this end's carrying EXPIRED, as a session whose
+    /// `loss-close` owes a Close on a link it lets go of does (`drive::decide_admitted`): written
+    /// on this link as the machine's own Close is, while the session ends as its peer's Close.
+    #[cfg(feature = "codec-close")]
+    pub(crate) fn answer_peer_close(&self) {
+        self.write_close_on_this_link(CloseReason::Expired as u8);
+    }
+
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -6001,13 +6009,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
         // A build that lends outbound slots writes through its one closed handle, which a slice
         // converts into; the heap build's handle is its vector, so there the sink holds the
-        // slice's own borrow. Either way a build writes the Close through one form of the body.
-        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-        let mut sink = crate::tx_buf::TxSink::new(&mut buf);
-        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
-        let mut sink = crate::tx_buf::TxSink::over(&mut buf);
-        let written = crate::handshake_encode::write_close(&mut sink, reason, session).is_ok();
-        drop(sink);
+        // slice's own borrow. Either way a build writes the Close through one form of the body,
+        // and the sink ends with the block, so the slice is read only once it holds the Close.
+        let written = {
+            #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+            let mut sink = crate::tx_buf::TxSink::new(&mut buf);
+            #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+            let mut sink = crate::tx_buf::TxSink::over(&mut buf);
+            crate::handshake_encode::write_close(&mut sink, reason, session).is_ok()
+        };
         if written {
             self.route()
                 .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
@@ -16097,9 +16107,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// `key`, which the caller names by the declaration this link's session calls `mapping_id`
-    /// (`0` for none), as this link sends it: named by that declaration while the link knows it
-    /// (its own record of the session's declarations, or the dictionary of shared key ids) and
-    /// it begins the key, and whole otherwise. The declaration's literal is read under the
+    /// (`0` for none), as this link sends it: named by that declaration while the link's peer was
+    /// told it (its own record of the session's declarations, but from the loss of a link until the
+    /// replay on the next one ended, or the dictionary of shared key ids) and it begins the key,
+    /// and whole otherwise, which every peer reads. The declaration's literal is read under the
     /// link's lock into a buffer on the stack, so naming a key makes no string. `None` for an
     /// empty key.
     #[cfg(feature = "alloc")]
@@ -16110,7 +16121,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Option<crate::named_key::NamedKey<'k>> {
         let declared = crate::wire_key::MappedId::new(mapping_id).and_then(|id| {
             let mut literal = crate::wireexpr_resolve::KeyexprBuf::new();
-            match self.append_own_mapping(mapping_id, &mut literal) {
+            let told = self.with_facts(|facts| {
+                let keys = &facts.own_keyexprs;
+                keys.told()?.append_own_mapping(mapping_id, &mut literal)
+            });
+            match told {
                 Some(Ok(())) => crate::named_key::NamedKey::under(
                     key,
                     crate::named_key::Prefix::of(id, literal.as_str()),
@@ -18588,9 +18603,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .map_err(E::from)
                     .and_then(|()| emit());
                 if sent.is_err() {
-                    let _ = R::with_own_lock(&self.declaration_cache, |cache| {
-                        cache.retract(|held| *held == probe)
-                    });
+                    let _ = self.with_replay(|cache| cache.retract(|held| *held == probe));
                 } else if let Some(interest_id) = Self::final_expected_for(&probe) {
                     self.note_interest_sent(interest_id);
                 }
@@ -18647,9 +18660,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names_key: bool,
         emit: impl FnOnce() -> Result<(), SendWireError>,
     ) -> Option<Result<(), SendWireError>> {
-        match R::with_own_lock(&self.declaration_cache, |cache| {
-            cache.retract_owing(pred, names_key)
-        }) {
+        match self.with_replay(|cache| cache.retract_owing(pred, names_key)) {
             Retraction::Silent => None,
             Retraction::Unrecorded => Some(emit()),
             Retraction::Send(entry) => {
@@ -18662,6 +18673,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             Retraction::Behind => Some(self.send_owed_retractions()),
         }
+    }
+
+    /// `change` of the declaration cache where it may end the replay that is walking it, by its
+    /// last turn or by a retraction of the last entry it owes: the link's keys may be named by
+    /// their declarations again once it ended (`Self::named_by`).
+    #[cfg(feature = "session-reconnect")]
+    fn with_replay<X>(&self, change: impl FnOnce(&mut DeclarationCache) -> X) -> X {
+        R::with_own_lock(&self.declaration_cache, |cache| {
+            let replayed = cache.replaying();
+            let changed = change(cache);
+            if replayed && !cache.replaying() {
+                self.note_peer_told(true);
+            }
+            changed
+        })
+    }
+
+    /// Whether the link's peer was told every key expression the session declared
+    /// (`LinkKeyexprs::note_told`).
+    #[cfg(feature = "session-reconnect")]
+    fn note_peer_told(&self, all: bool) {
+        self.with_facts(|facts| {
+            let keys = &mut facts.own_keyexprs;
+            keys.note_told(all)
+        });
     }
 
     /// Send the retractions the session owes its peer, in the order their entries went, each
@@ -18942,7 +18978,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-reconnect")]
         R::with_own_lock(&self.declaration_sync, |sync| sync.forget(interest_id));
         #[cfg(feature = "session-reconnect")]
-        let _ = R::with_own_lock(&self.declaration_cache, |cache| {
+        let _ = self.with_replay(|cache| {
             cache.retract(|entry| {
                 matches!(
                     entry,
@@ -19038,9 +19074,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());
+            // A replay the loss cut short starts over for the next peer, so one that ends from here
+            // on told that peer everything.
+            R::with_own_lock(&self.declaration_cache, |cache| {
+                if cache.replaying() {
+                    cache.begin_replay();
+                }
+            });
             // What the closed transport's handshake learned of its peer, cleared under one
             // hold of the facts.
             self.with_facts(|f| {
+                // The next peer holds none of the session's declarations until the replay.
+                f.own_keyexprs.note_told(false);
                 f.handshake.inbound_cookie = None;
                 #[cfg(feature = "session-unicast-accept")]
                 {
@@ -19182,17 +19227,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn replay_declarations(&self) -> Result<usize, ReplayDeclarationsError> {
         #[cfg(feature = "session-reconnect")]
         {
-            // One call is the whole replay, so a paced one that was running has nothing left to
-            // be: the peer this tells is a new one and holds none of it.
-            let snapshot = R::with_own_lock(&self.declaration_cache, |cache| {
-                cache.abandon_replay();
-                cache.entries().to_vec()
-            });
-            let count = snapshot.len();
-            for entry in snapshot {
-                self.replay_one(entry)?;
+            // The turns of a paced replay with no wait between them, an entry each, so a
+            // declaration made meanwhile is told after what it names. A refused one is left to the
+            // next link: no caller turns it on.
+            self.begin_paced_replay();
+            let mut count = 0usize;
+            loop {
+                match self.replay_turn(1) {
+                    Ok(turn) => {
+                        count = count.saturating_add(turn.emitted);
+                        if turn.finished {
+                            return Ok(count);
+                        }
+                    }
+                    Err(refused) => {
+                        R::with_own_lock(&self.declaration_cache, |cache| cache.abandon_replay());
+                        return Err(refused);
+                    }
+                }
             }
-            Ok(count)
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -19558,7 +19611,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn begin_paced_replay(&self) {
         #[cfg(feature = "session-reconnect")]
-        R::with_own_lock(&self.declaration_cache, |cache| cache.begin_replay());
+        R::with_own_lock(&self.declaration_cache, |cache| {
+            cache.begin_replay();
+            // An empty cache leaves nothing to tell.
+            self.note_peer_told(!cache.replaying());
+        });
     }
 
     /// A4 — one turn of a paced replay: tell the peer at most `burst` of the declarations it has
@@ -19576,7 +19633,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn replay_turn(&self, burst: usize) -> Result<ReplayTurn, ReplayDeclarationsError> {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_own_lock(&self.declaration_cache, |cache| {
+            self.with_replay(|cache| {
                 let range = cache.turn(burst);
                 let mut emitted = 0usize;
                 for place in range {

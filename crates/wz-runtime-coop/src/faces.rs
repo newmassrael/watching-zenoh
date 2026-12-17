@@ -12849,11 +12849,11 @@ mod tests {
             "a port's wait for room too"
         );
         assert_eq!(
-            LinkWait::port(on, crate::session_drive::TAGGED_ROWS - 1, false).port_row(),
-            Some(crate::session_drive::TAGGED_ROWS - 1)
+            LinkWait::port(on, crate::session_drive::PORT_ROWS - 1, false).port_row(),
+            Some(crate::session_drive::PORT_ROWS - 1)
         );
         assert_eq!(
-            LinkWait::port(on, crate::session_drive::TAGGED_ROWS, false).port_row(),
+            LinkWait::port(on, crate::session_drive::PORT_ROWS, false).port_row(),
             None,
             "a row past the tag names no port"
         );
@@ -12871,11 +12871,12 @@ mod tests {
         );
     }
 
-    /// A face's entry names its row as a port's does, and a wait gathered over the faces is steady
-    /// where every face names its input by its row and no entry waits for room. CONTROL: a face
-    /// that owes nothing, with room for its entry, is steady. Turned red by an entry gathered with
-    /// no row (`LinkWait::of_face` unread in `LinkSupervisor::idle_wait`), by a wait that asks for
-    /// room read as steady, or by one that left an entry out for want of room read so.
+    /// A face's entry names its row as a port's does, a row past what a port's tag holds among
+    /// them, and a wait gathered over the faces is steady where every face names its input by its
+    /// row and no entry waits for room. CONTROL: a face that owes nothing, with room for its entry,
+    /// is steady. Turned red by an entry gathered with no row (`LinkWait::of_face` unread in
+    /// `LinkSupervisor::idle_wait`), by a face's tag as narrow as a port's, by a wait that asks
+    /// for room read as steady, or by one that left an entry out for want of room read so.
     #[test]
     fn a_faces_wait_names_its_row_and_a_wait_over_every_face_is_steady() {
         let on = WaitOn::Socket(3);
@@ -12883,7 +12884,20 @@ mod tests {
         assert_eq!(LinkWait::input(on).of_face(4).port_row(), None);
         assert_eq!(
             LinkWait::input(on)
-                .of_face(crate::session_drive::TAGGED_ROWS)
+                .of_face(crate::session_drive::PORT_ROWS)
+                .face_row(),
+            Some(crate::session_drive::PORT_ROWS),
+            "a face's row past a port's tag"
+        );
+        assert_eq!(
+            LinkWait::input(on)
+                .of_face(crate::session_drive::FACE_ROWS - 1)
+                .face_row(),
+            Some(crate::session_drive::FACE_ROWS - 1)
+        );
+        assert_eq!(
+            LinkWait::input(on)
+                .of_face(crate::session_drive::FACE_ROWS)
                 .face_row(),
             None,
             "a row past the tag names no face"

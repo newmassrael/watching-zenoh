@@ -853,19 +853,15 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // A client's established session answers its peer's Close where its `loss-close` policy owes
     // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
     // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
-    // its read task's failure closes its transport with EXPIRED as every other failure does. The
-    // end is still the peer's Close.
+    // its read task's failure closes its transport with EXPIRED as every other failure does,
+    // letting the link go at once. The answer is written here and the machine is told the peer's
+    // Close: a session the peer closed waits for nothing more of its link.
     #[cfg(feature = "codec-close")]
-    if matches!(facts, crate::inbound::ControlFacts::Close { .. }) && actions.is_established() {
-        let answered = failing_event(&actions.params, true, event);
-        if answered != event {
-            actions.note_end(
-                crate::link::LinkCause::new(crate::link::LinkCauseKind::ClosedByPeer, 0),
-                true,
-            );
-            *to_engine = Some(answered);
-            return DriverLoopOutcome::AdvancedFsm;
-        }
+    if matches!(facts, crate::inbound::ControlFacts::Close { .. })
+        && actions.is_established()
+        && failing_event(&actions.params, true, event) != event
+    {
+        actions.answer_peer_close();
     }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm

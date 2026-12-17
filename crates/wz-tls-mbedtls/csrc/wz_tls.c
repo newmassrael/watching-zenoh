@@ -34,6 +34,14 @@
 #error "wz_tls.c: WZ_TLS_DTLS needs a library with MBEDTLS_SSL_PROTO_DTLS, MBEDTLS_SSL_DTLS_HELLO_VERIFY, PSA_WANT_ALG_HMAC and PSA_WANT_ALG_SHA_256"
 #endif
 
+/* The certificate half (identities, trust, the sessions a certificate's key proves, and the ES256
+ * of an identity's key) is compiled where the library carries X.509: a library configured for
+ * pre-shared keys alone (an image whose one link is `dtls/`) has no certificate to read, and the
+ * sessions of a key are all this file makes there. */
+#if defined(MBEDTLS_X509_CRT_PARSE_C)
+#define WZ_TLS_CERTIFICATES
+#endif
+
 #if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
 #include <mbedtls/memory_buffer_alloc.h>
 #endif
@@ -145,6 +153,7 @@ void wz_tls_key_store(size_t *slots, size_t *keys)
 	*slots = stats.MBEDTLS_PRIVATE(empty_slots) + *keys;
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ── */
 
 static int zid_of(const mbedtls_pk_context *pk, uint8_t zid[WZ_TLS_ZID_BYTES])
@@ -537,6 +546,8 @@ static int covers_address(const mbedtls_x509_crt *crt, const unsigned char *addr
 	return 0;
 }
 
+#endif
+
 /* ── A session. ── */
 
 struct wz_tls_session {
@@ -545,6 +556,7 @@ struct wz_tls_session {
 	struct wz_tls_io io;
 	/* The transport reported a failure; the call that saw it returns WZ_TLS_E_TRANSPORT. */
 	int io_failed;
+#if defined(WZ_TLS_CERTIFICATES)
 	/* The peer is known by the key its certificate carries, so a handshake without one is no
 	 * handshake; a chain session's server may ask for no client certificate at all. */
 	int peer_cert_required;
@@ -555,6 +567,7 @@ struct wz_tls_session {
 	unsigned char address[16];
 	size_t address_len;
 	int check_name;
+#endif
 #if defined(WZ_TLS_DTLS)
 	/* The retransmission timer of a datagram session (`mbedtls_ssl_set_timer_cb`): when it was
 	 * set and its two delays, read against the caller's clock; a final delay of 0 is no timer. */
@@ -574,6 +587,7 @@ struct wz_tls_session {
 #endif
 };
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* Called for every certificate of the chain, the server's own last (depth 0), whose flags carry
  * a name the certificate does not cover. A server known by its address was handed to Mbed TLS
  * with no name, so the address is checked here; a client that checks no name forgives the
@@ -597,6 +611,7 @@ static int verify_peer(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flag
 	}
 	return 0;
 }
+#endif
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
@@ -648,6 +663,7 @@ static int result(struct wz_tls_session *s, int rc)
 	}
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* How a session decides who its peer is. */
 enum answer {
 	/* The zid of the peer's key, which the caller reads after the handshake (decision D1). */
@@ -756,6 +772,7 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 {
 	return session_open(out, role, ANSWER_CHAIN, own, trust, name, io);
 }
+#endif
 
 #if defined(WZ_TLS_PSK)
 /* The one suite a session of a pre-shared key offers and takes. */
@@ -808,10 +825,12 @@ static int psk_open(struct wz_tls_session **out, int role, int transport,
 	if (rc == 0) {
 		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
 	}
+#if defined(WZ_TLS_CERTIFICATES)
 	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
 		/* No certificate is read, so no name is checked or sent. */
 		rc = mbedtls_ssl_set_hostname(&s->ssl, NULL);
 	}
+#endif
 	if (rc != 0) {
 		wz_tls_session_free(s);
 		return rc;
@@ -1115,13 +1134,16 @@ int wz_tls_session_handshake(struct wz_tls_session *s)
 		return PSA_ERROR_INSUFFICIENT_MEMORY;
 	}
 
+#if defined(WZ_TLS_CERTIFICATES)
 	if (rc == 0 && s->peer_cert_required && mbedtls_ssl_get_peer_cert(&s->ssl) == NULL) {
 		/* OPTIONAL lets a client finish without one; a channel without a key proves nobody. */
 		return WZ_TLS_E_NO_PEER_CERT;
 	}
+#endif
 	return rc;
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES])
 {
 	const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s->ssl);
@@ -1145,6 +1167,7 @@ int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char 
 	*len = peer->raw.len;
 	return 0;
 }
+#endif
 
 const char *wz_tls_session_suite(const struct wz_tls_session *s)
 {
@@ -1233,6 +1256,7 @@ int wz_tls_random(uint8_t *out, size_t len)
 	return st == PSA_SUCCESS ? 0 : (int)st;
 }
 
+#if defined(WZ_TLS_CERTIFICATES)
 /* The algorithm a sealed reply is signed with: ES256 (RFC 9053, section 2.1), which a commander
  * verifies with any ECDSA, deterministic or not. */
 #define ES256_ALG PSA_ALG_ECDSA(PSA_ALG_SHA_256)
@@ -1322,6 +1346,7 @@ int wz_tls_identity_es256_sign(const struct wz_tls_identity *id, const uint8_t *
 	}
 	return written == 64 ? 0 : PSA_ERROR_GENERIC_ERROR;
 }
+#endif
 
 #if defined(WZ_TLS_QUIC)
 /* QUIC's packet protection (`wz_tls.h`). Its secrets are bytes the caller holds, as the TLS 1.3
