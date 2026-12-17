@@ -493,11 +493,14 @@ fn params() -> SessionInitParams {
     }
 }
 
-/// A new session's action bundle over a [`CountingLink`], and the link, for the test to read.
-fn bundle() -> (
+/// A session's actions over a link that counts what it is handed, as each test builds them.
+type Bundle = (
     Arc<SessionLinkActions<PlainRuntime, StillClock>>,
     Arc<CountingLink>,
-) {
+);
+
+/// A new session's action bundle over a [`CountingLink`], and the link, for the test to read.
+fn bundle() -> Bundle {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let actions =
@@ -546,12 +549,7 @@ fn bundle_gapping(
 /// [`bundle`] whose session states `value` for its Open's origin (`open-initial-sn`); `None`
 /// where the build's domain leaves it out.
 #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
-fn bundle_with_open_initial_sn(
-    value: crate::policy::OpenInitialSn,
-) -> Option<(
-    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
-    Arc<CountingLink>,
-)> {
+fn bundle_with_open_initial_sn(value: crate::policy::OpenInitialSn) -> Option<Bundle> {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
@@ -569,12 +567,7 @@ fn bundle_with_open_initial_sn(
     feature = "codec-open-body",
     feature = "session-unicast-accept"
 ))]
-fn bundle_with_handshake_cookie(
-    value: crate::policy::HandshakeCookie,
-) -> Option<(
-    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
-    Arc<CountingLink>,
-)> {
+fn bundle_with_handshake_cookie(value: crate::policy::HandshakeCookie) -> Option<Bundle> {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
@@ -588,12 +581,7 @@ fn bundle_with_handshake_cookie(
 /// [`bundle`] whose session states `value` for the lease it holds its peer for (`link-lease`);
 /// `None` where the build's domain leaves it out.
 #[cfg(feature = "codec-open-body")]
-fn bundle_with_link_lease(
-    value: crate::policy::LinkLease,
-) -> Option<(
-    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
-    Arc<CountingLink>,
-)> {
+fn bundle_with_link_lease(value: crate::policy::LinkLease) -> Option<Bundle> {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
@@ -7331,7 +7319,7 @@ mod facts_lock {
     #[test]
     fn the_open_origin_reads_the_ring_and_the_zid_in_one_hold() {
         let Some((actions, _link)) =
-            bundle_with_open_initial_sn(crate::policy::OpenInitialSn::ZidHash)
+            super::bundle_with_open_initial_sn(crate::policy::OpenInitialSn::ZidHash)
         else {
             return;
         };
@@ -7366,7 +7354,7 @@ mod facts_lock {
     #[test]
     fn under_zero_the_open_announces_zero_whatever_the_peer() {
         let Some((actions, _link)) =
-            bundle_with_open_initial_sn(crate::policy::OpenInitialSn::Zero)
+            super::bundle_with_open_initial_sn(crate::policy::OpenInitialSn::Zero)
         else {
             return;
         };
@@ -7598,7 +7586,7 @@ mod facts_lock {
                 (LinkLease::Peers, Some(advertised), advertised),
                 (LinkLease::DiallerAdopts, None, own),
             ] {
-                let Some((actions, _link)) = bundle_with_link_lease(value) else {
+                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
                     continue;
                 };
                 read += 1;
@@ -7634,7 +7622,7 @@ mod facts_lock {
                 (LinkLease::Peers, advertised),
                 (LinkLease::DiallerAdopts, advertised.min(own)),
             ] {
-                let Some((actions, _link)) = bundle_with_link_lease(value) else {
+                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
                     continue;
                 };
                 read += 1;

@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay a main red: the facts_lock tests name the bundle builders through super, and one Bundle type names what every bundle builder returns.
+'''
+changes = '''
+- session-core bundle_tests: the four calls in mod facts_lock go through super::bundle_with_open_initial_sn and super::bundle_with_link_lease.
+- type Bundle names the return of bundle() and the three policy bundles (clippy type_complexity).
+'''
+verification = '''
+- session-core facts_lock, the declaration watch and handshake_cookie tests 15 passed with accept and init, 12 without; clippy that form and the default rc0.
+- Kind: defect fix (test build red on main).
+'''
+carry = '''
+- None.
+'''
