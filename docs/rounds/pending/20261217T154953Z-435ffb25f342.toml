@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI, steps 1b and 1c re-merged onto main.
+'''
+changes = '''
+- Merge of c657ab02ae onto origin/main fe8a6858e2; the one conflict, WW-R2.toml, takes main (folded into l3-W1-L5).
+'''
+verification = '''
+- size_register_gate ok; merge_keeps_parents 0.
+- Kind: structural replacement OI.
+'''
+carry = '''
+- OI-2 and OI-3 follow as one item.
+'''
