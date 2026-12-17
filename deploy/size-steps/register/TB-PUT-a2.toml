@@ -8,4 +8,7 @@ families = ["publish-tx"]
 cases = ["*"]
 owner = "e2e-core-c-1215"
 estimate = [-300, 0]
+# lay_push's walk of a run, PutHead::write's piece loop and RunRef's RunWalk; api not compared
+# (its base and head were built on machines of different tools), ship not read
+measured = ["nostd=+536", "pdef=+152"]
 after = ["TB-PUT-a1"]
