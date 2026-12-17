@@ -4659,7 +4659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 // and other handles on the same state lie in the group's join; each reach of that state, through
 // this handle or another, is made with the session's lock held, so one thread at a time.
 // A holder of the place reaches the parts by a plain borrow: their fields are this module's, its
-// makers (`DirectParts::holding`, `DirectParts::group`) take what the link's making made, and
+// makers (`Session::place_link_session`, `DirectParts::group`) take what the link's making made, and
 // what a holder reads of them (the send part, the link's session and facts) is lent by reference,
 // so no handle on a cell of the link leaves them through the borrow and none comes in.
 unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceParts
@@ -4667,46 +4667,11 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 {
 }
 
-/// What a link's making hands the face's send part (`DirectParts::holding`), carried to the place
-/// in one value.
-struct PartsMade<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The link's session.
-    session: LinkSessionOf<C, L>,
-    /// The link's facts.
-    facts: CellRef<dyn LinkReadiness, LinkCount>,
-    /// The actions the link placed in the face's row, with the link.
-    placed: PlacedActions<L, C, Abi>,
-    /// What wakes the reader that waits on the link.
-    #[cfg(feature = "threads")]
-    reader: Option<core::task::Waker>,
-}
-
+#[cfg(feature = "group")]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     DirectParts<L, C, Abi>
 {
-    /// The parts of the link `made` made.
-    fn holding(made: PartsMade<L, C, Abi>) -> Self {
-        let PartsMade {
-            session,
-            facts,
-            placed,
-            #[cfg(feature = "threads")]
-            reader,
-        } = made;
-        Self {
-            tx: RowSend::of(RowTx::Link(session)),
-            link: Some(LinkCells {
-                facts,
-                _placed: placed,
-                #[cfg(feature = "threads")]
-                reader,
-            }),
-            of: PhantomData,
-        }
-    }
-
     /// The parts of a group's row: the group's send part alone.
-    #[cfg(feature = "group")]
     fn group(tx: GroupTxOf<L, C>) -> Self {
         Self {
             tx: RowSend::of(RowTx::Group(tx)),
@@ -14347,14 +14312,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
-        let made = PartsMade {
-            session,
-            facts,
-            placed: PlacedActions::of(face, link_cell),
-            #[cfg(feature = "threads")]
-            reader: self.link_reader(face.at()),
+        let placed = PlacedActions::of(face, link_cell);
+        #[cfg(feature = "threads")]
+        let reader = self.link_reader(face.at());
+        let make = move || DirectParts {
+            tx: RowSend::of(RowTx::Link(session)),
+            link: Some(LinkCells {
+                facts,
+                _placed: placed,
+                #[cfg(feature = "threads")]
+                reader,
+            }),
+            of: PhantomData,
         };
-        let make = move || DirectParts::holding(made);
         #[cfg(wz_place_waits)]
         placing.fill(make);
         #[cfg(not(wz_place_waits))]
