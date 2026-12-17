@@ -1,0 +1,9 @@
+title = "rows proven by their handle: no per-access check, no atomic of a threadless image"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest", "language"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [3000, 6000]
+after = ["OL-2d"]

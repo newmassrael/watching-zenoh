@@ -356,15 +356,12 @@ pub struct GetRequest<'a> {
 
 #[cfg(feature = "query-get")]
 impl GetRequest<'_> {
-    /// The QoS a get is asked at when its caller states none: the request default of the wire
-    /// dialect `SlotDispatch::get` writes it in (`QueryParts::PLAIN`'s), which blocks, as
-    /// zenoh-pico's `z_get_options_default` writes BLOCK. The Final that ends a get is sent at the
+    /// The QoS a get is asked at when its caller states none: the request default
+    /// (`QosLevel::REQUEST`), which blocks, as zenoh-pico's `z_get_options_default` writes BLOCK. The Final that ends a get is sent at the
     /// get's QoS, so on a link with no room it is held rather than dropped and the sink is told
     /// the get ended.
     pub const fn request_qos() -> wz_session_core::sample::QosLevel {
-        wz_session_core::query_parts::QueryParts::PLAIN
-            .dialect
-            .request_qos()
+        wz_session_core::sample::QosLevel::REQUEST
     }
 }
 

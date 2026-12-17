@@ -30,8 +30,10 @@ path = "src/lib.rs"
 sha2 = "0.10"
 
 [dev-dependencies]
-# Reads `statement_vectors.json`, the builds `wz_config.py` states, which the tests reproduce.
+# Reads the builds `wz_config.py --emit statement-vectors` states, which the tests reproduce.
 serde_json = "1"
+# The tree paths that test reads while it runs: the generator, the declaration and what it reads.
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 [lints]
 workspace = true

@@ -7861,6 +7861,12 @@
 "wz-session-core:face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row:0cdccddd told-link-facts" = ""
 "wz-session-core:face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row:0cdccddd transport-multilink" = ""
 
+# A program's listeners of the faces in rows of the face plane (`face-listener-rows`, which the
+# zenoh-pico ABI's connectivity names): told in pico's order, narrowed, held to each plane's share
+# and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
+"wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
+"wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
+
 # A put read while it is kept again, under the model checker's sampled schedules and stores
 # (`wz-host-sync`'s `model`, through this crate's `model`); `codec-push` builds the prepared puts.
 "wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a" = "wz-session-core|hook|filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again|"

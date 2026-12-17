@@ -628,6 +628,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/qos.rs` | S7 | |
 | `crates/wz-capi-pico/src/querier.rs` | S7 | |
 | `crates/wz-capi-pico/src/query.rs` | S7 | |
+| `crates/wz-capi-pico/src/query/door_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/query_values.rs` | S7 | |
 | `crates/wz-capi-pico/src/redeclare.rs` | S12 | |
 | `crates/wz-capi-pico/src/redial_world.rs` | excluded: test | Tests of a stream the program's stack loses in the simulated world, and the dial that follows; compiled only under `#[cfg(test)]` (`lib.rs`). |
@@ -769,7 +770,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
+| `crates/wz-heap/src/atomic.rs` | excluded: test | The crate's names for the atomics of the words threads share with no lock: `core`'s, or the model checker's (`wz-host-sync`) in a test build with `model`, re-exported; no logic of its own. |
+| `crates/wz-heap/src/block.rs` | S9 | |
+| `crates/wz-heap/src/chunks.rs` | S3 | |
+| `crates/wz-heap/src/chunks/shared.rs` | S3 | |
+| `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
+| `crates/wz-heap/src/pool.rs` | S9 | |
 | `crates/wz-host-file/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |
@@ -1258,7 +1265,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/chain_loss.rs` | S1 | |
 | `crates/wz-session-core/src/chain_staging.rs` | S1 | |
 | `crates/wz-session-core/src/chunk_log.rs` | S3 | |
-| `crates/wz-session-core/src/chunks.rs` | S3 | |
 | `crates/wz-session-core/src/clock_standing.rs` | S1 | |
 | `crates/wz-session-core/src/close_reason.rs` | S1 | |
 | `crates/wz-session-core/src/codec_owned.rs` | S3 | |
@@ -1333,6 +1339,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extregion.rs` | S1 | |
 | `crates/wz-session-core/src/extshm.rs` | S1 | |
 | `crates/wz-session-core/src/face.rs` | S1 | |
+| `crates/wz-session-core/src/face_listener_rows.rs` | S7 | |
+| `crates/wz-session-core/src/face_listener_rows/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/face_plane.rs` | S2 | |
 | `crates/wz-session-core/src/face_read.rs` | S1 | |
 | `crates/wz-session-core/src/face_read/walk.rs` | S1 | |
@@ -1392,7 +1400,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/keyexpr_canon.rs` | S2 | |
 | `crates/wz-session-core/src/keyexpr_canon/pass.rs` | S2 | |
 | `crates/wz-session-core/src/keyexpr_prefix.rs` | S2 | |
-| `crates/wz-session-core/src/late_commit.rs` | S3 | |
 | `crates/wz-session-core/src/lease.rs` | S1 | |
 | `crates/wz-session-core/src/lent_control.rs` | S2 | |
 | `crates/wz-session-core/src/lent_ingress.rs` | S10 | |

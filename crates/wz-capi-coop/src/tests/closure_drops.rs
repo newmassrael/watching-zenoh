@@ -482,7 +482,6 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         use std::sync::Mutex;
-        use wz_capi_port::SessionApi;
         use wz_capi_port::{EntityRow, QueryRow, QueryableSink};
         use wz_session_core::query_sink::{AnswerParts, QueryRef};
 
@@ -509,7 +508,12 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                     }
                     let key = query.keyexpr;
                     undeclaring
-                        .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
+                        .reply_query(
+                            row,
+                            key,
+                            &AnswerParts::keyed(key, b"one").into(),
+                            wz_session_core::query_sink::ReplyFrom::default(),
+                        )
                         .expect("a reply on the query's own key");
                 },
             )

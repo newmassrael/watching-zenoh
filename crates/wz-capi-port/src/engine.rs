@@ -30,7 +30,7 @@ use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
-use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
@@ -964,40 +964,27 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         self.get(ask, token, callback)
     }
 
-    /// Answer the query `row` names with what `write` writes into a responder of it, built as
-    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
-    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
-    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
-    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
-    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
-    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
-    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
-    /// engine that answers no query by its row. A closed session, and a query whose link has since
-    /// been lost, send nothing and refuse nothing.
-    fn answer_query(
-        &self,
-        row: QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn ReplyOut),
-    ) -> Result<(), ReplyError> {
-        let _ = (row, query_key, write);
-        Err(ReplyError::NoQuery)
-    }
-
-    /// Answer the query `row` names with `answer`, written by its one body
-    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
-    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
-    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
-    /// engine answers a row through `answer_query` alone.
+    /// Answer the query `row` names with `answer`, naming what `from` names, as a responder of it
+    /// built as its callback's is would stage it (the replies its parameters accept, its QoS, and
+    /// `query_key`, the query's own key, which the caller holds), on the route it came in on:
+    /// inside the query's callback on the calling thread, or after a program kept it
+    /// ([`Self::keep_query`]), which one call serves alike. The engine's one way to a query's
+    /// responder; a handler that writes into a responder answers through it by
+    /// [`crate::answer_query`]. Refused as the responder refuses the answer (a reply keyed outside
+    /// the query's key, [`ReplyError::KeyExprNotMatch`], unless the query accepts any), and with
+    /// [`ReplyError::NoQuery`] when no callback of the query runs on the calling thread and no
+    /// keep of it is held, which is the provided answer, of an engine that answers no query by its
+    /// row. A closed session, and a query whose link has since been lost, send nothing and refuse
+    /// nothing.
     fn reply_query(
         &self,
         row: QueryRow,
         query_key: &str,
         answer: &QueryAnswer<'_>,
+        from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        let mut staged = Ok(());
-        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
-        staged
+        let _ = (row, query_key, answer, from);
+        Err(ReplyError::NoQuery)
     }
 
     /// Keep the query `row` names past its callback, which runs on the calling thread: one hold
@@ -1115,10 +1102,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The row at cursor `at` of the established faces' links: each face's links in order, the
     /// faces in the order [`Self::face_snapshots`] lists them; `None` past the last. A caller
     /// walks the faces by asking `0`, `1`, ... until `None`. The session's lock is held only
-    /// while the one row is read, and the row is handed with the texts it names copied out of the
-    /// engine's table ([`LinkTexts`]), so a caller may hand each to a program's callback between
-    /// two calls. A face that comes up or goes down between
-    /// two calls may be skipped or met twice: a reader that must miss none watches the faces
+    /// while the one row is read, and the row is handed with its ends' locators written out of the
+    /// engine's table ([`LinkTexts::read`]), so a caller may hand each to a program's callback
+    /// between two calls. A face that comes up or goes down between two calls may be skipped or
+    /// met twice: a reader that must miss none watches the faces
     /// ([`Self::watch_faces`]) before it walks them, and the watch's events cover the difference.
     /// Every engine answers it from its faces where it keeps them, one row read and nothing else:
     /// a reader walks every row, so a row read through a snapshot of every face made a walk cost
@@ -1150,32 +1137,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
-    /// Begin a history of the faces for a watcher being registered, and hand `register` the
-    /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
-    /// numbered below it were taken out to be told, and the faces as they left them are read with
-    /// [`Self::announced_face_link_at`]; the watcher is owed every change numbered at it and past.
-    /// `register` is called once, in the engine's span in which no change is taken out, so a
-    /// watcher it puts where the hand-out reads its watchers misses none and is told none twice;
-    /// it takes no lock of the engine's. Until [`Self::end_face_history`] nothing is handed out,
-    /// so the faces read stay as announced while the history is read with no lock held, and a
-    /// history's reader may call into the session. The provided answer, for an engine that tells
-    /// no change, starts at `0`.
-    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        register(0);
-    }
-
-    /// The row at cursor `at` of the faces as the changes taken out before the history begun with
-    /// [`Self::begin_face_history`] left them, read as [`Self::face_link_at`] reads the faces that
-    /// stand; `None` past the last. The provided answer, for an engine that tells no change, reads
-    /// the faces that stand.
-    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.face_link_at(at)
-    }
-
-    /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.
-    /// The provided answer does nothing.
-    fn end_face_history(&self) {}
-
     /// Tell `sink` each time a face comes up or goes down, from now on, and answer the id that
     /// stops it ([`Self::unwatch_faces`]). The sink runs where the session hands out its
     /// callbacks and never under the session's lock, so it may reach back into the session.
@@ -1192,8 +1153,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// its links in order, or the one row of a face with none, and answer the id that stops it
     /// ([`Self::unwatch_faces`]). Where the sink runs and when the watch is refused are as for
     /// [`Self::watch_faces`], and [`Refusal::TableFull`] by an engine whose table of watchers is
-    /// at its bound. Each row carries the number of its change, in the sequence a history starts
-    /// in ([`Self::begin_face_history`]): an engine that writes its rows in place numbers them as
+    /// at its bound. Each row carries the number of its change, in the session's order of its
+    /// changes: an engine that writes its rows in place numbers them as
     /// it hands them out, with nothing allocated for an event, and one that tells snapshots
     /// numbers them in the record of its faces (`face_record`, a host's). The provided answer is
     /// [`Refusal::NotBuilt`], as for [`Self::watch_faces`].
