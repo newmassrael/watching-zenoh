@@ -411,7 +411,7 @@ SECTIONS
     *(.text._RINvNtCs*_15wz_runtime_coop10link_cells4hold*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop10link_cells4hold*E*)
     *(.text._RINvNtCs*_15wz_runtime_coop12locator_text11socket_addr*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop12locator_text11socket_addr*E*)
     *(.text._RINvNtCs*_15wz_runtime_coop13erased_socket11drop_socket*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop13erased_socket11drop_socket*E*)
-    *(.text._RINvNtCs*_15wz_runtime_coop13session_drive25place_session_with_router*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop13session_drive25place_session_with_router*E*)
+    *(.text._RINvNtCs*_15wz_runtime_coop13session_drive24place_record_with_router*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop13session_drive24place_record_with_router*E*)
     *(.text._RINvNtCs*_15wz_session_core5drive12control_unit*E* .text.unlikely._RINvNtCs*_15wz_session_core5drive12control_unit*E*)
     *(.text._RINvNtCs*_15wz_session_core5drive15judge_keepalive*E* .text.unlikely._RINvNtCs*_15wz_session_core5drive15judge_keepalive*E*)
     *(.text._RINvNtCs*_15wz_session_core5drive19admit_head_in_place*E* .text.unlikely._RINvNtCs*_15wz_session_core5drive19admit_head_in_place*E*)

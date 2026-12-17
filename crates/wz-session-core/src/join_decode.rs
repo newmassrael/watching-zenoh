@@ -58,7 +58,7 @@ pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
 #[inline(never)]
 pub(crate) fn join_at<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: Option<&mut ChainAdmission<'_, 'a>>,
+    hook: Option<&mut ChainAdmission<'a>>,
 ) -> Result<TransportJoinView<'a>, CodecError> {
     let Some(hook) = hook else {
         let mut made = crate::ext_admit::transport_read_hook(

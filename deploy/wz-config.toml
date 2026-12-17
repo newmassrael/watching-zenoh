@@ -1756,6 +1756,23 @@ default_off_abis = ["pico"]
 implies = []
 help = "The reconnect policy's values past as-mode. Off, a session dials a lost endpoint again as zenoh-pico's mode does: a client at once and every reconnect-interval-ms, a peer never."
 
+# A link's keep-alive sent an interval after its last send (the `keep-alive-pace` policy's
+# `after-last-send`), as zenoh's link writer restarts its keep-alive at each batch it writes
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`). Every
+# send then reads the clock and stamps the link; zenoh-pico's fixed tick marks a bit
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`), which
+# a build without it keeps.
+[[capability]]
+id = "keep-alive-after-send"
+kconfig = "WZ_CAP_KEEP_ALIVE_AFTER_SEND"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = []
+help = "The keep-alive-pace policy's after-last-send. Off, a link sends its keep-alive at the end of each interval it was silent in, as zenoh-pico does, and a send stamps no time."
+
 # A peer's Close taken as the end of the dials of its endpoint (the `peer-close-is-final` policy):
 # no upstream ends them there, and a build without it dials again after a Close as after any loss.
 [[capability]]
@@ -2207,7 +2224,7 @@ implies = ["tls-mbedtls"]
 help = "A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
 
 # A `dtls/` endpoint: the session's batches as the datagrams of a DTLS session over UDP, sealed
-# with the endpoint's pre-shared key; a wz extension, off by default, built on Linux and QNX.
+# with the endpoint's pre-shared key; a wz extension, off by default.
 [[capability]]
 id = "link-dtls"
 kconfig = "WZ_CAP_LINK_DTLS"
@@ -2216,7 +2233,7 @@ os_needs = ["sockets-udp", "filesystem", "wall-clock"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls-psk", "udp-listen"]
-help = "A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only."
+help = "A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open."
 
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
@@ -2806,18 +2823,21 @@ help = "The on-use value of the key-wire-form policy (wz-own): a key expression 
 [[capability]]
 id = "keyexpr-declare-on-interest"
 kconfig = "WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST"
-# Off in a build that names nothing and in the zenoh-pico preset: zenoh-pico declares a key
-# expression to every peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+# Off in a build of the pico ABI that names nothing and in the zenoh-pico preset: zenoh-pico
+# declares a key expression to every peer when the program declares it
+# (`vendor/zenoh-pico/src/net/primitives.c` @
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
 # zenoh tells a face its node stands north of a key expression only where that face asked for key
 # expressions matching it, and names the key whole to it otherwise
 # (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`),
 # and zenoh-c's session is zenoh's: the `south-on-interest` value of the key-declaration-demand
-# policy, which the session core and the cooperative engine carry.
-default = "off"
+# policy, which the session core and the cooperative engine carry. On in a build of the zenoh-c ABI
+# that names nothing, which opens its sessions at zenoh-c's value of the policy.
 os_needs = []
+upstream_on = ["zenoh-c", "zenoh"]
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = ["keyexpr-declare-on-use"]
 help = "The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it."
 
@@ -9443,6 +9463,42 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
+id = "send-without-link"
+kind = "choice"
+kconfig = "WZ_POLICY_SEND_WITHOUT_LINK"
+choices = ["refuse", "accept"]
+default = "refuse"
+upstream = "Answers a put or a get its transport did not send as sent: the session hands the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: what a write answers its program changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+What a client's write tells its program where its link failed it: a put, a
+delete, a publisher's put or a get whose link was gone or failed the write,
+and the flush or the stop of a batch window whose link failed what it held,
+where no other link or group took it. `refuse`, as zenoh-pico's client does,
+answers that the transport did not send it, and hands the session's own
+subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
+a get so answered reached nobody. A peer writes to each of its peers and
+answers by none of their writes under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a write its transport did not send with the failed send
+# (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), and that
+# send fails where its link's write fails
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The accept value is
+# zenoh's, whose put hands the push on and answers nothing of it
+# (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+zenoh-pico = "refuse"
+zenoh-c = "accept"
+zenoh = "accept"
+
+[[policy]]
 id = "declaration-sync-pacing"
 kind = "bool"
 kconfig = "WZ_POLICY_DECLARATION_SYNC_PACING"
@@ -10779,9 +10835,9 @@ without the keyexpr-declare-on-interest capability has only `every-link`.
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`);
 # zenoh gates a face it stands north of on that face's key Interests
 # (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`).
-# zenoh-c's session is zenoh's, but the capability does not reach the zenoh-c ABI, whose build runs
-# `every-link` alone.
+# zenoh-c's session is zenoh's.
 zenoh-pico = "every-link"
+zenoh-c = "south-on-interest"
 zenoh = "south-on-interest"
 
 [[policy]]
@@ -11508,7 +11564,7 @@ zenoh-pico = "off"
 id = "loss-close"
 kind = "choice"
 kconfig = "WZ_POLICY_LOSS_CLOSE"
-choices = ["client-sessions", "never"]
+choices = ["client-sessions", "never", "every-session"]
 default = "client-sessions"
 upstream = "zenoh-pico's client closes its transport with a Close carrying EXPIRED on every failure its lease task reads, the lease's expiry, a keepalive it could not send and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer lets an expired peer go with nothing sent (the same file @ `_Z_INFO(\"Deleting peer because it has expired after %zums\", ztu->_common._lease);`). zenoh closes a failed link with nothing on the wire (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`)."
 scope = "session"
@@ -11524,7 +11580,9 @@ sent a Close.
 client-sessions: a client writes a Close with the reason EXPIRED before it lets
 the link go, as zenoh-pico's client does, so the peer ends the link at once
 rather than at its own lease; a peer or a router writes nothing, as
-zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+zenoh-pico's peer. every-session: every session writes that Close, a peer's
+and a router's too, so the node at the other end of any link learns at once
+that it ended. never: no session writes anything, as zenoh's. A link the
 network reset is let go of with nothing written whatever the value. The Close
 is code a build with the lease-expiry-close capability carries; a build
 without it writes nothing whatever the value.
@@ -12878,6 +12936,106 @@ zenoh-pico = "pico"
 zenoh-c = "zenoh"
 zenoh = "zenoh"
 
+[[policy]]
+id = "peer-asks-peers-entities"
+kind = "choice"
+kconfig = "WZ_POLICY_PEER_ASKS_PEERS_ENTITIES"
+choices = ["never", "when-a-router"]
+default = "when-a-router"
+upstream = "A peer asks for subscribers and queryables only the faces whose remote holds it south (`zenoh/src/net/routing/hat/peer/interests.rs` @ `.filter(|f| f.remote_bound.is_south())`), never a peer beside it, whose peer hat answers that question only to a face south of it (`zenoh/src/net/routing/hat/peer/interests.rs` @ `debug_assert!(ctx.src_face.region.bound().is_south());`). zenoh and zenoh-c ask another peer `never`."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: an Interest for subscribers or queryables reaches a peer's link or does not.
+wire = "visible"
+since = 2
+help = '''
+Whether a peer session asks the other peers it links to, beside a router, for
+their subscribers and queryables: the Interest of a write filter, a matching
+listener or a querier. `when-a-router`, as zenoh-pico's peer, asks every peer
+it links to once it asks at all, which a zenoh-pico peer does only while a
+router is among them. `never`, as zenoh's peer, asks a router and no peer,
+whose answer comes from the declarations peers push to each other unasked.
+A client is asked nothing under either value, and a router asks nothing.
+'''
+
+[policy.original_default]
+# zenoh-pico's peer puts its Interest on the wire only while a router is among its peers
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `if (zn->_mode == Z_WHATAMI_CLIENT || _z_session_has_router_peer(zn)`), then to each of them
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
+# a write filter's asking for current and future entities
+# (`vendor/zenoh-pico/src/net/filtering.c` @ `flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_FUTURE;`).
+zenoh-pico = "when-a-router"
+zenoh-c = "never"
+zenoh = "never"
+
+[[policy]]
+id = "peer-ends-asks-on-peers"
+kind = "choice"
+kconfig = "WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS"
+choices = ["never", "always"]
+default = "always"
+upstream = "A peer beside another holds no Interest of it to end: its north-bound peer hat asserts it is not north-bound as it ends one (`zenoh/src/net/routing/hat/peer/interests.rs` @ `debug_assert!(!self.region().bound().is_north());`), so a peer asks another nothing it would have to end. zenoh and zenoh-c end an Interest on another peer `never`."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: an Interest's Final reaches a peer's link or does not.
+wire = "visible"
+since = 2
+help = '''
+Whether a peer session ends on the other peers it links to the Interests it
+asked them: a liveliness subscriber's, which asks for the tokens to come, and
+any other that asks for what is declared later. `always`, as zenoh-pico's
+peer, asks them and ends each with its Final. `never`, as zenoh's peer, sends
+another peer no Final, and so asks it nothing for what is declared later,
+which nothing could then end; the tokens it would have heard come in the
+declarations peers push to each other unasked. A router and a client are
+asked and told as before under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico's liveliness subscriber asks every peer of the session for the tokens to come
+# (`vendor/zenoh-pico/src/net/liveliness.c` @ `z_result_t res = _z_send_declare(_Z_RC_IN_VAL(zn), &n_msg);`)
+# and ends the Interest on each with its Final
+# (`vendor/zenoh-pico/src/net/liveliness.c` @ `if (_z_send_undeclare(_Z_RC_IN_VAL(&sub->_zn), &n_msg) != _Z_RES_OK) {`).
+zenoh-pico = "always"
+zenoh-c = "never"
+zenoh = "never"
+
+[[policy]]
+id = "keep-alive-pace"
+kind = "choice"
+kconfig = "WZ_POLICY_KEEP_ALIVE_PACE"
+choices = ["tick", "after-last-send"]
+default = "tick"
+capability = "keep-alive-after-send"
+upstream = "zenoh's link writer restarts its keep-alive at each batch it writes and sends a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval. zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is timing: when a KeepAlive leaves, not what it says.
+wire = "timing"
+since = 2
+help = '''
+When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
+of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
+link that sent just after an interval began is silent for up to two intervals;
+that stays within the peer's lease where the lease holds more than two.
+after-last-send: one interval after the link last sent anything, as zenoh does,
+so the link is never silent for longer than an interval, whatever the lease's
+division.
+A build without the keep-alive-after-send capability has only tick.
+'''
+
+[policy.original_default]
+# zenoh's link writer and zenoh-c's, which is zenoh's, send a KeepAlive an interval after the last
+# batch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
+zenoh = "after-last-send"
+zenoh-c = "after-last-send"
+zenoh-pico = "tick"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -12907,6 +13065,7 @@ multicast-loopback = "os-default"
 tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
@@ -12976,6 +13135,7 @@ lookup-after-loss = "on"
 reconnect = "as-mode"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
+keep-alive-pace = "tick"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -13009,6 +13169,8 @@ entity-key-declaration = "zenoh-pico"
 close-tells-peers = "off"
 initial-final-every-peer-link = "off"
 congestion-control-check = "off"
+peer-asks-peers-entities = "when-a-router"
+peer-ends-asks-on-peers = "always"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -13025,6 +13187,7 @@ multicast-loopback = "os-default"
 tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
@@ -13094,6 +13257,7 @@ lookup-after-loss = "on"
 reconnect = "as-mode"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
+keep-alive-pace = "tick"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
@@ -13127,6 +13291,8 @@ entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
 initial-final-every-peer-link = "on"
 congestion-control-check = "on"
+peer-asks-peers-entities = "when-a-router"
+peer-ends-asks-on-peers = "always"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

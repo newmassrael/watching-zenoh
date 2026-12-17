@@ -316,7 +316,7 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
                 z_bytes_move(&mut bytes),
                 std::ptr::null()
             ),
-            TRANSPORT_NOT_AVAILABLE,
+            SESSION_CLOSED,
             "a put on a closed session"
         );
         assert_eq!(
@@ -325,7 +325,7 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null()
             ),
-            TRANSPORT_NOT_AVAILABLE,
+            SESSION_CLOSED,
             "a delete on a closed session"
         );
 
@@ -691,7 +691,7 @@ mod closing {
     };
     use wz_host_test_support::free_port;
 
-    use super::{SESSION_CLOSED, TRANSPORT_NOT_AVAILABLE};
+    use super::SESSION_CLOSED;
 
     /// How long the callback waits for the close to begin, and for a write to be refused.
     const WITHIN: Duration = Duration::from_secs(10);
@@ -859,7 +859,7 @@ mod closing {
             assert_eq!(closer.join().expect("the close returned"), Z_OK);
             assert_eq!(
                 *shared.codes.lock().unwrap(),
-                Some((TRANSPORT_NOT_AVAILABLE, SESSION_CLOSED)),
+                Some((SESSION_CLOSED, SESSION_CLOSED)),
                 "the session's put and the publisher's put once the close began"
             );
 

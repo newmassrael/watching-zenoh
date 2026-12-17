@@ -525,7 +525,7 @@ pub trait StreamSocket: Sized {
     /// and idle timers) runs them in its calls, so an owner that waits on its input
     /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
     /// has no timer, which input alone wakes.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -3804,7 +3804,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // the record standing (`None`) where the stack has no room for it; any other takes
             // what it has room for in the call, the rest written by the next step that finds it.
             #[cfg(feature = "posted-writes")]
-            tx.region().write_first_posted(|rest: &[u8]| {
+            let written = tx.region().write_first_posted(|rest: &[u8]| {
                 // SAFETY: the first published record stays the ring's first, its bytes where they
                 // lie, while a write of its rest stands (`TxRegion::write_first_posted`), and
                 // nothing writes a published record's bytes; every write of the link to the stream
@@ -3839,7 +3839,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
             });
             #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
-            tx.region().write_first(|rest| {
+            let written = tx.region().write_first(|rest| {
                 match self
                     .stream_socket()
                     .write_lane(rest, Priority::from_wire(mark))
@@ -3860,7 +3860,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 not(feature = "quic"),
                 not(any(test, wz_link_parks))
             ))]
-            tx.region()
+            let written = tx
+                .region()
                 .write_first(|rest| match self.stream_socket().write(rest) {
                     Ok(taken) => {
                         short = taken < rest.len();
@@ -3878,7 +3879,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 not(feature = "quic"),
                 any(test, wz_link_parks)
             ))]
-            tx.region().write_published(|parts| {
+            let written = tx.region().write_published(|parts| {
                 let handed = parts
                     .iter()
                     .fold(0usize, |sum, part| sum.saturating_add(part.len()));
@@ -3894,6 +3895,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
+            // A record no write can leave ends the link as a write the stream failed does.
+            if written.is_err() {
+                failed = Some(SocketFault::RING_BROKEN);
+            }
             if let Some(e) = failed {
                 self.fail(tx, e);
                 return Wrote { done: true, took };
@@ -5057,11 +5062,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
-    pub(crate) fn write_owed_now(&self) {
+    // A stream that failed a write, at this one or before, answers its failure: what the link
+    // owes leaves no more, though the link stands until its receive ends it
+    // (`Self::owes_its_end`).
+    pub(crate) fn write_owed_now(&self) -> Result<(), LostCause> {
         if let Some(tx) = self.tx.try_hold() {
             if self.owes_held(&tx) {
                 self.write_owed(&tx);
             }
+        }
+        match self.error.get() {
+            Some(first) if self.owes_its_end() => Err(first.cause()),
+            _ => Ok(()),
         }
     }
 
@@ -5108,10 +5120,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // A datagram link's socket has no timer of its own.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    // A datagram link's socket has a timer of its own only where its layer keeps one (`dtls`).
+    #[cfg(wz_link_steps)]
     pub(crate) fn step_due_ms(&self) -> Option<u64> {
         if self.datagram().is_some() {
+            #[cfg(feature = "dtls")]
+            return self.datagram_socket().step_due_ms();
+            #[cfg(not(feature = "dtls"))]
             return None;
         }
         self.stream_socket().step_due_ms()
@@ -5148,6 +5163,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(test)]
     pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
+    }
+
+    /// Whether the link carries the session's messages yet (`SessionDatagramLink::sealed`): a
+    /// datagram link once its socket says so, the cause of its failure the socket's or, where the
+    /// socket names none, one the stack gave no number for. A stream was made before its link was.
+    #[cfg(feature = "dtls")]
+    pub(crate) fn sealed(&self) -> Result<bool, LostCause> {
+        if self.datagram().is_none() {
+            return Ok(true);
+        }
+        self.datagram_socket()
+            .sealed()
+            .map_err(|fault| fault.lost.unwrap_or(LostCause::OsError(0)))
     }
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
@@ -8511,6 +8539,31 @@ mod tests {
             link.owes_write_if_free(),
             Some(false),
             "a link that is gone owes nothing"
+        );
+    }
+
+    /// A link whose stream failed a write answers the write of what it owes with that failure
+    /// while it stands, until its receive ends it: a caller that waits for what it owes (a
+    /// flush's) waits for nothing. The CONTROL is the same link before the failure, whose write
+    /// answers none. Turned red by a `write_owed_now` that answers a failed stream's write as one
+    /// that went.
+    #[test]
+    fn a_link_whose_stream_failed_a_write_answers_its_owed_write_with_the_failure() {
+        let link = trying();
+        assert_eq!(
+            link.write_owed_now(),
+            Ok(()),
+            "CONTROL: a stream that writes"
+        );
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(link.lost(), None, "the link stands");
+        assert_eq!(
+            link.write_owed_now(),
+            Err(LostCause::OsError(BROKEN_NUMBER))
         );
     }
 

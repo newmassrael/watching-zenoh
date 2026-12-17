@@ -11017,7 +11017,9 @@ fn a_liveliness_subscriber_row_is_refused_without_the_feature() {
 #[test]
 fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
     use crate::declaration_aggregation::DeclarationAggregation;
-    use wz_session_core::declare_build::{build_declare_subscriber, build_undeclare_subscriber};
+    use wz_session_core::declare_build::{
+        build_declare_subscriber, build_undeclare_subscriber, build_undeclare_subscriber_on_wire,
+    };
 
     // CONTROL: without an aggregation, two subscribers on two keys are two
     // declarations.
@@ -11121,11 +11123,30 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         3,
         "the last subscriber under it retracts it"
     );
-    let wanted =
-        build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, first_id)
-            .try_as_borrowed()
-            .expect("test: <=N exts by construction")
-            .encode_to_vec();
+    // What the retraction names beside the id is the session's `retraction-naming`, whose
+    // shapes `a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks` holds byte
+    // for byte; here it is read from the session, so the id is what is checked.
+    let mut whole = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+    let retraction = match session.actions().retraction_names(
+        wz_session_core::declare_form::DeclaredKind::Subscriber,
+        None,
+        &mut whole,
+    ) {
+        Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            first_id,
+            mapping_id,
+            suffix,
+        )
+        .expect("alloc carrier"),
+        None => {
+            build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, first_id)
+        }
+    };
+    let wanted = retraction
+        .try_as_borrowed()
+        .expect("test: <=N exts by construction")
+        .encode_to_vec();
     assert!(
         driver
             .frame_bytes(2)
@@ -13798,15 +13819,14 @@ fn spend_interest_ids(session: &TokioSession) {
         .store(u64::from(u32::MAX) + 1, Ordering::Relaxed);
 }
 
-/// A session's Interest ids end below the ids its liveliness snapshots take
-/// (`SNAPSHOT_INTERESTS`), so it hands out the last id below them and then
+/// A session hands out the last Interest id of the `u32` space and then
 /// refuses the liveliness subscriber, with no slot and nothing emitted,
-/// rather than take a snapshot's id or wrap onto one a standing Interest may
-/// hold. CONTROL: the last id is handed out.
+/// rather than wrap onto an id a standing Interest may hold. CONTROL: the
+/// last id is handed out.
 #[cfg(feature = "liveliness-subscriber")]
 #[test]
 fn declare_liveliness_subscriber_is_refused_once_every_interest_id_is_spent() {
-    let last_id = wz_session_core::wire_id::SNAPSHOT_INTERESTS - 1;
+    let last_id = u32::MAX;
     let (session, driver) = build_session();
     session
         .actions()

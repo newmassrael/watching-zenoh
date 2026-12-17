@@ -63,10 +63,7 @@ use crate::sample::QosLevel;
 use crate::session_tables::Presence;
 use crate::wire_id::RequestId;
 
-pub use crate::query_rows::{
-    FinalHold, FinalHolds, HeldFinals, Kept, KeptAnswers, KeptRow, KeptRows, NoKeeps, RowAnswer,
-    UnsentFinal, OWN_PLACE,
-};
+pub use crate::query_rows::{FinalHold, FinalHolds, HeldFinals, RowAnswer, UnsentFinal, OWN_PLACE};
 
 /// The generation a query asked by the session's OWN get is held and answered under: no link ever
 /// has it ([`QueryPlane::next_generation`] steps over it), so a reply or a Final under it goes to
@@ -104,7 +101,7 @@ impl<'a, C: PlaneCalls> OwnFinalHold<'a, C> {
     /// Let go of the row's hold: the Final's QoS when it was owed and no queryable asked holds it.
     pub fn release(mut self) -> Option<QosLevel> {
         let plane = self.plane.take()?;
-        plane.with_holds(|holds| holds.end_arrival(LOCAL_QUERY, self.rid))
+        plane.with_holds(|holds| holds.release(LOCAL_QUERY, self.rid))
     }
 }
 
@@ -165,7 +162,7 @@ impl<C: PlaneCalls> LocalAsking<C> {
 pub struct QueryPlane<C: PlaneCalls> {
     /// The generation of the link dialled last: each link is given the next.
     generation: AtomicU64,
-    holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy, C::Keeps>>,
+    holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy>>,
     /// The calls refused for want of a hold on the query's row: none of their callbacks ran. The
     /// Requests refused as they arrived are counted by the rows themselves.
     refused: AtomicU64,
@@ -182,7 +179,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The plane is not moved from `at` until it is dropped there.
-    pub unsafe fn init_at(at: NonNull<Self>, holds: FinalHolds<C::TablePolicy, C::Keeps>) {
+    pub unsafe fn init_at(at: NonNull<Self>, holds: FinalHolds<C::TablePolicy>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
@@ -216,10 +213,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
     }
 
     /// `f` on the Finals held, with their lock held for the length of the call.
-    pub fn with_holds<R>(
-        &self,
-        f: impl FnOnce(&mut FinalHolds<C::TablePolicy, C::Keeps>) -> R,
-    ) -> R {
+    pub fn with_holds<R>(&self, f: impl FnOnce(&mut FinalHolds<C::TablePolicy>) -> R) -> R {
         C::Queues::with(&self.holds, f)
     }
 
