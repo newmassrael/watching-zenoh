@@ -333,7 +333,10 @@ word packed from `WaitOn` under a count of its own, as the node is) and cleared 
 the wait over the rows (`SiteWire::input_wait`) and the read's claims (`Session::step_owed`, the
 owner's give) read it off the row with nothing of the session's record held. Deletes
 `LinkRx::input_on`, the read column's copy of the wait, and `PlacedLink::input`, the record's copy.
-The walk over the record's places stays for (a)2, which builds the wait from the rows alone.
+The walk over the record's places stays for (a)2, which builds the wait from the rows alone. A link whose pump went while its wire stays placed (a face carried over its joined links, the
+engine's drop) names no wait from then on, so the wait over the rows looks at its row again after a
+short look (`own_loop`) where it waited on the dead link's socket before: no input is lost, as no
+pump reads that socket.
 
 No wake is lost once the wait is built with no lock (a)2, by the sleep and wake rule: every writer of
 a row's entry wakes or tells the read after its write, and the read reads the entries once more
