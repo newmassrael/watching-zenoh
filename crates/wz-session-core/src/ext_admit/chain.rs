@@ -8,8 +8,7 @@
 //! docs/size/steps/codec-parity.md section 11.4): the read judges each entry before it shows it
 //! here, by the set of rules this hook hands it, and hands back the one it refused. What the hook
 //! holds of the rule is the values a codec cannot state
-//! ([`ChainAdmission::refuses`]), and the whole of it for a Query's chain, whose document states
-//! no admission.
+//! ([`ChainAdmission::refuses`]).
 
 use super::{ChainRules, ExtAdmission, ExtCarrier, ScoutingExtRule};
 use crate::parse_error::InboundParseError;
@@ -26,11 +25,9 @@ use wz_codecs::ext_entry::ExtEntryView;
 /// An entry the chain's document refuses, or this hook does ([`Self::refuses`]), ends the read:
 /// the first is the message's refusal, kept here and answered by [`Self::named`]. The hook also
 /// answers what the session takes of a handshake chain (`inbound::ChainAnswers`), holds the first
-/// refusal of keeping an entry until the read is done ([`Self::finish`]), and keeps the entries a
-/// Request's dispatch reads of its Query's chain ([`Self::request`]), the one chain whose view
-/// keeps none, its document stating no admission. Every other entry a reader reads is one its
-/// message's view keeps.
-pub(crate) struct ChainAdmission<'k, 'a> {
+/// refusal of keeping an entry until the read is done ([`Self::finish`]). Every entry a reader
+/// reads is one its message's view keeps.
+pub(crate) struct ChainAdmission<'a> {
     /// The rules the chains are judged by.
     rules: ChainRules,
     /// What an unknown mandatory entry of a scouting message does.
@@ -93,26 +90,11 @@ pub(crate) struct ChainAdmission<'k, 'a> {
         )
     ))]
     refused: Option<InboundParseError>,
-    /// The entries a Request's dispatch reads of its Query's chain, kept as the read decodes them;
-    /// `None` for a read that keeps none.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "request-query",
-        feature = "rx-request",
-        feature = "storage-profile",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    request: Option<&'k mut crate::network_message::RequestExts<'a>>,
-    /// The frame the read's chain lies in, which a handshake's answers borrow, and the record
-    /// the read keeps entries in.
-    _frame: core::marker::PhantomData<(&'a (), &'k ())>,
+    /// The frame the read's chain lies in, which a handshake's answers borrow.
+    _frame: core::marker::PhantomData<&'a ()>,
 }
 
-impl<'k, 'a> ChainAdmission<'k, 'a> {
+impl<'a> ChainAdmission<'a> {
     /// The chains of the message `carrier` names, judged by `rules`, before the read shows an
     /// entry.
     pub(crate) fn new(rules: ChainRules, carrier: ExtCarrier) -> Self {
@@ -173,18 +155,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 )
             ))]
             refused: None,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "request-query",
-                feature = "rx-request",
-                feature = "storage-profile",
-                any(
-                    all(test, feature = "alloc"),
-                    feature = "session-unicast",
-                    wz_group_frames
-                )
-            ))]
-            request: None,
             _frame: core::marker::PhantomData,
         }
     }
@@ -202,31 +172,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         Self {
             scouting: rule,
             ..Self::new(rules, ExtCarrier::Scouting(mid))
-        }
-    }
-
-    /// The chains of a Request, its own and its Query's, keeping in `exts` the entries its dispatch
-    /// reads of the Query's chain, which the view keeps none of (its document states no admission):
-    /// emptied first, and filled as the read shows each. The Request's own entries its view keeps.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "request-query",
-        feature = "rx-request",
-        feature = "storage-profile",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    pub(crate) fn request(
-        rules: ChainRules,
-        exts: &'k mut crate::network_message::RequestExts<'a>,
-    ) -> Self {
-        *exts = crate::network_message::RequestExts::default();
-        Self {
-            request: Some(exts),
-            ..Self::new(rules, ExtCarrier::Network(super::NetworkEnvelope::Request))
         }
     }
 
@@ -389,45 +334,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         let _ = (site, entry);
     }
 
-    /// One entry of a Query's chain the read showed, which occupies `bytes`: judged here, its
-    /// document stating no admission, and kept where the read keeps what a Request's dispatch
-    /// reads ([`Self::request`]). Out of line, as [`Self::show`] is.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "request-query",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    #[inline(never)]
-    fn show_query(
-        &mut self,
-        entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'a>,
-        bytes: &'a [u8],
-    ) -> Result<(), EntryRefused> {
-        if let Some(refusal) = query_refuses(self.rules, entry, bytes) {
-            self.refusal = Some(refusal);
-            return Err(EntryRefused);
-        }
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "request-query",
-            feature = "rx-request",
-            feature = "storage-profile",
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                wz_group_frames
-            )
-        ))]
-        if let Some(kept) = self.request.as_mut() {
-            kept.keep_query_entry(entry);
-        }
-        Ok(())
-    }
-
     /// What the readers of the chain the read showed take of it, or the refusal of keeping an
     /// entry: asked after the read's own refusals of the message, in the decoder's order.
     #[cfg(all(
@@ -552,44 +458,6 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
     }
 }
 
-/// What the rule refuses of `entry`, an entry of a Query's chain that occupies `bytes`. A Query
-/// declares no mandatory extension, and of the bodies a reader can refuse its codec reads the
-/// value, so what is left to judge is the source info.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "request-query",
-    any(
-        all(test, feature = "alloc"),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-fn query_refuses(
-    rules: ChainRules,
-    entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'_>,
-    bytes: &[u8],
-) -> Option<ExtAdmission> {
-    #[cfg(feature = "ext-body-rules")]
-    if rules.adds_body_rules() {
-        let query = ExtCarrier::Zenoh(super::ZenohBody::Query);
-        return super::judge_entry(rules, query, super::JudgedEntry::of(entry));
-    }
-    let _ = rules;
-    let eid = crate::ext_header::ext_eid(entry.header);
-    if eid & crate::ext_header::EXT_FLAG_M != 0 {
-        return Some(ExtAdmission::UnknownMandatory { eid });
-    }
-    if eid == crate::ext_header::body_eid::SOURCE_INFO {
-        // The body after the entry's header, as the chains that state their admission read it.
-        let mut body = sce_forge_runtime::codec::SceReader::new(bytes.get(1..).unwrap_or(&[]));
-        let _ = wz_codecs::source_info_ext::SourceInfoExtView::read(&mut body);
-        if body.failed() {
-            return Some(ExtAdmission::MalformedExt { eid });
-        }
-    }
-    None
-}
-
 /// The carrier the chain `site` is judged against by the rules of C33 past what its document says:
 /// a network message's or a body's, and none for a transport or a scouting message's, whose
 /// documents say the whole rule.
@@ -641,7 +509,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
 /// The hook as the generated read shows it a chain's entries, judged by the set of rules the
 /// message's reader is handed. These impls are the one place the hook names the codec runtime's
 /// trait.
-impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'_, 'a> {
+impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     #[inline(always)]
     fn entry(
         &mut self,
@@ -663,7 +531,9 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'_, 'a> {
     }
 }
 
-/// The hook shown a Query's chain, whose entries are the Query's own form of an extension.
+/// The hook shown a Query's chain, whose entries are the Query's own form of an extension, judged
+/// by its document as every other chain's are: the hook hands the set its rules choose, keeps the
+/// entry the set refused, and under C33's rules judges what the document cannot state.
 #[cfg(all(
     feature = "codec-frame",
     feature = "request-query",
@@ -673,17 +543,36 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'_, 'a> {
         wz_group_frames
     )
 ))]
-impl<'a> ChainHook<'a, wz_codecs::query_ext_entry::QueryExtEntryView<'a>>
-    for ChainAdmission<'_, 'a>
-{
+impl<'a> ChainHook<'a, wz_codecs::query_ext_entry::QueryExtEntryView<'a>> for ChainAdmission<'a> {
     #[inline(always)]
     fn entry(
         &mut self,
         _site: ChainSite,
         entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'a>,
-        bytes: &'a [u8],
+        _bytes: &'a [u8],
     ) -> Result<(), EntryRefused> {
-        self.show_query(entry, bytes)
+        #[cfg(feature = "ext-body-rules")]
+        if self.rules.adds_body_rules() {
+            let query = ExtCarrier::Zenoh(super::ZenohBody::Query);
+            if let Some(refusal) =
+                super::judge_entry(self.rules, query, super::JudgedEntry::of(entry))
+            {
+                self.refusal = Some(refusal);
+                return Err(EntryRefused);
+            }
+        }
+        let _ = entry;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn admission(&self, _site: ChainSite) -> &'static AdmissionSet {
+        self.set()
+    }
+
+    #[inline(always)]
+    fn refused(&mut self, _site: ChainSite, refused: RefusedEntry) {
+        self.refuse(refused);
     }
 }
 
@@ -951,6 +840,22 @@ mod tests {
                 seen => seen.extensions.as_option()
             );
         }
+    }
+
+    /// A Query's chain, which states its admission as the others do and whose view keeps the entries
+    /// a Request's dispatch reads, judged by its read as the rule judges it: the header of a Query
+    /// with no consolidation and no parameters (its id 0x03), then its chain. Turned red by a
+    /// document that knows an identity a Query does not declare, or by a hook that judges a Query's
+    /// entry apart from the set its rules choose.
+    #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "request-query"))]
+    #[test]
+    fn a_querys_chain_judges_as_the_hand_rule() {
+        let query = ExtCarrier::Zenoh(crate::ext_admit::ZenohBody::Query);
+        assert_judged_by_the_rule!(
+            query::QueryView, query, query,
+            [0x03 | wire_const::FLAG_N_Z], [],
+            seen => seen.extensions.as_option().map(core::ops::Deref::deref)
+        );
     }
 
     /// A Declare's chains, its own and its declaration's, as
