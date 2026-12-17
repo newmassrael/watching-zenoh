@@ -10353,6 +10353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the stack's that names its answer to a wait, or a scout's answer read off it. Known when
     /// compiled: a build with neither takes no lock to tell a wait, and no pass runs the session's
     /// own entry for a wait no look told.
+    #[cfg(any(feature = "listen", feature = "group"))]
     const TELLS_WAITS: bool =
         <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
             <L as SessionLinks<LinkCount>>::Pump,
