@@ -598,9 +598,14 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # and gates nothing in this package: the registry is `wz-node-time`'s, which this
             # package re-exports module by module at the paths it has always had.
             "clock-source",
-            # `zenoh-session-rules` is forwarded to the session core's carrier
-            # (`carries-zenoh-session-rules`), which puts zenoh's values in the domain of the
-            # policies it carries; it gates nothing in this package.
+            # `local-subscriber`, `local-queryable`, `interest-future`, `interest-answer` and
+            # `zenoh-session-rules` are each forwarded to the session core's carrier of the same
+            # name, which puts zenoh's values in the domain of the policies it carries; they gate
+            # nothing in this package.
+            "local-subscriber",
+            "local-queryable",
+            "interest-future",
+            "interest-answer",
             "zenoh-session-rules",
             # R2684 — `adminspace-router-linkstate` LEAVES this list, by the same
             # route R2571 records above and R2454 before it: the claim was true
