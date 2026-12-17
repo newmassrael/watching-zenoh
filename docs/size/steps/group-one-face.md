@@ -383,9 +383,10 @@ measured against zenoh-pico (`WAKE_LEFT_MOST_MS`, `awaited_alone`). In the new s
 the group mode's `take_held`, not a loop of its own.
 
 What it ends: two monomorphs of the walk (`walk_rx` over `LinkRx` and over `StepReads`) become
-one. Two hands become one: `GroupHand` goes, and the row's one hand is `DirectSink`. Two
-choreographies around the walk become one tail: `Session::group_step`, `step_group`, and the
-engine's `GroupStep::run` with `GroupPlace::step`'s part-making go.
+one. Two hands become one: `GroupHand` goes, and the row's one hand is `DirectSink`. The walk
+of every row is one body (`Session::walk_read`): `Session::group_step` and `step_group` keep
+only what a group's step does around it (the bound and the deadline, the hold and the lock, the
+walk's begin), and the engine's `GroupStep::run` with `GroupPlace::step`'s part-making go.
 
 The walk's state lives with the step. `StepReads` carries a step's walk on the stack between
 `begin` and `settle`: `Begun` (the reading, whether the due came, whether a read may stop
@@ -409,8 +410,8 @@ so the walk's one hand-making makes the group's `DirectSink` there too.
 | G0-f1 | the stop made by a step's begin | `GroupStep::stop`, `GroupPlace::stop` | a stop flag in `Begun` |
 | G0-f2 | the walk's state kept by the step (session-core) | `Begun`, `StepReads`'s fields | `GroupStep`'s walk state, the view lent each call |
 | G0-f3a | the group's run of waits walked by the face's walk: the wait the receive's `take_held`, the lock let go and the turn owed through the hand (`EventSink::waits`, `EventSink::owes_turn`), the step settled by the walk's end (`FaceRx::end`) | `StepReads::run`, `RunReader`, `GroupHand`, `Leaving`, `FaceRead::walk_on` | `StepClock`; the run's state in the step's walk |
-| G0-f3 | the group a mode of the row's receive; the group's records beside it | `Session::group_step`, `step_group`, `GroupStep::run` (engine), the second `walk_rx` | a group arm in each of `LinkRx`'s `FaceRx` methods |
-| G0-f4 | a leave a walk whose stop is asked | `LinkRx::leave_group`, `GroupPump::leave` | - |
+| G0-f3 | the group a mode of the row's receive: each `FaceRx` call on a group's row made on the step's reads, made anew for the call (`GroupPump::reads`); the group's records beside the receive (`RowRecords`); the hold lent to the walk's begin (`HeldLend`); a leave the begin of a step whose stop is asked | `GroupStep::run` (engine), `GroupLent`, `GroupPump::lend`, `GroupPlace::step` (kept for the place's tests), the second `walk_rx` | a group arm in each of `LinkRx`'s `FaceRx` methods, `RxCall` |
+| G0-f4 | a leave a walk whose stop is asked | `leave_group`, `GroupPump::leave` | - |
 | G0-f5 | the group's due armed by the walk's tail as a link's, from the row's word and its tick | `GroupFace::due_us`, `group_after`'s arm | the tick cases read off the row's cells |
 
 G0-f2 changes no image's code path: it moves state and keeps `StepReads` as a view, so the MCU's
