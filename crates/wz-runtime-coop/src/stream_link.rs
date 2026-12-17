@@ -3804,7 +3804,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // the record standing (`None`) where the stack has no room for it; any other takes
             // what it has room for in the call, the rest written by the next step that finds it.
             #[cfg(feature = "posted-writes")]
-            tx.region().write_first_posted(|rest: &[u8]| {
+            let written = tx.region().write_first_posted(|rest: &[u8]| {
                 // SAFETY: the first published record stays the ring's first, its bytes where they
                 // lie, while a write of its rest stands (`TxRegion::write_first_posted`), and
                 // nothing writes a published record's bytes; every write of the link to the stream
@@ -3839,7 +3839,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
             });
             #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
-            tx.region().write_first(|rest| {
+            let written = tx.region().write_first(|rest| {
                 match self
                     .stream_socket()
                     .write_lane(rest, Priority::from_wire(mark))
@@ -3860,7 +3860,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 not(feature = "quic"),
                 not(any(test, wz_link_parks))
             ))]
-            tx.region()
+            let written = tx
+                .region()
                 .write_first(|rest| match self.stream_socket().write(rest) {
                     Ok(taken) => {
                         short = taken < rest.len();
@@ -3878,7 +3879,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 not(feature = "quic"),
                 any(test, wz_link_parks)
             ))]
-            tx.region().write_published(|parts| {
+            let written = tx.region().write_published(|parts| {
                 let handed = parts
                     .iter()
                     .fold(0usize, |sum, part| sum.saturating_add(part.len()));
@@ -3894,6 +3895,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
+            // A record no write can leave ends the link as a write the stream failed does.
+            if written.is_err() {
+                failed = Some(SocketFault::RING_BROKEN);
+            }
             if let Some(e) = failed {
                 self.fail(tx, e);
                 return Wrote { done: true, took };
