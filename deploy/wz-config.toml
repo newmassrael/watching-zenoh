@@ -10778,11 +10778,11 @@ without the keyexpr-declare-on-interest capability has only `every-link`.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`);
 # zenoh gates a face it stands north of on that face's key Interests
-# (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`),
-# and zenoh-c's session is zenoh's.
+# (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`).
+# zenoh-c's session is zenoh's, but the capability does not reach the zenoh-c ABI, whose build runs
+# `every-link` alone.
 zenoh-pico = "every-link"
 zenoh = "south-on-interest"
-zenoh-c = "south-on-interest"
 
 [[policy]]
 id = "held-publish-drop"

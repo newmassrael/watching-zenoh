@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the wz_config selftest red: the zenoh preset batch expectation names the declaration sync timeout, and a carried policy may name a non-first value as a preset default only where its capability runs.
+'''
+changes = '''
+- selftest expects DECLARATION_SYNC_FINAL_TIMEOUT_MS among the zenoh build items (upstream interests timeout 10000).
+- original_default_problems refuses every carried value but the first on an ABI the capability does not run (was only bool on), with a choice arm.
+- key-declaration-demand drops its zenoh-c line; policy_generated.rs and items_generated.rs lose that row.
+'''
+verification = '''
+- wz_config --selftest 1021/1021, --check 0; static gates and deterministic_test_layer 0; bx check wz-session-core carries-keyexpr-declare-on-interest,original-zenoh-c 0.
+- Kind: defect fix.
+'''
+carry = '''
+- The zenoh-c preset is south-on-interest upstream but the c ABI cannot turn the capability on: a parity cell for a lane.
+'''
