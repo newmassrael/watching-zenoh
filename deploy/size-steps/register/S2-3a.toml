@@ -1,8 +1,8 @@
 title = "a declaration's key step, admission and row made by one body of the tables"
 design = "docs/size/steps/s2-one-declaration-writer.md"
 section = "6"
-status = "folded"
-into = ["L3-1"]
+status = "branch"
+branch = "s2decl-1212b"
 families = ["declare"]
 cases = ["*"]
 owner = "s2decl"
