@@ -1,0 +1,10 @@
+title = "the engine, port and door layers folded into one call path: the steps its design's state still leaves"
+design = "docs/design/d3-one-call-path.md"
+section = "11.12"
+status = "folded"
+into = ["irb-R1", "irb-R2", "D6-left"]
+families = ["doors", "query", "declare", "liveliness", "payload", "admin"]
+cases = ["*"]
+owner = "sized-1210"
+estimate = [0, 269]
+after = ["D1-left"]

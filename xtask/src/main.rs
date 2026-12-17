@@ -229,11 +229,11 @@ const CODEC_GATES: &[(&str, &str)] = &[
     ("scouting_hello", "codec-hello"),
     ("push", "codec-push"),
     ("response_final", "codec-response-final"),
-    ("query_value", "codec-request"),
-    ("query_value_zbuf", "codec-request"),
-    ("query_ext_body", "codec-request"),
-    ("query_ext_entry", "codec-request"),
-    ("query", "codec-request"),
+    ("query_value", "request-query"),
+    ("query_value_zbuf", "request-query"),
+    ("query_ext_body", "request-query"),
+    ("query_ext_entry", "request-query"),
+    ("query", "request-query"),
     ("request", "codec-request"),
     ("reply", "codec-response"),
     ("err", "codec-response"),
@@ -292,8 +292,11 @@ const CODEC_GATES: &[(&str, &str)] = &[
 ///                      session_rx_pool_mcu_minimal,
 ///                      session_rx_pool_mcu_multicast,
 ///                      session_tx_pool_mcu, eth_rx_pool_mcu (buffer-pools)
+///   wz-open-plan     : accept_window_after (algorithm)
 ///   wz-plugin-abi    : abi_gate_verdict (algorithm)
 ///   wz-volume-abi    : abi_gate_verdict, volume_abi_verdict (algorithms)
+///   wz-node-time     : timestamping_enabled_for (algorithm)
+///   wz-capi-pico     : pico_link_properties (algorithm); pico_link_reported (event-schema)
 ///   wz-session-core  : also fragment_pacing_wait (algorithm), fragment_pacing_step
 ///                      (event-schema)
 ///   wz-session-core  : also the serialization format: serde_leb128_length,
@@ -506,9 +509,14 @@ fn regen_statecharts_and_pools(root: &Path) {
     }
 
     // Algorithms a crate other than the two above holds a rule of, each emitted into that crate's
-    // own directory: (stem, consuming crate). Each is a pure function of scalars, so it names no
-    // runtime and adds no dependency to the crate that includes it.
+    // own directory: (stem, consuming crate). Each is a pure function that names no runtime; one
+    // of scalars adds no dependency to the crate that includes it, and a record one returns is
+    // emitted beside it (`crate_schemas` below).
     let crate_algorithms: &[(&str, &str)] = &[
+        // The window an accepted link's session handshake is given: what the link's own
+        // handshake left of the accept's one bound, never nothing (wz-open-plan
+        // `accept_bounds`).
+        ("accept_window_after", "wz-open-plan"),
         // The compatibility gate of a C ABI loaded by `dlopen`: what a plugin declares against
         // what its host knows (wz-plugin-abi). Plain integers, so the ABI crate, which every
         // third-party plugin links, gains no dependency.
@@ -518,11 +526,23 @@ fn regen_statecharts_and_pools(root: &Path) {
         // record a volume and its host pass by pointer.
         ("abi_gate_verdict", "wz-volume-abi"),
         ("volume_abi_verdict", "wz-volume-abi"),
+        // The entry of the per-role timestamping map a node's role reads (wz-node-time
+        // `node_clock`), over the role's API byte.
+        ("timestamping_enabled_for", "wz-node-time"),
+        // What pico's link of a kind reports about itself: its MTU, stream and reliability
+        // (wz-capi-pico `link_properties`).
+        ("pico_link_properties", "wz-capi-pico"),
     ];
     for (stem, krate) in crate_algorithms {
         let out = root.join(OUT).join(krate);
         mkdir(&out);
         codegen.emit_algorithm(stem, &algorithms, &out);
+    }
+    // The records those algorithms return, each named by its algorithm as the sibling module
+    // `super::<stem>`: (stem, consuming crate).
+    let crate_schemas: &[(&str, &str)] = &[("pico_link_reported", "wz-capi-pico")];
+    for (stem, krate) in crate_schemas {
+        codegen.emit_event_schema(stem, &algorithms, &root.join(OUT).join(krate));
     }
 
     // sce-codegen drops a `sce_sourcemap.json` side-artifact into the
@@ -539,6 +559,9 @@ fn regen_statecharts_and_pools(root: &Path) {
         "wz-app-frame",
         "wz-plugin-abi",
         "wz-volume-abi",
+        "wz-node-time",
+        "wz-open-plan",
+        "wz-capi-pico",
     ] {
         let _ = std::fs::remove_file(root.join(OUT).join(krate).join("sce_sourcemap.json"));
     }

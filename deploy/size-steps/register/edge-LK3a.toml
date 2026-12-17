@@ -1,0 +1,8 @@
+title = "the handshake read through as one cold body out of the receive"
+design = "docs/size/steps/stream-read.md"
+section = "3"
+status = "withdrawn"
+families = ["links", "read-turn"]
+cases = ["*"]
+owner = "sessionsback"
+measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178", "pico-peer-coop=+365"]

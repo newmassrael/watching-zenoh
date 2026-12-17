@@ -1015,8 +1015,8 @@ accept-pending-close = [
     "wz-session-core/carries-accept-pending-close",
 ]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`. Off, or with the policy `keep-held`, the held link
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`. Off, or with the policy `keep-held`, the held link
 # stands until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = [
     "peer",
@@ -1367,6 +1367,12 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
+# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
+# own legs, the last ending the get, and a reply or a Final is taken only of a face that owes one
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing, as zenoh-pico's
+# pending query counts the Finals it is owed (`_remaining_finals`) and nothing of a lost peer
+# reaches it: a get whose peer went before its Final ends at its deadline.
+get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -2002,6 +2008,7 @@ pinning-lock = [
     "config-drive",
     "redeclare",
     "get-to-peer",
+    "get-legs-by-face",
     "callbacks-refused",
     "get-options",
     "link-report",
@@ -2314,6 +2321,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
 wz-codecs = { path = "../wz-codecs", default-features = false }
+# The record the generated table of pico's links returns (`src/link_properties.rs`,
+# `sources/algorithms/pico_link_properties.scxml`) implements `::sce_forge_runtime::portable::MapKey`, so
+# a record of it could key a map (SCE ADR 0108), and names the crate by its path, so it is declared
+# direct. Already in every build's graph through the session core, which depends on it
+# unconditionally; no feature named, as the core names the ones it needs.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 # The advanced plane's rules (the `@adv` grammar, the cache, the publisher's composite, the
 # subscriber's machine and its host over the port) and the node's time its publisher stamps from,
 # which no engine owns: named where they live, so the plane runs over the engine port

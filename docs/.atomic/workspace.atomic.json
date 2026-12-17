@@ -5236,6 +5236,126 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 6040": {
+      "decision_summary": "The SCE pin moves and out/ is regenerated; the request-put-del build crosses a Query body instead of reading it; the host C compiler is pinned as its own tool and its recipe builds the same libraries on every machine.",
+      "changes_bullets": [
+        "out/ regenerated at the moved SCE pin; wz-capi-coop request-put-del crossing; bx.toml pinned cc tool; scripts/toolchain/cc/install.sh deterministic archives, SOURCE_DATE_EPOCH, file prefix map, work path check."
+      ],
+      "verification_bullets": [
+        "Size verdict d6f38aa45d against a3a6368ceb: nostd -2,367, pdef 0, api 0, ship 0, RAM 0. session-core default and capi-coop request-put-del check pass; pinned_cc selftest passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "compiler = true in bx.toml waits for a bx release that knows the key."
+      ]
+    },
+    "Round 6041": {
+      "decision_summary": "The size register keeps each step and each case reading in its own file under deploy/size-steps; deploy/size_register.toml keeps only the family order, accept and document tables, and every reader composes them into the one text it judged before.",
+      "changes_bullets": [
+        "deploy/size_register.toml, deploy/size-steps/register/*.toml, deploy/size-steps/readings/*.toml, scripts/lib/size_register_gate.py, perf_landings, bx.toml size-view inputs, docs."
+      ],
+      "verification_bullets": [
+        "size_register_gate --selftest and --check ok; perf_landings --selftest 116 OK and --check OK; the old file parse equals the composed parse; 16 static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1 (derive at landing) lands after a learn run of wz-config-write; rst1 is rewritten in the new layout."
+      ]
+    },
+    "Round 6042": {
+      "decision_summary": "A datagram link reads its kind where its subject is made; the unused-type-parameter helper is gone.",
+      "changes_bullets": [
+        "wz-runtime-coop udp_link.rs: datagram_kind removed, kind read in the constructor under dtls / not(dtls)."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-runtime-coop --features alloc,link-interfaces --all-targets -D warnings rc0, and with dtls rc0; cause commit 9d3010a527."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6043": {
+      "decision_summary": "A get counts its Finals unless the build carries get-legs-by-face, and get-legs-by-face no longer turns on query in the coop library.",
+      "changes_bullets": [
+        "wz-session-core query get legs, wz-capi-coop features, tests."
+      ],
+      "verification_bullets": [
+        "Size verdict 4b7aff4568 against 7cf5d10a09: nostd 0, pdef -1,488, api -1,056, ship -1,112, RAM 0; merged with origin/main as 62d823dac4, wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q2 (db35b91240, merged as e51a77b4cf) follows on its verdict."
+      ]
+    },
+    "Round 6044": {
+      "decision_summary": "Every delivery lane charges a sample one callback, on a subscription's lane and on a path dispatch lane alike.",
+      "changes_bullets": [
+        "deploy/wz-config.toml help of WZ_LIMIT_DELIVERY_LANE_CALLBACKS, regenerated deploy/Kconfig.limits, zext/links.h comment."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check rc0, gate_provenance_lint rc0, reason_citation_gate --check rc0; comments and help only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6045": {
+      "decision_summary": "A package decides which held link goes and what a retraction names; the core keeps no takeover policy of its own.",
+      "changes_bullets": [
+        "wz-session-core takeover answer, retraction naming; tests restored under cfg(test)."
+      ],
+      "verification_bullets": [
+        "Size verdict ac3837623e against 4f050a7a30: nostd 0, pdef 0, api 0, ship -160, RAM 0; merged with origin/main f53384c321 as 535fb74627, wz_config/abi_register/nondefault legs/public surface checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "kt1 key table (cee437021e) follows on its verdict."
+      ]
+    },
+    "Round 6046": {
+      "decision_summary": "Every rest body of the size register belongs to a family; face_link_at counts under connectivity, not peers.",
+      "changes_bullets": [
+        "deploy/size_register.toml family patterns and connectivity family; register/WS-1.toml and register/S4-rest.toml."
+      ],
+      "verification_bullets": [
+        "Family reassignment compared on the api, client and peer explains of origin/main: one move between families (peers to connectivity, 1,919 B of face_link_at), the rest moves from unassigned to families; wz_config, reason_citation, prose_dep_graph, gate_provenance checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6047": {
+      "decision_summary": "The feature gate tables decide carries-switch-doors as a carrier and link-dtls as a feature with no public path.",
+      "changes_bullets": [
+        "scripts/lib/feature_gate_diagnostic.py tables: two rows."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic.py --check rc0 (353 decided), --selftest rc0; repays the red on main from c262bfeff1 and ac6a8fbda5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The check runs only after landing (C1bn); a preflight gate for it is the next item."
+      ]
     }
   },
   "inventory_entries": {

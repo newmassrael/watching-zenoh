@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 111,
+ "revision": 112,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2601,7 +2601,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 111",
+  "ZEXT_ABI_REVISION": "= 112",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2649,6 +2649,7 @@
   "ZEXT_CAP_EVENT_RING": "= 19",
   "ZEXT_CAP_EXT_BODY_RULES": "= 97",
   "ZEXT_CAP_FACE_SEND_PLACES": "= 95",
+  "ZEXT_CAP_GET_LEGS_BY_FACE": "= 175",
   "ZEXT_CAP_GET_OPTIONS": "= 41",
   "ZEXT_CAP_GET_TO_PEER": "= 40",
   "ZEXT_CAP_GOSSIP": "= 25",
@@ -2956,6 +2957,7 @@
   "ZEXT_FEATURE_EVENT_RING": "= 0",
   "ZEXT_FEATURE_EXT_BODY_RULES": "= 0",
   "ZEXT_FEATURE_FACE_SEND_PLACES": "= 0",
+  "ZEXT_FEATURE_GET_LEGS_BY_FACE": "= 0",
   "ZEXT_FEATURE_GET_OPTIONS": "= 0",
   "ZEXT_FEATURE_GET_TO_PEER": "= 0",
   "ZEXT_FEATURE_GOSSIP": "= 0",

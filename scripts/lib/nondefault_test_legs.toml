@@ -3158,11 +3158,11 @@
 # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
 # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
 # get are held to the link's key-wire form too (one test each, compiled only with them).
-# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`),
-# which the build decides, so the module judges each value's retraction of a subscriber.
+# Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`),
+# which the build decides, so the module judges each value's retraction of a subscriber; `package`
+# needs a package that answers, which no leg links.
 "wz-capi-coop:tests::shared_key_ids:::da050f60" = "wz-capi-coop|hook|tests::shared_key_ids::|"
 "wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
-"wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 listen" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness-get" = ""
@@ -3613,6 +3613,7 @@
 "wz-capi-pico:*:24b1f6a5 dial-in-flight" = ""
 "wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
+"wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
 "wz-capi-pico:*:24b1f6a5 group-tx-coalesce" = ""
@@ -3799,6 +3800,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 dial-in-flight" = ""
 "wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
+"wz-capi-pico:--test-target=it:80ccec16 get-legs-by-face" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-sieve" = ""
@@ -5883,6 +5885,16 @@
 "wz-cdylib-runtime:panic_report_tests:::cc4a4475" = "wz-cdylib-runtime|hook|panic_report_tests::|"
 "wz-cdylib-runtime:panic_report_tests:::cc4a4475 panic-report-formatted" = ""
 
+# A Request in a build that reads no Query body (`request-query` off, which the package's defaults
+# turn on): the Query arm and the catch-all are crossed by their framing and held as their tag and
+# their bytes, written back unchanged, and a Put after one is read whole.
+"wz-codecs:crossed_query:::51edde6e" = "wz-codecs|hook|crossed_query::|"
+"wz-codecs:crossed_query:::51edde6e -default" = ""
+"wz-codecs:crossed_query:::51edde6e alloc" = ""
+"wz-codecs:crossed_query:::51edde6e codec-frame" = ""
+"wz-codecs:crossed_query:::51edde6e codec-request" = ""
+"wz-codecs:crossed_query:::51edde6e request-put-del" = ""
+
 # The rules of the advanced plane that no runtime owns (the `@adv` grammar, the `_time` selector,
 # the cache ring and its answer, the publisher's composite). `transport-shm` makes a cached
 # sample hold a buffer of shared memory and a recovery reply send its descriptor again, and
@@ -6939,12 +6951,11 @@
 # `declarations-synced-event` and `remote-declaration-watch` join for the declaration
 # listener's synced event and the peer it names (`session::tests`, three tests); the census
 # of the hosted run of d7dc86a826 named all three unclaimed.
-# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
+# Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the session's
 # tests of a retraction the declaring ABI hands a key judge `declared` here.
 "wz-runtime-tokio:*:50964007" = "wz-runtime-tokio|lane||"
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
-"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-runtime-tokio:*:50964007 access-acl" = ""
 "wz-runtime-tokio:*:50964007 access-acl-multicast" = ""
 "wz-runtime-tokio:*:50964007 access-downsampling" = ""
@@ -7423,12 +7434,11 @@
 "wz-session-core:*:7e915390 pubsub-put" = ""
 "wz-session-core:*:7e915390 query-queryable" = ""
 
-# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
+# Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the bundle's
-# tests of what a retraction names judge `declared` and `whole` here.
+# tests of what a retraction names judge `declared` here.
 "wz-session-core:*:991a4e99" = "wz-session-core|hook||"
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
-"wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-session-core:*:991a4e99 attachment-bytes" = ""
 "wz-session-core:*:991a4e99 clock-quality" = ""
 "wz-session-core:*:991a4e99 clock-source" = ""
@@ -7669,6 +7679,17 @@
 "wz-session-core:connect_endpoints:::14392e7c connect-endpoints" = ""
 "wz-session-core:credential_identity::tests:::494c216b" = "wz-session-core|hook|credential_identity::tests::|"
 "wz-session-core:credential_identity::tests:::494c216b sha256-compact" = ""
+
+# A session core that reads no Query body (`request-query` off): a Request whose body was crossed
+# owes no Final, held owned or read where it lies (`query::crossed_body`,
+# `query::in_place::crossed_body`).
+"wz-session-core:crossed_body:::b22c9dba" = "wz-session-core|hook|crossed_body::|"
+"wz-session-core:crossed_body:::b22c9dba -default" = ""
+"wz-session-core:crossed_body:::b22c9dba alloc" = ""
+"wz-session-core:crossed_body:::b22c9dba codec-frame" = ""
+"wz-session-core:crossed_body:::b22c9dba codec-request" = ""
+"wz-session-core:crossed_body:::b22c9dba request-put-del" = ""
+"wz-session-core:crossed_body:::b22c9dba storage-profile" = ""
 "wz-session-core:decl_sink:::30a94b8c" = "wz-session-core|hook|decl_sink::|"
 "wz-session-core:decl_sink:::30a94b8c declarations-synced-event" = ""
 
@@ -8125,6 +8146,16 @@
 "wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-frame" = ""
 "wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-push" = ""
 "wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de rx-control" = ""
+
+# The same build's Request reader: a crossed Query is read past to the record's end and its
+# verdict is the envelope chain's, then unjudged.
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba" = "wz-session-core|hook|network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged|"
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba -default" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba alloc" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba codec-frame" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba codec-request" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba request-put-del" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba storage-profile" = ""
 
 # The group session's core with the three declaration planes and no Put body op
 # (`session-multicast` and the peer-declare registries, without `pubsub-put` or

@@ -1,0 +1,10 @@
+title = "the three relations over one chunk programme and one chunk comparator"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "4"
+status = "branch"
+branch = "kxsize-1210"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [300, 900]
+deletes = ["keyexpr_chunk_intersects", "keyexpr_chunk_includes", "keyexpr_chunk_matches", "keyexpr_matches"]

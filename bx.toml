@@ -466,6 +466,33 @@ install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sc
 packages        = ["git", "make", "g++", "patch", "unzip", "pkg-config", "zlib1g-dev", "rsync", "gawk", "time"]
 needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 
+# THE HOST C AND C++ COMPILER this repository and each repository that pins it build and measure
+# with on x86-64 Linux: GCC 13.3.0 with binutils 2.42 in one prefix, built from the GNU source
+# releases by `scripts/toolchain/cc/install.sh` from the digests in `scripts/toolchain/cc/pin.json`.
+# A pinning repository keeps the same two files at the same path, so a machine builds it once (one
+# key). Its defaults are upstream's, not a distribution's: hardening a build needs is stated by the
+# build's own flags, not inherited from whichever compiler a machine has.
+#
+# A run is given this compiler by scripts/lib/pinned_cc.py, which reads its place from the pin
+# and puts it first on PATH with CC and CXX naming it, and refuses the run by name on a machine
+# without it: bx lays the entry at `prefix_link` and tells a run nothing of where it is. `needed_by`
+# is each run that asks for it there, so bx places it where the compiler is: the size verdict's
+# images (scripts/size-verdict.sh hands its program pinned_cc.py's text, then the program imports
+# the cost gate), the size ledger's explanation (scripts/size-explain.sh), the comparison of
+# zenoh-pico and the measurements (scripts/pico-compare.sh) and the AP matrix (its build and run).
+# Any other run needs no compiler built from source and goes to a machine without it. The cost
+# gate's lane is not among them: a hosted job runs it too, and holds no pinned compiler yet.
+[platform.linux.tools.cc]
+version_file    = "scripts/toolchain/cc/pin.json"
+version_pattern = '^ "version": "([0-9.]+)"'
+path            = "~/.local/gcc/{version}/bin/cc"
+check           = "{version}"
+prefix_link     = "~/.local/gcc/{version}"
+install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
+install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
+packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
+needed_by       = ["import capability_cost_gate", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
+
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
 # not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
@@ -870,6 +897,7 @@ inputs = [
     "scripts/lib/**",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
+    "scripts/toolchain/cc/pin.json",
     "configs/**",
     "deploy/wz-config.toml",
 ]
@@ -877,7 +905,7 @@ products = ["products/perf-head"]
 cache = true
 reproducible = false
 network = "pinned"
-tools = ["kconfiglib"]
+tools = ["kconfiglib", "cc"]
 
 [actions.perf-base-arms]
 run = "bash scripts/pico-compare.sh perf-base-arms products/base-src products/perf-base"
@@ -889,6 +917,7 @@ inputs = [
     "scripts/lib/**",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
+    "scripts/toolchain/cc/pin.json",
     "configs/**",
     "deploy/wz-config.toml",
 ]
@@ -896,7 +925,7 @@ products = ["products/perf-base"]
 cache = true
 reproducible = false
 network = "pinned"
-tools = ["kconfiglib"]
+tools = ["kconfiglib", "cc"]
 
 [checks.perf-pair]
 plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
@@ -1514,8 +1543,10 @@ outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pendin
 when = ["deploy/opcount-ratchet/pending/*.json"]
 
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
-# the register rendered, a function of deploy/size_register.toml and the landed rows
-# (deploy/size-steps/landed.toml, the filing's) alone, written whole on every landing. A lane commits the register and never the view, so two lanes that change different rows
+# the register rendered, a function of its files (deploy/size_register.toml, a file a step under
+# deploy/size-steps/register/, a file a case's reading under deploy/size-steps/readings/) and the
+# landed rows (deploy/size-steps/landed.toml, the filing's) alone, written whole on every landing.
+# A lane commits the register and never the view, so two lanes that change different rows
 # of the register do not meet in the view; two that do carry it merge with no conflict there
 # (`[land.merge.derived]` keeps the tip's copy), and a merge's difference in it is no finding of
 # gate 0m: the view is derived again on the merged tree. The inputs are the register and the files the run reads: the
@@ -1526,6 +1557,8 @@ when = ["deploy/opcount-ratchet/pending/*.json"]
 run = "python3 -I scripts/lib/size_register_gate.py --write-view"
 inputs = [
     "deploy/size_register.toml",
+    "deploy/size-steps/register/*.toml",
+    "deploy/size-steps/readings/*.toml",
     "deploy/size-steps/landed.toml",
     "scripts/lib/size_register_gate.py",
     "scripts/lib/wz_config.py",

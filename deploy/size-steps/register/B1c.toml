@@ -1,0 +1,7 @@
+title = "the accept a turn of its own over the ports' rows"
+design = "docs/size/steps/b1-read-turn.md"
+section = "9"
+status = "withdrawn"
+families = ["peers"]
+cases = ["pico-peer-coop"]
+owner = "size"

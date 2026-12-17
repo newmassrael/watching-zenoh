@@ -1,0 +1,8 @@
+title = "the leg borrows the publication; leg_of names the key alone"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "3"
+status = "folded"
+into = ["S3-1e"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "perfput"

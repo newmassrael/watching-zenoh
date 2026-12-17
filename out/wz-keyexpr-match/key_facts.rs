@@ -40,7 +40,7 @@ pub fn key_facts(text: &[u8], bounded: bool, chunk_bound: u32) -> key_facts_sche
                 doubled = true;
             }
             if slashes < chunk_bound {
-                slashes = sce_forge_runtime::algorithm::proven::add::<u32>(slashes, 1);
+                slashes = sce_forge_runtime::algorithm::proven::u32::add(slashes, 1);
             }
         }
         previous = b;

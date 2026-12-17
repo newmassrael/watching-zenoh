@@ -3667,8 +3667,9 @@ def package_item_problems(pid: str, pol: dict) -> list[str]:
     """A policy with the value `package` names in `package_item` the item of the package face a
     session of that value takes its answer from, and no other policy names one. The value is no
     `default` and no original's own (`original_default`): a build that links no package has no
-    answer to run. Nor does a capability carry such a policy: the code the value runs is the
-    package's."""
+    answer to run. A capability may carry such a policy: it carries the act wz performs on the
+    package's answer, and a build without it keeps the first value alone, `package` among the
+    values it leaves out (`policy_domain`)."""
     where = f"policy `{pid}`"
     choices = pol.get("choices")
     offered = isinstance(choices, list) and PACKAGE_VALUE in choices
@@ -3686,9 +3687,6 @@ def package_item_problems(pid: str, pol: dict) -> list[str]:
     if pol.get("default") == PACKAGE_VALUE or (isinstance(own, dict) and PACKAGE_VALUE in own.values()):
         out.append(f"{where}: `{PACKAGE_VALUE}` is its default or an original's own value, and a build "
                    "that links no package has no answer to run")
-    if "capability" in pol:
-        out.append(f"{where}: a capability carries it, and the code its value `{PACKAGE_VALUE}` runs is "
-                   "the package's")
     return out
 
 
@@ -8363,9 +8361,10 @@ def policy_value_rust(pol: dict) -> list[str]:
         out += ["        ],",
                 f"        {default_index},",
                 f"        {defaults_only},",
-                "    );",
-                "}",
-                ""]
+                "    )"]
+        out += rust_domain_package(pol, index)
+        out[-1] += ";"
+        out += ["}", ""]
     out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + rust_package_assert(pol, index)
@@ -13622,16 +13621,22 @@ Close early.
     def package_refused(old: str, new: str, words: str) -> bool:
         return any(words in p for p in validate_decl(read_decl_toml(ptext.replace(old, new))))
 
-    expect("a choice with the value `package` names its item of the package face, is neither carried "
-           "nor at that value by default, and no other policy names an item",
+    expect("a choice with the value `package` names its item of the package face, is not at that "
+           "value by default, and no other policy names an item",
            validate_decl(read_decl_toml(ptext)) == []
            and package_refused('package_item = "WIRE_MODE"\n', "", "names no item of the package face")
            and package_refused('"WIRE_MODE"\n', '"wire_mode"\n', "names no item of the package face")
            and package_refused('default = "os-default"', 'default = "package"', "has no answer to run")
            and package_refused('upstream = "Flushes', 'package_item = "FLUSH"\nupstream = "Flushes',
                                "is stated only by a choice with the value")
-           and any("the code its value" in p for p in package_item_problems(
-               "wire-mode", dict(pmode, capability="codec"))))
+           and package_item_problems("wire-mode", dict(pmode, capability="codec")) == [])
+    cmode = dict(pmode, capability="codec")
+    expect("a carried policy with the value `package` allows it only where the build carries the "
+           "capability and asks for the value",
+           policy_domain(cmode, {asks: "on"}) == ["os-default", "package"]
+           and policy_domain(cmode, {}) == ["os-default"]
+           and policy_domain(cmode, {}, carried=False) == ["os-default"]
+           and _refuses_uncarried(cmode, {asks: "on"}))
     expect("no build allows `package` unasked, one that states it or its allowance does",
            policy_domain(pmode, {}) == ["os-default"]
            and policy_domain(pmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default"]

@@ -81,7 +81,7 @@ A cell of an operation the run does not name is not its business: a lane runs so
 pass, and a ROSE beside one is still exit 1.
 
 A SAME cell leaves its row, so a drift inside the tolerance is held against the figure it began at. --write puts the
-cells with no row in the table and raises a cell only where --raise names it, with the reason and the recorded item that owes it: an open debt of the store's inventory or a step of deploy/size_register.toml, as a goal's
+cells with no row in the table and raises a cell only where --raise names it, with the reason and the recorded item that owes it: an open debt of the store's inventory or a step of deploy/size-steps/register, as a goal's
 owner (perf_landings.py owners_of).
 
 ## The rules of --check

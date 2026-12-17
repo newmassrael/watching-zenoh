@@ -213,6 +213,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("get-legs-by-face", &["core", "pico", "c"]),
     ("unheld-token-retraction", &["core", "pico"]),
 ];
 
@@ -1130,7 +1131,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-takeover",
         "WZ_POLICY_LINK_TAKEOVER",
-        &["keep-held", "retire-held"],
+        &["keep-held", "package"],
         "keep-held",
     ),
     (
@@ -1208,7 +1209,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "retraction-naming",
         "WZ_POLICY_RETRACTION_NAMING",
-        &["none", "declared", "whole"],
+        &["none", "declared", "package"],
         "declared",
     ),
     (
