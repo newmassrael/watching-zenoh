@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement query-area steps Q5b to Q5d land as one branch, merged with main.
+'''
+changes = '''
+- Q5b: a row's kept answers are a count in the row and the second store of kept answers goes; Q5c and Q5d as their commits state.
+- Merge with main: state_places imports keep QueryPlane, FacePlane, SeatedFaces and FinalHold; fact_owner_gate REPAY_CEILING 153, matching the merged fact_owners sites.
+'''
+verification = '''
+- check capi-coop default and query,queryable,connectivity rc0; static gates rc0.
+- Kind: structural replacement query area, steps Q5b to Q5d.
+'''
+carry = '''
+- Q6 and AC-3.
+'''

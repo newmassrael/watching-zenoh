@@ -733,8 +733,7 @@
       "fact": "queries",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
       "sites": [
-        "StatePlaces.held_finals",
-        "StatePlaces.kept_answers"
+        "StatePlaces.held_finals"
       ]
     },
     {
