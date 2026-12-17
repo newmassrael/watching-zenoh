@@ -335,6 +335,8 @@ pub struct SocketOps {
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "udp-listen")]
     holds_port_source: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
+    wake_on_input: unsafe fn(&SocketPlace, &core::task::Waker),
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
     /// lend (`DatagramSocket::LENT_CAPACITY`).
@@ -508,6 +510,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             holds_datagram: no_answer,
             #[cfg(feature = "udp-listen")]
             holds_port_source: no_answer,
+            #[cfg(feature = "udp-listen")]
+            wake_on_input: no_wake_on_input,
             can_set_receive_timeout: false,
             lent_capacity: 0,
             lend_recv: no_lend,
@@ -604,6 +608,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             holds_datagram: datagram_holds_datagram::<S>,
             #[cfg(feature = "udp-listen")]
             holds_port_source: datagram_holds_port_source::<S>,
+            #[cfg(feature = "udp-listen")]
+            wake_on_input: datagram_wake_on_input::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
             lent_capacity: match S::LENT_CAPACITY {
                 Some(len) => len,
@@ -708,6 +714,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         holds_datagram: no_answer,
         #[cfg(feature = "udp-listen")]
         holds_port_source: no_answer,
+        #[cfg(feature = "udp-listen")]
+        wake_on_input: no_wake_on_input,
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
@@ -1262,6 +1270,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().holds_port_source)(self.place()) }
     }
 
+    /// Have `waker` woken for a datagram of the link's another reader of the socket it shares with
+    /// its port takes off it (`DatagramSocket::wake_on_input`).
+    #[cfg(feature = "udp-listen")]
+    pub fn wake_on_input(&self, waker: &core::task::Waker) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().wake_on_input)(self.place(), waker) }
+    }
+
     /// Whether the socket lends each datagram where it queued it
     /// (`DatagramSocket::LENT_CAPACITY`).
     pub fn lends_in_place(&self) -> bool {
@@ -1730,6 +1746,15 @@ unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> 
     unsafe { socket::<S>(place) }.holds_port_source()
 }
 
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_wake_on_input<S: DatagramSocket>(
+    place: &SocketPlace,
+    waker: &core::task::Waker,
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wake_on_input(waker);
+}
+
 unsafe fn datagram_lend_recv<S: DatagramSocket>(
     place: &SocketPlace,
     f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
@@ -1850,6 +1875,9 @@ unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), Soc
 unsafe fn no_answer(_: &SocketPlace) -> bool {
     false
 }
+
+#[cfg(feature = "udp-listen")]
+unsafe fn no_wake_on_input(_: &SocketPlace, _: &core::task::Waker) {}
 
 #[cfg(feature = "fragment-pacing")]
 unsafe fn no_hold(_: &SocketPlace, _: u64) -> (bool, u64) {
