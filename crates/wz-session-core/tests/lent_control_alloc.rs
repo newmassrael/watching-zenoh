@@ -208,8 +208,6 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
     use wz_session_core_test_support as fx;
     let mut wrong: Vec<String> = Vec::new();
     let key = "demo/control/key";
-    // An interest's parts lend the key where it is held.
-    let key_text = FrameText::new(key);
     // The retraction that names its key makes its body where its caller keeps it.
     let (named, named_allocations) = allocations_during(|| {
         lent::NamedKeyexpr::new(
@@ -344,6 +342,8 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
 fn every_interest_writer_costs_the_heap_nothing_and_its_builder_costs_it_something() {
     let mut wrong: Vec<String> = Vec::new();
     let key = "demo/control/key";
+    // An interest's parts lend the key where it is held.
+    let key_text = FrameText::new(key);
     compare(
         &mut wrong,
         "interest subscribers",
