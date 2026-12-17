@@ -3351,16 +3351,22 @@ mod egress_gate {
     /// of the same parts is under its own (`SessionLinkActions::send_network_message_reserved_chain`),
     /// one that fits a frame and one cut to a chain alike, the gate asked of it once, by the
     /// promise; one the gate refuses is answered so and holds no room. The CONTROL is the promise,
-    /// which writes nothing. Turned red by a send that asks the gate again or writes the put in
-    /// another form, or by a promise that keeps a put the gate refused.
+    /// which writes nothing. A build without the fragmentation cuts no chain: the put no frame
+    /// holds is refused under its room as the owned message is, with nothing written. Turned red
+    /// by a send that asks the gate again or writes the put in another form, by a promise that
+    /// keeps a put the gate refused, or by a long put that answers otherwise than the owned one.
     #[test]
     fn a_put_promised_room_from_its_parts_is_written_as_the_owned_one() {
         use crate::session_actions::{Probed, PushParts, PushPromise};
 
         const LONG: &[u8] = &[0x5a; 70_000];
+        #[cfg(feature = "transport-fragmentation")]
+        const WRITTEN: [&[u8]; 2] = [b"value", LONG];
+        #[cfg(not(feature = "transport-fragmentation"))]
+        const WRITTEN: [&[u8]; 1] = [b"value"];
         let meta = crate::metadata::PushMetadata::default();
         let key = NamedKey::literal("lab/open/a").expect("a key");
-        for value in [&b"value"[..], LONG] {
+        for value in WRITTEN {
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
                 value,
@@ -3422,6 +3428,42 @@ mod egress_gate {
                     Some(Ok(PushPromise::Refused))
                 ),
                 "a put its gate refuses is promised nothing"
+            );
+        }
+
+        #[cfg(not(feature = "transport-fragmentation"))]
+        {
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: LONG,
+                meta: &meta,
+                head: None,
+            };
+            let (actions, link) = established_bundle();
+            let Some(Ok(PushPromise::Held(mut room))) =
+                actions.promise_push(key, parts, SEND, EgressAsk::Admission)
+            else {
+                panic!("the link promises the long put the room of one frame");
+            };
+            let sent = actions.send_promised_push(key, parts, &mut room);
+
+            let (owned, owned_link) = established_bundle();
+            let push = crate::push_build::build_push_literal("lab/open/a", LONG).expect("a push");
+            let refused = owned
+                .send_network_message_reserved_chain(
+                    NetworkMessage::Push(Box::new(push)),
+                    SEND.reliable,
+                    SEND.express,
+                    SEND.priority,
+                    crate::link::RoomPermit::trivial(),
+                )
+                .expect_err("CONTROL: no frame holds the owned long put");
+            assert!(matches!(refused, SendWireError::Codec(_)), "{refused:?}");
+            assert_eq!(sent, Some(Err(refused)), "refused as the owned one is");
+            assert_eq!(
+                (written(&link), written(&owned_link)),
+                (0, 0),
+                "nothing of either is written"
             );
         }
     }
