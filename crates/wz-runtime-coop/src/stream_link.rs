@@ -4484,17 +4484,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // peer sent by the turn that wrote all is read by that turn, and the next ends the close. The
     // ticks a close looks for its peer's end (`looks`) say which it is, none or more than its wait
     // holds (`LOOKS_LINGERING`): a count the loop spends, where a flag it only read would have the
-    // compiler write the loop twice. A close that waits for nothing is one whose wait is naught, so
-    // its first turn writes what the stream takes and ends the stream behind it.
+    // compiler write the loop twice. A link whose peer is gone has a wait of naught
+    // (`Self::peer_gone`), so its first turn writes what the stream takes and ends the stream.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close(&self, wait: CloseWait) {
         // A datagram link has no connection to close: the session's Close frame is its close.
         let Some(state) = self.stream() else {
             return;
         };
-        if wait == CloseWait::Nothing {
-            state.set_close_wait_us(0);
-        }
         let mut looks = if wait == CloseWait::PeerEnd {
             LOOKS_LINGERING
         } else {
@@ -4546,6 +4543,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 _ => return,
             };
             clock.waited(took_us);
+        }
+    }
+
+    // The link's peer went quiet past its lease: its close waits for no room.
+    pub(crate) fn peer_gone(&self) {
+        if let Some(state) = self.stream() {
+            state.set_close_wait_us(0);
         }
     }
 

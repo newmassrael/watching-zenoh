@@ -4983,20 +4983,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // owes.
                     #[cfg(wz_link_keeps)]
                     self.route().offer_kept();
-                    // A link whose peer went quiet past its lease is closed with one attempt
-                    // at what it owes and its Close: the peer reads nothing more, and a wait for
-                    // its room would hold the thread that reads the session's other links.
+                    // A link whose peer went quiet past its lease was told so where the lease
+                    // ended (`Self::lease_lost`), and its wait for room is naught.
                     if let Some(link) = self.link.tx.hold() {
-                        link.close(
-                            if crate::link::LinkCause::bits_tell(
-                                self.end_cause.load(Ordering::Acquire),
-                                crate::link::LinkCauseKind::Timeout,
-                            ) {
-                                crate::link::CloseWait::Nothing
-                            } else {
-                                crate::link::CloseWait::Room
-                            },
-                        );
+                        link.close(crate::link::CloseWait::Room);
                     }
                 }
             }
@@ -11079,6 +11069,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// kept, so a teardown that follows a loss does not tell over it.
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
         self.note_end(cause, false);
+    }
+
+    /// The link's peer went quiet past its lease: told as why the link ended
+    /// ([`Self::note_end_cause`]), and told the link, whose close then waits for no room
+    /// ([`BoxedLinkDriver::peer_gone`]). The one place the lease's end is decided, so the close
+    /// that follows reads no cause.
+    pub(crate) fn lease_lost(&self) {
+        self.note_end_cause(crate::link::LinkCause::new(
+            crate::link::LinkCauseKind::Timeout,
+            0,
+        ));
+        if let Some(link) = self.link.tx.hold() {
+            link.peer_gone();
+        }
     }
 
     /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where

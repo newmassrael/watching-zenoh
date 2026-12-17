@@ -2717,10 +2717,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
+        actions.lease_lost();
         let event = failing_event(&actions.params, true, E::LinkLost);
         step_session(engine, event);
         LeaseCheckOutcome::Expired

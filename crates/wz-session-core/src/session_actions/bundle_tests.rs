@@ -339,8 +339,8 @@ struct CountingLink {
     closed: AtomicUsize,
     /// How many of those closes waited for the peer's end.
     lingered: AtomicUsize,
-    /// How many of those closes waited for nothing.
-    waited_nothing: AtomicUsize,
+    /// How many times the session told the link its peer is gone.
+    peers_gone: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
@@ -391,10 +391,13 @@ impl BoxedLinkDriver for CountingLink {
     fn close(&self, wait: crate::link::CloseWait) {
         self.closed.fetch_add(1, Ordering::SeqCst);
         match wait {
-            crate::link::CloseWait::Nothing => self.waited_nothing.fetch_add(1, Ordering::SeqCst),
             crate::link::CloseWait::Room => 0,
             crate::link::CloseWait::PeerEnd => self.lingered.fetch_add(1, Ordering::SeqCst),
         };
+    }
+
+    fn peer_gone(&self) {
+        self.peers_gone.fetch_add(1, Ordering::SeqCst);
     }
 
     fn tx_writer_only(&self) {
@@ -1926,28 +1929,38 @@ fn only_a_link_ended_alone_waits_for_its_peers_end() {
     }
 }
 
-/// A link whose peer went quiet past its lease is closed beside the session's other links waiting
-/// for nothing, its peer's room nor its end, and a link ended beside them for another cause waits
-/// for its room (the CONTROL). Turned red by a carry of the machine's close that does not read why
-/// the link ended (`SessionLinkActions::carry_link_intents`).
+/// A link whose peer went quiet past its lease is told so where the lease ends, once, before the
+/// close beside the session's other links that follows, which then waits for no room; its end is
+/// told as the lease's. A link ended beside them for another cause is told nothing of its peer (the
+/// CONTROL). Turned red by a lease's end that does not tell the link
+/// (`SessionLinkActions::lease_lost`), or by a close that lingers.
 #[test]
-fn a_link_its_lease_lost_is_closed_waiting_for_nothing() {
-    for (kind, nothing) in [
-        (crate::link::LinkCauseKind::Timeout, 1),
-        (crate::link::LinkCauseKind::ClosedByPeer, 0),
-    ] {
+fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
+    for lease in [true, false] {
         let (actions, link) = bundle();
         actions.enter_established();
-        actions.note_end_cause(crate::link::LinkCause::new(kind, 0));
+        if lease {
+            actions.lease_lost();
+        } else {
+            actions.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedByPeer,
+                0,
+            ));
+        }
         actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
         assert_eq!(
             (
                 link.closed.load(Ordering::SeqCst),
-                link.waited_nothing.load(Ordering::SeqCst),
+                link.peers_gone.load(Ordering::SeqCst),
                 link.lingered.load(Ordering::SeqCst)
             ),
-            (1, nothing, 0),
-            "{kind:?}"
+            (1, usize::from(lease), 0),
+            "lease {lease}"
+        );
+        assert_eq!(
+            actions.end_cause().kind == crate::link::LinkCauseKind::Timeout,
+            lease,
+            "lease {lease}: the end told as the lease's"
         );
     }
 }

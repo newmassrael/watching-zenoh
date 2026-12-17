@@ -1566,6 +1566,14 @@ pub trait BoxedLinkDriver {
     /// ([`CloseWait::PeerEnd`]).
     fn close(&self, wait: CloseWait);
 
+    /// The link's peer went quiet past its lease and reads nothing more: the link's close, when it
+    /// comes, writes what its stream takes at once, its Close behind it, and waits for no room
+    /// ([`CloseWait::Room`] is then a wait for nothing). A wait for room that never comes
+    /// would hold the thread that closes the link, and the session's other links that thread
+    /// reads, for the close's whole wait. The provided form is a link whose close waits for
+    /// nothing already. A driver that WRAPS another must forward this.
+    fn peer_gone(&self) {}
+
     /// The largest single frame this link can carry, in bytes — the wz
     /// analogue of zenoh-pico's per-link `zl->_mtu` (set by the link's
     /// `_z_get_link_mtu_*` at open, `tcp.c:111` / `serial.c:71`). The
@@ -3840,13 +3848,9 @@ pub enum LinkEvent {
 pub use wz_link_cause::{LinkCause, LinkCauseKind};
 
 /// What a link's close waits for ([`BoxedLinkDriver::close`]) once it has written what its stream
-/// takes at once.
+/// takes at once. A link whose peer is gone waits for neither ([`BoxedLinkDriver::peer_gone`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseWait {
-    /// Nothing: the link ends its stream behind what the stream took. Its peer went quiet past its
-    /// lease and reads nothing more, so a wait for its room would hold the thread that closes the
-    /// link, and the session's other links that thread reads, for nothing.
-    Nothing,
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,

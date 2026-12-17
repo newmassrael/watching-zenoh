@@ -435,6 +435,15 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
+    // Inlined: its one caller is the session's end of a lease.
+    #[inline(always)]
+    fn peer_gone(&self) {
+        match self {
+            LinkBody::Flow(flow) => flow.peer_gone(),
+            LinkBody::Added(link) => link.peer_gone(),
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         on_flow!(self, flow => flow.link_ends())
