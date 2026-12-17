@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get names its key on a face by that face's names_on alone: a face that has not been told the id gets the whole key, so a get never waits behind a paced replay and never sends an id the peer cannot resolve. The session-wide told filter and the get's NoRoom wait are gone.
+'''
+changes = '''
+wz-capi-coop get decide and send, replay names, request legs, and the paced replay tests.
+'''
+verification = '''
+Defect fix: a_get_amid_a_paced_replay_names_a_key_not_told_yet_whole_at_once was red in the host form (an unannounced id 2 left in a Request) and passes; the replay and told tests pass in host 42, threads 42, no-thread listen 38 and plain 25; clippy of wz-capi-coop is clean.
+'''
+carry = '''
+A put names its key by the same rule in the lane's next item, which deletes the put's wait paths.
+'''
