@@ -500,8 +500,9 @@ fn what_runs_after_an_answer_runs_once_its_final_left() {
         let (slot, told) = (kept.clone(), ran.clone());
         declare(&engine, "demo/after/**", move |engine, query, row| {
             reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+            let before = told.lock().unwrap().len();
             assert!(after(engine, row, &told), "the query is being answered");
-            assert!(told.lock().unwrap().is_empty(), "and its callback runs");
+            assert_eq!(told.lock().unwrap().len(), before, "and its callback runs");
             if query.keyexpr.ends_with("/kept") {
                 *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
             }
