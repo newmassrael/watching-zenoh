@@ -84,7 +84,7 @@
 //! batching accumulates NETWORK messages into ONE Frame (the `session_actions`
 //! module's `dispatch_network_message_at`, whose `batch.active` arm appends into a
 //! single staged buffer), and a fragment chain emits each chunk through its own
-//! `send_wire` (the conduit's send place, `TxRoute::write`). Every wire write is
+//! `send_wire` (the conduit's send place, `TxRoute::send`). Every wire write is
 //! therefore exactly ONE transport message — a Frame, a Fragment, or a
 //! handshake message — and each spends its own sequence number, which is the
 //! tree's own statement of the same fact: an SN is what "zenoh's receive-side

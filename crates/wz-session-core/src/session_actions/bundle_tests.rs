@@ -11846,6 +11846,50 @@ mod group_tx_tests {
         );
     }
 
+    /// A send under room its sender holds (`ConduitTake::Reserved`) waits for its conduit's lock and
+    /// asks its link for no room, where the same send taking the lock by waiting asks the full link
+    /// and finds it congested. Turned red by a reserved take that asks the link for room, or by one
+    /// that is not written.
+    #[test]
+    fn a_reserved_take_asks_its_full_link_for_no_room() {
+        use crate::transport_tx::{ConduitTake, Pushed};
+        use crate::tx_deadline::DeadlineAsk;
+
+        let (group, link) = fillable_group(HeldDrop::DropAtOnce);
+        link.full.store(true, Ordering::SeqCst);
+        let send = |take: ConduitTake| {
+            group.route().send(
+                PUT,
+                Priority::DEFAULT,
+                &body,
+                take,
+                DeadlineAsk::new(false, &waits()),
+                #[cfg(feature = "transport-lowlatency")]
+                false,
+            )
+        };
+        assert!(matches!(
+            send(ConduitTake::Reserved),
+            Pushed::Written(Ok(PushOutcome::Pushed))
+        ));
+        assert!(
+            link.asked
+                .lock()
+                .expect("no test thread panicked")
+                .is_empty(),
+            "a reserved send asks nothing"
+        );
+        assert!(matches!(
+            send(ConduitTake::Wait),
+            Pushed::Written(Ok(PushOutcome::Congested))
+        ));
+        assert_eq!(
+            *link.asked.lock().expect("no test thread panicked"),
+            [waits().wait_before_close_us],
+            "a send that holds no room asks for it"
+        );
+    }
+
     /// A probe takes its conduit's lock once (`ConduitTake::Once`): behind another send it is not
     /// taken, its body is not written and the link is asked nothing, even under a queue profile that
     /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
@@ -11853,7 +11897,7 @@ mod group_tx_tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
-        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::transport_tx::{ConduitTake, Outbound, Pushed};
         use crate::tx_deadline::DeadlineAsk;
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
@@ -11865,23 +11909,19 @@ mod group_tx_tests {
                 written.set(true);
                 body(sink)
             };
-            let pushed = group.route().push(
-                ConduitTake::Once,
-                PushOn {
-                    priority: Priority::DEFAULT,
-                    held: false,
-                    reserved: false,
-                    #[cfg(feature = "link-loss-detail")]
-                    control: false,
-                    #[cfg(feature = "transport-lowlatency")]
-                    lean: false,
-                },
-                FrameEmit {
-                    reliable: true,
-                    deadline: DeadlineAsk::new(true, &waits()),
-                    worst_case_payload: 2,
-                },
+            let pushed = group.route().send(
+                Outbound::publication(
+                    Priority::DEFAULT,
+                    true,
+                    crate::sample::QosLevel::DEFAULT,
+                    crate::transport_tx::size_hint(|| 2),
+                ),
+                Priority::DEFAULT,
                 &probe_body,
+                ConduitTake::Once,
+                DeadlineAsk::new(true, &waits()),
+                #[cfg(feature = "transport-lowlatency")]
+                false,
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
             body(sink)
@@ -15994,21 +16034,20 @@ mod ring_lend {
         value: &[u8],
         from_head: bool,
     ) -> bool {
-        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
-        let pushed = group.route().push(
-            ConduitTake::Wait,
-            PushOn {
-                priority: Priority::DEFAULT,
-                held: false,
-                reserved: false,
-                #[cfg(feature = "transport-lowlatency")]
-                lean: false,
-            },
-            FrameEmit {
+        use crate::transport_tx::{ConduitTake, Outbound, Pushed};
+        let pushed = group.route().send(
+            Outbound::publication(
+                Priority::DEFAULT,
                 reliable,
-                deadline: crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
-            },
+                crate::sample::QosLevel::DEFAULT,
+                crate::transport_tx::size_hint(|| 0),
+            ),
+            Priority::DEFAULT,
             &Put { value, from_head },
+            ConduitTake::Wait,
+            crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
+            #[cfg(feature = "transport-lowlatency")]
+            false,
         );
         matches!(
             pushed,

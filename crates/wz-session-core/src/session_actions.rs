@@ -234,7 +234,7 @@ use crate::declare::local_token::build_token_reply;
 // R2386 — the SAME claim survived in this file's TWELVE OTHER `any(..)` gates,
 // which R311y350 did not sweep: the send plumbing (`send_wire`, `emit_on_link`,
 // `select_link`, `session_send_available`, `dispatch_network_message_at`,
-// the frame-or-chain writer, `FrameEmit`, the fragment-credit taker and the two
+// the frame-or-chain writer, the fragment-credit taker and the two
 // outbound `Declare` match arms) each listed `declare-final` as a feature that
 // ORIGINATES an outbound message. None of them did after 138f842 — the deletion
 // left the feature naming a send seam it can no longer reach, which is the same
@@ -2728,19 +2728,6 @@ enum HeldRoom {
     First,
     /// Every frame's.
     Whole,
-}
-
-/// How a send enters the chokepoint (`SessionLinkActions::dispatch_network_message_in`): its
-/// stage, and whether it is the caller's own send, which may still be deferred
-/// (`SessionLinkActions::dispatch_deferrable`) and asks for room as the session's owner named
-/// (`SessionLinkActions::room_ask`). Only a `Fresh` send is, and not the one a deferral let
-/// through, nor one that continues a send which passed already. The two travel as one value, as
-/// small as the stage.
-#[derive(Debug, Clone, Copy)]
-#[cfg(wz_data_send)]
-struct DispatchPass {
-    stage: DispatchStage,
-    own: bool,
 }
 
 // Every declaration this session writes from its parts is one value of the one writer a group
@@ -5592,15 +5579,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         sends.after_queued(
             |deferred| self.send_deferred(deferred),
-            || {
-                self.dispatch_network_message_in(
-                    DispatchPass {
-                        stage: DispatchStage::Fresh,
-                        own: false,
-                    },
-                    message,
-                )
-            },
+            || self.dispatch_network_message_in(DispatchStage::Fresh, false, message),
         )
     }
 
@@ -5629,10 +5608,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             body,
         } = deferred;
         let _ = self.dispatch_network_message_in(
-            DispatchPass {
-                stage: DispatchStage::Fresh,
-                own: false,
-            },
+            DispatchStage::Fresh,
+            false,
             &crate::transport_tx::OutboundMessage {
                 outbound: crate::transport_tx::Outbound {
                     conduit,
@@ -11082,14 +11059,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "alloc"))]
         {
-            let own = stage == DispatchStage::Fresh;
-            self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
+            self.dispatch_network_message_in(stage, stage == DispatchStage::Fresh, &message)
         }
     }
 
     /// Every send of a network message at `stage` but a Push's, for the sender that names no way
     /// to ask for room of its own; a Push's one body ([`Self::send_put`]) enters the chokepoint
-    /// itself, asking the same way ([`Self::asked_pass`]).
+    /// itself, asking the same way ([`Self::asked_stage`]).
     ///
     /// A send of the caller's own on a session whose owner named another way than
     /// [`RoomAsk::Waits`] is made as that way asks. A typed sender answers `Ok` for a message
@@ -11105,36 +11081,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let (pass, asked) = self.asked_pass(stage, true);
-        match self.dispatch_network_message_in(pass, message) {
+        let (asked_stage, asked) = self.asked_stage(stage, true);
+        let own = asked_stage == DispatchStage::Fresh;
+        match self.dispatch_network_message_in(asked_stage, own, message) {
             Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
             #[cfg(feature = "transport-fragmentation")]
             Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
-                self.dispatch_network_message_in(self.asked_pass(stage, false).0, message)
+                self.dispatch_network_message_in(stage, stage == DispatchStage::Fresh, message)
             }
             sent => sent,
         }
     }
 
-    /// The pass a send at `stage` is dispatched in, and the way it asked for room: a send of the
+    /// The stage a send at `stage` is dispatched at, and the way it asked for room: a send of the
     /// caller's own, where `owner_asks`, as the session's owner named ([`Self::room_ask`]), and
     /// every other send as one that waits. A send asked another way than [`RoomAsk::Waits`] is a
-    /// probe or a send whose wait was spent, and is never deferred.
+    /// probe or a send whose wait was spent, and is never deferred: only a send still `Fresh` is
+    /// the caller's own.
     #[cfg(all(wz_data_send, feature = "alloc"))]
     #[inline(always)]
-    fn asked_pass(&self, stage: DispatchStage, owner_asks: bool) -> (DispatchPass, RoomAsk) {
-        let own = stage == DispatchStage::Fresh;
-        let asked = if own && owner_asks {
+    fn asked_stage(&self, stage: DispatchStage, owner_asks: bool) -> (DispatchStage, RoomAsk) {
+        let asked = if owner_asks && stage == DispatchStage::Fresh {
             self.room_ask()
         } else {
             RoomAsk::Waits
         };
         let stage = match asked {
-            RoomAsk::Waits => return (DispatchPass { stage, own }, asked),
+            RoomAsk::Waits => stage,
             RoomAsk::Tries => DispatchStage::Probe,
             RoomAsk::Spent => DispatchStage::Spent,
         };
-        (DispatchPass { stage, own: false }, asked)
+        (stage, asked)
     }
 
     /// A send asked another way than [`RoomAsk::Waits`] that found no room, still unsent: the
@@ -11190,27 +11167,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // rule of `stack_call_contracts.json` that claims its site.
     fn dispatch_network_message_in(
         &self,
-        pass: DispatchPass,
+        stage: DispatchStage,
+        own: bool,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let DispatchPass { stage, own } = pass;
         let crate::transport_tx::OutboundMessage {
-            outbound:
-                crate::transport_tx::Outbound {
-                    conduit,
-                    // R2923 — the message's congestion control, off its own ext_qos:
-                    // `Drop` may be dropped when its conduit's link is congested, `Block`
-                    // waits and closes the session if the link never frees.
-                    //
-                    // R2952 — the whole `ext_qos`, not only its congestion control: a
-                    // `BlockFirst` message's slot is keyed by its own priority.
-                    qos,
-                    size: worst_case_payload,
-                },
+            outbound,
             // What the counters take of the message once it is pushed.
             count: _count,
             body: encode_body,
         } = *message;
+        // R2923 — the message's congestion control is off its own ext_qos (`outbound.qos`):
+        // `Drop` may be dropped when its conduit's link is congested, `Block` waits and closes
+        // the session if the link never frees.
+        //
+        // R2952 — the whole `ext_qos`, not only its congestion control: a `BlockFirst` message's
+        // slot is keyed by its own priority.
+        let crate::transport_tx::Outbound {
+            conduit,
+            size: worst_case_payload,
+            ..
+        } = outbound;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
         // or held behind what was, by [`Self::dispatch_deferrable`]. Every other stage continues a
         // send that passed here already (a block-first job, a send under room its sender
@@ -11280,12 +11257,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = false;
         // Read by the session's `droppable` policy as a group's send reads it, where the session
         // drops for room (`Self::set_drops_for_room`).
-        let droppable = crate::transport_tx::Outbound {
-            conduit,
-            qos,
-            size: worst_case_payload,
-        }
-        .droppable(&self.params.tx_queue);
+        let droppable = outbound.droppable(&self.params.tx_queue);
         #[cfg(feature = "alloc")]
         let droppable = droppable
             && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
@@ -11410,7 +11382,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Scheduled or dropped, it is a sent message to the caller, as
         // upstream's `schedule` reports it. A lend-only session sends it as a blocking one.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
+        let block_first = outbound.qos.congestion() == crate::qos::CongestionControl::BlockFirst;
         #[cfg(all(
             feature = "alloc",
             not(feature = "tx-lend-only"),
@@ -11423,7 +11395,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             && self.schedule_block_first(
                 message_priority,
                 Conduit::new(priority, reliable),
-                qos,
+                outbound.qos,
                 worst_case_payload,
                 _count,
                 encode_body,
@@ -11521,9 +11493,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(feature = "tx-kept-chain")]
         let deadline = deadline.of_sender(self.chain_sender());
-        // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
-        // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
-        // lock (`TxRoute::push`).
+        // Room is asked where a frame opens, and, with a heap and the held-conduit wait
+        // (`tx-held-wait`), while a droppable message waits for its conduit's lock, both in the
+        // transport's one send (`TxRoute::send`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
         // before it and the data staged after. With the link's writer pulling what the conduits
         // stage, each conduit's open frame leaves on its own: a data frame that fills leaves at
@@ -11567,30 +11539,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(not(feature = "alloc"))]
             self.route().drain_conduits(&|idx| idx == control, true);
         }
-        // The same barrier on the link's side. Handing the staged data over is not leaving the
-        // link first: a link that serves its priorities in strict order sends a Control frame
-        // ahead of data queued earlier, and the undeclaration this message may be reached the
-        // peer before the puts that name what it undeclares. The link is told that what it holds
-        // leaves before the Control frame does.
-        if priority == Priority::Control {
-            self.route()
-                .with_conduit_link(wire_reliability, priority, |link| {
-                    if let Some(driver) = link.hold() {
-                        driver.tx_fence();
-                    }
-                });
-        }
+        // The same barrier on the link's side is the transport's (`TxRoute::send`): what the link
+        // holds leaves before the Control frame does.
+        //
         // From the lock on, the message is the transmit state's: the conduit's windows decide
         // whether it joins the open frame, and it is written in one walk for every build and both
-        // kinds of frame (`TxRoute::write`). Its room is not yet asked for out of the deadline it
+        // kinds of frame (`TxRoute::send`). Its room is not yet asked for out of the deadline it
         // carries, and its SN is not taken here but where the frame is written, so `sn` stays
         // zero until then.
         #[cfg(feature = "transport-batching")]
         let held = conduit.held;
-        #[cfg(not(feature = "transport-batching"))]
-        let held = false;
-        // The conduit's lock is taken as the message's class asks, in the body a group's send takes
-        // it in too (`TxRoute::push`). A probe asked once and without waiting for room, and does
+        // The conduit's lock is taken as the message's class asks, by the body a group's send takes
+        // it with too. A probe asked once and without waiting for room, and does
         // not wait for the lock either, which would be the same wait by another name (measured:
         // the registration of a face on a node whose own puts kept the link full took 4.9 s, all
         // of it in the flood of link state, and no wait for room was seen): a lane that is held has
@@ -11607,40 +11567,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // is told to the sender (`SendWireError::HeldConduit`), as pico's put tells it. A sender
         // under a reservation holds room already and waits for the lock. A build without the heap
         // waits for it whatever the message.
-        #[cfg(feature = "alloc")]
-        let take = if droppable && !reserved {
-            crate::transport_tx::ConduitTake::Try(self.params.tx_queue.held_drop)
-        } else {
-            crate::transport_tx::ConduitTake::Wait
-        };
+        use crate::transport_tx::ConduitTake;
         #[cfg(feature = "alloc")]
         let take = if probing {
-            crate::transport_tx::ConduitTake::Once
+            ConduitTake::Once
+        } else if reserved {
+            ConduitTake::Reserved
+        } else if droppable {
+            ConduitTake::Try(self.params.tx_queue.held_drop)
         } else {
-            take
+            ConduitTake::Wait
         };
         #[cfg(not(feature = "alloc"))]
-        let take = crate::transport_tx::ConduitTake::Wait;
+        let take = if reserved {
+            ConduitTake::Reserved
+        } else {
+            ConduitTake::Wait
+        };
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        let pushed = self.route().push(
-            take,
-            crate::transport_tx::PushOn {
-                priority,
-                held,
-                reserved,
-                #[cfg(feature = "link-loss-detail")]
-                control: message_priority == Priority::Control,
-                #[cfg(feature = "transport-lowlatency")]
-                lean,
-            },
-            crate::transport_tx::FrameEmit {
-                reliable,
-                deadline,
-                #[cfg(not(feature = "tx-lend-only"))]
-                worst_case_payload,
-            },
+        let pushed = self.route().send(
+            outbound,
+            priority,
             encode_body,
+            take,
+            deadline,
+            #[cfg(feature = "transport-lowlatency")]
+            lean,
         );
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
@@ -14381,12 +14334,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             priority, reliable, qos, size, class, encode,
         );
         // The Push enters the chokepoint itself, asking for room as the session's owner named for
-        // a send of the caller's own (`Self::asked_pass`); a chain that a send asking once met
+        // a send of the caller's own (`Self::asked_stage`); a chain that a send asking once met
         // goes round as one that waits.
         let mut owner_asks = true;
         loop {
-            let (pass, asked) = self.asked_pass(stage, owner_asks);
-            let sent = match self.dispatch_network_message_in(pass, &message) {
+            let (asked_stage, asked) = self.asked_stage(stage, owner_asks);
+            let own = asked_stage == DispatchStage::Fresh;
+            let sent = match self.dispatch_network_message_in(asked_stage, own, &message) {
                 Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
                 #[cfg(feature = "transport-fragmentation")]
                 Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
