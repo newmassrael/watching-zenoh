@@ -87,6 +87,18 @@ where
             }
         }
     }
+
+    // The handshake reads the dial's own socket and keeps a timer for its lost flights, so the
+    // dial wakes its owner by both and is asked at no pace of its own.
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.session.as_ref()?.input_wait()
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        self.session.as_ref()?.step_due_ms()
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A dial of [`DtlsLinks`]: the stack's, or a DTLS one.
@@ -128,8 +140,22 @@ where
         }
     }
 
-    // The stack's own dials name none.
-    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
+    fn input_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Links(dial) => dial.input_wait(),
+            Self::Dtls(dial) => dial.input_wait(),
+        }
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            Self::Links(dial) => dial.step_due_ms(),
+            Self::Dtls(dial) => dial.step_due_ms(),
+        }
+    }
+
+    // A DTLS dial names the input and the timer of its handshake.
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A link made at once is the stack's: a DTLS link is made by its handshake.

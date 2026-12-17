@@ -169,6 +169,9 @@ impl<P: FaceListener> ListenerGate<P> {
     /// when it hears it: the listener `only` names, its history, or the one owed the change by its
     /// number. A listener undeclared from inside the call is let go of as it returns, with the gate
     /// no longer held, so its closure's end may reach the session.
+    // Out of line: the hand-out tells every row of the listeners, and a declare tells its own row
+    // the history; one body of the row's call serves both rather than one in each and in each row.
+    #[inline(never)]
     fn tell(
         &self,
         plane: ListenerPlane,

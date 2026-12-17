@@ -2931,9 +2931,37 @@ pub trait PendingDial<
         None
     }
 
-    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
-    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
-    /// face of one it found, out of its build.
+    /// The input a dial whose handshake runs over its own socket reads (a DTLS dial's), waited
+    /// on for that input: a dial that names one wakes its owner itself, by that input and by its
+    /// timer ([`Self::step_due_ms`]), so its face's life looks at it then and at its deadline
+    /// alone, not at the pace of a dial under way. A dial that names one names its timer too.
+    /// `None`, the default, for a dial the stack gives no such word of.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn input_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// Milliseconds until the dial's own timer falls due (a lost flight of its handshake sent
+    /// again, its handshake given up), `Some(0)` once it has: the longest its owner waits before
+    /// asking it again with no input on [`Self::input_wait`]. `None`, the default, for a dial
+    /// with no timer of its own.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]), or the
+    /// input and the timer its handshake wakes its owner by (`Self::input_wait`): a stack whose
+    /// dials never do leaves the gathering of such an entry, and the look a read owes the face of
+    /// one it found, out of its build.
     const NAMES_ANSWER: bool = false;
 }
 

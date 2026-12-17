@@ -76,16 +76,14 @@ fn capture_of(messages: &[(Way, Vec<u8>)], widths: impl Fn(usize) -> usize) -> V
 }
 
 fn declare_message() -> Vec<u8> {
-    wz_session_core::declare_build::build_declare_subscriber(
-        wz_session_core::policy::DeclareQosExt::Stamped,
-        1,
-        0,
-        Some("demo/**"),
-    )
+    wz_session_core::lent_control::LentDeclaration::Subscriber {
+        id: 1,
+        mapping_id: 0,
+        suffix: Some("demo/**"),
+    }
+    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+    .to_vec()
     .expect("subscriber")
-    .try_as_borrowed()
-    .expect("borrow")
-    .encode_to_vec()
 }
 
 fn push_message(payload: &[u8]) -> Vec<u8> {
