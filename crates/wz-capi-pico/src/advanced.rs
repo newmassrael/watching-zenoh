@@ -3628,7 +3628,7 @@ mod tests {
     /// Declare an advanced publisher on `key` of the session `loaned` with `options`, answering its
     /// owned handle.
     #[cfg(feature = "peer")]
-    fn declared_advanced_publisher(
+    pub(super) fn declared_advanced_publisher(
         loaned: *const z_loaned_session_t,
         key: &core::ffi::CStr,
         options: &ze_advanced_publisher_options_t,
@@ -3650,7 +3650,7 @@ mod tests {
     /// Options with miss detection on, and a heartbeat of `mode` an hour apart, so no run of its
     /// job falls inside a test.
     #[cfg(feature = "peer")]
-    fn sequenced_options(
+    pub(super) fn sequenced_options(
         mode: ze_advanced_publisher_heartbeat_mode_t,
     ) -> ze_advanced_publisher_options_t {
         // SAFETY: the options are plain data, filled by their default before they are read.
@@ -5137,145 +5137,6 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1, "and no closure twice");
     }
 
-    /// What the history clock of the put the test holds open reads: the put tells it entered the
-    /// clock, and waits there until the test let it go.
-    #[cfg(feature = "peer")]
-    struct PutGate {
-        entered: std::sync::mpsc::SyncSender<()>,
-        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
-    }
-
-    /// A history clock that holds its put inside the publisher's door until the test lets it go,
-    /// its session's engine held by the door the whole time.
-    #[cfg(feature = "peer")]
-    unsafe extern "C" fn held_put_clock(
-        secs: *mut u64,
-        nanos: *mut u32,
-        context: *mut c_void,
-    ) -> i8 {
-        // SAFETY: the context is the test's `PutGate`, which outlives the put.
-        let gate = unsafe { &*context.cast::<PutGate>() };
-        let _ = gate.entered.send(());
-        let released = gate
-            .release
-            .lock()
-            .expect("the gate's lock")
-            .recv_timeout(std::time::Duration::from_secs(30));
-        assert!(released.is_ok(), "the test let the put go");
-        // SAFETY: the library hands writable places.
-        unsafe {
-            *secs = 10;
-            *nanos = 0;
-        }
-        Z_OK
-    }
-
-    /// A put under way when its session is dropped keeps the engine to its end, and its door's
-    /// hold is then the engine's last: the put's own thread closes the session at no count and
-    /// retires the publisher's place, which the program still holds, before the engine goes; the
-    /// program's undeclaration after answers `Z_OK` and leaves the block null. The put is held
-    /// inside the door by the session's history clock, so the order is the test's, not the
-    /// scheduler's.
-    ///
-    /// # Control
-    ///
-    /// A place's lender that counts the engine keeps it past the put, and reds the assertion on the
-    /// put's thread; a last holder that retires no orphan, or one that retires it with the engine
-    /// already gone, faults or hangs.
-    #[cfg(feature = "peer")]
-    #[test]
-    #[cfg(feature = "link-tcp")]
-    fn a_put_running_past_its_sessions_drop_is_the_engines_last_holder() {
-        use crate::history_storage::zext_session_set_history_clock;
-        use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, EngineHold,
-        };
-        use std::sync::mpsc::{sync_channel, RecvTimeoutError};
-        use std::time::Duration;
-
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame.
-        let loaned = unsafe { z_session_loan(&session) };
-        // SAFETY: as above.
-        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
-        let engine = EngineHold::weak(engine_held(handle));
-        let mut publisher = declared_advanced_publisher(
-            loaned,
-            c"demo/adv/held-put",
-            &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
-        );
-        let (entered, entered_rx) = sync_channel(1);
-        let (release_tx, release) = sync_channel(1);
-        let gate = PutGate {
-            entered,
-            release: std::sync::Mutex::new(release),
-        };
-        // SAFETY: the session is live; the gate outlives every read, as the put is joined below.
-        let code = unsafe {
-            zext_session_set_history_clock(
-                loaned,
-                Some(held_put_clock),
-                core::ptr::from_ref(&gate).cast_mut().cast(),
-            )
-        };
-        assert_eq!(code, Z_OK);
-        // The loan crosses to the put's thread as an address: the block stands in this frame
-        // until the undeclaration below, after the join.
-        // SAFETY: the publisher is live.
-        let loan = unsafe { ze_advanced_publisher_loan(&publisher) } as usize;
-        std::thread::scope(|scope| {
-            let put = scope.spawn(|| {
-                let mut payload = crate::z_owned_bytes_t::null_value();
-                // SAFETY: the payload is a live owned value, the buffer four live bytes.
-                let copied = unsafe {
-                    crate::bytes::z_bytes_copy_from_buf(&mut payload, b"held".as_ptr(), 4)
-                };
-                assert_eq!(copied, Z_OK);
-                // SAFETY: the loan names the live publisher; null options are pico's defaults.
-                let code = unsafe {
-                    ze_advanced_publisher_put(
-                        loan as *const ze_loaned_advanced_publisher_t,
-                        crate::bytes::z_bytes_move(&mut payload),
-                        core::ptr::null_mut(),
-                    )
-                };
-                assert!(
-                    engine.hold().is_none(),
-                    "the put's hold was the engine's last, let go of on the put's thread"
-                );
-                code
-            });
-            assert_eq!(
-                entered_rx.recv_timeout(Duration::from_secs(30)),
-                Ok(()),
-                "the put entered its door"
-            );
-            // SAFETY: the session is live and owned here, and given up by this call.
-            unsafe { z_session_drop(z_session_move(&mut session)) };
-            assert!(
-                engine.hold().is_some(),
-                "the put under way holds the engine past the session's drop"
-            );
-            release_tx.send(()).expect("the put waits at the gate");
-            let code = put.join().expect("the put's thread ends");
-            assert!(
-                code == Z_OK || code == Z_ERR_SESSION_CLOSED,
-                "the put answers as a put on a session closed under it: {code}"
-            );
-        });
-        assert_eq!(
-            entered_rx.recv_timeout(Duration::ZERO),
-            Err(RecvTimeoutError::Timeout),
-            "one put read the clock once"
-        );
-        // SAFETY: the publisher's block is owned here, and given up by this call.
-        let code =
-            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
-        assert_eq!(code, Z_OK);
-        assert!(publisher.handle.is_null(), "the block is null");
-    }
-
     /// A background advanced subscriber, whose owner let go of its place at its declaration,
     /// goes with its session's engine: the session's drop leaves no holder, the engine's last
     /// holder closes the session and gives the place back whatever still counts in it, and the
@@ -6277,5 +6138,139 @@ mod tests {
         // SAFETY: as above.
         let code = unsafe { zext_advanced_subscriber_storage_size(usize::MAX, 1, &mut span) };
         assert_eq!((code, span), (Z_ERR_SYSTEM_OUT_OF_MEMORY, 0));
+    }
+}
+
+/// The engine's last holder on a thread of the host: a put the test holds inside its door while
+/// the test's thread drops the session.
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
+mod last_holder_tests {
+    use super::tests::{declared_advanced_publisher, sequenced_options};
+    use super::*;
+
+    /// What the history clock of the put the test holds open reads: the put tells it entered the
+    /// clock, and waits there until the test let it go.
+    struct PutGate {
+        entered: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    /// A history clock that holds its put inside the publisher's door until the test lets it go,
+    /// its session's engine held by the door the whole time.
+    unsafe extern "C" fn held_put_clock(
+        secs: *mut u64,
+        nanos: *mut u32,
+        context: *mut c_void,
+    ) -> i8 {
+        // SAFETY: the context is the test's `PutGate`, which outlives the put.
+        let gate = unsafe { &*context.cast::<PutGate>() };
+        let _ = gate.entered.send(());
+        let released = gate.release.lock().expect("the gate's lock").recv();
+        assert!(released.is_ok(), "the test let the put go");
+        // SAFETY: the library hands writable places.
+        unsafe {
+            *secs = 10;
+            *nanos = 0;
+        }
+        Z_OK
+    }
+
+    /// A put under way when its session is dropped keeps the engine to its end, and its door's
+    /// hold is then the engine's last: the put's own thread closes the session at no count and
+    /// retires the publisher's place, which the program still holds, before the engine goes; the
+    /// program's undeclaration after answers `Z_OK` and leaves the block null. The put is held
+    /// inside the door by the session's history clock, so the order is the test's, not the
+    /// scheduler's.
+    ///
+    /// # Control
+    ///
+    /// A place's lender that counts the engine keeps it past the put, and reds the assertion on the
+    /// put's thread; a last holder that retires no orphan, or one that retires it with the engine
+    /// already gone, faults or hangs.
+    #[test]
+    fn a_put_running_past_its_sessions_drop_is_the_engines_last_holder() {
+        use crate::history_storage::zext_session_set_history_clock;
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, EngineHold,
+        };
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = EngineHold::weak(engine_held(handle));
+        let mut publisher = declared_advanced_publisher(
+            loaned,
+            c"demo/adv/held-put",
+            &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
+        );
+        let (entered, entered_rx) = sync_channel(1);
+        let (release_tx, release) = sync_channel(1);
+        let gate = PutGate {
+            entered,
+            release: std::sync::Mutex::new(release),
+        };
+        // SAFETY: the session is live; the gate outlives every read, as the put is joined below.
+        let code = unsafe {
+            zext_session_set_history_clock(
+                loaned,
+                Some(held_put_clock),
+                core::ptr::from_ref(&gate).cast_mut().cast(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+        // The loan crosses to the put's thread as an address: the block stands in this frame
+        // until the undeclaration below, after the join.
+        // SAFETY: the publisher is live.
+        let loan = unsafe { ze_advanced_publisher_loan(&publisher) } as usize;
+        std::thread::scope(|scope| {
+            let put = scope.spawn(|| {
+                let mut payload = crate::z_owned_bytes_t::null_value();
+                // SAFETY: the payload is a live owned value, the buffer four live bytes.
+                let copied = unsafe {
+                    crate::bytes::z_bytes_copy_from_buf(&mut payload, b"held".as_ptr(), 4)
+                };
+                assert_eq!(copied, Z_OK);
+                // SAFETY: the loan names the live publisher; null options are pico's defaults.
+                let code = unsafe {
+                    ze_advanced_publisher_put(
+                        loan as *const ze_loaned_advanced_publisher_t,
+                        crate::bytes::z_bytes_move(&mut payload),
+                        core::ptr::null_mut(),
+                    )
+                };
+                assert!(
+                    engine.hold().is_none(),
+                    "the put's hold was the engine's last, let go of on the put's thread"
+                );
+                code
+            });
+            assert_eq!(entered_rx.recv(), Ok(()), "the put entered its door");
+            // SAFETY: the session is live and owned here, and given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
+            assert!(
+                engine.hold().is_some(),
+                "the put under way holds the engine past the session's drop"
+            );
+            release_tx.send(()).expect("the put waits at the gate");
+            let code = put.join().expect("the put's thread ends");
+            assert!(
+                code == Z_OK || code == Z_ERR_SESSION_CLOSED,
+                "the put answers as a put on a session closed under it: {code}"
+            );
+        });
+        assert_eq!(
+            entered_rx.try_recv(),
+            Err(TryRecvError::Empty),
+            "one put read the clock once"
+        );
+        // SAFETY: the publisher's block is owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        assert!(publisher.handle.is_null(), "the block is null");
     }
 }
