@@ -191,6 +191,19 @@ pub enum CongestionControl {
 }
 
 impl CongestionControl {
+    /// The congestion control a query is asked with when its asker states none: `Block` in zenoh
+    /// and in zenoh-pico, so on a link with no room the query, and the Final that ends it, which is
+    /// sent at the query's QoS, wait and are not dropped. zenoh's get and querier start from
+    /// `QoSType::REQUEST` (`zenoh/src/api/session.rs` @
+    /// `let qos: QoS = request::ext::QoSType::REQUEST.into();`), whose congestion is
+    /// `DEFAULT_REQUEST` (`commons/zenoh-protocol/src/core/mod.rs` @
+    /// `pub const DEFAULT_REQUEST: Self = Self::Block;`). zenoh-pico's `z_get_options_default` and
+    /// `z_querier_options_default` write its request default (`vendor/zenoh-pico/src/api/api.c` @
+    /// `options->congestion_control = z_internal_congestion_control_default_request();`), which
+    /// is BLOCK (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+    /// `static inline z_congestion_control_t z_internal_congestion_control_default_request(void) {`).
+    pub const DEFAULT_REQUEST: Self = Self::Block;
+
     /// The `nodrop` flag (qos byte bit 3, upstream's `D_FLAG`): set for
     /// `Block` alone.
     pub const fn nodrop_flag(self) -> bool {

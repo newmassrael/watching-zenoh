@@ -5985,6 +5985,43 @@
       "carry_forward_bullets": [
         "R1b removes the clock arguments across six crates; runtime leaves with R2."
       ]
+    },
+    "Round 6086": {
+      "decision_summary": "Replacement query step Q5a, first part: a request the dispatch leaves owed ends where it is left, by the body a walk query ends with, so no walk of arrivals by generation remains.",
+      "changes_bullets": [
+        "coop Arriving holds the plane and a &dyn QueryFace; an owed Request ends through owe_query_final (keep_final to end_owing).",
+        "Deleted old bodies: QueryPlane::end_arrivals, end_arrivals_unsent, QueryPlane::arrivals, query_plane::Arrivals and its RequestFinals impl, DirectFace end_arrivals and its call in DirectSink::request, two tests and their CountedLocks/Counted."
+      ],
+      "verification_bullets": [
+        "session-core query_plane::tests 7/7; coop --features \"queryable request-put-del push\" tests::queryable:: 46/46.",
+        "clippy session-core and coop rc0; deterministic_test_layer and static gates rc0.",
+        "Kind: replacement query, step Q5a part 1. Its bytes are filed after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q5a rest: Stage::Arriving as one row hold; then Q5b."
+      ]
+    },
+    "Round 6087": {
+      "decision_summary": "End a liveliness Interest only on a link that was asked it, which repays a preset defect: pico ends it on every peer.",
+      "changes_bullets": [
+        "One rule Replay::asked(row, change): a link that comes up records asks_from (EntityId, 0 = asked none, n = rows from n), read by at-once walk_rows and retracted and by the TOLD_KEPT owed sink.",
+        "Deleted old bodies: SessionTables::tell_asks and its test, the asks argument of at_once walk_rows, tell_rows, tell_rows_counted, and two dialect computations.",
+        "Carries the preset-wire merged tip 39b3d27b9d."
+      ],
+      "verification_bullets": [
+        "capi-coop a_liveliness_subscribers_end_goes_where_it_was_asked_alone_a_preset_defect_fixed passed (liveliness and std,liveliness forms); tests::liveliness:: 10/10 at-once.",
+        "clippy wz-capi-coop liveliness forms and session-core rc0; static gates rc0.",
+        "Kind: defect fix; RAM 4 B per face in liveliness builds."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The liveliness lost-link test red at seed 0x5eed0001 predates this branch and is owned by the reds lane."
+      ]
     }
   },
   "inventory_entries": {

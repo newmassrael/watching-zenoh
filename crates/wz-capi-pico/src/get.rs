@@ -1173,8 +1173,8 @@ impl GetMoved {
                 consolidation: Some(consolidation_from_pico(consolidation, parameters)),
                 // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
                 // unknown value takes the same path. A target set here is the get's own, kept with
-                // it as pico keeps `pq->_target`; its Request carries none in the session's wire
-                // dialect (`WireDialect::requests_carry_target`), as pico's carries none.
+                // it as pico keeps `pq->_target`; its Request carries none where the session's
+                // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
                 target: match target {
                     Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
                     Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
@@ -1735,15 +1735,15 @@ impl PicoQueryQos {
     /// The options-default triple, used when the caller passes a NULL options
     /// pointer. Mirrors `z_get_options_default`
     /// (`vendor/zenoh-pico/src/api/api.c`): BLOCK / DATA / not-express, the
-    /// congestion read from the pico preset's request default
-    /// (`WireDialect::request_congestion`). It packs
+    /// congestion read from the request default
+    /// (`CongestionControl::DEFAULT_REQUEST`). It packs
     /// to `QosLevel::DEFAULT`'s neighbourhood but NOT to it — pico's request
     /// default is BLOCK where the wire DEFAULT byte is DROP — so a default
     /// `z_get` does put a QoS ext on the wire, which is what pico itself does.
     pub(crate) const fn defaults() -> Self {
         Self {
             congestion_control: crate::qos::congestion_to_pico(
-                wz_session_core::wire_dialect::WireDialect::Pico.request_congestion(),
+                wz_session_core::qos::CongestionControl::DEFAULT_REQUEST,
             ),
             priority: crate::qos::Z_PRIORITY_DEFAULT,
             is_express: false,
@@ -3397,9 +3397,8 @@ mod tests {
         use crate::qos::{congestion_from_pico, Z_CONGESTION_CONTROL_DROP};
         use crate::querier::{z_querier_options_default, z_querier_options_t};
         use wz_session_core::qos::CongestionControl;
-        use wz_session_core::wire_dialect::WireDialect;
 
-        let contract = WireDialect::Pico.request_congestion();
+        let contract = CongestionControl::DEFAULT_REQUEST;
         assert_eq!(
             congestion_from_pico(Z_CONGESTION_CONTROL_DROP),
             CongestionControl::Drop,
