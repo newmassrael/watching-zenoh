@@ -124,12 +124,50 @@ the handle in the session's record.
 |---|---|---|---:|
 | R1 | the pump keeps its link and its machine: the actions are the ones its machine's binding holds, the clock theirs, the runtime's next timer the context a step is handed | `LinkSession`'s `runtime`, `actions`, `clock` | -100 to -300 |
 | R2 | the read column holds the session and its transport as the row's record (`LinkRecord`): the loop's runtime and its iteration cap stay with `SessionPump`, which only a driver that runs a loop holds | `SessionPump` in the direct engine, and in each row its runtime, its count of iterations and its cap (4 words of RAM) | -50 to -150 |
-| R3 | the face's link written in the row's place and not a cell of the session's table: the row is chosen before the link is opened | the link's cell, `CellOwner`/`CellRef` of a face's link, `RowCell` | -300 to -600 |
+| R3 | the face's link written in the row's place and not a cell of the session's table: the row is chosen before the link is opened | the link's cell, `CellOwner`/`CellRef` of a face's link, `RowCell` | -150 to -400 (6.1) |
 | R4 | the send half a field of the record under the row's send lock, not parts lent through a place | `FaceSite`'s lend of the parts (with WW-R2's change of it) | -500 to -900 |
 | R5 | the session's record names the row by its place in the table it already walks | `DirectPlaced`'s handle | -100 to -300 |
 
-Sum -1,050 to -2,250 B api. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
+Sum -900 to -2,050 B api. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
 (`reassembly-router`), and where the Router is not lent (api) it is inlined and has no body. Each step lands as it is built, its measured change in the register.
 Every step keeps the tests that read a link's life, its receive and its close green. R1 changes
 `wz-runtime-coop` and the direct engine's making of a pump; it comes first because each later step
 writes the record R1 leaves.
+
+### 6.1 R3: the link written in the row's place
+
+**Now.** A stack opens a link into a cell it claims of the cells the session lends it
+(`ip_stack::heap_link`, `CellClaim::made`; `IpLinks::open_with`, `PlacesStream::place` for the
+stacks that wrap one) and hands back `OpenedLink`: the cell's one owner (`sink`, a `CellOwner`)
+and a reference on it that counts nothing (`pump`). The direct engine keeps the owner in a
+`RowCell` beside the row's gate, carried into the send part (`PartsMade::held`,
+`LinkCells::_held`); the record and the face's facts read the link through `CellRef`s, which a
+debug build checks against the cell's head. The link lies in one place and is owned from another.
+
+**The contract (R3a).** A stack names the value a place holds, `SessionLinks::Body`: the link
+itself for a closed set (`IpLink`), the owner of its heap cell for a stack whose links are of more
+than one type. Every open is handed the place, `&mut MaybeUninit<Self::Body>`:
+`open_acceptor`, `open_initiator`, `begin_initiator`, `PendingDial::poll`,
+`LinkListener::accept`. `Ok` means the place is written and answers the pump, a reference on it
+that counts nothing; an error or `None` leaves the place as it was. `OpenedLink` loses its
+`sink`: the owner of the place drops the body, after every reference on it. The stacks claim no
+cell: `heap_link`, `placed_behind_tables`, the `cells` of `PlacesStream::place`,
+`SessionLinks::lend_cells` and `LINK_CELL_BYTES` go from the link's path. A holder that is not a
+row (an owned session, a held one, a test) places the body in a cell of its own; `link_cells`
+stays for it and for the ports and groups, which keep their cells.
+
+**The row (R3b).** The direct engine's row holds `MaybeUninit<L::Body>` and whether it is
+written. A dial's row is known when the dial begins (the face's record holds the dial), so the
+place is the row's from `begin_initiator` on, and a dial that fails gives it back at once. A
+listener's link is taken as zenoh-pico's is (`_zp_unicast_accept_task_fn`, `accept.c` 65): into
+the row the face table gives, or, with no row free, into a place of the read's frame and closed
+there, as pico closes `con_socket`. Deleted: `RowCell`, `PartsMade::held`, `LinkCells::_held`,
+the face link's `CellOwner` and `CellRef` (the record and the facts read the row's place), and the
+link cells of the session's arena (`LINK_CELL_BYTES` of each row's link).
+
+**Bytes (api, explain 2026-12-17).** The link cell's bodies, `link_cells::lent_head` 243,
+`let_go` 166, `heap_head` 120, `hold` 116, `release` 90 and `give_back` 31, stay: the ports'
+and the groups' cells call them. What goes is the link's own use of them, inlined where a link is
+opened, placed and let go of, and the head every link's cell carries. Estimate -150 to -400 B api,
+below the -300 to -600 of the table above; RAM: each link's cell head (its flag and its count) and
+the arena's table of link cells, against the body each row now holds whole.
