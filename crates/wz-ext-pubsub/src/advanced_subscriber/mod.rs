@@ -32,7 +32,7 @@ pub mod miss_listeners;
 pub mod options;
 pub mod plans;
 pub mod state;
-pub mod walked;
+pub use crate::walked;
 
 #[cfg(feature = "engine-host")]
 pub use host::{

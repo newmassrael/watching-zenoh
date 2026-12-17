@@ -4640,39 +4640,33 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
     );
 }
 
-/// A link taken while a send holds the place of the face row it is given waits for that send: the
-/// face whose place is held goes, the next client's link is given the same row, and its taking
-/// takes that place before the session's lock, so the link is placed only once the send lets go,
-/// no face up while the place is held, and its first write, the handshake's answer, goes on it:
-/// the face comes up. The CONTROL is the first client's face up at that row. Turned red by a taking
-/// that puts the link in a place a send holds (a face up while it is held) or one that loses the
-/// link (no face up after the send let go).
+/// A link taken while a send holds the place of the face row it is given is left to that place,
+/// the read waiting for no send: the face whose place is held goes, the next client's link is given
+/// the same row, and its placing's try finds the place held, so the placing is left to it, no face
+/// up while it is held. The send's let go wakes the read, which places the link: its first write,
+/// the handshake's answer, goes on it, and the face comes up. The CONTROL is the first client's
+/// face up at that row. Turned red by a taking that waits for the held place (no placing left to
+/// it while it is held), one that puts the link in a place a send holds (a face up while it is
+/// held), or a placing left and never made (no face up after the send let go).
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
-fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_go() {
+fn a_link_taken_while_a_send_holds_its_rows_place_is_left_to_it_and_placed_as_it_lets_go() {
     let (listener, endpoint) = listening(|config| config.max_faces = 1);
     let mut first = Some(client(&endpoint, 0xc1));
     until("CONTROL: the first face", || listener.faces_up() == 1);
-    let (reached, waits) = std::sync::mpsc::channel();
-    *listener
-        .takes
-        .before_placing_wait
-        .lock()
-        .expect("the hook's lock") = Some(Box::new(move || {
-        let _ = reached.send(());
-    }));
+    let left = listener.takes.placings_left.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut opening = None;
         let held = holding_place_beside(scope, &listener, 1, || {
             first = None;
             until("the held face to go", || listener.faces_up() == 0);
-            // Opened on a thread of its own: the open returns once its link is up, which waits
-            // for the held place.
+            // Opened on a thread of its own: the open returns once its link is up, which comes
+            // only once the place is let go of.
             let endpoint = endpoint.as_str();
             opening = Some(scope.spawn(move || client(endpoint, 0xc2)));
-            waits
-                .recv_timeout(STALL)
-                .expect("the taking reached the wait for the held place");
+            until("the taken link's placing left to the held place", || {
+                listener.takes.placings_left.load(Ordering::SeqCst) > left
+            });
             assert_eq!(
                 listener.faces_up(),
                 0,

@@ -572,8 +572,9 @@ pub struct LinkWait {
     pub port: u8,
     /// The row of the face whose input the entry waits on, one past it (`Self::of_face`), and `0`
     /// for an entry of no face's input: a wait that finds it ready names the face to step, with no
-    /// list of the faces kept beside the wait. Held in the same room as `port`.
-    pub face: u8,
+    /// list of the faces kept beside the wait. Held in the same room as `port`, and wide enough
+    /// for every row of a session's faces (`FACE_ROWS`).
+    pub face: u16,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -614,22 +615,22 @@ impl LinkWait {
 
     /// The wait of the port in row `row` on `on`, for its input, or for its input or room as
     /// `room` says. A row past what the entry holds names no port, which no session's rows reach
-    /// (`TAGGED_ROWS`).
+    /// (`PORT_ROWS`).
     pub const fn port(on: WaitOn, row: usize, room: bool) -> Self {
         Self {
             on,
             input: true,
             room,
-            port: tag(row),
+            port: port_tag(row),
             face: 0,
         }
     }
 
     /// This entry, named as the input of the face in row `row`. A row past what the entry holds
-    /// names no face (`TAGGED_ROWS`): a wait that finds it ready is read as no face's.
+    /// names no face (`FACE_ROWS`), which no session's faces reach.
     pub const fn of_face(self, row: usize) -> Self {
         Self {
-            face: tag(row),
+            face: face_tag(row),
             ..self
         }
     }
@@ -646,16 +647,32 @@ impl LinkWait {
     }
 }
 
-/// The most rows of ports, and of faces, an entry names (`LinkWait::port`, `LinkWait::of_face`):
-/// one fewer than its tag holds, the tag's `0` naming no row.
+/// The most rows of ports an entry names (`LinkWait::port`): one fewer than its tag holds, the
+/// tag's `0` naming no row.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub const TAGGED_ROWS: usize = u8::MAX as usize;
+pub const PORT_ROWS: usize = u8::MAX as usize;
 
-/// The tag of row `row` in an entry, one past it, `0` past `TAGGED_ROWS`.
+/// The most rows of faces an entry names (`LinkWait::of_face`), as `PORT_ROWS` is of ports. A
+/// session whose faces fit names each face's row in its entry, so a wait's found entries are the
+/// rows to step, as zenoh-pico's wait marks each peer it found ready on the peer itself.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-const fn tag(row: usize) -> u8 {
-    if row < TAGGED_ROWS {
+pub const FACE_ROWS: usize = u16::MAX as usize;
+
+/// The tag of port row `row` in an entry, one past it, `0` past `PORT_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn port_tag(row: usize) -> u8 {
+    if row < PORT_ROWS {
         (row as u8).saturating_add(1)
+    } else {
+        0
+    }
+}
+
+/// The tag of face row `row` in an entry, one past it, `0` past `FACE_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn face_tag(row: usize) -> u16 {
+    if row < FACE_ROWS {
+        (row as u16).saturating_add(1)
     } else {
         0
     }

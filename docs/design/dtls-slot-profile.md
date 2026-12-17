@@ -90,8 +90,10 @@ record it opened, not the datagram it read:
   is sealed from the start and names no timer: the port's timers are its listener's. A lane copies
   its records into a receive buffer of the table's, as the dial's sealed socket is read.
 - The image lends the port's memory as a `static` (`&'static PortMemory<S, C, PEERS>`, step 4).
-  `PEERS` is the listener's `LANES` plus the handshakes it holds under way. The image's wait reads
-  the port's `step_due_ms` through its listener (`SessionListener::socket`), with 5b.
+  `PEERS` is the listener's `LANES` plus the handshakes it holds under way. An image that listens
+  reads the port's `step_due_ms` through its listener (`SessionListener::socket`); the Zephyr
+  image of 5b dials only, and its dial's timer is read through the slot's place
+  (`erased_socket`, `datagram_step_due_ms`).
 
 The heap engine's `UdpPort` reads a socket that lends by lending as well, copying each record
 into its rows (`UdpPort::pump`), so the two engines read one `DtlsPort` through one
@@ -114,6 +116,14 @@ arena are the library's, measured apart):
 | dial: `sealed`, its read in the pump's step, `DtlsSocket` | <= 3 KiB | the session slot grows by `size_of::<DtlsSocket>` minus a `udp/` socket's, no datagram buffer of its own |
 | port: `DtlsPort` with `lend_recv` and `forget_peer` | <= 3 KiB | `PortMemory`: `DTLS_DATAGRAM_MAX` + `DTLS_PAYLOAD_MAX` + the key + `PEERS` sessions, as measured |
 | heap engine after the deletions of section 2 | below its size at step 4 | not above step 4 |
+| heap engine's port (5c-5) | the lend (`DtlsPort::lend_recv`) | `PortMemory` + `DTLS_PAYLOAD_MAX` (987 bytes), once per port, in a build with `dtls` alone |
+
+zenoh-pico has no DTLS, so the receive buffer a sealed port adds has no pico body beside it. Its
+nearest pico counterpart, written down beside it at the finished replacement, is the receive
+buffer pico allocates for each unicast transport, of the negotiated batch
+(`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_zbuf_make(zbuf_size)`, at most
+`Z_BATCH_UNICAST_SIZE`, 2,048 bytes by default, `cmake/feature_config.cmake`): one per peer, where
+the port's record room is one per port, shared by all its peers.
 
 Each step records its measured deltas in the register row. The finished replacement is judged on
 these targets.
@@ -127,7 +137,7 @@ these targets.
 | 5c-3 | the heap engine moves onto it: the deletions of section 2 | `tests::host_dtls`, `tests::dtls_keys`, `files::dtls_coop_roundtrip` green as they are |
 | 5c-4 | the slot dial: `Bind` of a `dtls/` locator to a `DtlsSocket` in the slot (`dtls_slot::DtlsStack`, the slot's place holding the sealed socket beside the stack's own, `StackSockets`' fourth type); the host's seam `DtlsOpen` shared by both forms (`dtls_open`) | the slot form's `dtls_slot` tests: a `dtls/` dial made at once and sealed by its handshake, a `udp/` dial of the same stack, the refusals; a put each way over a `DtlsPort` once the slot port lands (5c-5) |
 | 5c-5 | the slot port: `DtlsPort::lend_recv`, `LaneHold` -> `forget_peer`, an admitted peer's `dtls/` link (`DtlsSocketOf`, `LaneSocket`'s own socket of another type) | a port lends each opened record until its reader takes it (`wz-tls-mbedtls`); a lane beside a sealed dial's socket type reads the port into a buffer and is sealed (`udp_lanes`, `slot_listener`); an admitted peer is a sealed `dtls/` link whose place goes with its hold (`dtls_slot`) |
-| 5b | Zephyr `CONFIG_WZ_DTLS`, `wz_secure_channel` naming the DTLS calls, an image that dials a host `dtls/` listener | the qemu image's dial (a lane of the main session) |
+| 5b | Zephyr `CONFIG_WZ_DTLS`: the fixed client's stack is `DtlsStack` over Zephyr's UDP sockets with `PskDial` (`wz-tls-mbedtls`: one key lent from a `static` the build states with `Psk::stated`, a socket bound per dial, `NoDtlsPort` for the port it never opens); `wz_channel_library` shared by `wz_secure_channel` and `wz_datagram_channel`, which compiles `wz_tls.c` with `WZ_TLS_PSK` and `WZ_TLS_DTLS` and names the DTLS calls; `overlays/qemu_client_dtls.conf` | a one-key dial binds its own socket and is sealed by a port of its key, and listens on no port (`datagram`); a stated key is the key made at run time, and one `Psk::new` refuses is refused (`psk`); the image's Rust compiles in the `dtls` form (`no_allocator_link_gate` row `cyt4bf-sockets-client-fixed-dtls`); the qemu image's dial of a host `dtls/` listener is a lane of the main session |
 
 5b holds on either engine, so it may come before 5c-4. The register row is
 `deploy/size-steps/register/dtls-slot.toml`.

@@ -113,7 +113,56 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 | L2 | the life's due an entry of the row | the look at the life's due in `row_turn` and its first look | a lease that expires is carried by the pass its entry came in, and a pass before it carries nothing |
 | L3 | the open's input read off the life, as a group's is: a life at `Idle` while the open is not over is owed the open | `LookOf`, `face_look` (`LinkTurn`, `begin_look` and `step_look` went before L1; `look_input` stays, the one read of a face's and a group's input) | a look after an open that left the life at `Idle` opens nothing; the open's first dial and its refusal codes, as the existing open tests read them |
 | L4 | the session's own work split into marks and entries, in four parts: (a) a port's wait entry names its row and the pass asks the ports its waits found off those waits; (b) a dial's answer is its face row's own entry; (c) with nothing left to tell, the pass tells no wait; (d) the session's bookkeeping, seat calls, ticker, besides, gossip and router are reached by the `SessionDue` entry and the marks the carry sets, in one out-of-line body | (a) `LinkSupervisor::seen`, the port's ready mark and its walk of the ports; (b) `look_at_answered_dials` and its walk of the faces; (c) the per-pass `tell_found`; (d) `session_turn` and the double wiring `SessionServed` to `SeatCalls` | (a) a port the pass's wait found is asked off it, and a port not found is not; (d) a lost link's tokens retracted and its gets ended in the pass that carried the loss |
-| L5 | WW-R2's rest, folded into this replacement: the look's lock order in `row_site` and the placing a look owes | `Session::owe_placing` (62 B), `FaceSite::empty_or_next` (inlined) | named when the step is designed |
+| L5 | WW-R2's rest, folded into this replacement: the read waits for no send (section 4.1). A placing whose try finds the face's send place held is left to the place, one word the place's holder carries out as it lets go, waking the read through the reader the place keeps whether or not it holds parts; the look that wakening brings places the link | `Session::owe_placing` (62 B), the placing a look owed its next (`FaceRecord::handshake_owed`, the life's due armed again at once for it, and the look's wait for the place that followed) | a handshake begun while a send holds the place is placed by the look the place's holder wakes the read for, with no look waiting and no due armed for it; a holder of the empty place wakes the read too |
+| L6 | the link a port's take hands a face row placed by the same hand-off (section 4.1): the taken link waits in the face's record as a dial's made link does (`MadeLink`), and its one placing is the look's try | the take's wait for the face's send place, and before it for the session's send lock, ahead of the session's lock (`Session::take_link`'s `hold_for_placing`), and the test hook at that wait (`Takes::before_placing_wait`) | a link taken while a send holds its row's place is left to it, no face up while held, and placed by the look the holder wakes the read for; a taken link whose session is not made takes its face out |
+
+### 4.1 The read waits for no send (L5)
+
+The invariant: the read never waits for a send. A send holds its face's send place while it may wait
+for the session's lock, and for its link's room, which only the peer's read gives; were the read to
+wait for the place, two sessions writing to each other with full buffers would each hold a send that
+waits for the other's read, and each read would wait for its own send: a cycle across the network, the
+textbook deadlock of finite buffers. So the read takes a face's place by a try alone, and what the try
+finds held is handed to the place's holder.
+
+The hand-off is one word beside the place (`FaceSite`'s next change): who finds the place held leaves
+a bit of what it would have done, and the holder carries out every bit left as it lets go, and looks
+at the word again after (the fence pair of `FaceSite::leave` and `FaceSite::after_let_go`), so a bit
+is never left with neither to make it. This is delegation (helping) on a try lock. Its bits are the
+link's close and its let go (`FaceSite::empty_or_next`), which the holder makes itself, and a tell
+(`FaceSite::tell_reader_or_next`), which wakes the read for what only the read can make: the answer to
+an Interest past a held place, and, from L5, the placing of the link a dial made, from L6 that of a
+link a port's take hands a face row (`Session::leave_placing`). The row is marked owed its placing (`DirectFace::places_first`), the life
+is armed at no time for it, and the look the wakening brings tries the place again.
+
+The one to wake is the place's reader, not whatever the place holds now: a send that finds the place
+empty holds it too, for an instant, and a tell left then has no parts to wake through. So the place
+keeps its reader in the room its parts left as they go (the let go a holder makes, a placing's, and the
+take as the face goes), and a row is told its reader as it is first made, the dial role's at the open,
+before any other thread reaches it (`FaceSite::know_reader`). The place's value names its own empty
+state (`PlaceLock` over `Placed`), so the reader takes the room of the parts and the niche an
+`Option` of them took: a build asserts, at compile time, that the place is no larger for it
+(`FaceSite::KEEPS_READER_IN_PLACE`), so the hand-off grows no row.
+
+Before L5 a try that found the place held left the placing to the next look, armed at once, which then
+waited for the place before the session's lock: the wait the invariant forbids. L5 deletes it with the
+owed record it kept (`Session::owe_placing`, the record's `handshake_owed`, the life's due armed again).
+Before L6 a port's take waited for the place, and in a build of the session's send lock for that lock,
+before the session's lock. L6 puts the taken link in the face's record, its endpoint the port's row in
+the room a dial's named endpoint takes (`MadeLink`, held to that size at compile time), and places it
+by the look's one try, which is the dial's: an idle life with a taken link is placed before it is
+opened, and a placing left keeps its row walked.
+A group's row keeps its own owed change of its send half (`Session::group_first`,
+`Session::group_input`, its second look) until the group's lane takes it under the same rule.
+
+The locks a thread does wait for keep one order: the reader's seat, a face's read slot, the face's send
+place, the session's lock, declared once (`wz_runtime_coop::sync::HoldRank`); a debug build on `std`
+fails a wait made under a lock of a later rank (`RankHeld::waited`).
+
+Model checking: the runtime's search (`faces::tests::searches`, every schedule of two threads) holds
+a placing whose try finds the empty place held by a send against that send's let go, and finds no
+schedule in which the read sleeps for good. The own-kernel lane's loom tests are to take the same
+target, the let go of the place against the leave of a bit to it, with every bit of the word.
 
 ## 5. The estimate
 

@@ -4,7 +4,7 @@ section = "5"
 status = "not-started"
 families = ["read-turn", "rest"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "l3-readturn"
 estimate = [5000, 7500]
 deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
 # l3-W1 folds the look first, in the read-turn lane that owns it; this step finds it gone.

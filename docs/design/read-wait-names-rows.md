@@ -37,7 +37,7 @@ the peers. Nothing keeps a list of peers apart from the wait, so nothing checks 
 | step | what it does | deletes | test that turns red without it |
 |---|---|---|---|
 | K1 | a face's entry names its row, and the wait says as it is gathered whether it names every face and asks for room on none (`IdleWait::steady`) | the `(WaitOn, row)` list (`Owns`, `KeptWaits::own`, `owns`, `owns_turned`, `OnKept::owns`), `names`, `owned_alone`, `Mark` and its writes, `OnKept::serve`'s search of the list | a face's entry names its row and no other entry names it; a wait over a face that owes, or past its room, is not steady; a whole pass keeps a steady wait and hands back one that is not |
-| K2 | the pass steps the rows its wait found, read off the found entries | `ReadyRun` of `WaitOn` and its `contains` in the walk and in `kept_face` | a found face entry steps its row alone, and a face not found is not stepped |
+| K2 | the pass steps the rows its wait found, read off the found entries into a set of rows, a bit a row (`FaceSlots`, the body the dropped publish's set is); a face's tag is as wide as a `u16`, so every face's entry names its row (held by a const assert) | `ReadyRun` of `WaitOn`, `QUIET_RUN` and its overflow, and the `contains` searches in the walk and in `kept_face` | a found face entry steps its row alone, and a face not found is not stepped |
 | K3 | decided after K2 is measured: the wait gathered with no lock from the rows' entries, as zenoh-pico walks its peers for each wait, so no wait is kept between passes | the kept wait itself and `pass_on_kept` | named when the step is designed |
 
 ## 4. The estimate

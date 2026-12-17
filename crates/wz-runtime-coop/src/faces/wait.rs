@@ -31,7 +31,7 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
 
 // Each port's row fits the tag its wait's entry names it by (`LinkWait::port`).
 #[cfg(feature = "listen")]
-const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::TAGGED_ROWS);
+const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::PORT_ROWS);
 
 /// The ports the read's waits found ready (`LinkWait::port_row`), its own wait's and its kept
 /// set's, in the order the waits found them: asked by the read's accept before the ports it asks
