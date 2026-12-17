@@ -75,7 +75,10 @@ mod wait;
 use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::FoundPorts;
-pub use wait::{IdleWait, LentRows, NoRowsLent, RowsLent, WaitRoom, WaitedFaces};
+pub use wait::{
+    face_waits, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent, RowsLent, WaitRoom,
+    WaitedFaces,
+};
 
 /// The number a session knows one of its faces by.
 pub type FaceId = u64;
@@ -1493,6 +1496,22 @@ const _: () = assert!(NODE_WORDS * 4 == ZID_MAX);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteMark(u32);
 
+/// What a wait over the rows reads of the link placed at a face's place
+/// ([`SiteFacts::placed_wait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacedWait {
+    /// No link, or none whose pump reads its input.
+    None,
+    /// A link that waits in its own loop, or names a handle a wait has no word for.
+    OwnLoop,
+    /// A link whose input is waited on by this.
+    On(WaitOn),
+}
+
+/// The wait's word of a link that waits in its own loop: the kind of the three top bits that no
+/// handle packs to (`WaitOn::packed`).
+const WAIT_OWN_LOOP: u64 = !(u64::MAX >> 3);
+
 /// The facts of a face's link that a view of the face's place ([`SiteWire`]) reads with no lend
 /// of the place, since a send may hold the place while it waits for its link's room. Each has its
 /// own rule of who writes it, so no write is lost to another:
@@ -1665,12 +1684,23 @@ impl SiteFacts {
     }
 
     /// What a wait on the link's input names, as the holder of the face's read told it as the
-    /// link was placed ([`Self::tell_wait`]); `None` for a link that gives no wait, for none,
-    /// and while the words are written, which the next wait over the rows reads again.
+    /// link was placed ([`Self::tell_wait`]); `None` for a link that waits in its own loop, for
+    /// none, and while the words are written ([`Self::placed_wait`]).
     pub fn wait(&self) -> Option<WaitOn> {
+        match self.placed_wait() {
+            PlacedWait::On(on) => Some(on),
+            PlacedWait::None | PlacedWait::OwnLoop => None,
+        }
+    }
+
+    /// What a wait over the rows reads of the link placed here ([`Self::tell_wait`]): none, or
+    /// none whose pump reads it; one that waits in its own loop; or what its input is waited on
+    /// by. Words read while they are written are read as a link in its own loop, which the wait
+    /// looks at again: the placing that writes them is under way.
+    pub fn placed_wait(&self) -> PlacedWait {
         let seq = self.wait_seq.load(Ordering::Acquire);
         if seq & 1 != 0 {
-            return None;
+            return PlacedWait::OwnLoop;
         }
         let [low, high] = &self.wait_words;
         let word = u64::from(low.load(Ordering::Relaxed))
@@ -1678,17 +1708,28 @@ impl SiteFacts {
         // As in `Self::node`: the words read before the second read of the count.
         fence(Ordering::Acquire);
         if self.wait_seq.load(Ordering::Relaxed) != seq {
-            return None;
+            return PlacedWait::OwnLoop;
         }
-        WaitOn::unpacked(word)
+        match word {
+            0 => PlacedWait::None,
+            word => WaitOn::unpacked(word).map_or(PlacedWait::OwnLoop, PlacedWait::On),
+        }
     }
 
     /// Tell what a wait on the input of the link placed now names, by the holder of the face's
-    /// read as it places the link; a handle the word has no room for is told as none, a link a
-    /// read looks at again rather than waits on.
+    /// read as it places the link: `None` for a link that waits in its own loop, as is a handle
+    /// the word has no room for, which a read looks at again rather than waits on.
     pub fn tell_wait(&self, on: Option<WaitOn>) {
         let _one = self.one_teller();
-        self.write_wait(on.and_then(WaitOn::packed).unwrap_or(0));
+        self.write_wait(on.and_then(WaitOn::packed).unwrap_or(WAIT_OWN_LOOP));
+    }
+
+    /// Tell that no wait names the link's input from here on, by the holder of the face's read as
+    /// the link's pump goes before its wire: nothing reads that input, and a wait over the rows
+    /// passes the row over.
+    pub fn end_wait(&self) {
+        let _one = self.one_teller();
+        self.write_wait(0);
     }
 
     /// Write the wait's word `word` inside an odd count, as `Self::write_node` writes the node.
@@ -1872,7 +1913,7 @@ impl SiteFacts {
         if self.has_node() {
             self.write_node(&[]);
         }
-        if self.wait().is_some() {
+        if self.placed_wait() != PlacedWait::None {
             self.write_wait(0);
         }
         #[cfg(feature = "listen")]
@@ -2012,27 +2053,51 @@ impl<R: SiteRow> PlacedLink<R> {
     /// `on` on the link of the parts when the row's place lends them now, by a try of the place
     /// that waits for nothing, telling the place's facts what the lend left owed on the link
     /// ([`FaceSite::tell_written`]). What the lend came to; `on` ran only where it is
-    /// [`Lend::Lent`]. Out of line, and handed `on` by reference, so every act of a view and
-    /// every lend of the link's session it makes, whatever its answer, goes through one body of
-    /// the try and its pay; on the record, which its callers hold, not on a view of it.
-    #[inline(never)]
+    /// [`Lend::Lent`]. Handed `on` by reference, so every act of a view and every lend of the
+    /// link's session it makes, whatever its answer, goes through one body of the try and its pay
+    /// (`lend_row_link`), which a read of the row with no record at hand reaches too.
+    #[inline(always)]
     fn lend_link(&self, on: &mut (dyn OnLink<SessionOf<R>> + Send)) -> Lend<()> {
-        let site = self.row().site();
-        let lent = site.try_lend(|held| {
-            let mark = site.facts().write_mark();
-            let lent = held.lend(|parts| {
-                on.on(parts.link()?);
-                Some(())
-            });
-            site.tell_written(mark, held);
-            lent
-        });
-        match lent {
-            Lend::Lent(Some(())) => Lend::Lent(()),
-            Lend::Lent(None) | Lend::Empty => Lend::Empty,
-            Lend::Held => Lend::Held,
-        }
+        lend_row_link(self.row(), on)
     }
+}
+
+/// [`PlacedLink::lend_link`] on the link placed from `row`, for a read of the row with no record
+/// of the link at hand (`row_wait`). Out of line: the one body of the try and its pay.
+#[inline(never)]
+fn lend_row_link<R: SiteRow>(row: &R, on: &mut (dyn OnLink<SessionOf<R>> + Send)) -> Lend<()> {
+    let site = row.site();
+    let lent = site.try_lend(|held| {
+        let mark = site.facts().write_mark();
+        let lent = held.lend(|parts| {
+            on.on(parts.link()?);
+            Some(())
+        });
+        site.tell_written(mark, held);
+        lent
+    });
+    match lent {
+        Lend::Lent(Some(())) => Lend::Lent(()),
+        Lend::Lent(None) | Lend::Empty => Lend::Empty,
+        Lend::Held => Lend::Held,
+    }
+}
+
+/// How long until the link placed from `row` is to be stepped whatever input comes
+/// ([`FaceWire::step_due_ms`]), read through a lend of its place: a link another thread holds
+/// now is that holder's to step, and bounds no wait of this one's.
+#[cfg(wz_link_steps)]
+fn row_step_due_ms<R: SiteRow>(row: &R) -> Option<u64> {
+    let due = crate::atomic::AtomicU64::new(u64::MAX);
+    let _ = lend_row_link(
+        row,
+        &mut ActOn(|link: LentLink<'_, SessionOf<R>>| {
+            if let Some(ms) = link.step_due_ms() {
+                due.store(ms, crate::atomic::Ordering::Relaxed);
+            }
+        }),
+    );
+    Some(due.into_inner()).filter(|&ms| ms != u64::MAX)
 }
 
 impl<R: SiteRow> LinkCounts for PlacedLink<R> {
@@ -2329,33 +2394,58 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     // and bounds no wait of this one's.
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
-        let due = crate::atomic::AtomicU64::new(u64::MAX);
-        self.act(|link| {
-            if let Some(ms) = link.step_due_ms() {
-                due.store(ms, crate::atomic::Ordering::Relaxed);
-            }
-        });
-        Some(due.into_inner()).filter(|&ms| ms != u64::MAX)
+        row_step_due_ms(self.row())
     }
 
     /// The three facts in one read of the word the face's read told, and of the place's counts
     /// of its writes; a place that holds no wire looks quiet.
     fn look(&self) -> WireLook {
-        let facts = self.facts();
-        if facts.holds_input {
-            WireLook::HoldsInput
-        } else if facts.waits_for_buffer {
-            WireLook::WaitsForBuffer
-        } else if facts.reads_stopped {
-            WireLook::StoppedForRoom
-        } else if facts.waits_for_room {
-            WireLook::WaitsForRoom
-        } else if self.owes_write() {
-            WireLook::OwesWrite
-        } else {
-            WireLook::Quiet
-        }
+        look_of(self.row().site().facts())
     }
+}
+
+/// What a read's wait reads of the link whose place's facts are `facts` ([`FaceWire::look`]):
+/// one read of the word the face's read told, and of the place's counts of its writes.
+fn look_of(facts: &SiteFacts) -> WireLook {
+    let told = facts.read();
+    if told.holds_input {
+        WireLook::HoldsInput
+    } else if told.waits_for_buffer {
+        WireLook::WaitsForBuffer
+    } else if told.reads_stopped {
+        WireLook::StoppedForRoom
+    } else if told.waits_for_room {
+        WireLook::WaitsForRoom
+    } else if facts.owes_write() {
+        WireLook::OwesWrite
+    } else {
+        WireLook::Quiet
+    }
+}
+
+/// What the face of the row `row`, at `at` in the face table, gives a read's wait
+/// ([`face_waits`]), read off the row with nothing of the session's record held: none where the
+/// row holds no link whose pump reads it ([`SiteFacts::placed_wait`]).
+pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
+    let facts = row.site().facts();
+    let on = match facts.placed_wait() {
+        PlacedWait::None => return None,
+        PlacedWait::OwnLoop => None,
+        PlacedWait::On(on) => Some(on),
+    };
+    let look = look_of(facts);
+    // The stack's timer is read only of a link the wait would name.
+    #[cfg(wz_link_steps)]
+    let left_ms = on
+        .filter(|_| !matches!(look, WireLook::HoldsInput | WireLook::WaitsForBuffer))
+        .and_then(|_| row_step_due_ms(row));
+    Some(FaceEntry::of(
+        at,
+        look,
+        on,
+        #[cfg(wz_link_steps)]
+        left_ms,
+    ))
 }
 
 /// A send reaches the session by a try of the place, which waits for nothing: inside a lend of
@@ -5990,13 +6080,11 @@ mod tests {
             others: impl IntoIterator<Item = LinkWait>,
             beside: Option<LinkWait>,
         ) -> IdleWait {
-            self.links.idle_wait(
-                &mut self.room,
-                WaitedFaces::every(&self.table),
-                most,
-                others,
-                beside,
-            )
+            let faces = self
+                .links
+                .wire_waits(&mut self.room, WaitedFaces::every(&self.table));
+            self.links
+                .idle_wait(faces, WaitedFaces::every(&self.table), most, others, beside)
         }
 
         /// Keep the ports `wait` found ready to ask and put its buffer back, as the reader does.
@@ -7406,8 +7494,9 @@ mod tests {
             let Supervised {
                 links, room, table, ..
             } = &mut faces;
+            let half = links.wire_waits(room, WaitedFaces::beside(&*table, LentRows::of(&[0])));
             let wait = links.idle_wait(
-                room,
+                half,
                 WaitedFaces::beside(&*table, LentRows::of(&[0])),
                 10_000,
                 core::iter::empty(),
@@ -9547,18 +9636,25 @@ mod tests {
         );
     }
 
-    /// The wait a placing tells is read back off the facts until the place is cleared; a handle
-    /// the word has no room for and none are read as none, as is the word of a place never told.
-    /// Turned red by a wait left past the clear (`SiteFacts::clear`), or a wait cut to one of
-    /// its two words (`SiteFacts::write_wait`).
+    /// The wait a placing tells is read back off the facts until the place is cleared or the
+    /// link's pump goes; a link told with no wait, or with a handle the word has no room for,
+    /// reads as one in its own loop, and a place never told as none. Turned red by a wait left
+    /// past the clear (`SiteFacts::clear`) or the pump's end (`SiteFacts::end_wait`), by a link
+    /// in its own loop read as no link (`WAIT_OWN_LOOP`), or by a wait cut to one of its two
+    /// words (`SiteFacts::write_wait`).
     #[test]
     fn a_placed_links_wait_is_read_off_its_facts_until_the_place_is_cleared() {
         use crate::session_drive::WaitOn;
         let facts = SiteFacts::new();
         assert_eq!(facts.wait(), None, "CONTROL: nothing told");
+        assert_eq!(facts.placed_wait(), PlacedWait::None, "CONTROL: no link");
         let wide = WaitOn::AppLink((1 << 40) | 9);
         facts.tell_wait(Some(wide));
         assert_eq!(facts.wait(), Some(wide), "both words read back");
+        assert_eq!(facts.placed_wait(), PlacedWait::On(wide));
+        facts.end_wait();
+        assert_eq!(facts.placed_wait(), PlacedWait::None, "the pump went");
+        facts.tell_wait(Some(wide));
         facts.tell_wait(Some(WaitOn::Socket(5)));
         assert_eq!(
             facts.wait(),
@@ -9569,9 +9665,122 @@ mod tests {
         assert_eq!(facts.wait(), None, "the link went with its wait");
         facts.tell_wait(Some(WaitOn::AppLink(1 << 61)));
         assert_eq!(facts.wait(), None, "no room for the handle: no wait");
+        assert_eq!(facts.placed_wait(), PlacedWait::OwnLoop, "looked at again");
         facts.tell_wait(Some(WaitOn::Wake(3)));
         facts.tell_wait(None);
         assert_eq!(facts.wait(), None, "a link with no wait");
+        assert_eq!(facts.placed_wait(), PlacedWait::OwnLoop, "in its own loop");
+        facts.clear();
+        assert_eq!(
+            facts.placed_wait(),
+            PlacedWait::None,
+            "cleared from its own loop too"
+        );
+    }
+
+    /// What a row gives the wait is read off its facts alone: nothing for a row whose link was
+    /// never placed or whose pump went, a look again for a link in its own loop, and otherwise
+    /// its input's entry named by its row, for its room as well where it owes a write, or no entry
+    /// where it holds input or waits for a buffer. Turned red by a row with no link read as one in
+    /// its own loop (`row_wait`), a look read off anything but the facts (`look_of`), or an
+    /// entry its row does not name (`FaceEntry::of`).
+    #[test]
+    fn a_rows_wait_entry_is_read_off_its_facts_alone() {
+        use crate::session_drive::WaitOn;
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
+        assert_eq!(row_wait(&row, 2), None, "CONTROL: no link placed");
+        let facts = site.facts();
+        facts.tell_wait(None);
+        assert_eq!(
+            row_wait(&row, 2),
+            Some(FaceEntry::OwnLoop),
+            "a link in its own loop"
+        );
+        facts.tell_wait(Some(WaitOn::Socket(7)));
+        let entry = |on: LinkWait| FaceEntry::Wait {
+            on: on.of_face(2),
+            #[cfg(wz_link_steps)]
+            left_ms: None,
+        };
+        assert_eq!(
+            row_wait(&row, 2),
+            Some(entry(LinkWait::input(WaitOn::Socket(7))))
+        );
+        facts.wrote(facts.write_mark(), true);
+        assert_eq!(
+            row_wait(&row, 2),
+            Some(entry(LinkWait::input_or_room(WaitOn::Socket(7)))),
+            "a write left owed: its room too"
+        );
+        facts.tell(ReadFacts {
+            waits_for_buffer: true,
+            ..ReadFacts::default()
+        });
+        assert_eq!(row_wait(&row, 2), Some(FaceEntry::Unnamed));
+        facts.tell(ReadFacts {
+            holds_input: true,
+            ..ReadFacts::default()
+        });
+        assert_eq!(row_wait(&row, 2), Some(FaceEntry::Holds));
+        facts.end_wait();
+        assert_eq!(
+            row_wait(&row, 2),
+            None,
+            "the pump went, whatever its facts say"
+        );
+    }
+
+    /// The faces' half stops at a face that holds input, the read then waiting for nothing; an
+    /// entry past the room's buffer, or a link in its own loop, leaves the wait a look; and the
+    /// buffer goes back to the room whatever the wait comes to. Turned red by a gather that goes
+    /// on past held input or grows the buffer (`face_waits`), or a supervisor that drops what
+    /// the faces' half found (`LinkSupervisor::idle_wait`).
+    #[test]
+    fn the_faces_half_stops_at_held_input_and_never_grows_its_buffer() {
+        use crate::session_drive::{WaitOn, LOOK_US};
+        let mut faces = supervisor(Link::Idle, 1);
+        let Supervised { links, table, .. } = &mut faces;
+        let mut room = WaitRoom::reserved(1).expect("the test's heap");
+        let (one, two) = (
+            LinkWait::input(WaitOn::Socket(1)).of_face(0),
+            LinkWait::input(WaitOn::Socket(2)).of_face(1),
+        );
+        let entry = |on| FaceEntry::Wait {
+            on,
+            #[cfg(wz_link_steps)]
+            left_ms: None,
+        };
+        let mut wait = |room: &mut WaitRoom, entries: &[FaceEntry]| {
+            links.idle_wait(
+                face_waits(room, entries.iter().copied()),
+                WaitedFaces::every(&*table),
+                10_000,
+                [],
+                None,
+            )
+        };
+        let made = wait(&mut room, &[entry(one)]);
+        assert!(
+            matches!(made, IdleWait::Input { us: 10_000, ref on, .. } if *on == [one]),
+            "CONTROL: one face waited on for the whole bound"
+        );
+        room.put_back(made);
+        let made = wait(&mut room, &[entry(one), entry(two)]);
+        assert!(
+            matches!(made, IdleWait::Input { us: LOOK_US, ref on, .. } if *on == [one]),
+            "an entry past the buffer: a look"
+        );
+        room.put_back(made);
+        let made = wait(&mut room, &[FaceEntry::OwnLoop]);
+        assert!(
+            matches!(made, IdleWait::Sleep(LOOK_US)),
+            "a link in its own loop"
+        );
+        assert!(room.holds_buffer(), "a sleep takes no buffer");
+        let made = wait(&mut room, &[FaceEntry::Holds, entry(one)]);
+        assert!(matches!(made, IdleWait::None), "held input: no wait");
+        assert!(room.holds_buffer(), "and the buffer back in the room");
     }
 
     /// Input another link's read sorted for the link reads as input the link holds until a step of
@@ -13215,8 +13424,9 @@ mod tests {
             let Supervised {
                 links, room, table, ..
             } = faces;
+            let half = links.wire_waits(room, WaitedFaces::beside(&*table, LentRows::of(rows)));
             links.idle_wait(
-                room,
+                half,
                 WaitedFaces::beside(&*table, LentRows::of(rows)),
                 10,
                 [group],
