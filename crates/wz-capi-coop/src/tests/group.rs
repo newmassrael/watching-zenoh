@@ -5994,7 +5994,8 @@ mod woken {
     /// and the stop each take it for the faces and again for the group's row. CONTROL: the datagram. Turned red by an ask that
     /// takes the session for a transport its groups hold for its life
     /// (`Session::has_transport` through `live`), or a step that takes it to read faces none
-    /// of which is up (`Session::batch_all`).
+    /// of which is up (`Session::batch_all`), or a stop that takes it to learn the group owes no
+    /// link a wait (`Session::batch_written`).
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;

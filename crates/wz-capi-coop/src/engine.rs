@@ -24100,6 +24100,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
     #[cfg(wz_blocking_waits)]
     fn batch_written(&self) -> bool {
+        // A session whose transport is a joined group alone has no link to wait on, and the step
+        // wrote its group's window on this thread: read with no take of its lock, as
+        // [`Self::has_transport`] reads the group. Beside unicast links, none of whose faces is
+        // awake, as a put to its groups alone reads it (`Self::puts_to_groups_alone`).
+        #[cfg(feature = "group")]
+        if self.joins_groups
+            && self.groups_joined.load(Ordering::Acquire)
+            && (cfg!(not(feature = "multicast-beside-unicast")) || !self.direct.any_awake())
+        {
+            return !self.closed.load(Ordering::Acquire);
+        }
         let mut left_us = None;
         loop {
             let Some(core) = self.live() else {
