@@ -14076,7 +14076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether `face`'s row is owed the placing of the link its record holds, left to its place
     /// (`Self::leave_placing`): a look at it is owed, whatever the life's time.
-    #[cfg(any(feature = "listen", feature = "group", wz_place_waits))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     fn placing_left(face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(wz_place_waits)]
@@ -14093,7 +14093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether `face`'s row waits on a place another holds (`Left`): its own, for its placing, or
     /// that of the face its lost joined link joined, for that link's parts. The holder's tell wakes
     /// it, not the life's time, so the row neither rests nor is armed at that time.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(any(feature = "listen", feature = "group", wz_place_waits))]
     #[inline(always)]
     fn waits_on_a_place(face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(wz_place_waits)]
