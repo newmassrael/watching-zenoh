@@ -1,7 +1,0 @@
-value = "d34d7b9ce3a922319ecaab580a5965632abf641b"
-at = 1797534282
-
-[[prefixes]]
-items = [2631, 2632, 2633, 2634]
-verdict = "derive-failed"
-said = "an action of wz-node-write wz-config-write wz-key-set-write message-catalog-write sce-model-write regen-codegen abi-file size-file size-view crossimpl-links file-round failed (status 1); the account says which"
