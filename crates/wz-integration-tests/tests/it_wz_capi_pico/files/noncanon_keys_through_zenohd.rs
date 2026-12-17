@@ -7,7 +7,7 @@
 //!
 //! The upstream Rust API refuses such a text at every door that makes a key
 //! (`conformance/differential/tests/zenoh_api_noncanon_keys.rs`); zenoh-pico's owned
-//! constructors copy it unjudged and wz's refuse it. Whether a router matches what pico sends is
+//! constructors copy it unjudged, and so do wz's, whose put and get send its canon form. Whether a router matches what pico sends is
 //! the evidence that decides which of the two answers is the preset's, so each row records, per
 //! door, its return code, the keys the subscriber under test was given, whether the router lived,
 //! and the router's log lines that name a key of the scenario.
@@ -33,6 +33,10 @@ use wz_integration_tests::common::{
 };
 
 use crate::drop_in::{Handle, PicoLib, Slot, Z_CONFIG_CONNECT_KEY, Z_OK};
+
+/// zenoh-pico's code of an invalid argument, which a put or a get of a text with no canon form
+/// answers in wz.
+const Z_EINVAL: i8 = -75;
 
 /// The stall guard of every wait; no outcome is judged by it.
 const STALL: Duration = Duration::from_secs(20);
@@ -739,6 +743,65 @@ fn a_router_answers_what_each_pico_library_sends_of_a_key_not_in_canon_form() {
                     .all(|put| row.given.iter().any(|k| k == put)),
             "{}: the canon control was not delivered, so no other row of the table reads",
             row.library
+        );
+    }
+    let row_of = |library: &str, scenario: &str| {
+        rows.iter()
+            .find(|row| row.library == library && row.scenario == scenario)
+            .unwrap()
+    };
+    // The same: a subscriber the session declares on a text not in canon form is declared as
+    // given, and the router gives it what it gives zenoh-pico's.
+    for name in ["s1", "s2", "s4", "s11"] {
+        let (wz, pico) = (row_of("wz", name), row_of("zenoh-pico", name));
+        assert!(wz.marker && pico.marker, "{name}: a marker was lost");
+        assert_eq!(wz.given, pico.given, "{name}: the same, as zenoh-pico's");
+    }
+    // A stronger guarantee: a put on a text not in canon form is sent in its canon form, which
+    // the router gives the subscriber; zenoh-pico's text as given the router drops.
+    for (name, form) in [("s3", "nc/s3/**/b"), ("s5", "nc/s5/**/b")] {
+        let (wz, pico) = (row_of("wz", name), row_of("zenoh-pico", name));
+        assert!(wz.marker && pico.marker, "{name}: a marker was lost");
+        assert_eq!(wz.given, [form], "{name}: the canon form is given");
+        assert!(pico.given.is_empty(), "{name}: zenoh-pico's is dropped");
+    }
+    // The same: a text with no canon form reaches nobody. wz refuses its put and get before
+    // anything is sent; zenoh-pico sends it and the router drops it.
+    for name in ["s9", "s10"] {
+        let (wz, pico) = (row_of("wz", name), row_of("zenoh-pico", name));
+        assert!(wz.marker && pico.marker, "{name}: a marker was lost");
+        for row in [wz, pico] {
+            assert!(
+                row.given.is_empty() && row.asked.is_empty(),
+                "{name}: {} reached somebody",
+                row.library
+            );
+        }
+        let sent: Vec<&String> = wz
+            .puts
+            .iter()
+            .flat_map(|(_, doors)| doors.iter())
+            .filter(|door| door.starts_with("put=") || door.starts_with("get="))
+            .collect();
+        assert!(
+            !sent.is_empty()
+                && sent
+                    .iter()
+                    .all(|door| door.ends_with(&format!("={Z_EINVAL}"))),
+            "{name}: wz's put and get answer Z_EINVAL: {sent:?}"
+        );
+    }
+    // Apart: a zenoh router passes a subscriber on to another router under the text it was
+    // declared with, where a wz router passes on its canon form
+    // (`a_subscriber_declared_on_a_key_not_in_canon_form_is_held_as_its_form` in wz-router-core).
+    for library in ["wz", "zenoh-pico"] {
+        assert!(
+            row_of(library, "s11")
+                .log
+                .iter()
+                .any(|line| line.starts_with("(second)")
+                    && line.contains("register_subscriber{self=north res=nc/s11/**/**/b}")),
+            "{library}: the second zenohd was not passed the text as declared"
         );
     }
 }
