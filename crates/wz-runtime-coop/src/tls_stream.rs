@@ -200,11 +200,6 @@ pub trait ChannelPolicy {
     /// Whether the peer's key is its credential: then a handshake that names no key is no
     /// handshake, and the stream reports the key's zid as the peer's.
     fn pinned(&self) -> bool;
-
-    /// Whether the policy has the memory to open any session: a listener is refused without it.
-    fn can_open(&self) -> bool {
-        true
-    }
 }
 
 /// Why a [`TlsStream`] call failed.
@@ -730,25 +725,16 @@ impl<D, P, A> TlsDial<D, P, A> {
         self.expiry_clock = wall;
         self
     }
-
-    /// The policy the dial and the listener it makes open their sessions under.
-    pub fn policy_mut(&mut self) -> &mut P {
-        &mut self.policy
-    }
 }
 
 impl<D, P: ChannelPolicy + Clone, A: AcceptTimer> TlsDial<D, P, A> {
     /// The listener over the one `inner` a platform opened, under this dial's policy. A dial with
-    /// no [`AcceptTimer`] does not listen, nor one whose policy has no memory to open a session:
-    /// [`LinkOpenError::Unsupported`].
+    /// no [`AcceptTimer`] does not listen: [`LinkOpenError::Unsupported`].
     pub fn listener<L: StreamListen>(&self, inner: L) -> Result<TlsListener<L, P, A>, LinkOpenError>
     where
         L::Stream: 'static,
     {
         let accept = self.accept.clone().ok_or(LinkOpenError::Unsupported)?;
-        if !self.policy.can_open() {
-            return Err(LinkOpenError::Unsupported);
-        }
         Ok(TlsListener {
             inner,
             policy: self.policy.clone(),

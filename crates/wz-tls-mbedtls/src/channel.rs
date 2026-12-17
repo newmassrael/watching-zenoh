@@ -626,10 +626,46 @@ impl Drop for Cookies {
     }
 }
 
-unsafe extern "C" fn send_on<T: Transport>(ctx: *mut c_void, buf: *const u8, len: usize) -> c_int {
-    // SAFETY: the session sets `ctx` to a live `&T` for the duration of the call that reaches
-    // here (`Session::with_io`), and `buf` is readable for `len` bytes.
-    let (io, buf) = unsafe { (&*(ctx as *const T), core::slice::from_raw_parts(buf, len)) };
+/// What the calls of a session of `T` are each handed: a transport of the type `T` names. A type
+/// that is a [`Transport`] names itself; [`AnyTransport`] names whichever transport a call has.
+pub trait Handed {
+    /// The transport one call is handed, borrowed for `'t`.
+    type At<'t>: Transport + ?Sized + 't
+    where
+        Self: 't;
+}
+
+impl<T: Transport> Handed for T {
+    type At<'t>
+        = T
+    where
+        T: 't;
+}
+
+/// The transport of a session whose calls are each handed whatever transport the caller has, as a
+/// `&dyn Transport` that lives for the call: the session of a channel the stream over it hands
+/// the stream below to (`stream::MbedChannel`).
+pub enum AnyTransport {}
+
+impl Handed for AnyTransport {
+    type At<'t> = dyn Transport + 't;
+}
+
+/// The transport a session's call was handed, from the context the library hands back: the place
+/// of the `&T::At` the call holds, which is a reference whatever the transport's type.
+///
+/// # Safety
+/// `ctx` is the context [`Session::with_io`] set for the call under way, which outlives `'a`.
+unsafe fn transport<'a, T: Handed + 'a>(ctx: *mut c_void) -> &'a T::At<'a> {
+    // SAFETY: the session sets `ctx` to the place of a live `&T::At` for the duration of the
+    // call that reaches here (`Session::with_io`); its lifetime is that call's, which `'a` is
+    // within.
+    unsafe { *(ctx as *const &'a T::At<'a>) }
+}
+
+unsafe extern "C" fn send_on<T: Handed>(ctx: *mut c_void, buf: *const u8, len: usize) -> c_int {
+    // SAFETY: `ctx` is the call's (`transport`), and `buf` is readable for `len` bytes.
+    let (io, buf) = unsafe { (transport::<T>(ctx), core::slice::from_raw_parts(buf, len)) };
     io_result(io.send(buf))
 }
 
@@ -644,16 +680,16 @@ pub trait Datagrams: Transport {
 
 #[cfg(feature = "dtls")]
 unsafe extern "C" fn now_on<T: Datagrams>(ctx: *mut c_void) -> u64 {
-    // SAFETY: the library reads the clock only inside a call the session makes with `ctx` set to a
-    // live `&T` (`Session::with_io`).
-    unsafe { &*(ctx as *const T) }.now_ms()
+    // SAFETY: the library reads the clock only inside a call the session makes with `ctx` set
+    // (`Session::with_io`).
+    unsafe { transport::<T>(ctx) }.now_ms()
 }
 
-unsafe extern "C" fn recv_on<T: Transport>(ctx: *mut c_void, buf: *mut u8, len: usize) -> c_int {
+unsafe extern "C" fn recv_on<T: Handed>(ctx: *mut c_void, buf: *mut u8, len: usize) -> c_int {
     // SAFETY: as `send_on`, with `buf` writable for `len` bytes.
     let (io, buf) = unsafe {
         (
-            &*(ctx as *const T),
+            transport::<T>(ctx),
             core::slice::from_raw_parts_mut(buf, len),
         )
     };
@@ -707,12 +743,12 @@ fn address_octets(at: IpAddr) -> ([u8; 16], usize) {
     }
 }
 
-/// One TLS 1.3 session over a transport of type `T` each call is handed, presenting the identity
-/// it borrows. Opened by [`Session::open`] no chain is the verdict: once the handshake is done,
+/// One TLS 1.3 session over the transport each call is handed (of the type `T` names,
+/// [`Handed`]), presenting the identity it borrows. Opened by [`Session::open`] no chain is the verdict: once the handshake is done,
 /// [`Session::peer_zid`] is the zid of the key the peer proved, for the caller to pin. Opened by
 /// [`Session::open_chain`] the verdict is a certificate chain against roots, and the handshake
 /// fails when it does not verify.
-pub struct Session<'id, T: Transport> {
+pub struct Session<'id, T: Handed> {
     raw: NonNull<ffi::Session>,
     _borrows: PhantomData<(&'id Identity, &'id Trust)>,
     _transport: PhantomData<fn(&T)>,
@@ -726,9 +762,9 @@ pub struct Session<'id, T: Transport> {
 // `Sync` in this build. Not `Sync`: what shares a session between threads is the lock its
 // holder keeps it under (`stream::SessionCell`).
 #[cfg(feature = "host-lock")]
-unsafe impl<T: Transport> Send for Session<'_, T> {}
+unsafe impl<T: Handed> Send for Session<'_, T> {}
 
-impl<'id, T: Transport> Session<'id, T> {
+impl<'id, T: Handed> Session<'id, T> {
     /// A session of `role` presenting `own`, the peer pinned by the zid of its key.
     pub fn open(role: Role, own: &'id Identity) -> Result<Self, TlsError> {
         Self::open_with(role, |out, role, io| {
@@ -862,11 +898,14 @@ impl<'id, T: Transport> Session<'id, T> {
 
     /// Run `call` with the session pointed at `io`, and point it nowhere after: the transport
     /// is reached only from inside a call that holds it.
-    fn with_io<R>(&mut self, io: &T, call: impl FnOnce(*mut ffi::Session) -> R) -> R {
+    fn with_io<'t, R>(&mut self, io: &'t T::At<'t>, call: impl FnOnce(*mut ffi::Session) -> R) -> R
+    where
+        T: 't,
+    {
         let s = self.raw.as_ptr();
-        // SAFETY: a live session; `io` outlives the call below, and the context is cleared
-        // before `io`'s borrow ends.
-        unsafe { ffi::wz_tls_session_set_io_ctx(s, io as *const T as *mut c_void) };
+        // SAFETY: a live session; `io`, and the place of it the context names, outlive the call
+        // below, and the context is cleared before `io`'s borrow ends.
+        unsafe { ffi::wz_tls_session_set_io_ctx(s, (&raw const io).cast_mut().cast()) };
         let out = call(s);
         // SAFETY: as above.
         unsafe { ffi::wz_tls_session_set_io_ctx(s, ptr::null_mut()) };
@@ -874,7 +913,10 @@ impl<'id, T: Transport> Session<'id, T> {
     }
 
     /// Advance the handshake. Done once both ends proved their keys.
-    pub fn handshake(&mut self, io: &T) -> Result<Step<()>, TlsError> {
+    pub fn handshake<'t>(&mut self, io: &'t T::At<'t>) -> Result<Step<()>, TlsError>
+    where
+        T: 't,
+    {
         // SAFETY: a live session, pointed at a live transport.
         let rc = self.with_io(io, |s| unsafe { ffi::wz_tls_session_handshake(s) });
         step(rc).map(|done| match done {
@@ -914,7 +956,10 @@ impl<'id, T: Transport> Session<'id, T> {
     }
 
     /// Protect and send some of `buf`: how many bytes were taken.
-    pub fn write(&mut self, io: &T, buf: &[u8]) -> Result<Step<usize>, TlsError> {
+    pub fn write<'t>(&mut self, io: &'t T::At<'t>, buf: &[u8]) -> Result<Step<usize>, TlsError>
+    where
+        T: 't,
+    {
         // SAFETY: a live session pointed at a live transport, `buf` readable for its length.
         let rc = self.with_io(io, |s| unsafe {
             ffi::wz_tls_session_write(s, buf.as_ptr(), buf.len())
@@ -923,7 +968,10 @@ impl<'id, T: Transport> Session<'id, T> {
     }
 
     /// Read application data into `buf`: how many bytes, 0 when the peer ended the session.
-    pub fn read(&mut self, io: &T, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
+    pub fn read<'t>(&mut self, io: &'t T::At<'t>, buf: &mut [u8]) -> Result<Step<usize>, TlsError>
+    where
+        T: 't,
+    {
         // SAFETY: a live session pointed at a live transport, `buf` writable for its length.
         let rc = self.with_io(io, |s| unsafe {
             ffi::wz_tls_session_read(s, buf.as_mut_ptr(), buf.len())
@@ -938,7 +986,10 @@ impl<'id, T: Transport> Session<'id, T> {
     }
 
     /// Tell the peer the session ends; best effort.
-    pub fn close_notify(&mut self, io: &T) {
+    pub fn close_notify<'t>(&mut self, io: &'t T::At<'t>)
+    where
+        T: 't,
+    {
         // SAFETY: a live session pointed at a live transport.
         self.with_io(io, |s| unsafe { ffi::wz_tls_session_close_notify(s) });
     }
@@ -993,7 +1044,7 @@ impl<'id, T: Datagrams> Session<'id, T> {
     }
 }
 
-impl<T: Transport> Drop for Session<'_, T> {
+impl<T: Handed> Drop for Session<'_, T> {
     fn drop(&mut self) {
         // SAFETY: this session's own pointer, freed once.
         unsafe { ffi::wz_tls_session_free(self.raw.as_ptr()) }
