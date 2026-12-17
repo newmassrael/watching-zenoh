@@ -839,7 +839,9 @@ impl<'id, T: Handed> Session<'id, T> {
 
     /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
     /// TLS 1.3's external key with the ephemeral exchange beside it (`psk_dhe_ke`) and the suite
-    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. The open copies the key and
+    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. A build of
+    /// `psk-legacy-suite` opens it on TLS 1.2 and TLS_PSK_WITH_AES_128_GCM_SHA256 alone instead,
+    /// and neither end meets an end of the other build. The open copies the key and
     /// its identity, so the session borrows neither. A client names the key by its identity and
     /// a server requires that identity; a peer of another key or identity fails the handshake.
     /// The peer has no zid of a key ([`Session::peer_zid`] is
@@ -1044,7 +1046,7 @@ impl<'id, T: Handed> Session<'id, T> {
 }
 
 /// DTLS 1.2 (RFC 6347) over datagrams, whose ends prove one pre-shared key as
-/// [`Session::open_psk`]'s do, on the same suite. Each datagram either end sends holds at most
+/// [`Session::open_psk`]'s do, on TLS 1.2's suite of a key, TLS_PSK_WITH_AES_128_GCM_SHA256. Each datagram either end sends holds at most
 /// [`DTLS_DATAGRAM_MAX`] bytes, and a write of application data is one record, refused whole when
 /// it is longer than [`Session::payload_max`]: a datagram is sent whole or not at all.
 #[cfg(feature = "dtls")]

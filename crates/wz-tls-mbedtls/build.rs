@@ -104,6 +104,11 @@ fn main() {
     // of a key and its suite, its cookies and its replay window, which only an image with a
     // `dtls/` link pays for.
     let dtls = env::var_os("CARGO_FEATURE_DTLS").is_some();
+    // A stream's key on TLS 1.2 and its one suite (feature `psk-legacy-suite`, which takes `psk`):
+    // TLS 1.2's exchange of a key in place of TLS 1.3's, which only an image whose peers speak no
+    // other pays for. TLS 1.2's exchange of a key is built for it and for datagrams alike.
+    let legacy = env::var_os("CARGO_FEATURE_PSK_LEGACY_SUITE").is_some();
+    let tls12_psk = dtls || legacy;
 
     let mut cmake_config = cmake::Config::new(&mbedtls);
     if rsa {
@@ -117,6 +122,12 @@ fn main() {
     }
     if dtls {
         cmake_config.cflag("-DWZ_TLS_DTLS=1");
+    }
+    if legacy {
+        cmake_config.cflag("-DWZ_TLS_PSK_LEGACY=1");
+    }
+    if tls12_psk {
+        cmake_config.cflag("-DWZ_TLS_TLS12_PSK=1");
     }
     // The cmake crate writes a Visual Studio build's Release flags itself, as the C compiler's flags
     // less every optimisation flag (cmake 0.1, `set_compiler`: "this *overrides* things like the
@@ -196,6 +207,12 @@ fn main() {
     }
     if dtls {
         channel.define("WZ_TLS_DTLS", Some("1"));
+    }
+    if legacy {
+        channel.define("WZ_TLS_PSK_LEGACY", Some("1"));
+    }
+    if tls12_psk {
+        channel.define("WZ_TLS_TLS12_PSK", Some("1"));
     }
     // The cc crate gives the channel the profile's debug information itself.
     if no_unwind {

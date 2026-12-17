@@ -69,11 +69,12 @@
 #define PSA_WANT_ALG_ECB_NO_PADDING             1
 #endif
 
-/* TLS 1.2's key schedule for a pre-shared key, which only a datagram session runs (`dtls` feature
- * of the crate, which defines WZ_TLS_DTLS): the master secret derived from the key (RFC 4279, 2)
- * and the keys of the records from the master secret, each by TLS 1.2's PRF over HMAC-SHA-256
- * (RFC 5246, 5). A stream session of a key is TLS 1.3, whose schedule is the HKDF above. */
-#if defined(WZ_TLS_DTLS)
+/* TLS 1.2's key schedule for a pre-shared key, which a session of a key on TLS 1.2 runs (a
+ * datagram one, or a stream one of the legacy suite: WZ_TLS_TLS12_PSK, `wz_tls_mbedtls_config.h`):
+ * the master secret derived from the key (RFC 4279, 2) and the keys of the records from the
+ * master secret, each by TLS 1.2's PRF over HMAC-SHA-256 (RFC 5246, 5). A stream session of a key
+ * is otherwise TLS 1.3, whose schedule is the HKDF above. */
+#if defined(WZ_TLS_TLS12_PSK)
 #define PSA_WANT_ALG_TLS12_PRF                  1
 #define PSA_WANT_ALG_TLS12_PSK_TO_MS            1
 #endif
