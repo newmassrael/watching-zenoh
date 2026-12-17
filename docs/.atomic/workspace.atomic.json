@@ -5947,6 +5947,25 @@
       "carry_forward_bullets": [
         "WW-ROW R1 follows."
       ]
+    },
+    "Round 6084": {
+      "decision_summary": "Query replacement steps Q4 and the Q5 design note, with the one test that reached a host thread moved into the model checker.",
+      "changes_bullets": [
+        "Q4: a get's end and its running reply share one row release.",
+        "test(query): a_gets_end_beside_its_running_reply... runs in the searches model module (every_schedule, model scope, Parker); local_query.rs no longer uses std::thread.",
+        "Q5 note and register rows qa-Q5a, qa-Q5b, qa-Q5d."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --features \"local-queryable threads model\" searches::a_gets_end_beside... ran 1 ok; clippy wz-capi-coop same form -D warnings rc0; static gates rc0.",
+        "Q4 measured: nostd 0, pdef -1,401, api -1,024, ship -1,052.",
+        "Kind: replacement query, step Q4 and design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q5a builds on this tip."
+      ]
     }
   },
   "inventory_entries": {

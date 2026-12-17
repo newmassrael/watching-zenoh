@@ -3584,14 +3584,14 @@ mod asked {
 
         let held = kept.lock().unwrap().take().expect("the kept query");
         second
-            .answer_query(held, "demo/group/kept", &mut |out| {
-                out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                    "demo/group/kept",
-                    b"kept-answer",
-                ))
-                .expect("a reply on the query's own key");
-            })
-            .expect("the kept query has a route");
+            .reply_query(
+                held,
+                "demo/group/kept",
+                &wz_session_core::query_sink::AnswerParts::keyed("demo/group/kept", b"kept-answer")
+                    .into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            )
+            .expect("the kept query has a route and its own key");
         let after_reply = sent_by_second();
         assert!(
             after_reply
