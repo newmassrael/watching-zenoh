@@ -97,6 +97,12 @@ fn main() {
     // QUIC's packet protection (feature `quic`): the C side's calls and the cipher mode of a
     // header mask, which only an image with a QUIC link pays for.
     let quic = env::var_os("CARGO_FEATURE_QUIC").is_some();
+    // Pre-shared keys over TLS 1.2 (feature `psk`): the protocol version, its key exchange and the
+    // one suite, which only an image whose links take a pre-shared key pays for.
+    let psk = env::var_os("CARGO_FEATURE_PSK").is_some();
+    // Datagram sessions (feature `dtls`, which takes `psk`): DTLS 1.2, its cookies and its replay
+    // window, which only an image with a `dtls/` link pays for.
+    let dtls = env::var_os("CARGO_FEATURE_DTLS").is_some();
 
     let mut cmake_config = cmake::Config::new(&mbedtls);
     if rsa {
@@ -104,6 +110,12 @@ fn main() {
     }
     if quic {
         cmake_config.cflag("-DWZ_TLS_QUIC=1");
+    }
+    if psk {
+        cmake_config.cflag("-DWZ_TLS_PSK=1");
+    }
+    if dtls {
+        cmake_config.cflag("-DWZ_TLS_DTLS=1");
     }
     // The cmake crate writes a Visual Studio build's Release flags itself, as the C compiler's flags
     // less every optimisation flag (cmake 0.1, `set_compiler`: "this *overrides* things like the
@@ -176,6 +188,12 @@ fn main() {
     }
     if quic {
         channel.define("WZ_TLS_QUIC", Some("1"));
+    }
+    if psk {
+        channel.define("WZ_TLS_PSK", Some("1"));
+    }
+    if dtls {
+        channel.define("WZ_TLS_DTLS", Some("1"));
     }
     // The cc crate gives the channel the profile's debug information itself.
     if no_unwind {

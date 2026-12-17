@@ -32,6 +32,11 @@ pub enum Scheme {
     Udp,
     /// `tls/`.
     Tls,
+    /// `dtls/`, a link of datagrams sealed by DTLS 1.2 (RFC 6347), wz's own beyond the links
+    /// upstream names: named where a runtime of the build carries it (`link-dtls`), so a build
+    /// without it reads the text as no link's.
+    #[cfg(feature = "link-dtls")]
+    Dtls,
     /// `quic/`.
     Quic,
     /// `quic-datagram/`, wz's own name of the link of QUIC datagrams alone, which upstream names
@@ -60,13 +65,18 @@ const QUIC_DATAGRAM_NAMED: usize = if cfg!(feature = "link-quic-datagram") {
     0
 };
 
+/// How many rows the name of the DTLS link adds to [`Scheme::NAMED`].
+const DTLS_NAMED: usize = if cfg!(feature = "link-dtls") { 1 } else { 0 };
+
 impl Scheme {
     /// Every scheme a link is named by, in no order a reader depends on: the table
     /// [`Self::named`] reads a name by, so a name and its tag are one fact.
-    pub const NAMED: [Scheme; 10 + QUIC_DATAGRAM_NAMED] = [
+    pub const NAMED: [Scheme; 10 + QUIC_DATAGRAM_NAMED + DTLS_NAMED] = [
         Scheme::Tcp,
         Scheme::Udp,
         Scheme::Tls,
+        #[cfg(feature = "link-dtls")]
+        Scheme::Dtls,
         Scheme::Quic,
         #[cfg(feature = "link-quic-datagram")]
         Scheme::QuicDatagram,
@@ -86,6 +96,8 @@ impl Scheme {
             Scheme::Tcp => "tcp",
             Scheme::Udp => "udp",
             Scheme::Tls => "tls",
+            #[cfg(feature = "link-dtls")]
+            Scheme::Dtls => "dtls",
             Scheme::Quic => "quic",
             #[cfg(feature = "link-quic-datagram")]
             Scheme::QuicDatagram => "quic-datagram",
@@ -141,6 +153,9 @@ impl Scheme {
             | Scheme::Vsock => None,
             #[cfg(feature = "link-quic-datagram")]
             Scheme::QuicDatagram => None,
+            // zenoh-pico has no DTLS link; its keys are read by the reader of the link's material.
+            #[cfg(feature = "link-dtls")]
+            Scheme::Dtls => None,
         }
     }
 }
@@ -500,11 +515,18 @@ mod tests {
         // A build that carries no link of QUIC datagrams names none.
         #[cfg(not(feature = "link-quic-datagram"))]
         assert_eq!(Scheme::named("quic-datagram"), Scheme::Other);
+        // Nor does a build that carries no DTLS link name `dtls`; one that carries it does.
+        #[cfg(not(feature = "link-dtls"))]
+        assert_eq!(Scheme::named("dtls"), Scheme::Other);
+        #[cfg(feature = "link-dtls")]
+        assert_eq!(Scheme::named("dtls"), Scheme::Dtls);
         // Every tag but the two no name stands for is in the table.
         for scheme in [
             Scheme::Tcp,
             Scheme::Udp,
             Scheme::Tls,
+            #[cfg(feature = "link-dtls")]
+            Scheme::Dtls,
             Scheme::Quic,
             #[cfg(feature = "link-quic-datagram")]
             Scheme::QuicDatagram,

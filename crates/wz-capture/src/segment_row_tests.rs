@@ -44,7 +44,7 @@ fn plain_profile() -> String {
 
 /// The two profiles, a segment rule for each (the narrower first), and
 /// `extra` rules after them.
-fn declarations(extra: &str) -> String {
+pub(crate) fn declarations(extra: &str) -> String {
     format!(
         "#demo-split={}\n#demo-plain={}\ndemo/plain/**=demo-plain\n**=demo-split\n{extra}",
         one_line(DEMO),
@@ -71,7 +71,7 @@ fn put(wire: &mut Wire, key: Key, payload: &[u8]) {
 }
 
 /// Piece `range` of [`MESSAGE`], on stream `origin`, transfer `number`.
-fn piece(origin: u16, number: u8, range: core::ops::Range<usize>) -> Vec<u8> {
+pub(crate) fn piece(origin: u16, number: u8, range: core::ops::Range<usize>) -> Vec<u8> {
     demo_piece(
         origin,
         number,

@@ -7963,6 +7963,12 @@ mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
+// A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
+#[cfg(feature = "link-dtls")]
+mod dtls_keys;
+// Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
+#[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
+mod host_dtls;
 // Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     any(feature = "tls-rustls", feature = "tls-mbedtls"),
@@ -8023,6 +8029,9 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
+// A session asks no node it stands north of: its Interests and snapshots go to the others alone.
+#[cfg(feature = "listen")]
+mod south_interest;
 // A listener's read that meets its client's face's place held by a send of another host thread.
 #[cfg(all(
     feature = "interest-answer",

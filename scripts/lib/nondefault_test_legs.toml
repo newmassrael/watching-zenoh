@@ -1525,6 +1525,10 @@
 "wz-capi-coop:open_plan::tests::the_documents_stream_buffers_are_acted_on_where_the_build_sizes_streams:c97c25c6 open-plan" = ""
 "wz-capi-coop:open_plan::tests::the_documents_stream_buffers_are_acted_on_where_the_build_sizes_streams:c97c25c6 stream-socket-buffers" = ""
 
+# A `dtls/` listen binds a datagram port, lent the port's slots as a `udp/` one is (`link-dtls`).
+"wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1" = "wz-capi-coop|hook|open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port|"
+"wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1 link-dtls" = ""
+
 # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
 # dial and a listener that meet, and a role it gives no material for is refused.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
@@ -2348,6 +2352,11 @@
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 std" = ""
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 threads" = ""
 
+# Two sessions over the host's `dtls/` links (`link-dtls`) carry puts both ways, one past a
+# record; a client of another key is heard by no listener.
+"wz-capi-coop:tests::host_dtls:::0cdc68d1" = "wz-capi-coop|hook|tests::host_dtls::|"
+"wz-capi-coop:tests::host_dtls:::0cdc68d1 link-dtls" = ""
+
 # Several joined groups bundled under one path (`link-tasks`, two groups beside the unicast
 # links): the path's task holds both groups' rows.
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2" = "wz-capi-coop|hook|tests::host_group::a_path_holds|"
@@ -2373,6 +2382,13 @@
 "wz-capi-coop:tests::host_serial:::b124630a query" = ""
 "wz-capi-coop:tests::host_serial:::b124630a queryable" = ""
 "wz-capi-coop:tests::host_serial:::b124630a serial-host" = ""
+
+# The host's `tls/` links with a pre-shared key (`link-tls-psk`): two sessions over a link of one
+# key carry a put and a dial of another key is refused (`tests::host_tls::`), beside the
+# certificate links of the same module.
+"wz-capi-coop:tests::host_tls:::61073df5" = "wz-capi-coop|hook|tests::host_tls::|"
+"wz-capi-coop:tests::host_tls:::61073df5 link-tls-psk" = ""
+"wz-capi-coop:tests::host_tls:::61073df5 listen" = ""
 
 # Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
 # `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
@@ -3366,6 +3382,15 @@
 # hold of it, and the word wakes the one watch the session keeps.
 "wz-capi-coop:time_base::tests:::0a17fd74" = "wz-capi-coop|hook|time_base::tests::|"
 "wz-capi-coop:time_base::tests:::0a17fd74 time-base" = ""
+
+# The host's `dtls/` sessions (`link-dtls`): a dial and a port of one key meet and carry
+# datagrams, another key is refused, and a key is found for its own endpoint alone.
+"wz-capi-coop:tls::dtls:::0cdc68d1" = "wz-capi-coop|hook|tls::dtls::|"
+"wz-capi-coop:tls::dtls:::0cdc68d1 link-dtls" = ""
+
+# The bounds of a pre-shared key the material holds are the channel's (`link-tls-psk`).
+"wz-capi-coop:tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers:71cd7497" = "wz-capi-coop|hook|tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers|"
+"wz-capi-coop:tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers:71cd7497 link-tls-psk" = ""
 
 # The `tls/` link sealed by rustls alone (`tls-rustls`): the channel a provider names when it
 # is not told one is rustls's, an endpoint's own dial is found by its row, and the listener of one
@@ -4527,6 +4552,10 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
 
+# A `dtls/` endpoint is handed to the engine as its locator (`link-dtls`).
+"wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1" = "wz-capi-pico|hook|endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator|"
+"wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1 link-dtls" = ""
+
 # A standing subscriber's and queryable's settings read and changed through their doors
 # (`entity-settings`), in the module only that feature compiles.
 "wz-capi-pico:entity_settings:::d8f8dde6" = "wz-capi-pico|hook|entity_settings::|"
@@ -4677,6 +4706,12 @@
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 object-pool" = ""
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 session-step" = ""
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 time-base" = ""
+
+# Two sessions through the C symbols over `dtls/` (`link-dtls`): a put each way, another
+# key opens nothing, and an endpoint of no key is refused at the open.
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
@@ -5652,6 +5687,17 @@
 "wz-capi-pico:time_base:967b38c0 peer" = ""
 "wz-capi-pico:time_base:967b38c0 time-base" = ""
 
+# A `dtls/` endpoint's key (`link-dtls`): read as a `tls/` one's, refused when absent or
+# beside a certificate, and naming no file (`device-requires`).
+"wz-capi-pico:tls_config::tests::dtls:::3b26d887" = "wz-capi-pico|hook|tls_config::tests::dtls::|"
+"wz-capi-pico:tls_config::tests::dtls:::3b26d887 device-requires" = ""
+"wz-capi-pico:tls_config::tests::dtls:::3b26d887 link-dtls" = ""
+
+# A `tls/` endpoint's pre-shared key and identity (`link-tls-psk`): read from the locator alone,
+# at their bounds, and every combination no link is made of refused (`tls_config::tests::psk::`).
+"wz-capi-pico:tls_config::tests::psk:::71cd7497" = "wz-capi-pico|hook|tls_config::tests::psk::|"
+"wz-capi-pico:tls_config::tests::psk:::71cd7497 link-tls-psk" = ""
+
 # The TLS library's memory door refuses a null base or no length (Mbed TLS, built as the row
 # that names the link's certificate names).
 "wz-capi-pico:tls_memory::tests:::6780813d" = "wz-capi-pico|hook|tls_memory::tests::|"
@@ -6091,6 +6137,10 @@
 "wz-platform:os::sys::tests:::da6d04f2" = "wz-platform|hook|os::sys::tests::|"
 "wz-platform:os::sys::tests:::da6d04f2 os-sys" = ""
 
+# A link's pre-shared key as material (`tls-psk`): shown by its length, never its bytes.
+"wz-platform:tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes:de41c958" = "wz-platform|hook|tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes|"
+"wz-platform:tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes:de41c958 tls-psk" = ""
+
 # R2680 — widened from `rest-sse-subscribe` alone when `wz-rest` gained
 # `adminspace-plugins-handlers` (the bridge's own `rest` plugin record + its
 # `status/plugins/rest/**` sub-tree). The R2524 lesson applied BEFORE the
@@ -6352,6 +6402,14 @@
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b udp-listen" = ""
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b unixpipe" = ""
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b ws" = ""
+
+# The `dtls/` links of the cooperative runtime (`dtls`): a dial stepped to its link, a port
+# listened over the stack's datagram port, a refused dial, and whether the links hold a sender that
+# waits for its paced fragments (`fragment-pacing`).
+"wz-runtime-coop:dtls_link:::1b1236a8" = "wz-runtime-coop|hook|dtls_link::|"
+"wz-runtime-coop:dtls_link:::1b1236a8 dtls" = ""
+"wz-runtime-coop:dtls_link:::1b1236a8 fragment-pacing" = ""
+"wz-runtime-coop:dtls_link:::1b1236a8 udp-listen" = ""
 
 # Either stack and both at once (`link-settings`: the program's transport beside the system's
 # sockets), each link opened over the stack its endpoint states (`either_links::`).
@@ -7682,6 +7740,11 @@
 "wz-session-core:encoded_push:::cdbf744d codec-push" = ""
 "wz-session-core:encoded_push:::cdbf744d pubsub-timestamp" = ""
 
+# The scheme of wz's own DTLS link (`link-dtls`): `dtls/` read to its tag and written back by
+# its name, which a build without it reads as no link's.
+"wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:0cdc68d1" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
+"wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:0cdc68d1 link-dtls" = ""
+
 # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
 # to its tag and written back by its name, which a build without it reads as no link's.
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
@@ -7947,6 +8010,15 @@
 # pipeline's (`link-pipeline`): the module path covers its tests (`link::lanes::`).
 "wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
 "wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
+
+# The kind of wz's own DTLS link (`link-dtls`): its row of the kind table and the protocol a
+# rule names it by.
+"wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1" = "wz-session-core|hook|link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule|"
+"wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1 link-dtls" = ""
+
+# Every kind and every protocol listed once with the DTLS link built (`link-dtls`).
+"wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1" = "wz-session-core|hook|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol|"
+"wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1 link-dtls" = ""
 
 # A node's book of its links where two to one node both ran the multilink extension.
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"
@@ -9711,6 +9783,16 @@
 "wz-tls-mbedtls:*:9a3212b4 host-lock" = ""
 "wz-tls-mbedtls:*:9a3212b4 vendored" = ""
 
+# DTLS as the datagram socket of the cooperative runtime (`dtls`): a dial and an accept over two
+# sockets carry one datagram for each the link sends, a datagram past the MTU is lost alone, another
+# source never reaches the link, and a dial no peer answers is refused (`datagram::tests::`). The
+# hold of a sender that waits for its paced fragments (`fragment-pacing`) rides it.
+"wz-tls-mbedtls:datagram::tests:::75d8c82e" = "wz-tls-mbedtls|hook|datagram::tests::|"
+"wz-tls-mbedtls:datagram::tests:::75d8c82e dtls" = ""
+"wz-tls-mbedtls:datagram::tests:::75d8c82e fragment-pacing" = ""
+"wz-tls-mbedtls:datagram::tests:::75d8c82e host-lock" = ""
+"wz-tls-mbedtls:datagram::tests:::75d8c82e vendored" = ""
+
 # QUIC's packet protection over the library's PSA Crypto (`quic`): RFC 9001 appendix A, a
 # forged payload, the refused lengths, the key store given back (`tests::quic::`), and every
 # call refused before the library started (`tests/quic_before_start.rs`), which only that
@@ -9720,6 +9802,14 @@
 "wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
 "wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
 
+# Datagram sessions of a pre-shared key (`dtls`): DTLS 1.2 after one cookie exchange, a hello
+# without the cookie of its address answered with a cookie request alone, a lost flight sent again
+# when its timer runs out, and every datagram within the MTU (`tests::dtls::`).
+"wz-tls-mbedtls:tests::dtls:::130c0c15" = "wz-tls-mbedtls|hook|tests::dtls::|"
+"wz-tls-mbedtls:tests::dtls:::130c0c15 dtls" = ""
+"wz-tls-mbedtls:tests::dtls:::130c0c15 host-lock" = ""
+"wz-tls-mbedtls:tests::dtls:::130c0c15 vendored" = ""
+
 # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
 # and any change does not, two echoes drawn differ, and an identity's signer signs under the key
 # of its zid (`tests::es256::`), which only that feature compiles. The build of the first row
@@ -9728,6 +9818,14 @@
 "wz-tls-mbedtls:tests::es256:::f2e1c77f es256" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f host-lock" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f vendored" = ""
+
+# Sessions of a pre-shared key over TLS 1.2 (`psk`): the handshake and its one suite, a peer of
+# another key or identity refused, and the bounds of a key and an identity (`tests::psk::`),
+# which only that feature compiles.
+"wz-tls-mbedtls:tests::psk:::b16a0f46" = "wz-tls-mbedtls|hook|tests::psk::|"
+"wz-tls-mbedtls:tests::psk:::b16a0f46 host-lock" = ""
+"wz-tls-mbedtls:tests::psk:::b16a0f46 psk" = ""
+"wz-tls-mbedtls:tests::psk:::b16a0f46 vendored" = ""
 
 # The material a channel is made of, in the build that runs no channel (`channel` off) and links no
 # runtime: an identity, the roots and a chain's expiry. No filter, so a test added there is claimed.
