@@ -151,6 +151,12 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         self.kept.clear();
     }
 
+    /// Forget the put kept at place `at`, where one is: what a write that moved that row's
+    /// verdict, way or node alone forgets, as [`Self::forget_all`] forgets every one.
+    pub fn forget(&self, at: usize) {
+        self.kept.set(at, false, Ordering::Relaxed);
+    }
+
     /// The put kept for the row `filter` names, as it lies.
     ///
     /// # Safety
@@ -315,6 +321,37 @@ mod tests {
         assert_eq!(groups(row).map(|put| put.mapping_id()), Some(0));
         puts.forget_all();
         assert!(groups(row).is_none(), "forgotten");
+    }
+
+    /// A put forgotten at its row's place alone reads none, and the put of another row stands.
+    /// Turned red by a forget of one place that leaves its mark (`HeldPuts::forget`) or clears
+    /// another's.
+    #[test]
+    fn a_held_put_forgotten_alone_leaves_the_others_standing() {
+        if FILTER_ROWS < 2 {
+            return;
+        }
+        let puts = HeldPuts::<WORDS>::new();
+        let (first, second) = (handle(3), handle_at(2, 3));
+        let key = "demo/held/alone";
+        // SAFETY: one thread keeps and reads, and `key` outlives every read.
+        let read = |filter| unsafe { puts.read(filter) }.is_some();
+        for row in [first, second] {
+            // SAFETY: as above.
+            unsafe { puts.keep(row, key, head(7), params(None), &reached(5, &[0])) };
+        }
+        assert!(read(first) && read(second), "CONTROL: both puts kept");
+        puts.forget(second.place());
+        assert!(!read(second), "the put forgotten");
+        assert!(read(first), "the other row's put stands");
+    }
+
+    /// The handle of the row at index `index` of the table, taken at `generation`.
+    fn handle_at(index: u32, generation: u32) -> WriteFilterHandle {
+        WriteFilterHandle::from_bits(
+            NonZeroU32::new(generation.wrapping_shl(16) | index).expect("an index past none"),
+        )
+        .expect("a handle's word")
     }
 
     /// Puts made again where others lay keep none of them, though the slots lie as they were.
