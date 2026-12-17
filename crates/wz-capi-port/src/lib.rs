@@ -2224,9 +2224,10 @@ impl Declared<wz_session_core::wire_id::EntityId> {
 /// Which entity of a session's a declaration made, as the engine that made it finds its record
 /// again: what the ABI's object of the entity keeps from the declaration on, and hands back to
 /// retract it (principle P10 of `docs/c-abi-architecture.md`). Its bits are the engine's alone.
-/// The cooperative engine's are the row's word in its tables (`DeclaredRow::to_bits`): its table
-/// and its handle, generation and all, so a row given back and taken by another entity is not
-/// named by the first one's, and a row of one table names nothing in another. An engine that keeps
+/// The cooperative engine's are the row's word in its tables (`SessionTables::entity_word`): its
+/// table, the whole generation its row was taken at and its place, so a row given back and taken
+/// by another entity is not named by the first one's, a row of one table names nothing in another,
+/// and a session's word names nothing of a later session's on its engine. An engine that keeps
 /// no rows names an entity by the id the wire names it by ([`Self::by_id`]). The id is read off
 /// the engine where the wire or an ABI's identity of the entity names it
 /// ([`crate::SessionApi::entity_id_of`]), not kept beside the row.
@@ -2295,7 +2296,8 @@ impl EntityRow {
 
 /// The two top bits of a row's word, which tell a row an engine names by an id apart from an
 /// entity's: none set for an entity's row, whose word no id and no cooperative row reaches
-/// (`DeclaredRow::to_bits` keeps a table's code, a byte, above the handle's 32 bits).
+/// (`SessionTables::entity_word` keeps a table's code, a byte, at bit 48, above a generation's 32
+/// bits and a place's 16).
 const ROW_TAG: u64 = 0b11 << 62;
 /// The tag of a matching listener's row ([`EntityRow::of_matching`]).
 const MATCHING_ROW: u64 = 0b10 << 62;
@@ -3134,7 +3136,11 @@ mod tests {
         assert_eq!(listener.as_decl_watch(), None, "a listener's is no watch's");
         assert_ne!(watch, listener);
         assert_eq!(EntityRow::by_id(7).as_decl_watch(), None);
-        let last_table = EntityRow::from_bits((5 << 32) | u64::from(u32::MAX));
+        let last_table = EntityRow::from_bits(
+            (5 << wz_session_core::session_tables::ENTITY_WORD_TABLE_SHIFT)
+                | (u64::from(u32::MAX) << 16)
+                | u64::from(u16::MAX),
+        );
         assert_eq!(last_table.as_decl_watch(), None, "a cooperative row's");
         assert_eq!(last_table.as_matching(), None);
         assert_eq!(
