@@ -7570,7 +7570,9 @@ mod member_keyexprs {
             // One member may not declare as many as one peer's bound: the face is never full.
             return;
         }
-        let declare = |id, key: &str| fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
+        let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
+            fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
+        };
         for (told, kept) in [
             (GroupDeclarations::Mapped, true),
             (GroupDeclarations::Entities, false),
