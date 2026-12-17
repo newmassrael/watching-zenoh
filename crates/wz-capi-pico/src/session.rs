@@ -8998,7 +8998,6 @@ mod session_place_tests {
                     z_session_loan(&session),
                     core::ptr::null(),
                     OnClosed::Refuse,
-                    Told::Declaration,
                 )
                 .err(),
                 Some(Z_ERR_SESSION_CLOSED)
@@ -9008,7 +9007,6 @@ mod session_place_tests {
                     z_session_loan(&session),
                     core::ptr::null(),
                     OnClosed::Declare,
-                    Told::Declaration,
                 )
                 .err(),
                 Some(Z_EINVAL)
