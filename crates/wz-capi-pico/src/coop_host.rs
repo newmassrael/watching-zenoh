@@ -145,14 +145,12 @@ mod os_host {
         wz_capi_coop::tls::dtls::WithDtls<S, wz_runtime_posix::host::UdpSocket, C>;
 
     /// `links`, and `dtls/` links beside them over the host's UDP sockets, each made of the key
-    /// its endpoint states in `tls`, a dial bound on every interface of the peer's family and a
-    /// handshake given up once `handshake_ms` passed on `clock`. `None` when the library
-    /// refused a key.
+    /// its endpoint states in `tls`, a dial bound on every interface of the peer's family, its
+    /// handshake's flights timed on `clock`. `None` when the library refused a key.
     #[cfg(feature = "link-dtls")]
     pub(crate) fn with_dtls<S, C>(
         links: S,
         tls: &wz_platform::tls_material::SessionTls,
-        handshake_ms: u64,
         clock: &C,
     ) -> Option<WithDtls<S, C>>
     where
@@ -162,7 +160,6 @@ mod os_host {
             (),
             core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
             tls,
-            handshake_ms,
             clock.clone(),
         )
         .ok()?;

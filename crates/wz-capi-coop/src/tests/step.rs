@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{PeerLists, SessionDrive, StepRefused, SubscriberSink, WireKey};
+use wz_capi_port::{FanoutError, PeerLists, SessionDrive, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -388,6 +388,60 @@ fn what_is_done_while_opening_is_declared_once_or_refused_and_counted() {
     sim.steps_until(&engine, 0, "the push to reach the subscriber", || {
         received.load(Ordering::SeqCst) == 1
     });
+}
+
+/// A put made while the session holds no transport answers the link lost, hands nothing to the
+/// session's own subscriber and is counted, under the one take of the session its decision makes.
+/// The CONTROL is the same put once the link is up, sent and handed on under as many takes as the
+/// put after it. Turned red by a put answered as sent with no link to send it, by one that takes
+/// the session again to ask for its transport, and by a delivery made before the refusal.
+#[test]
+fn a_put_with_no_transport_answers_the_link_lost_under_one_take() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    let received = counted(&engine);
+    let takes = || engine.takes.core.load(Ordering::SeqCst);
+    let put = |locality| {
+        let before = takes();
+        let answered = engine.publish_on_wire_all(
+            "demo/a",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put().with_locality(locality),
+        );
+        (answered, takes() - before)
+    };
+    assert_eq!(
+        put(Locality::Remote),
+        (Err(FanoutError::LinkLost), 1),
+        "a put to the links alone"
+    );
+    assert_eq!(
+        put(Locality::Any),
+        (Err(FanoutError::LinkLost), 1),
+        "a put to the links and the session"
+    );
+    assert_eq!(received.load(Ordering::SeqCst), 0, "handed to no one");
+    assert_eq!(engine.take_writes_not_sent(), 2, "each is counted");
+    assert!(
+        put(Locality::SessionLocal).0.is_ok(),
+        "a put that no link carries asks for no transport"
+    );
+    assert_eq!(engine.take_writes_not_sent(), 0);
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    let (first, _) = put(Locality::Remote);
+    let (second, again) = put(Locality::Remote);
+    assert!(first.is_ok() && second.is_ok(), "CONTROL: sent once up");
+    assert_eq!(
+        again, 1,
+        "CONTROL: a put on a link that is up takes it once"
+    );
+    sim.steps_until(&engine, 0, "the stand-in to hear both", || {
+        router.seen(|s| s.pushes) == 2
+    });
+    assert_eq!(engine.take_writes_not_sent(), 0, "and none is counted");
 }
 
 /// A step's report tells when the session is next due, how many links are up and the writes

@@ -10,7 +10,8 @@
 //! retraction are walked to the column as a walk is ([`wz_capi_port::column::Entry::Turn`]), so
 //! the table keeps no lock. A walk tells the listeners with no reference into the table held
 //! across a call, so a call may declare or retract a listener of its own subscriber, itself
-//! included: a row retracted while it is called is let go of as its call returns.
+//! included, and may tell the listeners again from inside a walk it makes: a row retracted while
+//! it is called is let go of as its outermost call returns.
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
@@ -49,8 +50,8 @@ impl MissCallback {
     /// The callback of `call` over `context`, let go of by `drop(context)`.
     ///
     /// # Safety
-    /// `call` may be called with `context` from any thread, one call at a time, until
-    /// `drop(context)` runs, once, on any thread, after the last call.
+    /// `call` may be called with `context` from any thread, and from inside one of its own calls
+    /// on that call's thread, until `drop(context)` runs, once, on any thread, after the last call.
     pub unsafe fn raw(call: MissCallFn, context: *mut c_void, drop: Option<CDrop>) -> Self {
         Self {
             call: Some(call),
@@ -119,8 +120,8 @@ struct Row {
     seq: u64,
     /// How many times the row was taken, which the listener's name carries.
     taken: usize,
-    /// A walk calls the row now.
-    calling: bool,
+    /// How many calls of the row are under way, one inside another on the turn's thread.
+    calling: u32,
     /// Retracted while called: its call lets its callback go as it returns.
     leaving: bool,
     callback: MissCallback,
@@ -223,7 +224,7 @@ impl MissListeners {
     /// The row held, retracted: freed with its callback handed back, or marked leaving when a walk
     /// calls it now.
     fn leave(row: &mut Row) -> MissCallback {
-        if row.calling {
+        if row.calling != 0 {
             row.leaving = true;
             return MissCallback::NONE;
         }
@@ -232,11 +233,12 @@ impl MissListeners {
     }
 
     /// Call every listener with `event`, in the order they were declared: one declared during
-    /// the walk is not called by it, nor is one retracted before the walk reaches it.
+    /// the walk is not called by it, nor is one retracted before the walk reaches it. A call may
+    /// tell the listeners again, from a walk it makes inside it.
     ///
     /// # Safety
-    /// In the column's turn, from a walk of the column, not from inside a call of this; `event`
-    /// is what each listener's function reads for its call alone.
+    /// In the column's turn, from a walk of the column; `event` is what each listener's function
+    /// reads for its call alone.
     pub(crate) unsafe fn tell(&self, event: *const c_void) {
         // SAFETY: the caller's.
         let last = unsafe { *self.last.get() };
@@ -258,23 +260,23 @@ impl MissListeners {
             let Some(row) = self.rows.get(index) else {
                 return;
             };
-            // SAFETY: the caller's; the row is marked called, so a retraction during the call
+            // SAFETY: the caller's; the row is counted called, so a retraction during the call
             // leaves its callback where it is, and the function and context are read out before.
             let called = unsafe {
                 let row = &mut *row.get();
-                row.calling = true;
+                row.calling += 1;
                 (row.callback.call, row.callback.context)
             };
             if let (Some(call), context) = called {
-                // SAFETY: `MissCallback::raw`'s contract; the walks of the column are one at a
-                // time, so no other call of it runs.
+                // SAFETY: `MissCallback::raw`'s contract: the walks of the column are one at a
+                // time, save one made from inside a call on its thread.
                 unsafe { call(event, context) };
             }
             // SAFETY: the caller's; no reference of the row stood across the call.
             let gone = unsafe {
                 let row = &mut *row.get();
-                row.calling = false;
-                if row.leaving {
+                row.calling -= 1;
+                if row.calling == 0 && row.leaving {
                     row.leaving = false;
                     row.seq = 0;
                     row.callback.take()
@@ -289,7 +291,8 @@ impl MissListeners {
 }
 
 // SAFETY: the rows are read and written in the column's turn alone, by one thread at a time; a
-// callback is called and let go of from any thread (`MissCallback`'s contract).
+// callback is called and let go of from any thread (`MissCallback`'s contract), and from inside
+// one of its own calls on that call's thread.
 unsafe impl Sync for MissListeners {}
 
 #[cfg(test)]
@@ -297,19 +300,28 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    /// What a test's callback counts: its calls, its drops, and the table and the name it retracts
-    /// from inside its call, when set.
+    /// What a test's callback counts: its calls, its drops, the table and the name it retracts
+    /// from inside its call, when set, and the table it tells again from inside its call, when
+    /// set, before it retracts.
     #[derive(Default)]
     struct Seen {
         calls: AtomicUsize,
         drops: AtomicUsize,
         retract: core::cell::Cell<Option<(*const MissListeners, ListenerName)>>,
+        tell_again: core::cell::Cell<Option<*const MissListeners>>,
+        /// The drops counted as the inner walk of `tell_again` returned.
+        drops_inside: core::cell::Cell<Option<usize>>,
     }
 
     unsafe extern "C" fn seen_call(_event: *const c_void, context: *mut c_void) {
         // SAFETY: the context is a test's `Seen`, which outlives the table.
         let seen = unsafe { &*context.cast::<Seen>() };
         seen.calls.fetch_add(1, SeqCst);
+        if let Some(table) = seen.tell_again.take() {
+            // SAFETY: inside the walk's turn, as a walk made from inside a call is.
+            unsafe { (*table).tell(core::ptr::null()) };
+            seen.drops_inside.set(Some(seen.drops.load(SeqCst)));
+        }
         if let Some((table, name)) = seen.retract.take() {
             // SAFETY: inside the walk's turn, as a call is; no reference into the table stands.
             drop(unsafe { (*table).retract(name) });
@@ -413,5 +425,35 @@ mod tests {
             1,
             "the subscriber's going takes the rest"
         );
+    }
+
+    /// A listener that tells the listeners again from inside its own call, as a walk made inside
+    /// it does, and then retracts itself, is let go of only as its outer call returns: the inner
+    /// call's return leaves it held. Turned red by a count of calls kept as one flag, which the
+    /// inner call clears (`row.calling -= 1` made `row.calling = 0`).
+    #[test]
+    fn a_listener_told_again_inside_its_own_call_goes_as_the_outer_call_returns() {
+        let table = MissListeners::new();
+        let seen = Seen::default();
+        // SAFETY: the test's thread is the turn's.
+        let name = unsafe { table.insert(callback(&seen)) }.expect("a row is free");
+        seen.tell_again.set(Some(core::ptr::from_ref(&table)));
+        seen.retract.set(Some((core::ptr::from_ref(&table), name)));
+        // SAFETY: as above.
+        unsafe { table.tell(core::ptr::null()) };
+        assert_eq!(
+            seen.calls.load(SeqCst),
+            2,
+            "the outer call and the inner one"
+        );
+        assert_eq!(
+            seen.drops_inside.get(),
+            Some(0),
+            "held while the outer call runs"
+        );
+        assert_eq!(seen.drops.load(SeqCst), 1, "let go of once, after both");
+        // SAFETY: as above.
+        unsafe { table.tell(core::ptr::null()) };
+        assert_eq!(seen.calls.load(SeqCst), 2, "told nothing after");
     }
 }

@@ -3437,7 +3437,7 @@ pub struct Session<
     /// before it marks the session closed (`closed`), which ends what the session reads.
     closing: AtomicBool,
     /// Whether the dial role's face came to what the open waits for: its link brought up past its
-    /// replay's first turn, or its life at rest with no link (`direct::LinkTurn::opens`). Written
+    /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
     /// What the session's links, which the ABI did not open with the open, wait for (`held`): the
@@ -8039,14 +8039,15 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
-    /// Whether a link of a session that is not a client came up once: its transport stands from
-    /// then until the close, with no link in it, as zenoh-pico's peer keeps its unicast transport
-    /// past the last peer it drops, which it clears only at its close
+    /// Whether a link of the session came up once. The transport of a session that is not a
+    /// client stands from then until the close, with no link in it, as zenoh-pico's peer keeps
+    /// its unicast transport past the last peer it drops, which it clears only at its close
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone).
     /// A client's transport is its link's, which it loses with the link
-    /// (`Session::has_transport`).
-    transport_stood: bool,
+    /// (`Session::has_transport`), and its write filters' verdicts stand as its last link left
+    /// them (`Declarations::publish_verdicts`).
+    link_came_up: bool,
     /// The publishers gated on each link by their history (`link-history-gate`), a table beside
     /// the write filters' that names each by its filter.
     #[cfg(feature = "link-history-gate")]
@@ -9692,6 +9693,34 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
     delivers_own(plane_of(plane), policy) && count_local
 }
 
+/// Whether the session `state` is the take of holds a transport, apart from a group joined
+/// (`Session::has_transport`): a peer's stands past its last link once one came up, a client's
+/// is its link's. The faces are read by the count of those that stand (`FacesStanding`), which
+/// each move of a face's facts keeps, so no reader walks them.
+#[inline(always)]
+fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    (state.engine.link_came_up && state.engine.config.whatami != WhatAmI::Client)
+        || state.engine.transport.holds_transport(
+            state.engine.standing.count(),
+            #[cfg(feature = "group")]
+            state.engine.groups.joins(),
+        )
+}
+
+/// Whether the session `state` is the take of refuses a write to its links for want of a
+/// transport: it holds none ([`transport_under`]) and its `send-without-link` policy refuses
+/// such a write, which no session of a build whose domain holds only `accept` does.
+#[inline(always)]
+fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+        && state.engine.policy.send_without_link().refuses_unlinked()
+        && !transport_under(state)
+}
+
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
 /// queryables in a build carrying each while `policy` turns `local-subscriber` and
 /// `local-queryable` on.
@@ -9708,24 +9737,61 @@ pub struct BatchStepped {
     /// How many links and groups took the step.
     pub took: usize,
     /// Whether a client's link wrote what the step handed it within the wait of a message that
-    /// may not be dropped: `true` for a start, which hands nothing, and for a peer.
+    /// may not be dropped: `true` for a start, which hands nothing, and for a peer; `false`
+    /// where a link's window lost what it held to its link and no other window took the step.
     pub written: bool,
 }
 
-/// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
-/// the links that asks each is one loop: with the step's match inlined in it, the compiler writes
-/// the walk out once per step.
+/// Make `step` on the batch window of the link of `actions`, noted in `steps` as the window
+/// made it: taken, or refused as the link answers it, a flush or a stop whose link failed what
+/// the window held among them (`SessionLinkActions::batch_flush`). Whether the window took it,
+/// as a send through the link answers (`replay::SendTo`). Out of line, so the walk over
+/// the links that asks each is one loop and each link's answer is read in this one body: with the
+/// step's match inlined in it, the compiler writes the walk out once per step.
 #[inline(never)]
 fn batch_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     step: BatchStep,
+    steps: &BatchSteps,
 ) -> bool {
-    match step {
+    let stepped = match step {
         BatchStep::Start => actions.batch_start(),
         BatchStep::Flush => actions.batch_flush(),
         BatchStep::Stop => actions.batch_stop(),
+    };
+    match stepped {
+        Ok(()) => {
+            steps.took.set(steps.took.get().saturating_add(1));
+            true
+        }
+        Err(wz_session_core::send_wire_error::SendWireError::TransportUnavailable) => {
+            steps.lost.set(true);
+            false
+        }
+        Err(_) => false,
     }
-    .is_ok()
+}
+
+/// What the batch windows of a session's links made of one step ([`batch_link`]): how many took
+/// it, and whether one lost what it held to its link, which the session answers the failure of.
+/// Noted through a shared borrow, as each link's step is made inside a send of its own.
+#[derive(Default)]
+struct BatchSteps {
+    took: core::cell::Cell<usize>,
+    lost: core::cell::Cell<bool>,
+}
+
+impl BatchSteps {
+    /// The step's answer once `groups` group rows took it too: how many windows took it, or the
+    /// link lost (`FanoutError::LinkLost`) where a window lost what it held and no other took the
+    /// step, as a put whose every link failed it is answered.
+    fn answer(&self, groups: usize) -> Result<usize, FanoutError> {
+        let took = self.took.get().saturating_add(groups);
+        if self.lost.get() && took == 0 {
+            return Err(FanoutError::LinkLost);
+        }
+        Ok(took)
+    }
 }
 
 /// What `step` leaves the program's batch window as: open after a start, closed after a stop,
@@ -12713,7 +12779,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// each face's node (`Declarations::peers`), unless the session holds a group it does not ask, which
     /// is sent whatever the filter says (a filter addressed to one node excepted, whose node no
     /// group is), or `write-filter-scope` is off, under which the deployment's peers declare
-    /// nothing and the filter's answer would hold every write back.
+    /// nothing and the filter's answer would hold every write back. A session that refuses a
+    /// write for want of a transport and holds none writes each filter's word as its last link
+    /// left it, and holds nothing back where no link came up yet: a write its filter lets on
+    /// reaches the take that refuses it (`Session::decide_put`).
     fn publish_verdicts(&self, published: Published<'_>);
 
     /// What the write filters' verdicts are read off as this hold leaves the session
@@ -12949,6 +13018,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(not(feature = "router"))]
         let judged = true;
         let judged = judged && self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
+        // A session that refuses a write for want of a transport and holds none has no peer to
+        // judge a write by. Once a link came up, each filter answers as its last link left it, as
+        // zenoh-pico's client keeps its write filters' targets past the loss of its link, which
+        // clears its transport alone (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+        // `_z_transport_clear(&zs->_tp);`): a filter its router opened lets the write on to the
+        // take that refuses it (`Session::decide_put`), one nothing opened holds it back. Before
+        // any link, no router has said anything a filter could hold a write back by. Whether it
+        // holds a transport moves with the links' count the inputs read.
+        let unlinked = refuses_unlinked(self);
+        let stands = unlinked && self.engine.link_came_up;
+        let unspoken = unlinked && !self.engine.link_came_up;
+        let judged = judged && !unspoken;
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
@@ -12969,12 +13050,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         };
         published
             .verdicts
-            .publish(tables.kept_write_filter_rows(), |row| {
+            .publish(tables.kept_write_filter_rows(), |row, before| {
                 #[cfg(feature = "push")]
                 if forget {
                     row.forget_plan();
                 }
-                tables.judge_filter(row, judging, &peers)
+                match before {
+                    Some(before) if stands => before,
+                    _ => tables.judge_filter(row, judging, &peers),
+                }
             });
     }
 
@@ -13770,11 +13854,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// Whether an operation passes over a face whose link ended under it, before its send or in
     /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
-    /// than answer the link's refusal: a peer's does, as it sends to each of its peers and fails
-    /// for none, as zenoh-pico's peer writes each peer's socket and reads no answer
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A client's one link is
-    /// its session's, whose failed send is the call's, as zenoh-pico's client answers it.
+    /// than answer the link's refusal: every session but one that answers a write its link failed
+    /// (`wz_session_core::policy::SendWithoutLink::fails_unsent`), a client's under
+    /// `send-without-link = refuse`, whose one link is its session's.
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool;
 
@@ -13820,7 +13902,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
 {
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool {
-        self.engine.config.whatami != WhatAmI::Client
+        !self
+            .engine
+            .policy
+            .send_without_link()
+            .fails_unsent(self.engine.config.whatami)
     }
 
     fn end_closed_facts(
@@ -14507,9 +14593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.engine.transport.links.establish();
-        if self.engine.config.whatami != WhatAmI::Client {
-            self.engine.transport_stood = true;
-        }
+        self.engine.link_came_up = true;
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -15808,7 +15892,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
             addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
             addr_of_mut!((*at).engine.standing).write(FacesStanding::NONE);
-            addr_of_mut!((*at).engine.transport_stood).write(false);
+            addr_of_mut!((*at).engine.link_came_up).write(false);
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
@@ -15973,7 +16057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
-                        transport_stood: _,
+                        link_came_up: _,
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         verdicts_at: _,
@@ -16947,24 +17031,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a write (a put, a delete, a get) made now is refused because the session holds no
-    /// transport, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
-    /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
-    /// with no transport. A transport is what the batch doors ask of the session too
-    /// (`wz_capi_port::SessionApi::has_transport`): a link up, a port that listens or a group joined, so a
-    /// session that only joins a group takes a write once the group is joined, and, for a session
-    /// that is not a client, a link that came up once, so a peer takes a write after its last
-    /// link is lost. A declaration is
-    /// not a write: the session's tables keep it, and the link that comes up is told it as a link
-    /// that comes up again is. `false` in any other session.
+    /// Whether a get made now asks nobody because the session holds no transport, in a session
+    /// opened with [`OpenUntil::DialBegun`]: such a get is counted ([`Self::take_writes_not_sent`])
+    /// and the caller answers it as zenoh-pico answers a get with no one to ask. A transport is
+    /// what the batch doors ask of the session too (`wz_capi_port::SessionApi::has_transport`): a
+    /// link up, a port that listens or a group joined, so a session that only joins a group takes
+    /// a write once the group is joined, and, for a session that is not a client, a link that came
+    /// up once, so a peer takes a write after its last link is lost. A declaration is not a write:
+    /// the session's tables keep it, and the link that comes up is told it as a link that comes up
+    /// again is, unless a client's link was lost ([`Self::declaration_unlinked`]). `false` in any
+    /// other session. A put with no transport is the engine's to answer,
+    /// whoever drives the session (`Answer::Unlinked`).
     pub fn write_unlinked(&self) -> bool {
         if !self.program_drive.drives.load(Ordering::Relaxed) || self.has_transport() {
             return false;
         }
-        self.program_drive
-            .writes_not_sent
-            .fetch_add(1, Ordering::Relaxed);
+        self.count_unsent_write();
         true
+    }
+
+    /// Whether a declaration made now cannot be told to the session's links: a client whose link
+    /// came up once and was lost holds no transport, and its `send-without-link` policy refuses
+    /// such a send, as zenoh-pico's client refuses every declaration it cannot send once its
+    /// transport is cleared (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`). A session whose link never came up keeps the
+    /// declaration and tells it to the link that comes up. Not counted among the writes not sent.
+    pub fn declaration_unlinked(&self) -> bool {
+        self.live()
+            .is_some_and(|core| core.0.engine.link_came_up && refuses_unlinked(&core.0))
+    }
+
+    /// Count a write the session sent nowhere for want of a transport, where the program drives
+    /// the session and reads the count in its step's report.
+    fn count_unsent_write(&self) {
+        if self.program_drive.drives.load(Ordering::Relaxed) {
+            self.program_drive
+                .writes_not_sent
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// How many writes [`Self::write_unlinked`] refused since the last take, counted anew from
@@ -24042,7 +24146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::has_transport`].
     // Out of line: a write with no link and the batch doors each ask it, and each inlined carried
-    // the read of the session's core and of its faces of its own.
+    // the read of the session's core of its own.
     #[inline(never)]
     pub fn has_transport(&self) -> bool {
         // A session that joined a group holds it, in its row, from its join to the close, so it
@@ -24053,19 +24157,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
             return !self.closed.load(Ordering::Acquire);
         }
-        // A peer's transport stands past its last link once one came up; a client's is its link's.
-        self.live().is_some_and(|core| {
-            core.0.engine.transport_stood
-                || core.0.engine.transport.holds_transport(
-                    &core.0.faces,
-                    #[cfg(feature = "group")]
-                    core.0.engine.groups.joins(),
-                )
-        })
+        self.live().is_some_and(|core| transport_under(&core.0))
     }
 
-    /// The session's [`SessionApi::batch_all`].
-    /// Each group the session joined takes the step too, and is counted as a link is: a group's
+    /// The session's [`SessionApi::batch_all`]: how many windows took the step
+    /// ([`Self::batch_step`]). Each group the session joined takes the step too, and is counted as
+    /// a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
     /// link's is. Where each face keeps its own send place, a face's window takes the step under a
@@ -24082,8 +24179,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
         let took = self.batch_links(step);
-        let written = step == BatchStep::Start || self.batch_written();
-        BatchStepped { took, written }
+        let written = took.is_ok() && (step == BatchStep::Start || self.batch_written());
+        BatchStepped {
+            took: took.unwrap_or(0),
+            written,
+        }
     }
 
     /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
@@ -24094,6 +24194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
+    /// A link whose stack failed the write is not waited on.
     #[cfg(wz_blocking_waits)]
     fn batch_written(&self) -> bool {
         // A session whose transport is a joined group alone has no link to wait on, and the step
@@ -24124,7 +24225,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ))
             });
             let links = &core.0.engine.transport.links;
-            links.write_owed_now(&core.0.faces);
+            // A link whose stack failed the write writes nothing more of the step: it is not
+            // written, at once, as zenoh-pico's flush answers its socket's write, though the link
+            // stands until the session's read ends it.
+            if links.write_owed_now(&core.0.faces).is_err() {
+                return false;
+            }
             // A client holds one face, so the first link that owes is the one.
             let owed = links.first_owed(&core.0.faces);
             drop(core);
@@ -24145,8 +24251,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The step of [`Self::batch_all`] on the links and the groups: how many took it.
-    fn batch_links(&self, step: BatchStep) -> usize {
+    /// The step of [`Self::batch_all`] on the links and the groups: how many took it, or the link
+    /// lost where a link's window lost what it held and no other took the step
+    /// ([`BatchSteps::answer`]).
+    fn batch_links(&self, step: BatchStep) -> Result<usize, FanoutError> {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
         if let Some(open) = window_open(step) {
@@ -24159,10 +24267,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of its session's.
         #[cfg(wz_face_places)]
         {
-            let mut links = 0usize;
+            let steps = BatchSteps::default();
             if self.direct.any_awake() {
                 let Some(core) = self.live() else {
-                    return 0;
+                    return Ok(0);
                 };
                 let reached = self.faces_reached(&core.0, Reach::every());
                 drop(core);
@@ -24171,11 +24279,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &reached,
                     None,
                     &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                        if tx
-                            .alone_wire()
-                            .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
-                        {
-                            links = links.saturating_add(1);
+                        if let Some(wire) = tx.alone_wire() {
+                            batch_link::<C, SinkOf<L>>(&wire.actions, step, &steps);
                         }
                         Ok(0)
                     },
@@ -24185,7 +24290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
-            links.saturating_add(groups)
+            steps.answer(groups)
         }
         // The one link's place is taken before the session, as every send on it takes them; the
         // groups' rows after both are let go of, each row's place before the session again.
@@ -24198,28 +24303,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let awake = self.direct.any_awake();
             #[cfg(not(wz_send_lock))]
             let awake = true;
-            let links = awake
-                .then(|| {
-                    self.live_on_link(|core, tx| {
-                        let links = core
-                            .up_wires_at()
-                            .filter(|(_, wire)| {
-                                send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                                    batch_link(actions, step)
-                                }) == Some(true)
-                            })
-                            .count();
-                        let groups = 0;
-                        links.saturating_add(groups)
-                    })
-                })
-                .flatten()
-                .unwrap_or(0);
+            let steps = BatchSteps::default();
+            if awake {
+                let _ = self.live_on_link(|core, tx| {
+                    for (_, wire) in core.up_wires_at() {
+                        let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                            batch_link(actions, step, &steps)
+                        });
+                    }
+                });
+            }
             #[cfg(feature = "group")]
             let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
-            links.saturating_add(groups)
+            steps.answer(groups)
         }
     }
 

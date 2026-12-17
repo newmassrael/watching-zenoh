@@ -56,11 +56,13 @@ pub use plans::{
     parse_heartbeat_source, recovered_record, recovered_sample_from_reply,
     recovery_query_timeout_ms, AdvPublisherSource, PendingGets,
 };
+#[cfg(any(feature = "callback-outlet", not(feature = "engine-host")))]
+pub use state::MissHandlers;
 #[cfg(feature = "engine-host")]
 pub use state::{hold_back_bytes, HoldBack, HOLD_BACK_ALIGN};
 pub use state::{
-    lock_state, owned_samples, Delivery, Miss, MissHandlers, OnSample, SampleMissListener, State,
-    StateCell, StateLock,
+    lock_state, owned_samples, Delivery, Miss, OnSample, SampleMissListener, State, StateCell,
+    StateLock,
 };
 #[cfg(feature = "advanced-recovery")]
 pub use state::{PeriodicList, RecoveryRequest, SourceTag};

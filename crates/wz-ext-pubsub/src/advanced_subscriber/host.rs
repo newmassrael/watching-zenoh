@@ -39,8 +39,8 @@
 //! ([`wz_capi_port::SessionApi::attach_column`]), every entry of it (a sample, a heartbeat, a late
 //! publisher's token, a get's reply and end, a job's run) walked by the engine in the column's
 //! turn, one thread at a time, with no lock of the engine held, the walk handing on what it lets
-//! go as it goes. A walk made from inside a callback the walk calls, on its thread, is kept for
-//! its turn and walked after, in the order made (`Afters`). The application may drop the
+//! go as it goes, each call made with the state let go of. A walk made from inside a callback the
+//! walk calls, on its thread, walks the state at once, as zenoh-pico's does. The application may drop the
 //! handle inside one of its callbacks, a walk of the column: an engine waits there for no call
 //! of a get, which may wait behind the walk, and a walk made after the teardown finds no
 //! column for the row and reaches nothing. Made anywhere else, the teardown waits until no call of
@@ -62,9 +62,7 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use wz_capi_port::column::{
-    Ask, AskOn, Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side, SnRange,
-};
+use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
     Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
@@ -84,7 +82,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
 
-use super::held::{span_table, Held, HeldRuns, Kept};
+use super::held::{span_table, Held};
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
@@ -93,7 +91,7 @@ use super::plans::{
 #[cfg(any(test, feature = "cache-heap"))]
 use super::state::PendingSpan;
 use super::state::{
-    key_only, Delivery, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, RecoveryRequest,
+    Delivery, Drain, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, RecoveryRequest, Run,
     SampleMissListener, SourceKey, SourceTag, State,
 };
 use super::walked::WalkedSample;
@@ -184,9 +182,9 @@ struct Shared<E: SubscriberHost> {
     /// The machine, the column of the subscription's row: walked by the engine in the column's
     /// turn, one walk at a time ([`walk_machine`]), so it keeps no lock of its own.
     state: UnsafeCell<State>,
-    /// The application's sample callback, called by the column's walks, which the engine makes
-    /// one at a time.
-    on_sample: UnsafeCell<OnSample>,
+    /// The application's sample callback, called by the column's walks, from inside one of its own
+    /// calls too.
+    on_sample: OnSample,
     /// The scope the walks tell the miss listeners in, its host's ([`Callbacks::scope`]).
     scope: Option<CallScope>,
     /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
@@ -214,17 +212,13 @@ struct Shared<E: SubscriberHost> {
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
     /// The hold-back the machine holds samples back in, in the span beside it or in one its host
-    /// lent ([`LentCore::holding_back_in`]): a key a get is asked on, and an entry kept for its
-    /// turn, is read there by its token, where it lies, with the state let go of ([`ask_kept`],
-    /// [`walk_reentered`]). Written once, with the machine.
+    /// lent ([`LentCore::holding_back_in`]): a record a walk hands on is read there by its token,
+    /// where it lies, with the state let go of ([`hand_drain`]). Written once, with the machine.
     held: HeldAt,
     /// The periodic job of each row of the machine's table of sources, where the machine asks for
     /// one per source ([`PeriodicJobs::PerSource`]): sized by the table, so meeting a source takes
     /// no memory for its job.
     source_jobs: [SourceJob; caps::MAX_ADVANCED_SOURCES],
-    /// What the column's walks leave to do once they let go of the state, and whether one holds
-    /// it now ([`walk_machine`]).
-    afters: UnsafeCell<Afters>,
     /// The gate of each link the live samples come over, where the subscriber asked for them
     /// ([`links`]): read and written in the column's turn alone.
     #[cfg(feature = "link-history-gate")]
@@ -274,7 +268,8 @@ enum HoldOwner {
 struct HeldAt(Option<Held>);
 
 // SAFETY: a handle, written once before any walk reads it; what is read and written through it is
-// reached by the column's walks, one at a time (`ask_kept`, `walk_reentered`).
+// reached by the column's walks (`hand_drain`), one at a time save one from inside a walk on its
+// thread, which reads records apart from the one the walk around it holds by its token.
 unsafe impl Send for HeldAt {}
 // SAFETY: as `Send`.
 unsafe impl Sync for HeldAt {}
@@ -380,7 +375,7 @@ impl<E: SubscriberHost> Shared<E> {
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
             state(machine, HoldIn { held, overflow });
             addr_of_mut!((*at).held).write(HeldAt(held));
-            addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
+            addr_of_mut!((*at).on_sample).write(on_sample);
             addr_of_mut!((*at).scope).write(scope);
             left_empty(addr_of_mut!((*at).row));
             // Written where the part keeps it, the length the declaration admitted.
@@ -396,7 +391,6 @@ impl<E: SubscriberHost> Shared<E> {
             left_empty(addr_of_mut!((*at).period_ms));
             left_empty(addr_of_mut!((*at).closing));
             left_empty(addr_of_mut!((*at).source_jobs));
-            left_empty(addr_of_mut!((*at).afters));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).links).write(UnsafeCell::new(None));
             // The place's own address: the column's let-go drops the part in it and gives it back.
@@ -468,27 +462,17 @@ impl<E: SubscriberHost> Shared<E> {
     /// Hand `sample` to the application's callback.
     ///
     /// # Safety
-    /// From a walk of the machine's column, which the engine makes one at a time, and only for a
-    /// row that stands.
-    unsafe fn hand_sample(&self, sample: Delivery<'_>) {
-        // SAFETY: the caller's: no other walk reaches the callback meanwhile.
-        unsafe { (*self.on_sample.get()).call(sample) };
-    }
-
-    /// `with` the column's [`Afters`], borrowed for the call alone.
-    ///
-    /// # Safety
-    /// In the column's turn: the walks reach the afters one at a time, each for one call of this,
-    /// none of which calls out.
-    unsafe fn with_afters<R>(&self, with: impl FnOnce(&mut Afters) -> R) -> R {
-        // SAFETY: the caller's.
-        with(unsafe { &mut *self.afters.get() })
+    /// From a walk of the machine's column, inside one of its own calls too, as its maker lets it
+    /// be called ([`OnSample::lent`]).
+    fn hand_sample(&self, sample: Delivery<'_>) {
+        self.on_sample.call(sample);
     }
 }
 
-// SAFETY: the machine, the sample callback, the afters and the gates of the links are reached by
-// the engine's walks, each made by one thread at a time as the engine's column contract has them;
-// every other field is `Send` and `Sync`.
+// SAFETY: the machine and the gates of the links are reached by the engine's walks, each made by
+// one thread at a time as the engine's column contract has them, save one from inside a walk on its
+// thread, which reaches the state only once the walk around it let go of it; the sample callback is
+// called shared, as its maker lets it be; every other field is `Send` and `Sync`.
 unsafe impl<E: SubscriberHost> Sync for Shared<E> {}
 
 /// What the machine does when a get is over: a source's get names the source's row, which its
@@ -522,24 +506,14 @@ const _: () = assert!(
 );
 
 impl Finish {
-    fn run(self, state: &mut State) {
+    /// The step of the get's end, what it hands on handed by its host.
+    fn run(self, state: &mut State) -> Run {
         match self {
-            Self::History => state.finish_history(),
-            Self::Source(tag) => state.finish_recovery(tag),
+            Self::History => state.history_ended(),
+            Self::Source(tag) => state.recovery_ended(tag),
             // Its end opened its gate before the walk reached the machine.
             #[cfg(feature = "link-history-gate")]
-            Self::Link(_) => {}
-        }
-    }
-
-    /// Take back the mark of the get this finish ends, which did not go out: no end of it comes.
-    fn take_back(self, state: &mut State) {
-        match self {
-            Self::History => state.take_back_history(),
-            Self::Source(tag) => state.take_back_source(tag),
-            // The machine marks nothing for a link's get.
-            #[cfg(feature = "link-history-gate")]
-            Self::Link(_) => {}
+            Self::Link(_) => Run::NONE,
         }
     }
 
@@ -663,32 +637,15 @@ unsafe fn give_back_hold<E: SubscriberHost>(shared: &Shared<E>) {
     }
 }
 
-/// The share `shared` held samples back in, every record it holds let go of first: those its
-/// sources hold, and those its walks kept for their turn or for a get they ask on a key; the part
-/// is left holding a share of no chunk.
+/// The share `shared` held samples back in, every record its sources hold let go of first: the
+/// part is left holding a share of no chunk. A record a walk hands on is let go of by that walk,
+/// which the let-go comes after.
 ///
 /// # Safety
 /// As [`give_back_hold`]'s.
 unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> CacheTable {
-    // SAFETY: the caller's: no walk holds the state or the afters, nor will.
-    let (state, afters) = unsafe { (&mut *shared.state.get(), &mut *shared.afters.get()) };
-    state.let_go_every_held();
-    if let Some(mut held) = shared.held() {
-        while let Some(after) = afters.pop() {
-            match after {
-                After::Ask(Ask {
-                    on: AskOn::Key(word),
-                    ..
-                }) => {
-                    // SAFETY: the word was made of the token the machine kept the key by, and the
-                    // ask that carries it is let go of once, here.
-                    held.let_go(unsafe { Kept::of_word(word) });
-                }
-                After::Entry(Reentered::Lent(kept, _)) => held.let_go(kept),
-                After::Ask(_) | After::Entry(_) => {}
-            }
-        }
-    }
+    // SAFETY: the caller's: no walk holds the state, nor will.
+    unsafe { &mut *shared.state.get() }.let_go_every_held();
     // SAFETY: as above: nothing reads the share again but its taking here.
     core::mem::replace(unsafe { &mut *shared.share.get() }, CacheTable::none())
 }
@@ -706,9 +663,8 @@ unsafe fn on_live<E: SubscriberHost>(context: *mut c_void, view: &SampleRef<'_>)
 }
 
 /// A program's miss callback as a listener holds it: called by the column's walks alone
-/// ([`out_miss`]), which the engine makes one at a time, so no call overlaps another and none
-/// needs a lock of its own.
-type MissFn = UnsafeCell<Box<dyn FnMut(Miss) + Send>>;
+/// ([`tell_miss`]), from inside one of its own calls too, so it is `Fn`, called shared.
+type MissFn = Box<dyn Fn(Miss) + Send>;
 
 /// What a listener of a subscription is called with: the hole's source and count laid out as
 /// zenoh-pico's `ze_miss_t` is (the zid padded to sixteen bytes, the entity id, the count), so a C
@@ -762,9 +718,7 @@ unsafe extern "C" fn call_miss(event: *const c_void, context: *mut c_void) {
             &*context.cast::<MissFn>(),
         )
     };
-    // SAFETY: `MissFn`'s: the calls of one subscription's rows are its column's walks, made one at
-    // a time, so this call holds the callback alone.
-    unsafe { (*callback.get())(miss) };
+    callback(miss);
 }
 
 /// A listener's let-go of a program's miss callback.
@@ -1209,7 +1163,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         engine: &E,
         keyexpr: impl AsRef<str>,
         options: AdvancedSubscriberOptions,
-        on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
+        on_sample: impl Fn(Delivery<'_>) + Send + 'static,
     ) -> Result<Self, HostError> {
         Self::declare_with(
             engine,
@@ -1227,8 +1181,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         engine: &E,
         keyexpr: impl AsRef<str>,
         options: AdvancedSubscriberOptions,
-        on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
-        on_miss: impl FnMut(Miss) + Send + 'static,
+        on_sample: impl Fn(Delivery<'_>) + Send + 'static,
+        on_miss: impl Fn(Miss) + Send + 'static,
     ) -> Result<Self, HostError> {
         let subscriber = Self::declare(engine, keyexpr, options, on_sample)?;
         // Kept in the subscriber's row until the subscriber goes.
@@ -1598,11 +1552,12 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     /// gone, holds none: the callback is let go of here.
     pub fn sample_miss_listener(
         &self,
-        callback: impl FnMut(Miss) + Send + 'static,
+        callback: impl Fn(Miss) + Send + 'static,
     ) -> SampleMissListener {
-        let place: Box<MissFn> = Box::new(UnsafeCell::new(Box::new(callback)));
-        // SAFETY: the context is the boxed callback, which `call_miss` reads from the column's
-        // walks, one at a time, and `drop_miss` lets go of once, after the last call.
+        let place: Box<MissFn> = Box::new(Box::new(callback));
+        // SAFETY: the context is the boxed callback, which `call_miss` reads shared from the
+        // column's walks, from inside one of its own calls too, and `drop_miss` lets go of once,
+        // after the last call.
         let callback = unsafe {
             MissCallback::raw(
                 call_miss,
@@ -1705,6 +1660,7 @@ unsafe fn write_shared_part<E: SubscriberHost>(
                 State::write_in(
                     cell,
                     hold,
+                    host_out(place),
                     options.recovery.is_some(),
                     usize::from(history.is_some()),
                     history
@@ -1929,59 +1885,49 @@ fn ask<E: SubscriberHost>(
 /// and ask its history get; on a `Delete`, only mark it gone. The token's key is read once, by
 /// the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it refuses asks
 /// nothing; the get goes to the source's cache for a numbered publisher and to the token's own key
-/// otherwise, which the machine keeps until the get is asked.
-fn walk_late_publisher(
-    state: &mut State,
-    contract: AdvancedContract,
+/// otherwise, which the walk is lent for as long as it runs.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn walk_late_publisher<E: SubscriberHost>(
+    shared: &Shared<E>,
     token: &LivelinessSample<'_>,
     now: u64,
 ) {
-    let Some(source) = parse_heartbeat_source(contract, token.keyexpr) else {
+    let Some(source) = parse_heartbeat_source(shared.contract, token.keyexpr) else {
         return;
     };
     let key = SourceKey::of_publisher(&source);
-    if token.kind != LivelinessSampleKind::Put {
-        // A departed publisher has nothing to recover, but its retention flag is how the sweep
-        // learns it is not alive any more.
-        mark_alive(state, &source, false);
-        return;
-    }
-    let finish = match &key {
-        Some(key) => state.late_source(key, now).map(Finish::Source),
-        None => {
-            // Counted globally, since there is no source to count it against.
-            state.open_global_history_slot();
-            Some(Finish::History)
-        }
+    // SAFETY: the caller's.
+    let finish = unsafe {
+        decide(shared, |state| {
+            if token.kind != LivelinessSampleKind::Put {
+                // A departed publisher has nothing to recover, but its retention flag is how the
+                // sweep learns it is not alive any more.
+                mark_alive(state, &source, false);
+                return None;
+            }
+            let finish = match &key {
+                Some(key) => state.late_source(key, now).map(Finish::Source),
+                None => {
+                    // Counted globally, since there is no source to count it against.
+                    state.open_global_history_slot();
+                    Some(Finish::History)
+                }
+            };
+            mark_alive(state, &source, true);
+            finish
+        })
     };
-    mark_alive(state, &source, true);
     let Some(finish) = finish else {
         return;
     };
-    let on = match key {
-        Some(SourceKey::Sequenced(source)) => Some(AskOn::Source(source)),
-        _ => state
-            .keep_key(token.keyexpr)
-            .map(|kept| AskOn::Key(kept.into_word())),
+    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
+    let on = match &key {
+        Some(SourceKey::Sequenced(source)) => GetOn::Source(source.zid(), source.eid()),
+        _ => GetOn::Token(token.keyexpr),
     };
-    let Some(on) = on else {
-        // A get no key could be kept for is over before it starts.
-        finish.run(state);
-        return;
-    };
-    let asked = state.ask(Ask {
-        tag: finish.tag(),
-        on,
-        range: None,
-    });
-    if !asked {
-        if let AskOn::Key(word) = on {
-            // SAFETY: the word was made of the token the key was kept by just above, and the host
-            // kept no ask that carries it.
-            state.let_go_kept(unsafe { Kept::of_word(word) });
-        }
-        finish.take_back(state);
-    }
+    ask(shared, on, &parameters, finish);
 }
 
 /// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
@@ -1999,174 +1945,54 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
     let _ = (state, source, alive);
 }
 
-/// Hand the recovery get `request` asks for to the host, its mark taken back when it does not go
-/// out.
-// Out of line: a live sample's gap, a walked one's and a heartbeat's ask through this one body.
+/// Ask the recovery get `request` names, with the state let go of: a get the engine refuses, or
+/// that reaches nobody, ends within its asking, which takes its mark back.
+// Out of line: a live sample's gap, a heartbeat's and each periodic get ask through this one body.
 #[inline(never)]
-fn ask_recovery(state: &mut State, request: RecoveryRequest) {
-    let finish = Finish::Source(request.tag);
-    if !state.ask(ask_of_recovery(request)) {
-        finish.take_back(state);
-    }
-}
-
-/// The engine's ask of the recovery get `request` names.
-// Out of line: a recovery's ask and a periodic job's, which is handed it as a function, share
-// this one body.
-#[inline(never)]
-fn ask_of_recovery(request: RecoveryRequest) -> Ask {
-    Ask {
-        tag: Finish::Source(request.tag).tag(),
-        on: AskOn::Source(request.source),
-        range: Some(SnRange::new(request.from_sn, request.to_sn)),
-    }
+fn ask_recovery<E: SubscriberHost>(shared: &Shared<E>, request: RecoveryRequest) {
+    let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+    ask(
+        shared,
+        GetOn::Source(request.source.zid(), request.source.eid()),
+        &parameters,
+        Finish::Source(request.tag),
+    );
 }
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
 /// the subscriber has not seen of it.
-fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRef<'_>, now: u64) {
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn walk_heartbeat<E: SubscriberHost>(shared: &Shared<E>, view: &SampleRef<'_>, now: u64) {
     if view.kind != SampleKind::Put {
         return;
     }
     // Sequenced only: a heartbeat's payload IS a sequence number.
     let Some(AdvPublisherSource::Sequenced { zid, eid }) =
-        parse_heartbeat_source(contract, view.keyexpr)
+        parse_heartbeat_source(shared.contract, view.keyexpr)
     else {
         return;
     };
     let Some(last_sn) = heartbeat_number(view.payload) else {
         return;
     };
-    let request = zid
-        .entity(eid)
-        .and_then(|source| state.beacon_of(source, last_sn, now));
-    if let Some(request) = request {
-        ask_recovery(state, request);
+    let Some(source) = zid.entity(eid) else {
+        return;
+    };
+    // SAFETY: the caller's.
+    if let Some(request) = unsafe { decide(shared, |state| state.beacon_of(source, last_sn, now)) }
+    {
+        ask_recovery(shared, request);
     }
 }
 
-/// The places of a subscriber's [`Afters`] its walks' gets take at most: one in flight for each
-/// source row (its `pending_queries` gate, which keeps the row from going while it is up), the
-/// history's, the one a late publisher's token asks on its own key, and one for each link's gate
-/// ([`AFTER_LINK_ASKS`]). A get past them is not asked, its mark taken back, so the next trigger
-/// asks it again.
-const AFTER_ASKS: usize = caps::MAX_ADVANCED_SOURCES + 2 + AFTER_LINK_ASKS;
-
-/// The places of a subscriber's [`Afters`] the history gets of its links' gates take at most: one
-/// for each face a session holds, and none where no link is gated.
-#[cfg(feature = "link-history-gate")]
-const AFTER_LINK_ASKS: usize = caps::MAX_FACES;
-/// See the form of a build that gates links.
-#[cfg(not(feature = "link-history-gate"))]
-const AFTER_LINK_ASKS: usize = 0;
-
-/// The places of a subscriber's [`Afters`] the walks made from inside a walk take at most: as
-/// many as the machine has rows of sources, and one more. An entry past them is counted lost on
-/// the subscriber.
-const AFTER_ENTRIES: usize = caps::MAX_ADVANCED_SOURCES + 1;
-
-/// What a walk of the machine leaves to do once it let go of the state, in the order left.
-enum After {
-    /// A get to ask: asked with the state let go of, as a get may be answered, and end, inside
-    /// its own asking, which walks the column again.
-    Ask(Ask),
-    /// The entry of a walk made from inside the walk, by a callback it called on its thread, kept
-    /// to be walked in its turn, after the entry that walk was made inside.
-    Entry(Reentered),
-}
-
-/// An entry walked from inside a walk, as kept for its turn: what is lent with it copied into a
-/// record of the machine's hold-back apart from every chain, held by its token until it is walked.
-enum Reentered {
-    /// The record, and what it was lent as.
-    Lent(Kept, KeptAs),
-    GetEnd(u64),
-    Tick(Job),
-}
-
-/// What an entry kept for its turn was lent as ([`Reentered::Lent`]).
-#[derive(Clone, Copy)]
-enum KeptAs {
-    Sample,
-    Side(Side),
-    /// A token, its key the record.
-    Token {
-        kind: LivelinessSampleKind,
-        token_id: u64,
-    },
-    Reply,
-}
-
-/// What a subscriber's walks leave to do, first in first out, in places of the subscriber's own,
-/// counted by kind against its bound, and whether a walk holds the machine's state now: a walk
-/// made meanwhile is made from inside that one, on its thread, and is kept here for its turn.
-struct Afters {
-    /// The `len` places from `first` on, around, hold what is kept; no other place is read, so
-    /// none is written before it is kept in, and a subscriber's part is laid without them.
-    items: [MaybeUninit<After>; AFTER_ASKS + AFTER_ENTRIES],
-    first: usize,
-    len: usize,
-    asks: usize,
-    entries: usize,
-    walking: bool,
-}
-
-// SAFETY: zeroes are counts of nothing kept and no walk under way; the places are read only where a
-// count says something is kept.
-unsafe impl ZeroEmpty for Afters {}
-
-impl Afters {
-    /// None, and no walk under way.
-    #[cfg(test)]
-    fn new() -> Self {
-        // SAFETY: `ZeroEmpty`'s: the zeroes are valid, and keep nothing.
-        unsafe { MaybeUninit::zeroed().assume_init() }
-    }
-
-    /// Keep `after` last: handed back past its kind's bound, which keeps it not.
-    // Out of line: the machine's walk, a kept loan and an ask each keep an after through this one
-    // body, whose place is found by a division.
-    #[inline(never)]
-    fn push(&mut self, after: After) -> Result<(), After> {
-        let (count, bound) = match after {
-            After::Ask(_) => (&mut self.asks, AFTER_ASKS),
-            After::Entry(_) => (&mut self.entries, AFTER_ENTRIES),
-        };
-        if *count >= bound {
-            return Err(after);
-        }
-        *count += 1;
-        let at = (self.first + self.len) % self.items.len();
-        self.items[at].write(after);
-        self.len += 1;
-        Ok(())
-    }
-
-    /// The first thing kept, taken out.
-    // Out of line: the machine's walk and a part's let-go each take the first after out through
-    // this one body.
-    #[inline(never)]
-    fn pop(&mut self) -> Option<After> {
-        if self.len == 0 {
-            return None;
-        }
-        // SAFETY: the `len` places from `first` on hold what `push` wrote there, and the first
-        // is read out once, here, as `first` moves past it.
-        let after = unsafe { self.items[self.first].assume_init_read() };
-        self.first = (self.first + 1) % self.items.len();
-        self.len -= 1;
-        match after {
-            After::Ask(_) => self.asks -= 1,
-            After::Entry(_) => self.entries -= 1,
-        }
-        Some(after)
-    }
-}
-
-/// The column's walk: `entry` through the machine at the engine's time `now`, in one pass, what it
-/// lets go handed on as it goes, then what it left to do ([`Afters`]): the gets it asks, and the
-/// walks made from inside it, each in its turn. A walk made from inside one that holds the state
-/// touches nothing of it: its entry is kept for its turn.
+/// The column's walk: `entry` through the machine at the engine's time `now`. The machine decides
+/// each thing with its state borrowed for that alone ([`decide`]), and what it lets go on is
+/// handed, and the gets it asks are asked, with the state let go of, so a walk made from inside
+/// one of those calls, on its thread, walks the state at once, as zenoh-pico's does
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `static inline void __unsafe_ze_advanced_subscriber_deliver_and_flush(`).
 ///
 /// # Safety
 /// `at` is the subscriber's part ([`Shared::place`]), which the engine holds while it walks the
@@ -2182,370 +2008,189 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     };
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
-    // A sample a link's gate drops, or a link's get's end, is done with at the gate, from inside a
-    // walk too: the gates are no part of the state.
+    // A sample a link's gate drops, or a link's get's end, is done with at the gate.
     // SAFETY: the caller's: in the column's turn.
     #[cfg(feature = "link-history-gate")]
     if unsafe { links::stops(shared, &entry, now) } {
         return;
     }
-    // SAFETY: the caller's: in the column's turn.
-    if unsafe { shared.with_afters(|afters| afters.walking) } {
-        // SAFETY: as above: the walk around this one holds the state, and is inside a call it made.
-        unsafe { keep_reentered(shared, entry) };
-        return;
-    }
-    // SAFETY: as above, and no walk holds the state.
-    unsafe { step(shared, Walk::Entry(entry), now) };
-    // SAFETY: as above; each is taken up with the state let go of.
-    while let Some(after) = unsafe { shared.with_afters(Afters::pop) } {
-        match after {
-            // SAFETY: as above.
-            After::Ask(ask) => unsafe { ask_kept(shared, ask) },
-            // SAFETY: as above.
-            After::Entry(entry) => unsafe { walk_reentered(shared, entry, now) },
-        }
-    }
-}
-
-/// One step of the machine: an entry as the engine hands it, or a sample or a reply kept for its
-/// turn and read where its record lies, `live` as [`State::handle_walked`]'s.
-enum Walk<'w> {
-    Entry(Entry<'w>),
-    Kept {
-        sample: &'w WalkedSample<'w>,
-        live: bool,
-    },
-}
-
-/// Walk `walk` through the machine of `shared` at the engine's time `now`, its outs the host's,
-/// the state held for the step alone, and count what it lost that no listener is told of.
-///
-/// # Safety
-/// In the column's turn, no walk holding the state.
-// Out of line: every step of the machine, an entry's or a kept sample's, walks this one body.
-#[inline(never)]
-unsafe fn step<E: SubscriberHost>(shared: &Shared<E>, walk: Walk<'_>, now: u64) {
-    // SAFETY: the caller's.
-    unsafe { shared.with_afters(|afters| afters.walking = true) };
-    // SAFETY: the caller's: this walk is the machine's one reach now; a walk made inside a call it
-    // makes finds `walking` set and touches nothing of it.
-    let state = unsafe { &mut *shared.state.get() };
-    state.walk(host_out(shared), |state| match walk {
-        Walk::Entry(entry) => walk_entry(shared, state, entry, now),
-        Walk::Kept { sample, live } => {
-            // A recovered sample asks nothing: the get that produced it is the one in flight.
-            if let Some(request) = state.handle_walked(sample, live, now) {
-                if live {
-                    ask_recovery(state, request);
-                }
-            }
-        }
-    });
-    let lost = state.take_unattributed_losses();
-    // SAFETY: the caller's.
-    unsafe { shared.with_afters(|afters| afters.walking = false) };
-    shared.count_losses(lost);
-}
-
-/// `entry` through the machine `state` of `shared` at the engine's time `now`.
-fn walk_entry<E: SubscriberHost>(
-    shared: &Shared<E>,
-    state: &mut State,
-    entry: Entry<'_>,
-    now: u64,
-) {
+    // SAFETY (each arm): the caller's: in the column's turn, no borrow of the state standing, as
+    // none stands across a call the machine's host makes.
     match entry {
-        Entry::Sample(sample) => {
-            if let Some(request) = state.handle_live(sample, now) {
-                ask_recovery(state, request);
-            }
+        Entry::Sample(view) => {
+            let sample = WalkedSample::of(view);
+            // SAFETY: as above.
+            let run = unsafe {
+                decide(shared, |state| {
+                    state.admit(Delivery::of(&sample), true, now)
+                })
+            };
+            // SAFETY: as above.
+            unsafe { hand_run(shared, run, Some(Delivery::of(&sample))) };
         }
-        Entry::Side(Side::Heartbeat, view) => walk_heartbeat(state, shared.contract, view, now),
+        // SAFETY: as above.
+        Entry::Side(Side::Heartbeat, view) => unsafe { walk_heartbeat(shared, view, now) },
         Entry::Side(Side::LatePublishers, _) => {}
-        Entry::Token(token) => walk_late_publisher(state, shared.contract, token, now),
+        // SAFETY: as above.
+        Entry::Token(token) => unsafe { walk_late_publisher(shared, token, now) },
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
-            // upstream pairs it with. Recovered, not live: the get that produced this reply is the
-            // one in flight, so a gap here must not fan another.
+            // upstream pairs it with.
             if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
-                let _ = state.handle_recovered_reply(reply, now);
+                // SAFETY: as above.
+                unsafe { walk_reply(shared, reply, now) };
             }
         }
-        Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
+        Entry::GetEnd { tag } => {
+            // SAFETY: as above.
+            let run = unsafe { decide(shared, |state| Finish::of_tag(tag).run(state)) };
+            // SAFETY: as above.
+            unsafe { hand_run(shared, run, None) };
+        }
         Entry::Tick(job @ (Job::Periodic | Job::Source(_))) => {
-            state.ask_periodic(job, ask_of_recovery);
+            let mut from = 0;
+            // Each get is asked with the state let go of, and the next read after it.
+            // SAFETY: as above.
+            while let Some(request) =
+                unsafe { decide(shared, |state| state.periodic_next(job, &mut from)) }
+            {
+                ask_recovery(shared, request);
+            }
         }
         #[cfg(feature = "advanced-retention")]
         Entry::Tick(Job::Retention) => {
-            state.reclaim_expired_sources(now, shared.retention);
+            // SAFETY: as above.
+            unsafe {
+                decide(shared, |state| {
+                    state.reclaim_expired_sources(now, shared.retention);
+                })
+            };
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Turn(mut turn) => turn.call(shared.place()),
+        // Taken up above, before the gates.
+        Entry::Turn(_) => {}
     }
 }
 
-/// The bytes a key, or a side sample, kept for its turn is read from in one slice when its chunks
-/// hold it in several: the longest key, and a heartbeat's number past it.
-const KEPT_VIEW_BYTES: usize = caps::MAX_KEYEXPR_BYTES + 16;
-
-/// Keep `entry`, walked from inside the walk that holds the state, for its turn: what is lent
-/// with it copied into a record of the hold-back apart from every chain, held by its token. An
-/// entry the subscriber has no place or too few chunks free for is counted lost on it.
+/// A reply of a get, walked: a recovered sample, read where it lies, lent when its parts lie in
+/// one slice each ([`super::plans::recovered_record`]) and walked across its answerer's memory
+/// otherwise. Recovered, not live: the get that produced it is the one in flight, so a gap here
+/// asks no other. An error reply recovers nothing.
 ///
 /// # Safety
-/// In the column's turn, inside a call the walk holding the state made, between two of the
-/// hold-back's operations, none of which calls out: a record kept here takes only chunks no chain
-/// and no token holds.
-unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>) {
-    let token_key;
-    let (view, of) = match entry {
-        Entry::Sample(sample) => (sample, KeptAs::Sample),
-        Entry::Side(side, sample) => (sample, KeptAs::Side(side)),
-        Entry::Token(token) => {
-            token_key = key_only(token.keyexpr);
-            (
-                &token_key,
-                KeptAs::Token {
-                    kind: token.kind,
-                    token_id: token.token_id,
-                },
-            )
-        }
-        Entry::Reply { reply, .. } => {
-            // An error reply recovers nothing, and is no loss.
-            if let Some(sample) = WalkedSample::of_reply(reply) {
-                // SAFETY: the caller's.
-                unsafe { keep_lent(shared, &sample, KeptAs::Reply) };
-            }
-            return;
-        }
-        Entry::GetEnd { tag } => {
-            // SAFETY: the caller's.
-            unsafe { keep_for_turn(shared, Reentered::GetEnd(tag)) };
-            return;
-        }
-        Entry::Tick(job) => {
-            // SAFETY: the caller's.
-            unsafe { keep_for_turn(shared, Reentered::Tick(job)) };
-            return;
-        }
-        Entry::Turn(mut turn) => return turn.call(shared.place()),
+/// As [`decide`]'s.
+// Out of line: the one frame that reads a reply's record.
+#[inline(never)]
+unsafe fn walk_reply<E: SubscriberHost>(shared: &Shared<E>, reply: &ReplyRef<'_>, now: u64) {
+    let record = super::plans::recovered_record(reply);
+    let sample = match &record {
+        Some(view) => WalkedSample::of(view),
+        None => match WalkedSample::of_reply(reply) {
+            Some(sample) => sample,
+            None => return,
+        },
     };
     // SAFETY: the caller's.
-    unsafe { keep_lent(shared, &WalkedSample::of(view), of) };
-}
-
-/// Keep `sample`, lent to a walk made from inside the walk that holds the state, as a record of the
-/// hold-back for its turn as `of`: counted lost on the subscriber when too few chunks are free.
-///
-/// # Safety
-/// As [`keep_reentered`]'s.
-// Out of line: both arms of a walk that keep a lent sample keep it through this one body.
-#[inline(never)]
-unsafe fn keep_lent<E: SubscriberHost>(shared: &Shared<E>, sample: &WalkedSample<'_>, of: KeptAs) {
-    match shared.held().and_then(|mut held| held.keep(sample)) {
-        Some(kept) => {
-            // SAFETY: the caller's.
-            unsafe { keep_for_turn(shared, Reentered::Lent(kept, of)) };
-        }
-        None => shared.count_losses(1),
-    }
-}
-
-/// Keep `kept` in the subscriber's [`Afters`] for its turn: when they are full, counted lost on the
-/// subscriber, the record it holds let go of.
-///
-/// # Safety
-/// As [`keep_reentered`]'s.
-// Out of line: a get's end, a tick and a lent record are kept for their turn through this one body.
-#[inline(never)]
-unsafe fn keep_for_turn<E: SubscriberHost>(shared: &Shared<E>, kept: Reentered) {
+    let run = unsafe {
+        decide(shared, |state| {
+            state.admit(Delivery::of(&sample), false, now)
+        })
+    };
     // SAFETY: the caller's.
-    let Err(refused) = (unsafe { shared.with_afters(|afters| afters.push(After::Entry(kept))) })
-    else {
-        return;
-    };
-    if let (After::Entry(Reentered::Lent(kept, _)), Some(mut held)) = (refused, shared.held()) {
-        held.let_go(kept);
-    }
-    shared.count_losses(1);
+    unsafe { hand_run(shared, run, Some(Delivery::of(&sample))) };
 }
 
-/// Walk `entry`, kept for its turn by [`keep_reentered`], at the engine's time `now` of the walk
-/// that takes it up, read where its record lies by its token, which is let go of after.
+/// `step` with the machine of `shared` borrowed for it alone, and the samples it lost that no
+/// listener is told of counted: no call the program runs is made inside it.
 ///
 /// # Safety
-/// In the column's turn, no walk holding the state; `entry` was kept by a walk of this column.
-unsafe fn walk_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Reentered, now: u64) {
-    let (kept, of) = match entry {
-        Reentered::Lent(kept, of) => (kept, of),
-        Reentered::GetEnd(tag) => {
-            // SAFETY: the caller's.
-            unsafe { step(shared, Walk::Entry(Entry::GetEnd { tag }), now) };
-            return;
-        }
-        Reentered::Tick(job) => {
-            // SAFETY: the caller's.
-            unsafe { step(shared, Walk::Entry(Entry::Tick(job)), now) };
-            return;
-        }
-    };
-    let Some(mut held) = shared.held() else {
-        return;
-    };
-    if let Some(runs) = held.read(&kept) {
-        // SAFETY: the caller's; the record is the token's alone, so what the walk takes and gives
-        // meanwhile is other chunks.
-        unsafe { walk_kept(shared, &runs.sample(), of, now) };
-    }
-    held.let_go(kept);
-}
-
-/// Walk `sample`, kept for its turn as `of`, through the machine of `shared` at the engine's time
-/// `now`: a sample or a reply admitted where its chunks hold it, a side sample and a token's key
-/// read in one slice. A side sample longer than [`KEPT_VIEW_BYTES`] in several chunks is not
-/// walked, as no heartbeat is.
-///
-/// # Safety
-/// As [`walk_reentered`]'s.
-// Out of line: the one frame that reads a kept key or side sample in one slice.
-#[inline(never)]
-unsafe fn walk_kept<E: SubscriberHost>(
+/// In the column's turn, no borrow of the state standing: a walk made from inside a call its host
+/// made finds none, as each ends before a call.
+unsafe fn decide<E: SubscriberHost, R>(
     shared: &Shared<E>,
-    sample: &WalkedSample<'_>,
-    of: KeptAs,
-    now: u64,
+    step: impl FnOnce(&mut State) -> R,
+) -> R {
+    // SAFETY: the caller's: this is the state's one borrow, for the step alone.
+    let state = unsafe { &mut *shared.state.get() };
+    let decided = step(state);
+    let lost = state.take_unattributed_losses();
+    shared.count_losses(lost);
+    decided
+}
+
+/// Hand on what a step decided ([`Run`]), in order: the records it holds back that go first,
+/// `lent`, the sample the step was handed, when it goes, the records that follow, and then the
+/// recovery its source asks for, the state let go of before each call.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a live sample's step, a reply's and a get's end hand on through this one body.
+#[inline(never)]
+unsafe fn hand_run<E: SubscriberHost>(
+    shared: &Shared<E>,
+    mut run: Run,
+    lent: Option<Delivery<'_>>,
 ) {
-    let mut bytes = [0u8; KEPT_VIEW_BYTES];
-    let view;
-    let token;
-    let walk = match of {
-        KeptAs::Sample => Walk::Kept { sample, live: true },
-        KeptAs::Reply => {
-            // As a reply walked in its own turn ([`walk_entry`]).
-            let base = shared.base();
-            if !sample
-                .keyexpr_in(&mut bytes)
-                .is_some_and(|key| wz_session_core::keyexpr_match::keyexpr_intersects(base, key))
-            {
-                return;
-            }
-            Walk::Kept {
-                sample,
-                live: false,
-            }
-        }
-        KeptAs::Side(side) => {
-            view = match sample.flat() {
-                Some(view) => view,
-                None if sample.whole_len() <= bytes.len() => sample.copy_whole(&mut bytes),
-                None => return,
-            };
-            Walk::Entry(Entry::Side(side, &view))
-        }
-        KeptAs::Token { kind, token_id } => {
-            let Some(keyexpr) = sample.keyexpr_in(&mut bytes) else {
-                return;
-            };
-            token = LivelinessSample {
-                kind,
-                keyexpr,
-                token_id,
-            };
-            Walk::Entry(Entry::Token(&token))
-        }
-    };
-    // SAFETY: the caller's.
-    unsafe { step(shared, walk, now) };
-}
-
-/// Ask `ask`, which a walk of the machine handed its host, with the state let go of.
-///
-/// # Safety
-/// In the column's turn, no walk holding the state; a key `ask` names was kept by the machine
-/// for it, which is let go of here.
-unsafe fn ask_kept<E: SubscriberHost>(shared: &Shared<E>, ask: Ask) {
-    let finish = Finish::of_tag(ask.tag);
-    #[cfg(feature = "link-history-gate")]
-    if let Finish::Link(ticket) = finish {
+    if let Some(mut drain) = run.first() {
         // SAFETY: the caller's.
-        unsafe { links::ask_now(shared, ticket) };
-        return;
+        unsafe { hand_drain(shared, &mut drain) };
     }
-    let parameters = match ask.range {
-        Some(range) => GetParameters::recovery(shared.contract, range.from(), range.to()),
-        None => GetParameters::history(shared.contract, shared.late.0, shared.late.1),
-    };
-    match ask.on {
-        AskOn::History => self::ask(shared, GetOn::History, &parameters, finish),
-        AskOn::Source(source) => self::ask(
-            shared,
-            GetOn::Source(source.zid(), source.eid()),
-            &parameters,
-            finish,
-        ),
-        AskOn::Key(word) => {
-            // SAFETY: the caller's: the word was made of the token the machine kept the key by,
-            // and the ask that carries it is taken up once, here.
-            let kept = unsafe { Kept::of_word(word) };
-            let Some(mut held) = shared.held() else {
-                finish_get(shared, finish);
-                return;
-            };
-            {
-                let runs = held.read(&kept);
-                let sample = runs.as_ref().map(HeldRuns::sample);
-                let mut bytes = [0u8; caps::MAX_KEYEXPR_BYTES];
-                match sample
-                    .as_ref()
-                    .and_then(|sample| sample.keyexpr_in(&mut bytes))
-                {
-                    Some(key) => self::ask(shared, GetOn::Token(key), &parameters, finish),
-                    None => finish_get(shared, finish),
-                }
+    if let Some(sample) = lent {
+        // SAFETY: the caller's.
+        if let Some(miss) = unsafe { decide(shared, |state| state.lent_goes(&run)) } {
+            if let Some(miss) = miss {
+                tell_miss(shared, miss);
             }
-            // The walks the get made inside its asking let go of the state, and took and gave
-            // other chunks than the key's.
-            held.let_go(kept);
+            shared.hand_sample(sample);
+        }
+    }
+    if let Some(mut drain) = run.then() {
+        // SAFETY: the caller's.
+        unsafe { hand_drain(shared, &mut drain) };
+    }
+    if let Some(tag) = run.ask_after() {
+        // SAFETY: the caller's.
+        if let Some(request) = unsafe { decide(shared, |state| state.recovery_after(tag)) } {
+            ask_recovery(shared, request);
         }
     }
 }
 
-/// The outs a walk of `shared`'s machine hands on through: the program's sample callback, the
-/// miss listeners of its row, its sources' jobs, and its [`Afters`] for the gets it asks.
-fn host_out<E: SubscriberHost>(shared: &Shared<E>) -> HostOut {
-    // SAFETY: each out reads the part, which the engine holds while it walks the column, through a
-    // shared borrow, on the walk's thread, in the column's turn.
-    unsafe {
-        HostOut::new(
-            shared.place().cast_const().cast::<()>(),
-            out_sample::<E>,
-            out_miss::<E>,
-            out_job::<E>,
-            out_ask::<E>,
-        )
+/// Hand on each record `drain` takes out of its source's chain, the hole before it told first:
+/// read where it lies by its token, which keeps its chunks apart from every chain while the
+/// program's callback runs, and let go of after.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: every drain of a step hands its records on through this one body.
+#[inline(never)]
+unsafe fn hand_drain<E: SubscriberHost>(shared: &Shared<E>, drain: &mut Drain) {
+    // SAFETY: the caller's.
+    while let Some(out) = unsafe { decide(shared, |state| state.next_out(drain)) } {
+        if let Some(miss) = out.miss {
+            tell_miss(shared, miss);
+        }
+        let Some(mut held) = shared.held() else {
+            return;
+        };
+        if let Some(runs) = held.read(&out.kept) {
+            shared.hand_sample(Delivery::of(&runs.sample()));
+        }
+        held.let_go(out.kept);
     }
 }
 
-/// Hand `sample` to the program's callback.
-///
-/// # Safety
-/// `at` is the part of a walk under way ([`host_out`]).
-unsafe fn out_sample<E: SubscriberHost>(at: *const (), sample: Delivery<'_>) {
-    // SAFETY: the caller's: the walks of the column are made one at a time.
-    unsafe { held::<E>(at.cast_mut().cast::<c_void>()).hand_sample(sample) };
+/// The job outlet of the machine of the part `at`: its sources' periodic jobs.
+fn host_out<E: SubscriberHost>(at: NonNull<Shared<E>>) -> HostOut {
+    // SAFETY: the out reads the part, which the engine holds while it walks the column, through a
+    // shared borrow, from a step of a walk.
+    unsafe { HostOut::new(at.as_ptr().cast_const().cast::<()>(), out_job::<E>) }
 }
 
 /// Tell `miss` to the listeners of the subscription's row, the program's and its host's alike, in
 /// its host's scope.
-///
-/// # Safety
-/// As [`out_sample`]'s.
-unsafe fn out_miss<E: SubscriberHost>(at: *const (), miss: Miss) {
-    // SAFETY: the caller's.
-    let shared = unsafe { held::<E>(at.cast_mut().cast::<c_void>()) };
+fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
     let event = MissEvent::of(miss);
     let event = core::ptr::from_ref(&event).cast::<c_void>();
     let mut tell = || {
@@ -2562,7 +2207,7 @@ unsafe fn out_miss<E: SubscriberHost>(at: *const (), miss: Miss) {
 /// Start or stop the periodic job of a source of the machine: whether a start started it.
 ///
 /// # Safety
-/// As [`out_sample`]'s.
+/// `at` is the part of a walk under way ([`host_out`]).
 unsafe fn out_job<E: SubscriberHost>(at: *const (), job: JobOut) -> bool {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at.cast_mut().cast::<c_void>()) };
@@ -2572,19 +2217,6 @@ unsafe fn out_job<E: SubscriberHost>(at: *const (), job: JobOut) -> bool {
             stop_source_job(shared, word);
             true
         }
-    }
-}
-
-/// Keep `ask` in the subscriber's [`Afters`], asked once the walk let go of the state: whether
-/// it was kept.
-///
-/// # Safety
-/// As [`out_sample`]'s.
-unsafe fn out_ask<E: SubscriberHost>(at: *const (), ask: Ask) -> bool {
-    // SAFETY: the caller's: in the column's turn.
-    unsafe {
-        held::<E>(at.cast_mut().cast::<c_void>())
-            .with_afters(|afters| afters.push(After::Ask(ask)).is_ok())
     }
 }
 

@@ -46,6 +46,8 @@ use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
+#[cfg(feature = "listen")]
+use crate::faces::FoundPorts;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
@@ -928,26 +930,23 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
-    /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
-    /// peer comes; a port whose open is still under way does not listen yet), or a group it
-    /// joined (a group whose join is still under way is not joined yet,
-    /// `GroupRecord::joined`). A client whose router went away holds none until a dial of it
-    /// succeeds again.
+    /// one: a face that stands, `faces_standing` being how many do as the session counts them
+    /// (its link up and the session over it not seen to end), a port it listens on (a peer's
+    /// unicast transport stands before any peer comes; a port whose open is still under way does
+    /// not listen yet), or a group it joined (a group whose join is still under way is not joined
+    /// yet, `GroupRecord::joined`). A client whose router went away holds none until a dial of it
+    /// succeeds again, nor does one whose router's session ended over a link not yet let go of:
+    /// what it sends there reaches no session.
     pub fn holds_transport<#[cfg(feature = "group")] 'g>(
         &self,
-        rows: &FaceRowsOf<T>,
+        faces_standing: usize,
         #[cfg(feature = "group")] groups: impl IntoIterator<Item = &'g GroupOf<T>>,
     ) -> bool {
         #[cfg(feature = "group")]
         if groups.into_iter().any(GroupRecord::joined) {
             return true;
         }
-        #[cfg(feature = "listen")]
-        if self.links.ports_listening() {
-            return true;
-        }
-        rows.placed()
-            .any(|(_, place)| place.face.up(place.row).is_some())
+        faces_standing != 0 || self.links.ports_listening()
     }
 
     /// Listen on every endpoint the config lists. [`TransportRefusal::Listen`] for the first that
@@ -1337,7 +1336,8 @@ impl<T: TransportFaces> TransportState<T> {
         })
     }
 
-    /// The next connection that waits on the ports the session listens on, from port `*at` on,
+    /// The next connection that waits on the ports the session listens on: first on the ports
+    /// `found` names, each asked until it holds none, then from port `*at` on,
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
@@ -1351,10 +1351,25 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn next_accepted(
         &mut self,
         at: &mut usize,
+        found: &mut FoundPorts<'_>,
     ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
-        while let Some(accepted) = self.links.accept_at(*at) {
+        loop {
+            let found_row = found.row();
+            let accepted = match self
+                .links
+                .accept_at(found_row.unwrap_or(*at), found_row.is_some())
+            {
+                Some(accepted) => accepted,
+                // A row past the ports' rows names no port of the session's.
+                None if found_row.is_some() => {
+                    found.pass();
+                    continue;
+                }
+                None => return None,
+            };
             match accepted {
                 Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
+                Accepted::Idle | Accepted::Broken if found_row.is_some() => found.pass(),
                 Accepted::Idle | Accepted::Broken => *at = at.saturating_add(1),
                 Accepted::Refused(row, why) => {
                     return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
@@ -1364,7 +1379,6 @@ impl<T: TransportFaces> TransportState<T> {
                 }
             }
         }
-        None
     }
 
     /// Whether a group took a datagram its next step reads (`group`): it is stepped again at
