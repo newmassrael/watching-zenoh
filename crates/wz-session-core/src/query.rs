@@ -4212,7 +4212,7 @@ mod tests {
         rows: &mut crate::query_rows::FinalHolds<P>,
     ) -> Vec<(crate::wire_id::RequestId, QosLevel)> {
         let mut owed = Vec::new();
-        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        rows.take_owed(1, |rid, qos| owed.push((rid, qos)));
         owed
     }
 

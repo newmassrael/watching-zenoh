@@ -1626,7 +1626,7 @@ where
             let due = holds
                 .lock()
                 .ok()
-                .and_then(|mut holds| holds.end_arrival(WIRE_QUERIES, rid));
+                .and_then(|mut holds| holds.release(WIRE_QUERIES, rid));
             if let Some(qos) = due {
                 send(rid, qos);
             }
