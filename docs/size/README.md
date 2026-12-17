@@ -13,7 +13,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 151,069 to 233,793 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 151,069 to 233,943 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -30,7 +30,7 @@ Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that nam
 | sessions | inbound | P | 8,915 | 2,759 | 3.23 | 6,156 | AX-2a (landed), AX-6 (not-started), D1-left (landed), D1.5c (landed), D7-R2 (folded), LR-1 (landed), LR-6 (not-started), OL-2b (not-started), OL-3b (not-started), OL-8b (not-started), WW-RL (folded), WW-U (folded), codec-C6 (branch), img-S1 (folded), left-read (not-started), rem-U2 (landed), rx-route (withdrawn), site-R1 (landed) |
 | driver | multicast | W | 8,921 | 4,159 | 2.14 | 4,762 | AX-3 (folded), D2-left (landed), G0-L (not-started), G0-a (folded), G0-b (folded), G0-c (folded), G0-d (landed), G0-e (not-started), G0-f (not-started), G0-g (not-started), G0-o (not-started), GK2 (landed), GK2c (landed), GK3 (landed), GK3c (landed), GK4 (landed), GK5a (landed), GK5b (landed), GK5c (landed), GKN-1 (landed), GKN-2 (landed), GKN-3 (landed), GKN-4 (folded), GKN-5 (folded), OL-6c (not-started), OL-8c (not-started), WS-2 (not-started), group-declare-writer (withdrawn), group-final-drop (withdrawn), group-turn (landed), img-S2 (folded), left-reread (not-started) |
 | driver | read-turn | P | 5,691 | 953 | 5.97 | 4,738 | AX-1 (folded), B1a (landed), D1-left (landed), D1.5c (landed), LR-1 (landed), LR-2 (folded), LR-3 (folded), LR-4 (folded), LR-5 (folded), LR-6 (not-started), OL-3b (not-started), OL-6a (not-started), OL-8b (not-started), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S1R-2 (landed), S1R-3 (landed), S1R-4 (landed), S1R-5 (landed), WW-L (landed), WW-R1 (not-started), WW-R2 (not-started), WW-RL (folded), WW-ROW (not-started), WW-U (folded), edge-LK3 (landed), edge-LK3a (withdrawn), img-S1 (folded), irb-R1 (landed), l3-W1 (not-started), left-read (not-started), rem-E5 (landed), rem-P7 (folded), site-R1 (landed) |
-| heap | heap | M | 5,915 | 1,521 | 3.89 | 4,394 | D5-left (landed), WW-H (not-started), img-S5 (folded), left-heap (not-started) |
+| heap | heap | M | 5,915 | 1,521 | 3.89 | 4,394 | D5-left (landed), WW-H (not-started), WW-H1 (landed), WW-H2 (not-started), img-S5 (folded), left-heap (not-started) |
 | sessions | text | P | 4,020 | 0 | - | 4,020 | OL-7 (folded), OL-8g (not-started), WS-2 (not-started), img-S10 (folded), left-text (not-started), rem-E4 (landed), rem-P5 (landed), text-1 (landed), text-2 (landed) |
 | transport | rest | unread | 4,291 | 400 | 10.73 | 3,891 | D8-left (landed), OL-1 (folded), OL-4b (not-started), OL-5 (not-started), OL-8f (not-started), OL-8j (not-started), S4-rest (folded), WP-8 (not-started), WS-1 (landed), WS-3 (not-started), WS-F (folded), WW-R1 (not-started), WW-R2 (not-started), WW-RL (folded), WW-S (not-started), WW-U (folded), cap-D (landed), cap-F (landed), img-S7 (folded), rem-P8 (withdrawn) |
 | driver | peers | P | 3,271 | 605 | 5.41 | 2,666 | B1a (landed), OL-1 (folded), S1R-1 (withdrawn), S1R-2 (landed), S1R-4 (landed), S1R-6 (landed), S1R-7 (landed), S1R-8 (landed), WS-F (folded), WW-E (not-started), WW-R2 (not-started), WW-RL (folded), WW-ROW (not-started), WW-U (folded), cap-B (landed), cap-C (landed), census-A1p (landed), cfg-L1 (not-started), e2d-T2-3 (landed), e2d-T2-4 (withdrawn), e2d-T2-5 (landed), pp-F2 (landed), rem-P8 (withdrawn) |
@@ -95,7 +95,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 182,415 B against zenoh-pico 171,429 B (1.06); at 1.0 wz is 171,429 B, 10,986 B less.
 
-Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 59,936 to 97,619 B.
+Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 59,936 to 97,769 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -108,7 +108,7 @@ Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name
 | sessions | text | P | 2,722 | 0 | - | 2,722 | OL-7 (folded), WS-2 (not-started), img-S10 (folded), left-text (not-started), rem-E4 (landed), rem-P5 (landed), text-1 (landed), text-2 (landed) |
 | driver | read-turn | P | 2,730 | 887 | 3.08 | 1,843 | B1a (landed), D1-left (landed), D1.5c (landed), LR-2 (folded), LR-4 (folded), OL-3b (not-started), OL-6a (not-started), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S1R-2 (landed), S1R-3 (landed), S1R-4 (landed), S1R-5 (landed), WW-L (landed), edge-LK3 (landed), edge-LK3a (withdrawn), img-S1 (folded), irb-R1 (landed), l3-W1 (not-started), left-read (not-started), rem-E3 (landed), rem-E5 (landed), rem-P7 (folded), site-R1 (landed) |
 | sessions | transport | P | 1,471 | 28 | 52.54 | 1,443 | D1-left (landed), LR-4 (folded), OL-6a (not-started), OL-6b (not-started), S3-1c (folded), S3-5 (landed), S3-5b (not-started), left-read (not-started) |
-| heap | heap | M | 2,932 | 1,521 | 1.93 | 1,411 | D5-left (landed), img-S5 (folded), left-heap (not-started) |
+| heap | heap | M | 2,932 | 1,521 | 1.93 | 1,411 | D5-left (landed), WW-H1 (landed), WW-H2 (not-started), img-S5 (folded), left-heap (not-started) |
 | driver | peers | P | 1,644 | 257 | 6.40 | 1,387 | B1a (landed), OL-1 (folded), S1R-1 (withdrawn), S1R-2 (landed), S1R-4 (landed), S1R-6 (landed), S1R-7 (landed), S1R-8 (landed), WS-F (folded), cap-B (landed), cap-C (landed), cfg-L1 (not-started), close-D1 (landed), e2d-T2-3 (landed), e2d-T2-4 (withdrawn), e2d-T2-5 (landed), pp-F2 (landed), rem-P8 (withdrawn) |
 | transport | rest | unread | 1,363 | 8 | 170.38 | 1,355 | D8-left (landed), OL-1 (folded), OL-4b (not-started), OL-5 (not-started), S4-rest (folded), WS-F (folded), cap-D (landed), cap-F (landed), img-S7 (folded), rem-P8 (withdrawn) |
 | driver | rest | unread | 1,322 | 48 | 27.54 | 1,274 | D8-left (landed), OL-1 (folded), OL-4b (not-started), OL-5 (not-started), S4-rest (folded), WS-F (folded), cap-D (landed), cap-F (landed), img-S7 (folded), rem-P8 (withdrawn) |
@@ -355,6 +355,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | S3-1e: a send's wait for room is one walk of the lines and one hold of the links | landed `69c9991abb` | publish-tx | pico-api-coop-nostd, pico-client-coop-nostd | - | pico-api-coop-nostd=-1454, pico-client-coop-nostd=-30 | [steps/s3-1-one-put-record.md 7](steps/s3-1-one-put-record.md) | perfput |
 | S3-5: a put is one walk of its links: decided once, each face sent by one body | landed `ac00d513fe` | publish-tx, transport, links | * | 7,398 to 18,830 | - | [steps/s3-5-one-walk-of-a-put.md 3](steps/s3-5-one-walk-of-a-put.md) | put-walk |
 | WS-1: the faces' watchers one table: a listener a row of the session's plane | landed `Ic8b7f7f94e9` | rest, declare, links, connectivity | pico-api-coop-nostd | 1,500 to 2,200 | pico-api-coop-nostd=-2228 | [win-design/win-sessions.md 4.1](win-design/win-sessions.md) | ws-conn-1216 |
+| WW-H1: the byte cells a class of one shared free list, its link width chosen at build | landed `Ie42168e3d04` | heap | pico-api-coop-nostd, pico-client-coop-nostd | 300 to 700 | pico-client-coop-nostd=+864, pico-api-coop-nostd=+968 | [steps/one-store-of-chunks.md 0](steps/one-store-of-chunks.md) | session-open-s1c-1216 |
 | WW-L: one link flow: a stream's and a datagram's link one body, the framing its data | landed `cd204b2f67` | links, read-turn, publish-tx | pico-api-coop-nostd, pico-client-coop-nostd | 800 to 2,000 | pico-api-coop-nostd=-576, pico-client-coop-nostd=-488 | [win-design/win-wire.md 5.1](win-design/win-wire.md) | link-slots |
 | abi-6a-1: the ABI's places the facade's own tables, none of them the engine's | landed `cdb33353a0` | open-close, declare | * | - | - | [docs/design/abi-places-at-the-facade.md 8](../design/abi-places-at-the-facade.md) | sessionsback |
 | abi-6a-1d: the advanced caches' memory lent by the layer that keeps it | landed `3e14e6fc53` | open-close, advanced | * | - | - | [docs/design/abi-places-at-the-facade.md 3.6](../design/abi-places-at-the-facade.md) | sessionsback |
@@ -500,7 +501,8 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | WS-3: the scout one stepped body over the stack's datagram sockets | not-started | scouting, rest | pico-api-coop-nostd, pico-peer-coop | 1,200 to 1,800 | - | [win-design/win-sessions.md 4.3](win-design/win-sessions.md) | ws-text-scout-1216 |
 | WS-4: the advanced subscriber and publisher rows of the session's tables | not-started | advanced | pico-api-coop-nostd | 1,000 to 2,100 | - | [win-design/win-sessions.md 4.4](win-design/win-sessions.md) | ws-adv-1216 |
 | WW-E: one transport chart: a link and its session one machine, its deadlines its states | not-started | transport, platform, peers | pico-api-coop-nostd | 3,200 to 5,390 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | unowned |
-| WW-H: one store of blocks: every fixed place a chunk of one table, one count head | not-started | heap, open-close | pico-api-coop-nostd | 2,800 to 4,300 | - | [win-design/win-wire.md 7](win-design/win-wire.md) | unowned |
+| WW-H: one store of blocks: every fixed place a chunk of one table, one count head | not-started | heap, open-close | pico-api-coop-nostd | 2,800 to 4,300 | - | [steps/one-store-of-chunks.md 0](steps/one-store-of-chunks.md) | session-open-s1c-1216 |
+| WW-H2: a link cell's head keeps a one-word claim of its table, its place the head's | not-started | heap | pico-api-coop-nostd, pico-client-coop-nostd | 0 to 150 | - | [steps/one-store-of-chunks.md 0](steps/one-store-of-chunks.md) | session-open-s1c-1216 |
 | WW-R1: the life stepped by what meets it, never looked at: no look a row | not-started | read-turn, rest | pico-api-coop-nostd | 5,000 to 7,500 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | unowned |
 | WW-R2: the reader the row's only writer: no try and no debt of a face's place | not-started | read-turn, peers, rest | pico-api-coop-nostd | 1,000 to 2,000 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | unowned |
 | WW-ROW: the transport is the row: one record a link, written once, its layers' views gone | not-started | peers, read-turn, links, transport | pico-api-coop-nostd | 2,150 to 2,950 | - | [steps/ww-u-row.md 5](steps/ww-u-row.md) | link-slots |
@@ -637,6 +639,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/mcu-heap-over-pico.md](steps/mcu-heap-over-pico.md) | MCU heap over zenoh-pico: what each arm holds, and the structure for each term | - |
 | [steps/one-declaration-writer.md](steps/one-declaration-writer.md) | One writer of every declaration a session sends, in every form (one-declaration-writer) | - |
 | [steps/one-session-config.md](steps/one-session-config.md) | cfg-L1: one session config the runtime holds, each link borrowing it | - |
+| [steps/one-store-of-chunks.md](steps/one-store-of-chunks.md) | WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders | - |
 | [steps/panic-report-parts.md](steps/panic-report-parts.md) | a panic's report written as its parts, with no buffer and no formatting state | - |
 | [steps/peer-one-form.md](steps/peer-one-form.md) | The peer and the client in one form: one body for each duty, the client a table of one face | - |
 | [steps/peer-proportion.md](steps/peer-proportion.md) | The peer step in proportion: what it adds over the client, by owner, and the structure that brings it to zenoh-pico's order (peer-proportion) | - |
