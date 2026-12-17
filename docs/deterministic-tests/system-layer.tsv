@@ -287,6 +287,7 @@ crates/wz-node-time/src/instruments.rs::tests	pending	clock,thread	owed a move t
 crates/wz-node-time/src/time_base.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-open-plan/src/auth_statement.rs::pubkey_tests	pending	random	owed a move to the simulated world (census 2026-12-10): entropy from a seed the test names
 crates/wz-open-plan/src/pubkey_identity.rs::tests	pending	random	owed a move to the simulated world (census 2026-12-10): entropy from a seed the test names
+crates/wz-own/src/fatal.rs::tests	system	process	the kernel's trap, and a release at no holder that reaches it, each run as a child process of the test binary: the end of a process by a fault, not by a panic, is the subject; runs a process of its own
 crates/wz-packet-socket/src/live_capture.rs::tests	pending	clock,socket	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); links from the simulated world's transport, no host socket
 crates/wz-packet-socket/src/raweth_socket.rs::tests	pending	socket	owed a move to the simulated world (census 2026-12-10): links from the simulated world's transport, no host socket
 crates/wz-platform/src/caller_span.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject

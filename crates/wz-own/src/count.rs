@@ -9,7 +9,7 @@
 
 use core::ptr::NonNull;
 
-use crate::sync::{AtomicUsize, Ordering};
+use crate::sync::{fence, AtomicUsize, Ordering};
 
 /// A count past which a count taken is given straight back: no program holds that many at once, so
 /// a count this high is one of holders that were forgotten, and what it keeps is kept for ever
@@ -89,10 +89,9 @@ impl DynCount {
     /// Give back a count; the last one runs what the count was made with. Out of line: every
     /// holder's drop, of every held type, gives its count back through this one body.
     ///
-    /// A count at no holder is left there and not wrapped to the ceiling, where every reach would
-    /// take a holder of what its last holder let go of. Such a release gives back a count no one
-    /// took, which no `Owed` can (each is one count taken): a test build stops there, and a release
-    /// build, total, does nothing for it.
+    /// A release where no holder was left gives back a count no one took, which no `Owed` can (each
+    /// is one count taken): the kernel is broken there, and the program ends (`fatal::trap`). The
+    /// wrapped word it leaves is read by nothing, since nothing runs after.
     ///
     /// # Safety
     /// `this` is a live count the caller holds one of, given back here once; the caller reads
@@ -101,26 +100,17 @@ impl DynCount {
     pub(crate) unsafe fn release(this: NonNull<Self>) {
         // SAFETY: the caller holds a count, so the place is live.
         let kept = unsafe { this.as_ref() };
-        let mut held = kept.count.load(Ordering::Relaxed);
-        loop {
-            let Some(less) = held.checked_sub(1) else {
-                debug_assert_ne!(held, 0, "a count given back where no holder was left");
-                return;
-            };
-            // Release orders this holder's use before what the last runs; Acquire on the last
-            // orders every other holder's.
-            match kept
-                .count
-                .compare_exchange_weak(held, less, Ordering::AcqRel, Ordering::Relaxed)
-            {
-                Ok(_) => break,
-                Err(now) => held = now,
+        // Release orders this holder's use before what the last runs; the last's Acquire fence
+        // orders every other holder's.
+        match kept.count.fetch_sub(1, Ordering::Release) {
+            0 => crate::fatal::trap(),
+            1 => {
+                fence(Ordering::Acquire);
+                let last = kept.last;
+                // SAFETY: no holder is left, so `last` is the one user of the place.
+                unsafe { last(this) }
             }
-        }
-        if held == 1 {
-            let last = kept.last;
-            // SAFETY: no holder is left, so `last` is the one user of the place.
-            unsafe { last(this) }
+            _ => {}
         }
     }
 }
@@ -214,15 +204,23 @@ mod tests {
         assert_eq!(count.holders(), 0);
     }
 
-    /// A release on a count of no holder gives back a count no one took: a test build stops there
-    /// and the word is not wrapped. Turned red by a release that wraps the word (the test build's
-    /// stop is missing) or that runs `last` again.
-    #[cfg(debug_assertions)]
+    /// A release on a count of no holder gives back a count no one took: the program ends there by
+    /// the kernel's trap, in a build with assertions and one without alike, and runs nothing after.
+    /// Turned red by a release that leaves the word, wraps it and goes on, or panics (the child
+    /// passes, or exits with the harness's failure code).
+    #[cfg(any(unix, windows))]
     #[test]
-    #[should_panic(expected = "a count given back where no holder was left")]
-    fn a_release_at_no_holder_stops_a_test_build() {
-        let count = count_of(0);
-        // SAFETY: deliberately breaks the contract this test reads the guard of; the place is live.
-        unsafe { DynCount::release(NonNull::from(&count)) };
+    #[cfg_attr(miri, ignore)]
+    fn a_release_at_no_holder_ends_the_program() {
+        if crate::fatal::tests::in_child() {
+            let count = count_of(0);
+            // SAFETY: deliberately breaks the contract this test reads the end of; the place is
+            // live.
+            unsafe { DynCount::release(NonNull::from(&count)) };
+            return;
+        }
+        crate::fatal::tests::ends_by_the_trap(
+            "count::tests::a_release_at_no_holder_ends_the_program",
+        );
     }
 }

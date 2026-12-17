@@ -14,7 +14,8 @@
 //! [`Owed::another_of`]), where a held value's count lies ([`CountLayout`]) and a child's
 //! reference to the parent it lies under, which counts nothing ([`Under::of`]), are the trusted
 //! surface left, each an `unsafe` its caller states the contract of. A parent retires those
-//! children first, in its last holder's run ([`RetiresFirst`]).
+//! children first, in its last holder's run ([`RetiresFirst`]). A broken invariant found at run
+//! time, a count given back where no holder was left, ends the program by one body ([`trap`]).
 //!
 //! Every atomic of the kernel goes through one module (`sync`), which a test build with
 //! `--cfg loom` makes loom's, so loom searches the interleavings of the counts and the claims
@@ -37,6 +38,7 @@ mod sync;
 
 pub mod claim;
 pub mod count;
+pub mod fatal;
 pub mod owed;
 pub mod under;
 
@@ -47,5 +49,6 @@ mod sequences;
 
 pub use claim::{Claim, ClaimCell};
 pub use count::{DynCount, MOST_HOLDERS};
+pub use fatal::trap;
 pub use owed::{CountLayout, Owed};
 pub use under::{RetiresFirst, Under};

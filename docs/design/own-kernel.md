@@ -204,7 +204,7 @@ modules, each the owner of one contract:
 | `lent` | a place of an arena lent once, by its generation | `Lent<'a, T>`, `LendSlot` (step OK-4a) |
 | `zero` | the all-zero-valid promise | `unsafe trait ZeroEmpty`, `zero_empty!` (step OK-4b) |
 | `raw` | the counts a C program holds by pointer, which no Rust type can carry | `unsafe fn retain_raw`, `release_raw`, `upgrade_raw` (the doors' face) |
-| `fatal` | the end of the program for a broken invariant (OK-2) | `fn trap() -> !` |
+| `fatal` | the end of the program for a broken invariant (OK-2): one faulting instruction per architecture, or Windows' fast fail; an architecture it names none for does not build | `fn trap() -> !` |
 
 ### 3.2 The evidence token (typestate)
 
@@ -322,11 +322,12 @@ policy: a count past the bound is leaked, never wrapped), since a leak is safe.
 
 The trap's conditions, as ruled:
 
-- **not a panic.** No unwinding, no formatting, no string: `std::process::abort()` with `std`, and
-  without it one instruction the processor faults on, written with `asm!` because
-  `core::intrinsics::abort` is unstable (`udf` on Arm, `ud2` on x86, `unimp` on RISC-V; on
-  Windows without `std`, the fast-fail interrupt `int 0x29` with `FAST_FAIL_FATAL_APP_EXIT`, which
-  nothing in the process intercepts). A panic would unwind in a `std` build and run the drops of
+- **not a panic.** No unwinding, no formatting, no string: one instruction the processor faults on,
+  in every build (the kernel has no `std` face, and a hosted process ends by the same fault, `SIGILL`
+  on a Unix host), written with `asm!` because `core::intrinsics::abort` is unstable
+  (`udf` on Arm, `ud2` on x86, `unimp` on RISC-V, wasm's `unreachable`; on Windows the fast fail,
+  `int 0x29` or Arm64's `brk #0xf003` with `FAST_FAIL_FATAL_APP_EXIT`, which nothing in the process
+  intercepts). A panic would unwind in a `std` build and run the drops of
   values whose counts are already wrong, and would put a panic path where the no-panic gate (P6)
   reads none.
 - **one fatal statement in the repository.** The process-ending statements that stand today
@@ -365,7 +366,7 @@ bound as its own policy, so the policy is written once and named, not repeated.
 |---|---|---|
 | I1 | the count equals the number of live `Owed` of it | type (3.2: `Owed` affine, private constructor); Kani: for every sequence of `first`, `another`, `retain_live`, drop and `into_raw`/`from_raw` up to length 8 over 3 holders, the word equals the model's live set; the exhaustive enumeration below; the fix's seeded test (64 seeds of 256 steps) kept |
 | I2 | no holder exists on a path where no count was taken | type (a holder carries an `Owed`, made by `Count` alone); a `compile_fail` doctest per holder type that writes the `then_some` shape |
-| I3 | a count is never given back below zero; reached, the program ends | OK-1: unreachable by type, Kani proves it over every sequence without `from_raw` and `another_of`; until OK-2 a test build stops on the guard (`count::a_release_at_no_holder_stops_a_test_build`); OK-2: `fatal::trap` in the release; a test under `std` that `from_raw` twice aborts (in a child process) |
+| I3 | a count is never given back below zero; reached, the program ends | OK-1: unreachable by type, Kani proves it over every sequence without `from_raw` and `another_of`; OK-2: the release is one `fetch_sub` whose `0` calls `fatal::trap`, held by `count::tests::a_release_at_no_holder_ends_the_program` and `fatal::tests::the_trap_ends_its_process_by_a_fault_not_a_panic`, each run again as a child process of the test binary and read as ended by the fault (`SIGILL` on a Unix host, the fast-fail status on Windows), neither a pass nor a panic's exit |
 | I4 | the last release runs `last` exactly once, and after every holder's use | loom (`interleavings::the_last_of_two_holders_reads_both_and_ends_the_value_once`): two holders write cells loom tracks and release on two threads; the last reads both, so a release order too weak is a race loom reports; Kani: once per sequence |
 | I5 | a count that reached 0 stays 0 (no resurrection by `retain_live`) | the enumeration; Kani over every sequence; loom over `retain_live` racing the last release (`interleavings::a_reach_racing_the_last_release_never_holds_an_ended_value`) |
 | I6 | a count past `MOST_HOLDERS` saturates and is never freed | Kani with the word started near the bound |
