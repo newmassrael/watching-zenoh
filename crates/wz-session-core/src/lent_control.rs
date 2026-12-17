@@ -903,6 +903,30 @@ pub fn interest<'a>(
     if !(current || future) {
         return Err(CodecError::PresentIfMismatch);
     }
+    interest_or_final(
+        interest_id,
+        InterestKinds::KEYEXPRS | kinds,
+        current,
+        future,
+        aggregate,
+        keyexpr_mapping_id,
+        keyexpr_suffix,
+    )
+}
+
+/// [`interest`] asking for `kinds` exactly, or, with neither CURRENT nor FUTURE, the Final of
+/// `interest_id` ([`interest_final`]), which holds no body: everything a session sends of an
+/// interest of its own, laid out by one body. `LengthOutOfRange` for a suffix past its `u16`
+/// length.
+pub fn interest_or_final<'a>(
+    interest_id: u64,
+    kinds: InterestKinds,
+    current: bool,
+    future: bool,
+    aggregate: bool,
+    keyexpr_mapping_id: crate::wire_id::ExprId,
+    keyexpr_suffix: Option<&'a str>,
+) -> Result<InterestParts<'a>, CodecError> {
     Ok(InterestParts {
         header: interest_header(current, future),
         interest_id,
@@ -910,11 +934,7 @@ pub fn interest<'a>(
             current,
             future,
             InterestBodyParts {
-                header: interest_body_header(
-                    InterestKinds::KEYEXPRS | kinds,
-                    Some(keyexpr_suffix.is_some()),
-                    aggregate,
-                ),
+                header: interest_body_header(kinds, Some(keyexpr_suffix.is_some()), aggregate),
                 keyexpr: Maybe::some(local_wireexpr(keyexpr_mapping_id, keyexpr_suffix)?),
             },
         ),

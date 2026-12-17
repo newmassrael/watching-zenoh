@@ -14,7 +14,7 @@ wz_runtime_coop::with_heap_link_seams! {
     use crate::stream::PosixTcpDial;
 
     /// The host's TCP connections, clock and entropy as a stack's WebSocket links open them.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct PosixWsOpen {
         /// The dial each `ws/` connection and port is opened with.
         dial: PosixTcpDial,

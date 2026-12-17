@@ -134,7 +134,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::session_tables::{
-    KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
+    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(any(
@@ -186,8 +186,8 @@ mod shm_owner_release_tests;
 // (docs/capi-pico-on-coop-engine.md). It is re-exported here, so every path into
 // this module keeps resolving. What stays is what names this engine's sessions.
 pub use wz_capi_port::{
-    FanoutError, FilterId, FilterPlane, FilteredPut, HoldRefused, KeyHold, MatchId, MatchingSink,
-    QblId, StatementNotHonoured, SubId, TokenId, WireKey,
+    FanoutError, FilterId, FilterPlane, FilteredPut, KeyHold, MatchId, MatchingSink, QblId,
+    StatementNotHonoured, SubId, TokenId, WireKey,
 };
 
 /// Mints one liveliness-subscriber callback per face: each face's leg keeps what it was told of
@@ -6277,7 +6277,7 @@ impl SharedSession {
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
-        Some(unsafe { KeyHold::taken(declared.id, declared.handle).placed_at(declared.count()) })
+        Some(unsafe { KeyHold::taken(declared.id, declared.handle, declared.count()) })
     }
 
     /// Let go of one holder of the declaration in row `row` ([`Self::acquire_keyexpr`]),
@@ -6295,23 +6295,9 @@ impl SharedSession {
         let mut guard = self.lock();
         // The links it was told to are read while the row stands: the last hold removes it.
         let links = keyexpr_links(&guard.tables, row);
-        if let Some(mapping_id) = guard.tables.undeclare_keyexpr(row) {
-            self.retract_keyexpr_locked(&mut guard, mapping_id, links);
-        }
-    }
-
-    /// One more holder of the declaration in row `row`, which a holder already holds: it stays
-    /// declared until this holder lets go too ([`Self::release_keyexpr`]), and nothing goes on
-    /// the wire. Refused, taking none, for a count that holds as many as it can
-    /// ([`HoldRefused::Full`]) or a row that went ([`HoldRefused::Gone`]).
-    pub fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused> {
-        let guard = self.lock();
-        if guard.tables.retain_keyexpr(row) {
-            Ok(())
-        } else if guard.tables.keyexpr(row).is_some() {
-            Err(HoldRefused::Full)
-        } else {
-            Err(HoldRefused::Gone)
+        let gone = guard.tables.let_go_of_keyexpr(row, KeyGoes::WithRow);
+        if let Some(gone) = gone.filter(|gone| gone.told) {
+            self.retract_keyexpr_locked(&mut guard, gone.id, links);
         }
     }
 
@@ -9264,19 +9250,27 @@ pub struct CApiForwarder {
 /// ever accept, and 2^22 listeners fit below [`DIAL_FACE_ID`].
 const LISTENER_FACE_STRIDE: u64 = 1 << 40;
 
-/// The link slot of the face `id` (policy `entity-link-restriction`): the dialling role's slot,
-/// and the slot of listener row `n` (its place in the listen list as stated) for a face that
-/// listener accepted, so the faces one listener accepts share a slot and a restriction that names
-/// it names all of them, the ones that come up later included. `None` for a face the numbering
-/// cannot place: a listener past the listener slots
-/// ([`wz_session_core::link_restriction::LISTENER_SLOTS`]).
+/// The link slot of the face `id` (policy `entity-link-restriction`): the slot of connect row
+/// `n` for the face that dialled the endpoint in that row (`DIAL_FACE_ID + n`), and the slot of
+/// listener row `n` (its place in the listen list as stated) for a face that listener accepted,
+/// so the faces one listener accepts share a slot and a restriction that names it names all of
+/// them, the ones that come up later included. `None` for a face the numbering cannot place: a
+/// row past the build's rows of its kind, and a scouted peer's, numbered past every connect row.
 fn link_slot_of_face(id: u64) -> Option<LinkSlot> {
-    if id == DIAL_FACE_ID {
-        return Some(wz_session_core::link_restriction::DIAL_SLOT);
+    match id.checked_sub(DIAL_FACE_ID) {
+        Some(row) => usize::try_from(row).ok().and_then(LinkSlot::dial),
+        None => usize::try_from(id / LISTENER_FACE_STRIDE)
+            .ok()
+            .and_then(LinkSlot::listener),
     }
-    usize::try_from(id / LISTENER_FACE_STRIDE)
-        .ok()
-        .and_then(LinkSlot::listener)
+}
+
+/// The slot the faces of listener row `row` share, for the tests that name a face by its slot.
+#[cfg(test)]
+fn listener_slot(row: usize) -> u8 {
+    LinkSlot::listener(row)
+        .expect("a listen row of the build")
+        .get()
 }
 
 /// The set of links the key expression declaration in row `row` was told to
@@ -11708,49 +11702,46 @@ mod admission_tests {
         )
     }
 
-    /// The zids are ordered by the `link-tie-order` the registry is handed: two zids the two
-    /// orders rank apart keep opposite links under each.
+    /// The zids are ranked by the number each is, not by its first byte: of two links that crossed,
+    /// the one the lower number dialled is kept.
     #[test]
-    fn the_link_kept_follows_the_tie_order_it_is_handed() {
+    fn the_link_kept_is_the_one_the_lower_number_dialled() {
         use wz_session_core::policy::LinkTieOrder;
         const A: [u8; 2] = [0x01, 0xff];
         const B: [u8; 2] = [0x02, 0x00];
-        let kept = |order: LinkTieOrder| {
+        // The link `local` dialled, as it comes up beside the one `node` dialled.
+        let own_dial = |local: &[u8], node: &[u8]| {
             admission_of(
-                order,
-                &A[..],
-                [(2u64, Some(&B[..]), false)].into_iter(),
+                LinkTieOrder::ZidNumber,
+                local,
+                [(2u64, Some(node), false)].into_iter(),
                 1,
-                Some(&B[..]),
+                Some(node),
                 true,
             )
         };
-        // As a number, least significant byte first, B is the lower zid: the held link, which B
-        // dialled, stays.
-        assert_eq!(kept(LinkTieOrder::ZidNumber), Admission::Refuse);
-        // As bytes from the first, A is the lower zid: the new link, which A dialled, replaces it.
-        assert_eq!(kept(LinkTieOrder::ZidBytes), Admission::Replace(2));
+        // The first byte is the least significant, so B is the lower.
+        assert_eq!(own_dial(&A, &B), Admission::Refuse);
+        assert_eq!(own_dial(&B, &A), Admission::Replace(2));
     }
 
-    /// A registry holds the snapshot it is made under, not the build's, and orders its zids by
-    /// that snapshot's `link-tie-order`.
+    /// A registry holds the snapshot it is made under, not the build's.
     #[test]
     fn a_registry_holds_the_snapshot_it_is_made_under() {
-        use wz_session_core::policy::LinkTieOrder;
-        let other = if SessionPolicy::defaults().link_tie_order() == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
-        };
+        use wz_session_core::policy::CrossingLinks;
         let mut handed = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
-        if handed.select_link_tie_order(other).is_err() {
-            // The build allows one order: there is no other snapshot to hand.
+        let other = match handed.crossing_links() {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
+        };
+        if handed.select_crossing_links(other).is_err() {
+            // The build allows one value: there is no other snapshot to hand.
             return;
         }
         let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), handed)
             .expect("test host entropy");
         assert_eq!(*shared.session_policy(), handed);
-        assert_eq!(shared.session_policy().link_tie_order(), other);
+        assert_eq!(shared.session_policy().crossing_links(), other);
     }
 
     #[test]
@@ -12077,9 +12068,12 @@ mod face_up_order_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         let near_before = near.resp_driver.snapshot().sends.len();
-        let only_far = LinkRestriction::only([2]).expect("one slot");
+        let only_far = LinkRestriction::only([listener_slot(1)]).expect("one slot");
         let on_set = shared
             .acquire_keyexpr_on("wz/link/key".to_owned(), only_far)
             .expect("the id space has room");
@@ -12094,18 +12088,21 @@ mod face_up_order_tests {
         assert_eq!(
             keyexprs_since(&near, near_before).0,
             vec![every_id],
-            "the link of slot 1 is told the key on every link alone"
+            "the link of listener 0's slot is told the key on every link alone"
         );
         let far_before = far.resp_driver.snapshot().sends.len();
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let mut replayed = keyexprs_since(&far, far_before).0;
         replayed.sort_unstable();
         let mut both = vec![set_id, every_id];
         both.sort_unstable();
-        assert_eq!(replayed, both, "the link of slot 2 is replayed both");
+        assert_eq!(
+            replayed, both,
+            "the link of listener 1's slot is replayed both"
+        );
 
         let (near_before, far_before) = (
             near.resp_driver.snapshot().sends.len(),
@@ -12116,23 +12113,48 @@ mod face_up_order_tests {
         assert_eq!(keyexprs_since(&near, near_before).1, vec![every_id]);
         let mut retracted = keyexprs_since(&far, far_before).1;
         retracted.sort_unstable();
-        assert_eq!(retracted, both, "the link of slot 2 is told both went");
+        assert_eq!(
+            retracted, both,
+            "the link of listener 1's slot is told both went"
+        );
     }
 
-    /// Two links of one session, each from a listener of its own (slots 1 and 2), and the
-    /// dialling role's slot, which the numbering puts at 0.
+    /// The faces of each listener share the slot of its row, and the face that dialled a connect
+    /// row is that row's slot, each its own. Turned red by one slot for every dialled face, or by
+    /// a numbering of the engine's own.
     #[test]
-    fn a_link_slot_is_the_listener_or_the_dialling_role() {
-        let slot = |id| link_slot_of_face(id).map(LinkSlot::get);
-        assert_eq!(slot(DIAL_FACE_ID), Some(0));
-        assert_eq!(slot(0), Some(1), "the first listener's first face");
-        assert_eq!(slot(7), Some(1), "any face of the first listener");
-        assert_eq!(slot(LISTENER_FACE_STRIDE + 3), Some(2));
-        assert_eq!(slot(30 * LISTENER_FACE_STRIDE), Some(31));
+    fn a_link_slot_is_the_listeners_row_or_the_connect_rows() {
+        use wz_session_core::caps::{MAX_ADMIN_LOCATORS, MAX_STATIC_CONNECT};
+        let slot = |id| link_slot_of_face(id);
+        assert_eq!(slot(DIAL_FACE_ID), LinkSlot::dial(0));
+        if MAX_STATIC_CONNECT > 1 {
+            assert_eq!(
+                slot(DIAL_FACE_ID + 1),
+                LinkSlot::dial(1),
+                "the second connect row"
+            );
+            assert_ne!(slot(DIAL_FACE_ID + 1), slot(DIAL_FACE_ID));
+        }
         assert_eq!(
-            slot(31 * LISTENER_FACE_STRIDE),
+            slot(DIAL_FACE_ID + MAX_STATIC_CONNECT as u64),
             None,
-            "past the listener slots, which the group slots follow"
+            "past the connect rows, where the scouted peers' faces lie"
+        );
+        assert_eq!(
+            slot(0),
+            LinkSlot::listener(0),
+            "the first listener's first face"
+        );
+        assert_eq!(
+            slot(7),
+            LinkSlot::listener(0),
+            "any face of the first listener"
+        );
+        assert_eq!(slot(LISTENER_FACE_STRIDE + 3), LinkSlot::listener(1));
+        assert_eq!(
+            slot(MAX_ADMIN_LOCATORS as u64 * LISTENER_FACE_STRIDE),
+            None,
+            "past the listen rows"
         );
     }
 
@@ -12152,11 +12174,11 @@ mod face_up_order_tests {
         .expect("test host entropy");
         assert!(
             shared.face_up(1, &near.resp_actions, false),
-            "listener 0: slot 1"
+            "listener 0: listener 0's slot"
         );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "listener 1: slot 2"
+            "listener 1: listener 1's slot"
         );
 
         let near_before = near.resp_driver.snapshot().sends.len();
@@ -12175,21 +12197,79 @@ mod face_up_order_tests {
 
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
-        let only_far = LinkRestriction::only([2]).expect("one slot");
+        let only_far = LinkRestriction::only([listener_slot(1)]).expect("one slot");
         shared
             .publish_all(
                 "wz/link/put",
                 b"x",
                 &PublishOptions::put().with_links(only_far),
             )
-            .expect("a put limited to slot 2");
+            .expect("a put limited to listener 1's slot");
         assert_eq!(
             (
                 declares_and_pushes_since(&near, near_before).1,
                 declares_and_pushes_since(&far, far_before).1
             ),
             (0, 1),
-            "limited to slot 2: only the second link is written to"
+            "limited to listener 1's slot: only the second link is written to"
+        );
+    }
+
+    /// Of the faces that dialled two rows of one connect list, a publish limited to the second
+    /// row's slot is written to the second face alone; the CONTROL is the unrestricted publish,
+    /// written to both. Turned red by one slot for every dialled face (`link_slot_of_face`).
+    #[tokio::test]
+    async fn a_publish_on_one_connect_rows_slot_is_written_to_that_rows_face_only() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        let first = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let second = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        assert!(
+            shared.face_up(DIAL_FACE_ID, &first.resp_actions, false),
+            "connect row 0"
+        );
+        assert!(
+            shared.face_up(DIAL_FACE_ID + 1, &second.resp_actions, false),
+            "connect row 1"
+        );
+
+        let first_before = first.resp_driver.snapshot().sends.len();
+        let second_before = second.resp_driver.snapshot().sends.len();
+        shared
+            .publish_all("wz/link/rows", b"x", &PublishOptions::put())
+            .expect("an unrestricted put");
+        assert_eq!(
+            (
+                declares_and_pushes_since(&first, first_before).1,
+                declares_and_pushes_since(&second, second_before).1
+            ),
+            (1, 1),
+            "CONTROL: no restriction, both rows' links are written to"
+        );
+
+        let first_before = first.resp_driver.snapshot().sends.len();
+        let second_before = second.resp_driver.snapshot().sends.len();
+        let row_1 = LinkSlot::dial(1).expect("a second connect row").get();
+        shared
+            .publish_all(
+                "wz/link/rows",
+                b"x",
+                &PublishOptions::put()
+                    .with_links(LinkRestriction::only([row_1]).expect("one slot")),
+            )
+            .expect("a put limited to connect row 1's slot");
+        assert_eq!(
+            (
+                declares_and_pushes_since(&first, first_before).1,
+                declares_and_pushes_since(&second, second_before).1
+            ),
+            (0, 1),
+            "limited to connect row 1's slot: only the endpoint it picked is written to"
         );
     }
 
@@ -12209,10 +12289,13 @@ mod face_up_order_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let node_of = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
             let zid = pair
@@ -12270,10 +12353,13 @@ mod face_up_order_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         // A long delay: a pass that waited would make this test slow, and none should.
         let retry = AdmissionRetry::new(3, 5_000_000).expect("a further pass");
@@ -12307,10 +12393,10 @@ mod face_up_order_tests {
             near.resp_driver.snapshot().sends.len(),
             far.resp_driver.snapshot().sends.len(),
         );
-        let only_far = LinkRestriction::only([2]).expect("one slot");
+        let only_far = LinkRestriction::only([listener_slot(1)]).expect("one slot");
         shared
             .publish_all("wz/retry/put", b"x", &stated.clone().with_links(only_far))
-            .expect("a put that states a retry, limited to slot 2");
+            .expect("a put that states a retry, limited to listener 1's slot");
         assert_eq!(
             pushes(near_before, far_before),
             (0, 1),
@@ -13262,10 +13348,13 @@ mod face_up_order_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let stated = PublishOptions::put().with_atomic_tx();
         let pushes = |near_before: usize, far_before: usize| {
@@ -13296,10 +13385,10 @@ mod face_up_order_tests {
         );
 
         let (near_before, far_before) = marks();
-        let only_far = LinkRestriction::only([2]).expect("one slot");
+        let only_far = LinkRestriction::only([listener_slot(1)]).expect("one slot");
         shared
             .publish_all("wz/atomic/put", b"x", &stated.clone().with_links(only_far))
-            .expect("an atomic put limited to slot 2");
+            .expect("an atomic put limited to listener 1's slot");
         assert_eq!(
             pushes(near_before, far_before),
             (0, 1),
@@ -13350,10 +13439,13 @@ mod face_up_order_tests {
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
@@ -13362,7 +13454,7 @@ mod face_up_order_tests {
                 "wz/link/sub".to_owned(),
                 WireKey::literal(),
                 Locality::Any,
-                LinkRestriction::only([2]).expect("one slot"),
+                LinkRestriction::only([listener_slot(1)]).expect("one slot"),
                 None,
                 sink.clone(),
             )
@@ -13373,10 +13465,10 @@ mod face_up_order_tests {
                 declares_and_pushes_since(&far, far_before).0
             ),
             (0, 1),
-            "limited to slot 2: declared to the second link only"
+            "limited to listener 1's slot: declared to the second link only"
         );
 
-        // A face of listener 0 (slot 1) and one of listener 1 (slot 2) come up afterwards.
+        // A face of listener 0 (listener 0's slot) and one of listener 1 (listener 1's slot) come up afterwards.
         let late_near_before = late_near.resp_driver.snapshot().sends.len();
         let late_far_before = late_far.resp_driver.snapshot().sends.len();
         assert!(shared.face_up(2, &late_near.resp_actions, false));
@@ -13429,17 +13521,20 @@ mod face_up_order_tests {
                 .expect("declares");
         }
 
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         let limited = shared
             .port_token(
                 "wz/link/token",
-                LinkRestriction::only([2]).expect("one slot"),
+                LinkRestriction::only([listener_slot(1)]).expect("one slot"),
             )
             .expect("declares");
         assert_eq!(
@@ -13448,7 +13543,7 @@ mod face_up_order_tests {
                 declares_and_pushes_since(&far, far_before).0
             ),
             (0, 1),
-            "limited to slot 2: announced to the second link only"
+            "limited to listener 1's slot: announced to the second link only"
         );
         assert_eq!(
             heard.lock().unwrap().as_slice(),
@@ -13456,7 +13551,7 @@ mod face_up_order_tests {
             "the session's own subscriber hears it whatever the restriction says"
         );
 
-        // A face of listener 0 (slot 1) and one of listener 1 (slot 2) come up afterwards.
+        // A face of listener 0 (listener 0's slot) and one of listener 1 (listener 1's slot) come up afterwards.
         let late_near_before = late_near.resp_driver.snapshot().sends.len();
         let late_far_before = late_far.resp_driver.snapshot().sends.len();
         assert!(shared.face_up(2, &late_near.resp_actions, false));
@@ -13520,27 +13615,30 @@ mod face_up_order_tests {
             pair.resp_driver.snapshot().sends.len()
         };
 
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let (near_before, far_before) = (sent(&near), sent(&far));
         shared
             .port_liveliness_subscriber(
                 "wz/link/live",
                 false,
-                LinkRestriction::only([2]).expect("one slot"),
+                LinkRestriction::only([listener_slot(1)]).expect("one slot"),
                 |_| {},
             )
             .expect("declares");
         assert_eq!(
             (sent(&near) - near_before, sent(&far) > far_before),
             (0, true),
-            "limited to slot 2: the interest goes to the second link only"
+            "limited to listener 1's slot: the interest goes to the second link only"
         );
 
-        // A face of listener 0 (slot 1) and one of listener 1 (slot 2) come up afterwards.
+        // A face of listener 0 (listener 0's slot) and one of listener 1 (listener 1's slot) come up afterwards.
         let (late_near_before, late_far_before) = (sent(&late_near), sent(&late_far));
         assert!(shared.face_up(2, &late_near.resp_actions, false));
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 2, &late_far.resp_actions, false));
@@ -13549,7 +13647,7 @@ mod face_up_order_tests {
         assert!(
             late_far_new > late_near_new,
             "the replay onto a face that comes up later honours the same slots \
-             (slot 1 got {late_near_new} frame(s), slot 2 got {late_far_new})"
+             (listener 0's slot got {late_near_new} frame(s), listener 1's slot got {late_far_new})"
         );
 
         // The same subscription without a restriction asks the first link too.
@@ -13596,12 +13694,12 @@ mod face_up_order_tests {
         };
         assert_eq!(legs(LinkRestriction::Any), 2, "no restriction: both links");
         assert_eq!(
-            legs(LinkRestriction::only([1]).expect("one slot")),
+            legs(LinkRestriction::only([listener_slot(0)]).expect("one slot")),
             1,
-            "limited to slot 1: one link"
+            "limited to listener 0's slot: one link"
         );
         assert_eq!(
-            legs(LinkRestriction::only([1, 2]).expect("two slots")),
+            legs(LinkRestriction::only([listener_slot(0), listener_slot(1)]).expect("two slots")),
             2,
             "limited to both slots: both links"
         );
@@ -13635,10 +13733,13 @@ mod face_up_order_tests {
             },
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         shared
             .port_token("wz/link/live", LinkRestriction::Any)
@@ -13672,12 +13773,12 @@ mod face_up_order_tests {
             "no restriction: both links, and the session's own token"
         );
         assert_eq!(
-            asked(LinkRestriction::only([1]).expect("one slot")),
+            asked(LinkRestriction::only([listener_slot(0)]).expect("one slot")),
             (1, 1),
-            "limited to slot 1: one link, and the session's own token"
+            "limited to listener 0's slot: one link, and the session's own token"
         );
         assert_eq!(
-            asked(LinkRestriction::only([1, 2]).expect("two slots")),
+            asked(LinkRestriction::only([listener_slot(0), listener_slot(1)]).expect("two slots")),
             (2, 1),
             "limited to both slots: both links"
         );
@@ -13730,7 +13831,10 @@ mod face_up_order_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &pair.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &pair.resp_actions, false),
+            "listener 0's slot"
+        );
         let hold = shared
             .acquire_keyexpr("wz/alias".to_owned())
             .expect("a session with room declares");
@@ -13781,10 +13885,13 @@ mod face_up_order_tests {
             )),
         )
         .expect("test host entropy");
-        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(1, &near.resp_actions, false),
+            "listener 0's slot"
+        );
         assert!(
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
-            "slot 2"
+            "listener 1's slot"
         );
         let engine = shared.engine_ref();
 
@@ -13806,7 +13913,7 @@ mod face_up_order_tests {
             )
         };
         assert_eq!(
-            asked(LinkRestriction::only([1]).expect("one slot")),
+            asked(LinkRestriction::only([listener_slot(0)]).expect("one slot")),
             Ok(1),
             "a set is honoured: the one link it names is asked"
         );
@@ -13821,7 +13928,7 @@ mod face_up_order_tests {
             engine,
             "wz/link/sub",
             WireKey::literal(),
-            LinkRestriction::only([2]).expect("one slot"),
+            LinkRestriction::only([listener_slot(1)]).expect("one slot"),
             None,
             wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         );
@@ -13892,7 +13999,7 @@ mod face_up_order_tests {
         // The target and a link set both apply: the node's link must be in the set.
         let mut faces = 0;
         let reach = QueryReach {
-            links: LinkRestriction::only([2]).expect("one slot"),
+            links: LinkRestriction::only([listener_slot(1)]).expect("one slot"),
             target_peer: Some(&near_zid),
             matching: None,
         };
@@ -13902,7 +14009,10 @@ mod face_up_order_tests {
             }
             None
         });
-        assert_eq!(faces, 0, "the first node's link is slot 1, outside the set");
+        assert_eq!(
+            faces, 0,
+            "the first node's link is listener 0's slot, outside the set"
+        );
     }
 }
 
@@ -15397,7 +15507,7 @@ mod send_deferral_tests {
             "every fragment reached the group, and they join into the Put"
         );
 
-        let only_face = LinkRestriction::only([2]).expect("one slot");
+        let only_face = LinkRestriction::only([listener_slot(1)]).expect("one slot");
         let before = up.face.resp_driver.snapshot().sends.len();
         up.shared
             .publish_all(
@@ -15436,8 +15546,8 @@ mod send_deferral_tests {
         };
         for (slots, to_face, to_group) in [
             (&[group_slot][..], 0, 1),
-            (&[2][..], 1, 0),
-            (&[2, group_slot][..], 1, 1),
+            (&[listener_slot(1)][..], 1, 0),
+            (&[listener_slot(1), group_slot][..], 1, 1),
         ] {
             let before = up.face.resp_driver.snapshot().sends.len();
             up.shared
@@ -15519,8 +15629,8 @@ mod send_deferral_tests {
         let group = wz_session_core::link_restriction::LinkSlot::group(0)
             .expect("a group slot")
             .get();
-        let face_only = LinkRestriction::only([2]).expect("one slot");
-        let with_group = LinkRestriction::only([2, group]).expect("two slots");
+        let face_only = LinkRestriction::only([listener_slot(1)]).expect("one slot");
+        let with_group = LinkRestriction::only([listener_slot(1), group]).expect("two slots");
         for kind in 0..4usize {
             for (links, on_group) in [(face_only, false), (with_group, true)] {
                 let _ = declarations_on(&mut up.tap);
@@ -15575,7 +15685,7 @@ mod send_deferral_tests {
             .get();
         let sets = [
             LinkRestriction::Any,
-            LinkRestriction::only([2]).expect("one slot"),
+            LinkRestriction::only([listener_slot(1)]).expect("one slot"),
             LinkRestriction::only([group]).expect("one slot"),
         ];
         for kind in [0usize, 1, 3] {
@@ -15657,7 +15767,7 @@ mod send_deferral_tests {
         };
         assert_eq!(legs(LinkRestriction::Any), (1, 1), "no set: both");
         assert_eq!(
-            legs(LinkRestriction::only([2]).expect("one slot")),
+            legs(LinkRestriction::only([listener_slot(1)]).expect("one slot")),
             (1, 0),
             "the face's slot alone"
         );
@@ -15727,7 +15837,7 @@ mod token_id_tests {
 
     /// A face opened by the session states the link slot its restrictions name it by to its
     /// peer's tables, so a row is reached through the face, and told to it, as its links admit:
-    /// a face the second listener accepted is slot 2. Red when `face_up_announced` does not call
+    /// a face the second listener accepted is listener 1's slot. Red when `face_up_announced` does not call
     /// `session.set_face_link(..)` (the face reads as unnamed).
     #[tokio::test]
     async fn a_face_states_its_link_slot_to_its_peers_tables() {
@@ -15745,7 +15855,7 @@ mod token_id_tests {
             .pop()
             .expect("the face has a session");
         let slot = link_slot_of_face(id);
-        assert_eq!(slot, LinkSlot::new(2));
+        assert_eq!(slot, LinkSlot::listener(1));
         let (heard, asked) = session
             .observer()
             .guard()
@@ -16218,9 +16328,9 @@ mod write_filter_scope_tests {
 
     /// The key every write of these tests is on.
     const KEY: &str = "wz/scope/put";
-    /// The face of listener 0 (slot 1), whose peer declares nothing.
+    /// The face of listener 0 (listener 0's slot), whose peer declares nothing.
     const NEAR: u64 = 1;
-    /// The face of listener 1 (slot 2), whose peer subscribes to [`KEY`] where a test says so.
+    /// The face of listener 1 (listener 1's slot), whose peer subscribes to [`KEY`] where a test says so.
     const FAR: u64 = LISTENER_FACE_STRIDE + 1;
 
     /// A node under `scope`. The test build keeps every value of a policy in its domain
@@ -16352,19 +16462,27 @@ mod write_filter_scope_tests {
         }
     }
 
-    /// A filter's answer link by link names the far face's slot (2) as the one whose peer
+    /// A filter's answer link by link names the far face's slot as the one whose peer
     /// subscribed, under every scope, and as routed what a put reaches: under `link` that face
-    /// alone, under `session` both faces (slots 1 and 2), and under `session` with the
-    /// publisher's set naming slot 1 that face alone. Turned red by an answer that reads the
+    /// alone, under `session` both faces (the two listeners' slots), and under `session` with the
+    /// publisher's set naming listener 0's slot that face alone. Turned red by an answer that reads the
     /// scope into `matching`, leaves the scope or the set out of `routed`
     /// (`SharedSession::write_filter_links`), or numbers a face by another slot than a set names
     /// it by (`link_slot_of_face`).
     #[tokio::test]
     async fn a_filters_answer_by_link_names_the_far_face_and_what_a_put_reaches() {
         for (scope, set, routed) in [
-            (WriteFilterScope::Link, None, 1u64 << 2),
-            (WriteFilterScope::Session, None, (1 << 1) | (1 << 2)),
-            (WriteFilterScope::Session, Some(1u8), 1 << 1),
+            (WriteFilterScope::Link, None, 1u64 << listener_slot(1)),
+            (
+                WriteFilterScope::Session,
+                None,
+                (1 << listener_slot(0)) | (1 << listener_slot(1)),
+            ),
+            (
+                WriteFilterScope::Session,
+                Some(listener_slot(0)),
+                1 << listener_slot(0),
+            ),
         ] {
             let (shared, _near, _far, filter) = far_peer_subscribes(scope).await;
             if let Some(slot) = set {
@@ -16374,7 +16492,11 @@ mod write_filter_scope_tests {
             let links = shared
                 .write_filter_links(filter)
                 .expect("the session holds the filter");
-            assert_eq!(links.matching, 1 << 2, "{scope:?} {set:?}: the far peer");
+            assert_eq!(
+                links.matching,
+                1 << listener_slot(1),
+                "{scope:?} {set:?}: the far peer"
+            );
             assert_eq!(links.routed, routed, "{scope:?} {set:?}: where a put goes");
             assert!(!links.matching_unnamed && !links.routed_unnamed);
         }
@@ -17434,23 +17556,28 @@ mod face_reception_tests {
         .await;
     }
 
-    /// Under the policies of a deployment of fixed key ids, whose declarations are replayed paced.
+    /// Under the policies of a deployment whose nodes share one dictionary of key ids and whose
+    /// declarations are replayed paced.
     #[cfg(feature = "shared-key-ids")]
     #[tokio::test(start_paused = true)]
-    async fn both_subscriptions_are_told_to_an_accepted_face_under_fixed_keys() {
+    async fn both_subscriptions_are_told_to_an_accepted_face_under_a_shared_dictionary() {
         use wz_session_core::policy::POLICIES;
-        use wz_session_core::policy_document::Profile;
         let mut policy = SessionPolicy::defaults();
-        let profile =
-            Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
-        for statement in profile.statements {
+        for (id, value) in [
+            ("key-wire-form", "shared"),
+            ("handshake-cookie", "fixed"),
+            ("declaration-sync-pacing", "on"),
+            ("query-unanswerable-final", "empty-final"),
+            ("zid-derivation", "address-ports"),
+            ("write-filter-scope", "off"),
+        ] {
             let entry = POLICIES
                 .iter()
-                .find(|entry| entry.id() == statement.policy)
+                .find(|entry| entry.id() == id)
                 .expect("declared");
             entry
-                .select(&mut policy, statement.value)
-                .expect("the test build keeps every value the profile states");
+                .select(&mut policy, value)
+                .expect("the test build keeps every value of every policy");
         }
         both_subscriptions_are_told_under(policy).await;
     }
@@ -17487,7 +17614,7 @@ mod link_set_read_tests {
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
-        let two = LinkRestriction::only([2]).expect("one slot");
+        let two = LinkRestriction::only([listener_slot(1)]).expect("one slot");
         let subscriber = |links| {
             shared
                 .port_subscriber_on_links(
@@ -17560,7 +17687,7 @@ mod link_set_read_tests {
         let limited = shared
             .port_token(
                 "wz/state/limited",
-                LinkRestriction::only([2]).expect("one slot"),
+                LinkRestriction::only([listener_slot(1)]).expect("one slot"),
             )
             .expect("the id space has room");
         let every = shared
@@ -17577,10 +17704,18 @@ mod link_set_read_tests {
         assert!(shared.face_up(1, &near.resp_actions, false));
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false));
         let limited_state = read(limited).expect("the token stands");
-        assert_eq!(limited_state.told, 1 << 2, "the far face's slot alone");
+        assert_eq!(
+            limited_state.told,
+            1 << listener_slot(1),
+            "the far face's slot alone"
+        );
         assert!(!limited_state.owed && !limited_state.told_unnamed);
         let every_state = read(every).expect("the token stands");
-        assert_eq!(every_state.told, (1 << 1) | (1 << 2), "both faces");
+        assert_eq!(
+            every_state.told,
+            (1 << listener_slot(0)) | (1 << listener_slot(1)),
+            "both faces"
+        );
         assert!(!every_state.owed);
         shared.port_retract(limited);
         assert_eq!(read(limited), None, "a retracted token reads none");

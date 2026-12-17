@@ -52,7 +52,8 @@ use wz_runtime_tokio::session_open::{
     DialedLink, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::{
-    establish_capability_pair, fixture_params_with_zid, LifecycleRecordingDriver,
+    establish_capability_pair, establish_capability_pair_with_responder_engine,
+    fixture_params_with_zid, LifecycleRecordingDriver,
 };
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -347,13 +348,18 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
     use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
-    let pair = establish_capability_pair(true, true, |a: &Arc<SessionLinkActions>| {
-        a.set_lowlatency_offer(true);
-    })
+    // Read through the engine that took the responder's handshake: a link reads data by the step
+    // its session stands in.
+    let (pair, mut engine) = establish_capability_pair_with_responder_engine(
+        true,
+        true,
+        |a: &Arc<SessionLinkActions>| {
+            a.set_lowlatency_offer(true);
+        },
+    )
     .await;
     let actions = pair.resp_actions;
     assert!(actions.is_lowlatency() && actions.is_established());
-    let mut engine = wz_runtime_tokio::session_glue::new_session_engine(&actions);
     let mut reader = wz_session_core::drive::DatagramReader::new();
 
     let push = |payload: &[u8]| {

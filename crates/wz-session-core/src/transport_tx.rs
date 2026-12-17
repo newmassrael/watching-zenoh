@@ -759,6 +759,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
     /// of, and is made again of each link placed after it.
     writer_only: R::Flag,
+    /// Whether the link paces its fragments by the time the session tells it
+    /// ([`crate::link::BoxedLinkDriver::pace_fragments`]): set where the link is established.
+    #[cfg(feature = "fragment-pacing")]
+    paced: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
@@ -885,6 +889,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             facts,
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(feature = "fragment-pacing")]
+            paced: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
@@ -1097,6 +1103,24 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
+    /// Whether the link paces its fragments by the time its session tells it: what the link
+    /// answered where it was established ([`crate::link::BoxedLinkDriver::pace_fragments`]).
+    #[cfg(feature = "fragment-pacing")]
+    #[inline]
+    pub fn is_paced(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.paced, core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Note whether the link established in this half's place paces its fragments.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn set_paced(&self, paced: bool) {
+        crate::runtime_cell::FlagCell::store(
+            &self.paced,
+            paced,
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
     /// Ask the link just placed in this half's place what the session asked of the links before
     /// it: to leave its data frames to its writer, once asked.
     pub fn ask_placed(&self) {
@@ -1231,9 +1255,151 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// (`TxRoute::select_link`); empty while the session drives one link.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub links: &'a crate::session_actions::LinkSet<R>,
+    /// What a link that paces its fragments is told the time by, and the state whose due its
+    /// next fragment is held in: a unicast session's, whose own link is established as one that
+    /// paces; `None` for every other route.
+    #[cfg(feature = "fragment-pacing")]
+    pub pacing: Option<RoutePacing<'a, R>>,
 }
 
+/// The session's clock and its link's state, as a route tells a link that paces its fragments
+/// the time ([`crate::link::BoxedLinkDriver::pace_to`]) and holds the due of what it keeps.
+#[cfg(feature = "fragment-pacing")]
+pub struct RoutePacing<'a, R: SessionRuntime> {
+    /// The session's clock.
+    pub clock: &'a dyn crate::fragment_pacing::PaceClock,
+    /// The state of the route's own link, whose due word the link's next due is brought to.
+    pub state: &'a crate::session_actions::LinkState<R>,
+}
+
+#[cfg(feature = "fragment-pacing")]
+impl<R: SessionRuntime> Clone for RoutePacing<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(feature = "fragment-pacing")]
+impl<R: SessionRuntime> Copy for RoutePacing<'_, R> {}
+
 impl<R: SessionRuntime> TxRoute<'_, R> {
+    /// Tell `driver`, the held driver of `link`, the time, where the route paces and the link
+    /// paces its fragments: what it keeps and has come due is written first, and what is handed to
+    /// it or asked of it next is judged at that time.
+    #[cfg(all(
+        feature = "fragment-pacing",
+        any(
+            wz_data_send,
+            all(
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            all(
+                feature = "session-unicast",
+                any(feature = "transport-keepalive", feature = "codec-close")
+            )
+        )
+    ))]
+    pub(crate) fn tell_time<D: crate::link::BoxedLinkDriver + ?Sized>(
+        &self,
+        link: &LinkTx<R>,
+        driver: &D,
+    ) {
+        if let Some(pacing) = self.pacing.filter(|_| link.is_paced()) {
+            driver.pace_to(pacing.clock.now_us());
+        }
+    }
+
+    /// [`Self::tell_time`] of the route's own link, held for the call: what a batch handed over
+    /// as bytes is preceded by.
+    #[cfg(all(
+        feature = "fragment-pacing",
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(
+                    wz_data_send,
+                    all(
+                        feature = "session-unicast",
+                        any(feature = "codec-init-body", feature = "codec-open-body"),
+                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                    )
+                )
+            ),
+            all(
+                feature = "session-unicast",
+                any(feature = "transport-keepalive", feature = "codec-close")
+            )
+        )
+    ))]
+    pub(crate) fn tell_own_time(&self) {
+        if self.pacing.is_some() && self.own.is_paced() {
+            if let Some(driver) = self.own.hold() {
+                self.tell_time(self.own, &*driver);
+            }
+        }
+    }
+
+    /// [`Self::hold_paced_due`] of the route's own link, held for the call.
+    #[cfg(all(
+        feature = "fragment-pacing",
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(
+                    wz_data_send,
+                    all(
+                        feature = "session-unicast",
+                        any(feature = "codec-init-body", feature = "codec-open-body"),
+                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                    )
+                )
+            ),
+            all(
+                feature = "session-unicast",
+                any(feature = "transport-keepalive", feature = "codec-close")
+            )
+        )
+    ))]
+    pub(crate) fn hold_own_paced_due(&self) {
+        if self.pacing.is_some() && self.own.is_paced() {
+            if let Some(driver) = self.own.hold() {
+                self.hold_paced_due(self.own, &*driver);
+            }
+        }
+    }
+
+    /// Bring the route's link's due to when the first frame `driver`, the held driver of
+    /// `link`, keeps for its pacing is due: a frame a send left waiting is written at that due by
+    /// whoever drives the link, whose wait may have been read before it.
+    #[cfg(all(
+        feature = "fragment-pacing",
+        any(
+            wz_data_send,
+            all(
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            all(
+                feature = "session-unicast",
+                any(feature = "transport-keepalive", feature = "codec-close")
+            )
+        )
+    ))]
+    pub(crate) fn hold_paced_due<D: crate::link::BoxedLinkDriver + ?Sized>(
+        &self,
+        link: &LinkTx<R>,
+        driver: &D,
+    ) {
+        if let Some(pacing) = self.pacing.filter(|_| link.is_paced()) {
+            if let Some(due_us) = driver.paced_due_us() {
+                pacing.state.lower_due(due_us.div_ceil(1_000));
+            }
+        }
+    }
+
     /// Reliability-routed link selection — the wz mirror of zenoh's per-channel
     /// `select` (`unicast/universal/tx.rs`): pick, among the ALIVE links of the
     /// aggregation set, the one preferring `reliability`'s channel; failing that,
@@ -1416,8 +1582,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 .tx
                 .emit_on_link(&target.tx, bytes, None, reliability, priority, hand);
         }
-        self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, hand)
+        #[cfg(feature = "fragment-pacing")]
+        self.tell_own_time();
+        let sent = self
+            .tx
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand);
+        #[cfg(feature = "fragment-pacing")]
+        self.hold_own_paced_due();
+        sent
     }
 
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
@@ -1449,9 +1621,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 Handover::LastAtOnce,
             ),
         };
-        self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, hand)
-            == Some(true)
+        #[cfg(feature = "fragment-pacing")]
+        self.tell_own_time();
+        let sent = self
+            .tx
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand);
+        #[cfg(feature = "fragment-pacing")]
+        self.hold_own_paced_due();
+        sent == Some(true)
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
@@ -1726,6 +1903,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // Lent from where `acquire` wrote it, as a frame's claim lends its slot; the hold the
             // link was resolved under is kept until the slot is sent.
             let held = link.hold();
+            #[cfg(feature = "fragment-pacing")]
+            if let Some(driver) = held.as_deref() {
+                self.tell_time(link, driver);
+            }
             let mut lent = held
                 .as_deref()
                 .and_then(|driver| self.lease_on(link, driver, want, priority));
@@ -1746,6 +1927,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 priority,
                 Handover::Queued,
             );
+            #[cfg(feature = "fragment-pacing")]
+            if let Some(driver) = held.as_deref() {
+                self.hold_paced_due(link, driver);
+            }
             Lend::Sent
         }
     }
@@ -2687,6 +2872,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             own: &self.link,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             links: &self.no_links,
+            // A group's link paces in its own stage, on the clock its engine lends it.
+            #[cfg(feature = "fragment-pacing")]
+            pacing: None,
         }
     }
 

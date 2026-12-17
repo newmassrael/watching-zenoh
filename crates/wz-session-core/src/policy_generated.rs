@@ -771,20 +771,19 @@ impl Default for ReassemblyPoolOverflow {
 /// the same moment and both ends must keep the same one of the two links: the link the node
 /// with the lower zid dialled is kept, and this says which zid is lower. `zid-number` reads
 /// each zid as the 128-bit number zenoh reads, its first wire byte the least significant.
-/// `zid-bytes` compares the two ids byte by byte from the first wire byte, as zenoh-pico
-/// compares ids. The two orders disagree on most pairs of zids, so both ends of a link must
-/// state the same value: a peer that keeps one link by the other order closes the link this
-/// node kept, and neither link survives.
+/// `package` takes the order the package's crate of the build states
+/// (CONFIG_WZ_PACKAGE_SLOT), and only a build that links one may allow it. Both ends of a
+/// link must order the two zids alike: a peer that keeps one link by another order closes
+/// the link this node kept, and neither link survives.
 /// Upstream: Two nodes that dial each other at once keep one transport; zenoh orders the
 /// two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes.
-/// zenoh-pico keeps no such rule, and compares two ids byte by byte from the first wire
-/// byte (`_z_id_cmp`).
+/// zenoh-pico keeps no such rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkTieOrder {
     /// `zid-number`.
     ZidNumber,
-    /// `zid-bytes`.
-    ZidBytes,
+    /// `package`.
+    Package,
 }
 
 impl LinkTieOrder {
@@ -792,12 +791,12 @@ impl LinkTieOrder {
     pub const fn id(self) -> &'static str {
         match self {
             Self::ZidNumber => "zid-number",
-            Self::ZidBytes => "zid-bytes",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 2] = ["zid-number", "zid-bytes"];
-    const ALL: [Self; 2] = [Self::ZidNumber, Self::ZidBytes];
+    const CHOICES: [&str; 2] = ["zid-number", "package"];
+    const ALL: [Self; 2] = [Self::ZidNumber, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_TIE_ORDER");
@@ -1415,18 +1414,20 @@ impl Default for LossClose {
 /// `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link standing until its
 /// lease ends it: the new link is a face of its own beside it, as zenoh-pico's peer keeps
 /// each link, or is refused as link-admission says, as zenoh refuses an inbound link past
-/// its one with MAX_LINKS. `retire-held` has the new link take the node's place once its
-/// handshake is done: each held link goes, its face and what it declared with it, and the
-/// new link is kept, before the held link's lease could end it. Nothing more is written on
-/// the held link, so no Close of it reaches whatever answers at the held link's address
-/// now. Under link-admission on, the admission supersedes the held links in place of
-/// refusing the new one. A link this session dialled to the node is no link to take over:
-/// two that went opposite ways are judged by link-admission and crossing-links as before. A
-/// node that dials one listener over two endpoints with no admission of its own would have
-/// each link take the other's place; a wz node's dial role yields to a link that holds its
-/// node. A behaviour of the cooperative engine, which the pico ABI runs on: the tokio
-/// engine keeps the held link whatever is named. A build without the link-takeover
-/// capability has only keep-held.
+/// its one with MAX_LINKS. `package` asks the package's crate the build links whether the
+/// new link takes the node's place (CONFIG_WZ_PACKAGE_SLOT, the item TAKES_OVER); where it
+/// answers so, once the new link's handshake is done each held link goes, its face and what
+/// it declared with it, and the new link is kept, before the held link's lease could end
+/// it. The act is wz's and the decision the package's. Nothing more is written on the held
+/// link, so no Close of it reaches whatever answers at the held link's address now. Under
+/// link-admission on, the admission supersedes the held links in place of refusing the new
+/// one. A link this session dialled to the node is no link to take over: two that went
+/// opposite ways are judged by link-admission and crossing-links as before. A node that
+/// dials one listener over two endpoints with no admission of its own would have each link
+/// take the other's place; a wz node's dial role yields to a link that holds its node. A
+/// behaviour of the cooperative engine, which the pico ABI runs on: the tokio engine keeps
+/// the held link whatever is named. A build without the link-takeover capability has only
+/// keep-held.
 /// Upstream: A link taken off a port from a node held already keeps the held one standing
 /// until its lease ends it: zenoh hands it to the transport it holds to the node
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
@@ -1439,8 +1440,8 @@ impl Default for LossClose {
 pub enum LinkTakeover {
     /// `keep-held`.
     KeepHeld,
-    /// `retire-held`.
-    RetireHeld,
+    /// `package`.
+    Package,
 }
 
 impl LinkTakeover {
@@ -1448,12 +1449,12 @@ impl LinkTakeover {
     pub const fn id(self) -> &'static str {
         match self {
             Self::KeepHeld => "keep-held",
-            Self::RetireHeld => "retire-held",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 2] = ["keep-held", "retire-held"];
-    const ALL: [Self; 2] = [Self::KeepHeld, Self::RetireHeld];
+    const CHOICES: [&str; 2] = ["keep-held", "package"];
+    const ALL: [Self; 2] = [Self::KeepHeld, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_TAKEOVER");
@@ -1777,13 +1778,14 @@ impl Default for DeclaredKeyRetire {
 /// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
 /// the key expression declared for it and the rest of the key, or the whole key where none
 /// was declared; an entity that library retracts by its id alone, as zenoh-pico does a
-/// client's subscribers and queryables, is retracted so. `whole` names the whole key as one
-/// text wherever `declared` names a key, so a peer reads it without the declaration. Every
-/// peer finds the entity by its id under each value, and a key that cannot be composed
-/// within the bound of a key goes by the id alone. The retraction of a key expression and
-/// the end of an Interest carry no key under any value. A session opens at the value its
-/// document or profile states, else at the build's; a build that keeps one value has no
-/// other.
+/// client's subscribers and queryables, is retracted so. `package` names what the package's
+/// crate the build links answers for the entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item
+/// RETRACTION_NAME): no key, the key as `declared` names it, or the whole key as one text,
+/// which a peer reads without the declaration. Every peer finds the entity by its id under
+/// each value, and a key that cannot be composed within the bound of a key goes by the id
+/// alone. The retraction of a key expression and the end of an Interest carry no key under
+/// any value. A session opens at the value its document or profile states, else at the
+/// build's; a build that keeps one value has no other.
 /// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
 /// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
@@ -1794,8 +1796,8 @@ pub enum RetractionNaming {
     None,
     /// `declared`.
     Declared,
-    /// `whole`.
-    Whole,
+    /// `package`.
+    Package,
 }
 
 impl RetractionNaming {
@@ -1804,12 +1806,12 @@ impl RetractionNaming {
         match self {
             Self::None => "none",
             Self::Declared => "declared",
-            Self::Whole => "whole",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 3] = ["none", "declared", "whole"];
-    const ALL: [Self; 3] = [Self::None, Self::Declared, Self::Whole];
+    const CHOICES: [&str; 3] = ["none", "declared", "package"];
+    const ALL: [Self; 3] = [Self::None, Self::Declared, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_RETRACTION_NAMING");
@@ -2460,8 +2462,7 @@ pub struct SessionPolicy {
     reassembly_pool_overflow: ReassemblyPoolOverflowBound,
     /// `link-tie-order`. Upstream: Two nodes that dial each other at once keep one
     /// transport; zenoh orders the two zids as the 128-bit numbers they are, the wire
-    /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule, and compares
-    /// two ids byte by byte from the first wire byte (`_z_id_cmp`).
+    /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule.
     link_tie_order: LinkTieOrderBound,
     /// `crossing-links`. Upstream: Two nodes that dial each other at once keep one
     /// transport between them: a node hands a link to a node it holds a transport to to
@@ -2760,6 +2761,11 @@ pub struct SessionPolicy {
     /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
     /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
     initial_final_every_peer_link: InitialFinalEveryPeerLinkBound,
+    /// `congestion-control-check`. Upstream: zenoh-pico judges no congestion control a
+    /// program states: a value its enum does not name is sent as DROP
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`).
+    congestion_control_check: CongestionControlCheckBound,
     /// `initial-push-interest-id`. Upstream: A peer pushes what it declares to a
     /// north-bound peer with no interest id, the push being no answer to an interest on the
     /// wire (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
@@ -2899,6 +2905,7 @@ impl SessionPolicy {
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
+            congestion_control_check: Bound::build_default(),
             initial_push_interest_id: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
@@ -4298,6 +4305,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `congestion-control-check` as this snapshot holds it: `true` for `on`.
+    pub const fn congestion_control_check(&self) -> bool {
+        self.congestion_control_check.get().is_on()
+    }
+
+    /// Selects `congestion-control-check`, when the build's domain holds `value`.
+    pub fn select_congestion_control_check(
+        &mut self,
+        value: CongestionControlCheck,
+    ) -> Result<(), OutsideDomain<CongestionControlCheck>> {
+        self.congestion_control_check = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `initial-push-interest-id` as this snapshot holds it.
     pub const fn initial_push_interest_id(&self) -> InitialPushInterestId {
         self.initial_push_interest_id.get()
@@ -5429,13 +5450,14 @@ impl PolicyValue for EntityLinkRestriction {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "entity-link-restriction\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-switch-doors"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5452,6 +5474,20 @@ impl PolicyValue for EntityLinkRestriction {
     }
 }
 
+impl EntityLinkRestriction {
+    /// The domain the build states of `entity-link-restriction`, read as though it carried
+    /// `carries-switch-doors`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     EntityLinkRestriction::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5462,6 +5498,7 @@ const _: () = assert!(
     "the default of entity-link-restriction is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-switch-doors")]
 impl PolicyField for EntityLinkRestriction {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EntityLinkRestriction);
 
@@ -6883,16 +6920,21 @@ type LinkTieOrderBound = Bound<LinkTieOrder, { LinkTieOrder::HELD }>;
 
 impl PolicyValue for LinkTieOrder {
     const POLICY: &'static str = "link-tie-order";
-    const ALL: &'static [Self] = &[Self::ZidNumber, Self::ZidBytes];
-    const IDS: &'static [&'static str] = &["zid-number", "zid-bytes"];
-    const NAMES: &'static str = "link-tie-order\0zid-number\0zid-bytes";
+    const ALL: &'static [Self] = &[Self::ZidNumber, Self::Package];
+    const IDS: &'static [&'static str] = &["zid-number", "package"];
+    const NAMES: &'static str = "link-tie-order\0zid-number\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_NUMBER"),
-            option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_BYTES"),
+            option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6917,6 +6959,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<LinkTieOrder>(LinkTieOrder::DEFAULT as usize),
     "the default of link-tie-order is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<LinkTieOrder>(
+        LinkTieOrder::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::ZID_ORDER.is_some(),
+    ),
+    "link-tie-order allows `package`, and the package crate of this build states no ZID_ORDER"
 );
 
 impl PolicyField for LinkTieOrder {
@@ -12013,17 +12063,22 @@ type LinkTakeoverBound = Bound<LinkTakeover, { LinkTakeover::HELD }>;
 
 impl PolicyValue for LinkTakeover {
     const POLICY: &'static str = "link-takeover";
-    const ALL: &'static [Self] = &[Self::KeepHeld, Self::RetireHeld];
-    const IDS: &'static [&'static str] = &["keep-held", "retire-held"];
-    const NAMES: &'static str = "link-takeover\0keep-held\0retire-held";
+    const ALL: &'static [Self] = &[Self::KeepHeld, Self::Package];
+    const IDS: &'static [&'static str] = &["keep-held", "package"];
+    const NAMES: &'static str = "link-takeover\0keep-held\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-link-takeover"),
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -12047,10 +12102,15 @@ impl LinkTakeover {
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
 }
 
@@ -12062,6 +12122,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<LinkTakeover>(LinkTakeover::DEFAULT as usize),
     "the default of link-takeover is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<LinkTakeover>(
+        LinkTakeover::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::TAKES_OVER.is_some(),
+    ),
+    "link-takeover allows `package`, and the package crate of this build states no TAKES_OVER"
 );
 
 #[cfg(feature = "carries-link-takeover")]
@@ -13366,14 +13434,14 @@ type RetractionNamingBound = Bound<RetractionNaming, { RetractionNaming::HELD }>
 
 impl PolicyValue for RetractionNaming {
     const POLICY: &'static str = "retraction-naming";
-    const ALL: &'static [Self] = &[Self::None, Self::Declared, Self::Whole];
-    const IDS: &'static [&'static str] = &["none", "declared", "whole"];
-    const NAMES: &'static str = "retraction-naming\0none\0declared\0whole";
+    const ALL: &'static [Self] = &[Self::None, Self::Declared, Self::Package];
+    const IDS: &'static [&'static str] = &["none", "declared", "package"];
+    const NAMES: &'static str = "retraction-naming\0none\0declared\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
-            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE"),
+            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -13387,6 +13455,11 @@ impl PolicyValue for RetractionNaming {
         option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
         Self::None as usize,
         !Self::STATED && cfg!(feature = "original-zenoh"),
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -13444,6 +13517,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<RetractionNaming>(RetractionNaming::DEFAULT as usize),
     "the default of retraction-naming is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<RetractionNaming>(
+        RetractionNaming::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::RETRACTION_NAME.is_some(),
+    ),
+    "retraction-naming allows `package`, and the package crate of this build states no RETRACTION_NAME"
 );
 
 impl PolicyField for RetractionNaming {
@@ -13802,6 +13883,131 @@ impl PolicyField for InitialFinalEveryPeerLink {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.initial_final_every_peer_link.get()
+    }
+}
+
+/// `congestion-control-check` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CongestionControlCheck {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl CongestionControlCheck {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for CongestionControlCheck {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<CongestionControlCheck> for bool {
+    fn from(value: CongestionControlCheck) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for CongestionControlCheck {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `congestion-control-check` is held: in no byte when its domain is one value.
+type CongestionControlCheckBound = Bound<CongestionControlCheck, { CongestionControlCheck::HELD }>;
+
+impl PolicyValue for CongestionControlCheck {
+    const POLICY: &'static str = "congestion-control-check";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "congestion-control-check\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-congestion-control-check"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl CongestionControlCheck {
+    /// The domain the build states of `congestion-control-check`, read as though it carried
+    /// `carries-congestion-control-check`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    CongestionControlCheck::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CongestionControlCheck>(CongestionControlCheck::DEFAULT as usize),
+    "the default of congestion-control-check is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-congestion-control-check")]
+impl PolicyField for CongestionControlCheck {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CongestionControlCheck);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_congestion_control_check(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.congestion_control_check.get()
     }
 }
 
@@ -14503,7 +14709,8 @@ impl PolicyField for GroupJoinRule {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 36] = [
+const CARRIED: [bool; 38] = [
+    cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14540,6 +14747,7 @@ const CARRIED: [bool; 36] = [
     cfg!(feature = "carries-tls-empty-roots-refused"),
     cfg!(feature = "carries-close-tells-peers"),
     cfg!(feature = "carries-initial-final-every-peer-link"),
+    cfg!(feature = "carries-congestion-control-check"),
 ];
 
 /// How many of `flags` are set.
@@ -14569,6 +14777,7 @@ pub enum SnapshotField {
     DatagramFragmentPacing,
     MulticastLinkRequiresIface,
     ReliableGapReconnect,
+    #[cfg(feature = "carries-switch-doors")]
     EntityLinkRestriction,
     TargetedQuery,
     TargetedPublication,
@@ -14683,6 +14892,8 @@ pub enum SnapshotField {
     CloseTellsPeers,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
+    #[cfg(feature = "carries-congestion-control-check")]
+    CongestionControlCheck,
     InitialPushInterestId,
     LinkRefusal,
     EstablishmentFailure,
@@ -14705,6 +14916,7 @@ impl SnapshotField {
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
             Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
             Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
+            #[cfg(feature = "carries-switch-doors")]
             Self::EntityLinkRestriction => EntityLinkRestriction::NAMES,
             Self::TargetedQuery => TargetedQuery::NAMES,
             Self::TargetedPublication => TargetedPublication::NAMES,
@@ -14819,6 +15031,8 @@ impl SnapshotField {
             Self::CloseTellsPeers => CloseTellsPeers::NAMES,
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
+            #[cfg(feature = "carries-congestion-control-check")]
+            Self::CongestionControlCheck => CongestionControlCheck::NAMES,
             Self::InitialPushInterestId => InitialPushInterestId::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
@@ -15033,6 +15247,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DatagramFragmentPacing>(),
     PolicyEntry::of::<MulticastLinkRequiresIface>(),
     PolicyEntry::of::<ReliableGapReconnect>(),
+    #[cfg(feature = "carries-switch-doors")]
     PolicyEntry::of::<EntityLinkRestriction>(),
     PolicyEntry::of::<TargetedQuery>(),
     PolicyEntry::of::<TargetedPublication>(),
@@ -15147,6 +15362,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<CloseTellsPeers>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
+    #[cfg(feature = "carries-congestion-control-check")]
+    PolicyEntry::of::<CongestionControlCheck>(),
     PolicyEntry::of::<InitialPushInterestId>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
@@ -15160,7 +15377,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 90] = [
+pub const STATABLE_POLICY_NAMES: [&str; 91] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -15247,6 +15464,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 90] = [
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
     InitialFinalEveryPeerLink::NAMES,
+    CongestionControlCheck::NAMES,
     InitialPushInterestId::NAMES,
     LinkRefusal::NAMES,
     EstablishmentFailure::NAMES,
@@ -15269,6 +15487,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
+        #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
         Statement::new("targeted-publication", "off"),
@@ -15382,6 +15601,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("close-tells-peers", "off"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -15390,149 +15611,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
-
-/// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
-/// and send no declarations: keys go on the wire by their id, a peer that echoes no
-/// handshake cookie can open, a node's zid starts with its own address and decides crossing
-/// dials by it, the write filter asks no peer, a query on an id nobody declared is answered
-/// at once, and a reconnect replays this node's declarations in turns. Every other policy
-/// is at its default, as in standard. A document that names it also states the key ids and
-/// the node's own address.
-const PROFILE_FIXED_KEYS: Profile = Profile {
-    id: "fixed-keys",
-    statements: PolicySet::declared(&[
-        Statement::new("multicast-loopback", "os-default"),
-        Statement::new("tcp-keepalive", "on"),
-        Statement::new("tx-no-progress-deadline", "off"),
-        Statement::new("tx-expiry-keeps-session", "on"),
-        Statement::new("declaration-sync-pacing", "on"),
-        Statement::new("declaration-sync-final-in-burst", "off"),
-        Statement::new("datagram-fragment-pacing", "off"),
-        Statement::new("multicast-link-requires-iface", "on"),
-        Statement::new("reliable-gap-reconnect", "off"),
-        Statement::new("entity-link-restriction", "off"),
-        Statement::new("targeted-query", "off"),
-        Statement::new("targeted-publication", "off"),
-        Statement::new("publisher-admission-retry", "off"),
-        Statement::new("multi-route-atomic-tx", "off"),
-        Statement::new("entity-timestamp-opt-in", "off"),
-        Statement::new("reply-auto-timestamp", "off"),
-        Statement::new("subscriber-overload", "block"),
-        Statement::new("key-set", "open"),
-        Statement::new("sn-resolution", "bits-32"),
-        Statement::new("supervision-after-expiry", "latch"),
-        Statement::new("e2e-supervision-notify", "status-only"),
-        Statement::new("replay-reply-shape", "frame-per-sample"),
-        Statement::new("replay-serve-holds-sends", "off"),
-        Statement::new("replay-live-before-answer", "deliver"),
-        Statement::new("event-ring-full", "overwrite-oldest"),
-        Statement::new("clock-quality-stamping", "always"),
-        Statement::new("routing-face-drive", "task-per-face"),
-        Statement::new("routing-table-sharing", "rwlock"),
-        Statement::new("reassembly-pool-overflow", "reject"),
-        Statement::new("link-tie-order", "zid-bytes"),
-        Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "empty-final"),
-        Statement::new("zid-derivation", "address-ports"),
-        Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "fixed"),
-        Statement::new("key-wire-form", "shared"),
-        Statement::new("held-publish-drop", "every-face"),
-        Statement::new("write-filter-scope", "off"),
-        Statement::new("querier-matching-includes", "off"),
-        Statement::new("aggregate-filter-match", "equals"),
-        #[cfg(feature = "carries-multicast-declarations")]
-        Statement::new("multicast-declarations", "off"),
-        #[cfg(feature = "carries-local-subscriber")]
-        Statement::new("local-subscriber", "off"),
-        #[cfg(feature = "carries-local-queryable")]
-        Statement::new("local-queryable", "off"),
-        #[cfg(feature = "carries-advanced-source-retention")]
-        Statement::new("advanced-source-retention", "off"),
-        #[cfg(feature = "carries-advanced-node-clock")]
-        Statement::new("advanced-node-clock", "off"),
-        #[cfg(feature = "carries-advanced-time-grammar")]
-        Statement::new("advanced-time-grammar", "off"),
-        #[cfg(feature = "carries-scout-group-socket")]
-        Statement::new("scout-group-socket", "off"),
-        #[cfg(feature = "carries-scout-wildcard-ask")]
-        Statement::new("scout-wildcard-ask", "off"),
-        #[cfg(feature = "carries-scout-rx-verdicts")]
-        Statement::new("scout-rx-verdicts", "off"),
-        #[cfg(feature = "carries-scouting-ext-read-past")]
-        Statement::new("scouting-ext-read-past", "off"),
-        #[cfg(feature = "carries-tx-fragment-credit")]
-        Statement::new("tx-fragment-credit", "off"),
-        #[cfg(feature = "carries-tx-held-wait")]
-        Statement::new("tx-held-wait", "off"),
-        #[cfg(feature = "carries-dial-in-flight")]
-        Statement::new("dial-in-flight", "off"),
-        #[cfg(feature = "carries-dial-address-reader")]
-        Statement::new("dial-address-reader", "off"),
-        #[cfg(feature = "carries-handshake-sieve")]
-        Statement::new("handshake-sieve", "off"),
-        #[cfg(feature = "carries-interest-future")]
-        Statement::new("interest-future", "off"),
-        #[cfg(feature = "carries-interest-answer")]
-        Statement::new("interest-answer", "off"),
-        Statement::new("lookup-after-loss", "on"),
-        #[cfg(feature = "carries-reconnect-pace")]
-        Statement::new("reconnect", "as-mode"),
-        #[cfg(feature = "carries-peer-close-final")]
-        Statement::new("peer-close-is-final", "off"),
-        Statement::new("loss-close", "client-sessions"),
-        #[cfg(feature = "carries-listen-in-background")]
-        Statement::new("listen-in-background", "off"),
-        #[cfg(feature = "carries-accept-pending-close")]
-        Statement::new("accept-pending-close", "off"),
-        #[cfg(feature = "carries-concurrent-reads")]
-        Statement::new("concurrent-reads", "off"),
-        #[cfg(feature = "carries-query-replies-with-final")]
-        Statement::new("query-replies-with-final", "off"),
-        #[cfg(feature = "carries-reassembly-router")]
-        Statement::new("reassembly-router", "off"),
-        #[cfg(feature = "carries-multicast-send-hold")]
-        Statement::new("multicast-send-hold", "off"),
-        #[cfg(feature = "carries-group-tx-coalesce")]
-        Statement::new("group-tx-coalesce", "off"),
-        #[cfg(feature = "carries-access-acl-multicast")]
-        Statement::new("govern-multicast", "off"),
-        #[cfg(feature = "carries-link-admission")]
-        Statement::new("link-admission", "off"),
-        #[cfg(feature = "carries-link-takeover")]
-        Statement::new("link-takeover", "keep-held"),
-        #[cfg(feature = "carries-handshake-regions")]
-        Statement::new("handshake-regions", "off"),
-        #[cfg(feature = "carries-ext-body-rules")]
-        Statement::new("ext-body-rules", "off"),
-        #[cfg(feature = "carries-outbound-key-canon")]
-        Statement::new("outbound-key-canon", "off"),
-        #[cfg(feature = "carries-tls-material-at-link")]
-        Statement::new("tls-material-at-link", "off"),
-        #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "on"),
-        Statement::new("declare-qos-ext", "implied"),
-        Statement::new("redeclared-key-announce", "again"),
-        Statement::new("reply-err-key", "empty"),
-        Statement::new("liveliness-interest-keyexprs", "ask"),
-        Statement::new("declared-key-announce", "at-declare"),
-        Statement::new("declared-key-retire", "at-undeclare"),
-        Statement::new("retraction-naming", "declared"),
-        Statement::new("entity-key-declaration", "zenoh-pico"),
-        #[cfg(feature = "carries-close-tells-peers")]
-        Statement::new("close-tells-peers", "off"),
-        #[cfg(feature = "carries-initial-final-every-peer-link")]
-        Statement::new("initial-final-every-peer-link", "off"),
-        Statement::new("initial-push-interest-id", "zero"),
-        Statement::new("link-refusal", "fin"),
-        Statement::new("establishment-failure", "fin"),
-        Statement::new("link-activation", "at-open"),
-    ]),
-};
-
-// The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15549,6 +15628,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
+        #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
         Statement::new("targeted-publication", "off"),
@@ -15662,6 +15742,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("close-tells-peers", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
+        #[cfg(feature = "carries-congestion-control-check")]
+        Statement::new("congestion-control-check", "on"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -15670,11 +15752,10 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
-pub const DECLARED_PROFILES: [Profile; 3] =
-    [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
+pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
@@ -16111,6 +16192,11 @@ const OWN_ZENOH_PICO: [OwnValue; 94] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "zero",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -16238,6 +16324,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -16680,6 +16767,11 @@ const OWN_ZENOH_C: [OwnValue; 94] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "none",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -16807,6 +16899,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
@@ -17249,6 +17342,11 @@ const OWN_ZENOH: [OwnValue; 94] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "congestion-control-check",
+        "off",
+        <CongestionControlCheck as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-push-interest-id",
         "none",
         <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
@@ -17376,6 +17474,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("congestion-control-check", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),

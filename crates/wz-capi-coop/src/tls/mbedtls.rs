@@ -30,6 +30,10 @@ use alloc::vec::Vec;
 use crate::arena::ArenaMemory;
 use core::alloc::Layout;
 use wz_platform::os::Mutex;
+#[cfg(feature = "link-dtls")]
+use wz_tls_mbedtls::channel::Cookies;
+#[cfg(feature = "link-tls-psk")]
+use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, MbedPolicy};
 
@@ -298,6 +302,21 @@ fn unix_now() -> Option<i64> {
     i64::try_from(secs).ok()
 }
 
+/// The key a host's DTLS ports make and check their cookies with (RFC 6347 section 4.2.1): one for
+/// the process, made at the first listen and kept, as the sessions of every port borrow it.
+#[cfg(feature = "link-dtls")]
+pub(super) fn dtls_cookies() -> Result<&'static Cookies, TlsError> {
+    static MADE: Mutex<Option<&'static Kept<Cookies>>> = Mutex::new(None);
+    let mut made = MADE.lock();
+    if let Some(kept) = *made {
+        return Ok(&kept.0);
+    }
+    MbedTls::start()?;
+    let kept: &'static Kept<Cookies> = Box::leak(Box::new(Kept(Cookies::new()?)));
+    *made = Some(kept);
+    Ok(&kept.0)
+}
+
 /// The channel of Mbed TLS: its library started on its arena, its identities and roots made once
 /// for each distinct PEM, and the time of each dial and accept stated to the roots.
 pub struct MbedTls;
@@ -360,6 +379,21 @@ impl HostChannel for MbedTls {
         }))
     }
 
+    /// The policy of the pre-shared key `key` named by `identity`, its key made once for each
+    /// distinct pair.
+    #[cfg(feature = "link-tls-psk")]
+    fn psk(key: &[u8], identity: &[u8]) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+        type Entry = (Vec<u8>, Vec<u8>, &'static Kept<Psk>);
+        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        let mut made = MADE.lock();
+        if let Some((_, _, kept)) = made.iter().find(|(k, i, _)| k == key && i == identity) {
+            return Ok(MbedPolicy::psk(&kept.0));
+        }
+        let kept: &'static Kept<Psk> = Box::leak(Box::new(Kept(Psk::new(key, identity)?)));
+        made.push((key.to_vec(), identity.to_vec(), kept));
+        Ok(MbedPolicy::psk(&kept.0))
+    }
+
     /// The roots are told the time of each dial and accept, so a chain that lapsed while the
     /// program ran is refused at its next handshake.
     fn state_the_time(roots: &'static Trust) {
@@ -387,6 +421,18 @@ mod tests {
     use core::cell::Cell;
 
     use super::*;
+
+    /// A key the material holds fits the buffers the channel holds it in, and no larger key does:
+    /// the bounds the config's reading refuses past are the channel's own. Turned red by either
+    /// bound moved on one side alone.
+    #[cfg(feature = "link-tls-psk")]
+    #[test]
+    fn a_pre_shared_key_the_material_holds_fits_the_channels_buffers() {
+        use wz_platform::tls_material::TlsPsk;
+
+        assert_eq!(TlsPsk::KEY_MAX, channel::PSK_KEY_MAX);
+        assert_eq!(TlsPsk::IDENTITY_MAX, channel::PSK_IDENTITY_MAX);
+    }
 
     /// Memory a test places, leaked so that a start on it may keep it.
     fn placed(len: usize) -> ArenaSource {

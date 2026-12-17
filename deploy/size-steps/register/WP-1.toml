@@ -1,0 +1,9 @@
+title = "the peer's read one read over the face table, its second table and walks gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.1"
+status = "not-started"
+families = ["read-turn", "peers", "lease", "rest"]
+cases = ["pico-peer-coop"]
+owner = "l3-readturn-1215"
+estimate = [9000, 15000]
+deletes = ["Session::session_turn", "PumpRows::hold_face", "PumpRows::any_awake", "Session::walk_dues", "AddedFaces::dial_besides", "DirectFace::step_look", "DirectFace::begin_look"]

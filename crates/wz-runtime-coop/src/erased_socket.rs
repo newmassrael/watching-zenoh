@@ -269,6 +269,9 @@ pub struct SocketOps {
     holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
+    // A stream's write of several buffers in one call, where a link's ring leaves batches for later.
+    #[cfg(any(test, wz_link_parks))]
+    write_gather: unsafe fn(&SocketPlace, &[&[u8]]) -> Result<usize, SocketFault>,
     // A write left standing on the stack from the link's ring, which it takes from there later, and
     // its end: a stream's whose writes may stand (`StreamSocket::COMPLETES_FROM_BUFFER`), none
     // for one that writes in the call, whose posted write is its write; a build whose streams all
@@ -322,6 +325,8 @@ pub struct SocketOps {
     local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
     send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
     times_out: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "fragment-pacing")]
+    hold_for: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
     recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
@@ -330,6 +335,8 @@ pub struct SocketOps {
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "udp-listen")]
     holds_port_source: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
+    wake_on_input: unsafe fn(&SocketPlace, &core::task::Waker),
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
     /// lend (`DatagramSocket::LENT_CAPACITY`).
@@ -434,6 +441,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ))]
             holds_unread: stream_holds_unread::<S>,
             write: stream_write::<S>,
+            #[cfg(any(test, wz_link_parks))]
+            write_gather: stream_write_gather::<S>,
             #[cfg(feature = "posted-writes")]
             write_posted: if S::COMPLETES_FROM_BUFFER {
                 Some(stream_write_posted::<S>)
@@ -491,6 +500,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             local: no_local,
             send_to: no_send_to,
             times_out: no_answer,
+            #[cfg(feature = "fragment-pacing")]
+            hold_for: no_hold,
             set_receive_timeout: no_receive_timeout,
             recv_waiting: no_recv,
             try_recv: no_recv,
@@ -499,6 +510,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             holds_datagram: no_answer,
             #[cfg(feature = "udp-listen")]
             holds_port_source: no_answer,
+            #[cfg(feature = "udp-listen")]
+            wake_on_input: no_wake_on_input,
             can_set_receive_timeout: false,
             lent_capacity: 0,
             lend_recv: no_lend,
@@ -538,6 +551,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             ))]
             holds_unread: no_holds_unread,
             write: no_write,
+            #[cfg(any(test, wz_link_parks))]
+            write_gather: no_write_gather,
             #[cfg(feature = "posted-writes")]
             write_posted: None,
             #[cfg(feature = "posted-writes")]
@@ -583,6 +598,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             local: datagram_local::<S>,
             send_to: datagram_send_to::<S>,
             times_out: datagram_times_out::<S>,
+            #[cfg(feature = "fragment-pacing")]
+            hold_for: datagram_hold_for::<S>,
             set_receive_timeout: datagram_set_receive_timeout::<S>,
             recv_waiting: datagram_recv_waiting::<S>,
             try_recv: datagram_try_recv::<S>,
@@ -591,6 +608,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             holds_datagram: datagram_holds_datagram::<S>,
             #[cfg(feature = "udp-listen")]
             holds_port_source: datagram_holds_port_source::<S>,
+            #[cfg(feature = "udp-listen")]
+            wake_on_input: datagram_wake_on_input::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
             lent_capacity: match S::LENT_CAPACITY {
                 Some(len) => len,
@@ -633,6 +652,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         ))]
         holds_unread: no_holds_unread,
         write: line_write::<S>,
+        #[cfg(any(test, wz_link_parks))]
+        write_gather: line_write_gather::<S>,
         // A line takes what it has room for in the call (`SerialDevice::write`).
         #[cfg(feature = "posted-writes")]
         write_posted: None,
@@ -683,6 +704,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         local: no_local,
         send_to: no_send_to,
         times_out: no_answer,
+        #[cfg(feature = "fragment-pacing")]
+        hold_for: no_hold,
         set_receive_timeout: no_receive_timeout,
         recv_waiting: no_recv,
         try_recv: no_recv,
@@ -691,6 +714,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         holds_datagram: no_answer,
         #[cfg(feature = "udp-listen")]
         holds_port_source: no_answer,
+        #[cfg(feature = "udp-listen")]
+        wake_on_input: no_wake_on_input,
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
@@ -941,6 +966,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().write)(self.place(), bytes) }
     }
 
+    /// Write as much of `parts`, one after another, as the stream takes, in one call where its
+    /// stack takes several buffers at once (`StreamSocket::write_gather`).
+    #[cfg(any(test, wz_link_parks))]
+    pub fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().write_gather)(self.place(), parts) }
+    }
+
     /// Whether a write of the stream may leave its rest standing on the stack, taken from the
     /// bytes it was handed later (`StreamSocket::COMPLETES_FROM_BUFFER`): never in a build without
     /// `posted-writes`, a constant there, so a link's posted-write paths fold away.
@@ -1171,6 +1204,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().times_out)(self.place()) }
     }
 
+    /// Hold the caller up to `timeout_us` microseconds, measured (`DatagramSocket::hold_for`):
+    /// whether the socket could, and what the hold took; `(false, 0)` for a stream.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().hold_for)(self.place(), timeout_us) }
+    }
+
     /// Whether the socket's receive timeout can be set
     /// (`DatagramSocket::CAN_SET_RECEIVE_TIMEOUT`).
     pub fn can_set_receive_timeout(&self) -> bool {
@@ -1227,6 +1268,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn holds_port_source(&self) -> bool {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().holds_port_source)(self.place()) }
+    }
+
+    /// Have `waker` woken for a datagram of the link's another reader of the socket it shares with
+    /// its port takes off it (`DatagramSocket::wake_on_input`).
+    #[cfg(feature = "udp-listen")]
+    pub fn wake_on_input(&self, waker: &core::task::Waker) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().wake_on_input)(self.place(), waker) }
     }
 
     /// Whether the socket lends each datagram where it queued it
@@ -1340,6 +1389,17 @@ unsafe fn stream_write<S: StreamSocket>(
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
         .write(bytes)
+        .map_err(stream_fault::<S>)
+}
+
+#[cfg(any(test, wz_link_parks))]
+unsafe fn stream_write_gather<S: StreamSocket>(
+    place: &SocketPlace,
+    parts: &[&[u8]],
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write_gather(parts)
         .map_err(stream_fault::<S>)
 }
 
@@ -1544,6 +1604,25 @@ unsafe fn line_write<S: SerialDevice>(
         .map_err(line_fault::<S>)
 }
 
+// A line takes several buffers as it takes one, a write each, up to the first it did not take
+// whole.
+#[cfg(all(feature = "serial", any(test, wz_link_parks)))]
+unsafe fn line_write_gather<S: SerialDevice>(
+    place: &SocketPlace,
+    parts: &[&[u8]],
+) -> Result<usize, SocketFault> {
+    let mut taken = 0usize;
+    for part in parts {
+        // SAFETY: the caller's contract.
+        let took = unsafe { line_write::<S>(place, part) }?;
+        taken = taken.saturating_add(took);
+        if took < part.len() {
+            break;
+        }
+    }
+    Ok(taken)
+}
+
 // A line carries one stream of bytes, every priority's.
 #[cfg(all(feature = "serial", feature = "quic"))]
 unsafe fn line_write_lane<S: SerialDevice>(
@@ -1612,6 +1691,15 @@ unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
     unsafe { socket::<S>(place) }.times_out()
 }
 
+#[cfg(feature = "fragment-pacing")]
+unsafe fn datagram_hold_for<S: DatagramSocket>(
+    place: &SocketPlace,
+    timeout_us: u64,
+) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.hold_for(timeout_us)
+}
+
 unsafe fn datagram_set_receive_timeout<S: DatagramSocket>(place: &SocketPlace, ms: c_int) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.set_receive_timeout(ms)
@@ -1658,6 +1746,15 @@ unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> 
     unsafe { socket::<S>(place) }.holds_port_source()
 }
 
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_wake_on_input<S: DatagramSocket>(
+    place: &SocketPlace,
+    waker: &core::task::Waker,
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wake_on_input(waker);
+}
+
 unsafe fn datagram_lend_recv<S: DatagramSocket>(
     place: &SocketPlace,
     f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
@@ -1671,6 +1768,11 @@ unsafe fn datagram_lend_recv<S: DatagramSocket>(
 // The other flow's calls, one body each for every table: none reads the place.
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(any(test, wz_link_parks))]
+unsafe fn no_write_gather(_: &SocketPlace, _: &[&[u8]]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
@@ -1772,6 +1874,14 @@ unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), Soc
 
 unsafe fn no_answer(_: &SocketPlace) -> bool {
     false
+}
+
+#[cfg(feature = "udp-listen")]
+unsafe fn no_wake_on_input(_: &SocketPlace, _: &core::task::Waker) {}
+
+#[cfg(feature = "fragment-pacing")]
+unsafe fn no_hold(_: &SocketPlace, _: u64) -> (bool, u64) {
+    (false, 0)
 }
 
 unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {

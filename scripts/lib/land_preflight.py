@@ -46,7 +46,8 @@ before submission: nothing of them has to wait for the integrator.
   5. what those of the pre-push hook's gates say that read the item alone and build nothing of it (the
      merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features, the capability macros its profiles turn on
-     with no pending record, which is waited for to its end): a candidate's refusal holds every
+     with no pending record, which is waited for to its end, the feature-gate tables' decision of each
+     non-default feature): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
@@ -261,6 +262,9 @@ TIP_GATES = (
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
     TipGate("1j", "scripts/lib/capi_abi_baseline_gate.py",
             ("python3", "-I", "-B", "scripts/lib/capi_abi_baseline_gate.py", "--macros", "{range}"), waited=True),
+    TipGate("1k", "scripts/lib/feature_gate_diagnostic.py",
+            ("python3", "-I", "-B", "scripts/lib/feature_gate_diagnostic.py", "--check"),
+            clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.

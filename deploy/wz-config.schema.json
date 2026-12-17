@@ -16,7 +16,6 @@
           "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override. The profile of an original, named by its id, opens a session that behaves as that original where the build holds it.",
           "enum": [
             "standard",
-            "fixed-keys",
             "extended",
             "zenoh-pico",
             "zenoh-c",
@@ -388,7 +387,7 @@
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [
                 "zid-number",
-                "zid-bytes"
+                "package"
               ],
               "default": "zid-number",
               "x-zext-scope": "link",
@@ -888,7 +887,7 @@
               "description": "What a listening session does with a link taken off its port from a node it holds an established link from that it took off a port too: the node opened a new session, its end of the held one having gone with no word that reached this end.",
               "enum": [
                 "keep-held",
-                "retire-held"
+                "package"
               ],
               "default": "keep-held",
               "x-zext-scope": "session",
@@ -1033,7 +1032,7 @@
               "enum": [
                 "none",
                 "declared",
-                "whole"
+                "package"
               ],
               "default": "declared",
               "x-zext-scope": "session",
@@ -1067,6 +1066,18 @@
             },
             "initial-final-every-peer-link": {
               "description": "Which links a peer session tells the end of its initial declarations, the DeclareFinal of the initial interest.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "congestion-control-check": {
+              "description": "What a function does with a congestion control its options state that zenoh-pico's enum does not name.",
               "enum": [
                 "off",
                 "on"
@@ -2091,7 +2102,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 5000000,
-              "default": 1000000,
+              "default": 5000000,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",
@@ -2122,9 +2133,9 @@
             "DATAGRAM_FRAGMENT_BURST": {
               "description": "How many fragments of a message a UDP link's writer writes in a row when the datagram-fragment-pacing policy is on, before the next one waits for DATAGRAM_FRAGMENT_GAP_US.",
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 4294967295,
-              "default": 8,
+              "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "link",
@@ -2135,9 +2146,9 @@
             "DATAGRAM_FRAGMENT_GAP_US": {
               "description": "How long, in microseconds, must pass after the last fragment was written before a UDP link's writer writes another one past the burst, when the datagram-fragment-pacing policy is on.",
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 1000000,
-              "default": 1000,
+              "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "link",
@@ -2758,16 +2769,13 @@
           },
           "additionalProperties": false
         },
-        "entity-links": {
-          "description": "The set of links an entity declared with none takes: the first row whose key expression includes the entity's key gives its slots (the entity-link-table capability of the pico ABI).",
+        "link-sets": {
+          "description": "The sets of links the entities of the closed key set name by number, from 1 in the list's order: an entity declared with none takes the set its own row names (the entity-link-table capability of the pico ABI).",
           "type": "array",
+          "maxItems": 255,
           "items": {
             "type": "object",
             "properties": {
-              "key": {
-                "type": "string",
-                "minLength": 1
-              },
               "links": {
                 "type": "array",
                 "items": {
@@ -2775,13 +2783,46 @@
                   "minimum": 0,
                   "maximum": 63
                 },
-                "minItems": 1,
                 "uniqueItems": true
+              },
+              "groups": {
+                "description": "The ids of the group rows whose groups the set names (the named-link-sets capability of the pico ABI).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                  "maxLength": 31
+                },
+                "uniqueItems": true
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                "maxLength": 31,
+                "description": "The set's own name, which the document and the program composing it read (the named-link-sets capability of the pico ABI)."
               }
             },
-            "required": [
-              "key",
-              "links"
+            "anyOf": [
+              {
+                "required": [
+                  "links"
+                ],
+                "properties": {
+                  "links": {
+                    "minItems": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "groups"
+                ],
+                "properties": {
+                  "groups": {
+                    "minItems": 1
+                  }
+                }
+              }
             ],
             "additionalProperties": false
           }

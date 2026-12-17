@@ -119,12 +119,58 @@ type AbsentRow = (
     &'static [&'static str],
 );
 
-const ABSENT: [AbsentRow; 1] = [(
-    "ALGORITHM__MAP_BACKENDS",
-    "foreign",
-    Some("vendor/sce"),
-    &["scripts/verify-codegen.sh"],
-)];
+// The Windows SDK's winnt.h names the headers of a PE image the Windows package reads; the SDK
+// comes with the Visual Studio installation the package finds through vswhere.
+const ABSENT: [AbsentRow; 8] = [
+    (
+        "ALGORITHM__MAP_BACKENDS",
+        "foreign",
+        Some("vendor/sce"),
+        &["scripts/verify-codegen.sh"],
+    ),
+    (
+        "IMAGE__DEBUG_DIRECTORY",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+    (
+        "IMAGE__FILE_HEADER",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+    (
+        "IMAGE__LOAD_CONFIG_DIRECTORY32",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+    (
+        "IMAGE__LOAD_CONFIG_DIRECTORY64",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+    (
+        "IMAGE__OPTIONAL_HEADER32",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+    (
+        "IMAGE__OPTIONAL_HEADER64",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+    (
+        "IMAGE__SECTION_HEADER",
+        "foreign",
+        Some("vswhere"),
+        &["scripts/lib/pico_windows_package.py"],
+    ),
+];
 
 const UPSTREAM_PREFIXES: [&str; 3] = ["Z_", "ZC_", "ZENOH_"];
 

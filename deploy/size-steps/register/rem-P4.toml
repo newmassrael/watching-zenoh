@@ -1,0 +1,9 @@
+title = "one table of declared keys with an id column and one resolve body"
+design = "docs/design/sessions-remainder.md"
+section = "4b"
+status = "withdrawn"
+reason = "what it names is built: every wire form resolves through one body, and a declared key is found by id in one (section 5, read 2026-12-10)"
+families = ["declare"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [200, 800]

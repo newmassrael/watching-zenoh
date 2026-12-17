@@ -11,6 +11,10 @@ const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 /// of its grammar (`link-quic-datagram`).
 const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
 
+/// The session core's metadata saying whether the scheme of the DTLS link is a tag of its grammar
+/// (`link-dtls`).
+const DTLS: &str = "DEP_WZ_SESSION_CORE_DTLS";
+
 /// The features with a door that reads a struct the program sized whole (`src/sized_in.rs`,
 /// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
 /// them in one body of their own, over the two halves of the same rule.
@@ -109,6 +113,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed={QUIC_DATAGRAM}");
     if std::env::var(QUIC_DATAGRAM).is_ok_and(|named| named == "1") {
         println!("cargo:rustc-cfg=wz_core_quic_datagram");
+    }
+    // The same for the scheme of the DTLS link, which this library's `link-dtls` turns on and
+    // another crate of the graph may.
+    println!("cargo:rustc-check-cfg=cfg(wz_core_dtls)");
+    println!("cargo:rerun-if-env-changed={DTLS}");
+    if std::env::var(DTLS).is_ok_and(|named| named == "1") {
+        println!("cargo:rustc-cfg=wz_core_dtls");
     }
     // Whether the build is one of a sanitizer (`-Zsanitizer=`, the lanes of `scripts/verify.sh`),
     // whose runtime stands its own allocator in front of the C library's and starts before

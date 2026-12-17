@@ -29,6 +29,7 @@
   <sce:feature name="carries-advanced-time-grammar"/>
   <sce:feature name="carries-close-tells-peers"/>
   <sce:feature name="carries-concurrent-reads"/>
+  <sce:feature name="carries-congestion-control-check"/>
   <sce:feature name="carries-dial-address-reader"/>
   <sce:feature name="carries-dial-in-flight"/>
   <sce:feature name="carries-ext-body-rules"/>
@@ -54,6 +55,7 @@
   <sce:feature name="carries-scout-rx-verdicts"/>
   <sce:feature name="carries-scout-wildcard-ask"/>
   <sce:feature name="carries-scouting-ext-read-past"/>
+  <sce:feature name="carries-switch-doors"/>
   <sce:feature name="carries-tls-empty-roots-refused"/>
   <sce:feature name="carries-tls-material-at-link"/>
   <sce:feature name="carries-tx-fragment-credit"/>
@@ -89,7 +91,7 @@
   <sce:feature name="declare-token" requires="codec-declare rx-control"/>
   <sce:feature name="declare-undeclare" requires="codec-declare"/>
   <sce:feature name="deferred-fire" requires="alloc"/>
-  <sce:feature name="dissect" requires="alloc codec-close codec-declare codec-fragment codec-frame codec-init-body codec-join codec-keep-alive codec-open-body codec-push codec-request codec-response codec-response-final"/>
+  <sce:feature name="dissect" requires="alloc codec-close codec-declare codec-fragment codec-frame codec-init-body codec-join codec-keep-alive codec-open-body codec-push codec-request codec-response codec-response-final request-query"/>
   <sce:feature name="dissect-serde" requires="dissect"/>
   <sce:feature name="e2e-sender-demux"/>
   <sce:feature name="e2e-supervision"/>
@@ -103,6 +105,7 @@
   <sce:feature name="face-departures"/>
   <sce:feature name="filter-listeners"/>
   <sce:feature name="filter-room"/>
+  <sce:feature name="fragment-pacing"/>
   <sce:feature name="group-role" requires="link-dial-walk"/>
   <sce:feature name="growing-chains" requires="alloc reassembly"/>
   <sce:feature name="handshake-regions"/>
@@ -130,6 +133,7 @@
   <sce:feature name="limits-zenoh"/>
   <sce:feature name="link-admission" requires="alloc"/>
   <sce:feature name="link-dial-walk"/>
+  <sce:feature name="link-dtls"/>
   <sce:feature name="link-end-names"/>
   <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>
@@ -177,8 +181,8 @@
   <sce:feature name="pubsub-ts-stack" requires="alloc"/>
   <sce:feature name="query-attachment" requires="attachment-bytes"/>
   <sce:feature name="query-consolidation" requires="query-get"/>
-  <sce:feature name="query-get" requires="rx-response"/>
-  <sce:feature name="query-queryable" requires="codec-request codec-response rx-request"/>
+  <sce:feature name="query-get" requires="request-query rx-response"/>
+  <sce:feature name="query-queryable" requires="codec-response request-query rx-request"/>
   <sce:feature name="query-replies-with-final"/>
   <sce:feature name="query-reply" requires="codec-response"/>
   <sce:feature name="query-reply-err"/>
@@ -192,11 +196,13 @@
   <sce:feature name="reply-egress-gate" requires="alloc"/>
   <sce:feature name="reply-source-info"/>
   <sce:feature name="request-put-del" requires="rx-request"/>
+  <sce:feature name="request-query" requires="codec-request"/>
   <sce:feature name="resource-snapshot"/>
   <sce:feature name="rest-puts"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>
   <sce:feature name="room-promises" requires="transport-tx-lend"/>
   <sce:feature name="routing-namespace" requires="alloc keyexpr-prefix"/>
+  <sce:feature name="row-name-lists"/>
   <sce:feature name="row-said-at"/>
   <sce:feature name="rx-control"/>
   <sce:feature name="rx-in-place" requires="codec-frame"/>

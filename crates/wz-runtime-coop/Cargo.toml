@@ -358,6 +358,15 @@ secure-stream = []
 # memory (`session-slot`) carries no part of it.
 link-expiry = ["session-unicast", "secure-stream"]
 
+# The fragments of a datagram link paced as the `datagram-fragment-pacing` policy says
+# (`DATAGRAM_FRAGMENT_BURST`, `DATAGRAM_FRAGMENT_GAP_US`): the link keeps a fragment that is
+# not due yet in its ring, behind which every later frame waits, and writes it once its session
+# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`); a sender waits
+# only while that ring is full, in place by the socket's own measured hold
+# (`udp_link::DatagramSocket::hold_for`). Off by default: a build without it paces nothing and
+# its links carry none of it.
+fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
+
 # A session whose close tells each link's peer with a Close, over stream links whose ring holds one
 # record (`wz_session_core::tx_ring::RING_RECORDS`): the link keeps a Close sent while the stream
 # holds part of a frame, and its close writes it in that record once the frame is written
@@ -372,6 +381,14 @@ close-tells-peers = ["session-unicast"]
 # states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
 stream-socket-buffers = ["session-unicast"]
+
+# DTLS links (`dtls/` locators): the locator of one, read at the socket address a UDP link is
+# reached at and written under its own scheme, and a datagram link whose socket seals each datagram
+# as a record (`udp_link::DatagramSocket::LINK`), so the link reports its kind and carries the
+# frame a record holds. None of it touches a heap, so a socket of either profile can seal its
+# datagrams; the links whose sessions a host opens and listens with are the heap's, with
+# `udp-listen` beside this. Without it a `dtls/` endpoint is a scheme the build does not carry.
+dtls = ["session-unicast", "wz-session-core/link-dtls"]
 
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
@@ -633,8 +650,8 @@ listen = ["session-unicast-accept"]
 # the call, as zenoh-pico's open does.
 listen-in-background = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
-# `link-takeover`: a link taken off a port may take the place of an established one taken off a port
-# from the same node, the held link's session ended with nothing more written on it
+# `link-takeover`: a link taken off a port may take the place of a link held to the same node that
+# the session's package answers it takes, the held link's session ended with nothing more written on it
 # (`LinkSupervisor::take_over_links`). Without it every link a session takes stands beside the
 # held one until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = ["listen", "dep:wz-session-core", "wz-session-core/carries-link-takeover"]
@@ -766,9 +783,10 @@ wz-host-sync = { path = "../wz-host-sync" }
 # MCU build still requires the deploy crate to provide the impl.
 critical-section = { version = "1", features = ["std"] }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
-# test build alone; and the links are asked their TCP connection (`tcp-mss-batch`), as in a library
-# that stands in for zenoh-c.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch"] }
+# test build alone; the links are asked their TCP connection (`tcp-mss-batch`), as in a library
+# that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a
+# ring does only past one batch or through `test-doors`.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
 
 [lints]
 workspace = true

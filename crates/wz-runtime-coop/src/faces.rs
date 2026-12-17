@@ -28,12 +28,12 @@ use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
+#[cfg(feature = "link-takeover")]
+use wz_session_core::link_admission::{held_link, TakesOver};
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
 use wz_session_core::locator_directory::LocatorText;
-#[cfg(feature = "link-takeover")]
-use wz_session_core::policy::LinkTakeover;
 #[cfg(feature = "listen")]
 use wz_session_core::policy::{CrossingLinks, LinkTieOrder};
 #[cfg(feature = "listen")]
@@ -1383,6 +1383,16 @@ impl ReadFacts {
     }
 }
 
+/// The place holds no link that hears of input sorted for it ([`SiteFacts::hear_sorted`]).
+#[cfg(feature = "udp-listen")]
+const SORT_UNHEARD: u32 = 0;
+/// Nothing was sorted for the link since its read last began.
+#[cfg(feature = "udp-listen")]
+const SORT_NONE: u32 = 1;
+/// Input was sorted for the link since its read last began.
+#[cfg(feature = "udp-listen")]
+const SORT_TOLD: u32 = 2;
+
 /// The words a link's node is kept in ([`SiteFacts::node`]).
 const NODE_WORDS: usize = ZID_MAX / 4;
 
@@ -1407,6 +1417,11 @@ pub struct WriteMark(u32);
 ///   read before it wrote ([`Self::write_mark`], [`Self::wrote`]). The link owes a write while
 ///   the two differ. A writer that finds the link's send half held by the other tells nothing,
 ///   that one telling as it lets go ([`Self::read_wrote`], [`FaceSite::tell_written`]);
+/// - whether another link's read took input of this one off the socket the two share, since this
+///   link's read last began: told by whoever took it ([`Self::tell_sorted`]), from any thread and
+///   at any time while the place holds the link, and taken by the holder of the face's read as it
+///   begins a step ([`Self::take_sorted`]). Not a bit of the read's word, which that holder writes
+///   whole: a step that ends as the input is sorted would write over it;
 /// - the node the link reached: told once per link by the read ([`Self::tell_node`]), and read
 ///   whole or not at all, as a sequence count guards its words across the change of the place's
 ///   link.
@@ -1417,6 +1432,10 @@ pub struct SiteFacts {
     written: AtomicU32,
     /// The count of `written` the last writer that left nothing owed read as it began.
     drained: AtomicU32,
+    /// Whether input of the link waits that the read's word does not tell of: [`SORT_UNHEARD`],
+    /// [`SORT_NONE`] or [`SORT_TOLD`].
+    #[cfg(feature = "udp-listen")]
+    sorted: AtomicU32,
     /// Even while the node's words are whole, odd while the read writes them.
     node_seq: AtomicU32,
     /// The node's length, 0 for none.
@@ -1449,6 +1468,8 @@ impl SiteFacts {
             read: AtomicU32::new(0),
             written: AtomicU32::new(0),
             drained: AtomicU32::new(0),
+            #[cfg(feature = "udp-listen")]
+            sorted: AtomicU32::new(SORT_UNHEARD),
             node_seq: AtomicU32::new(0),
             node_len: AtomicU32::new(0),
             node_bytes: core::array::from_fn(|_| AtomicU32::new(0)),
@@ -1465,10 +1486,53 @@ impl SiteFacts {
         }
     }
 
-    /// What the face's read last told of the link.
+    /// What the face's read last told of the link, with the input another link's read took off a
+    /// socket the two share since ([`Self::tell_sorted`]) as input it holds.
     #[inline]
     pub fn read(&self) -> ReadFacts {
-        ReadFacts::of_word(self.read.load(Ordering::Acquire))
+        let facts = ReadFacts::of_word(self.read.load(Ordering::Acquire));
+        #[cfg(feature = "udp-listen")]
+        let facts = ReadFacts {
+            holds_input: facts.holds_input || self.sorted.load(Ordering::Acquire) == SORT_TOLD,
+            ..facts
+        };
+        facts
+    }
+
+    /// The place holds a link that is told of input another link's read takes
+    /// ([`Self::tell_sorted`]): by the holder of the face's read, as it places the link.
+    #[cfg(feature = "udp-listen")]
+    pub fn hear_sorted(&self) {
+        let _one = self.one_teller();
+        self.sorted.store(SORT_NONE, Ordering::Release);
+    }
+
+    /// Tell that input of the link waits which another link's read took off the socket the two
+    /// share, before the link's reader is woken for it: by the thread of that read. Nothing where
+    /// the place holds no link that hears it, so a tell that comes after its link went leaves no
+    /// input to read of none.
+    #[cfg(feature = "udp-listen")]
+    pub fn tell_sorted(&self) {
+        let _ =
+            self.sorted
+                .compare_exchange(SORT_NONE, SORT_TOLD, Ordering::AcqRel, Ordering::Relaxed);
+    }
+
+    /// Take what was told of input sorted for the link ([`Self::tell_sorted`]): by the holder of
+    /// the face's read before a step that reads the link, which then reads all that was sorted
+    /// before this and tells what it left ([`Self::tell`]); what is sorted from here on is told
+    /// anew.
+    #[cfg(feature = "udp-listen")]
+    #[inline]
+    pub fn take_sorted(&self) {
+        if self.sorted.load(Ordering::Relaxed) == SORT_TOLD {
+            let _ = self.sorted.compare_exchange(
+                SORT_TOLD,
+                SORT_NONE,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
     }
 
     /// Tell `facts` of the link: by the holder of the face's read alone, after a step of the
@@ -1665,6 +1729,8 @@ impl SiteFacts {
     fn clear(&self) {
         let _one = self.one_teller();
         self.read.store(0, Ordering::Release);
+        #[cfg(feature = "udp-listen")]
+        self.sorted.store(SORT_UNHEARD, Ordering::Release);
         if self.has_node() {
             self.write_node(&[]);
         }
@@ -3389,7 +3455,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     unreached: bool,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
-    /// node is none, which orders below every zid in either order, so no order is read.
+    /// node is none, which is ranked by number, below every zid.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
     /// The session's `crossing-links` (`Self::cross_links_by`): whether a link is judged by the
@@ -3397,10 +3463,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// is the one value keeps no byte of it and its reading is decided where the build is compiled.
     #[cfg(feature = "listen")]
     crossing: Bound<CrossingLinks, { <CrossingLinks as PolicyValue>::HELD }>,
-    /// The session's `link-takeover` (`Self::take_over_links`): whether a link taken off a port
-    /// takes the place of one taken from the same node before it. Held as `crossing` is.
+    /// What answers, as the session's `link-takeover` says (`Self::take_over_links`), whether a
+    /// link taken off a port takes the place of a link held to the same node: its package's
+    /// answer, or none, which takes no link's place.
     #[cfg(feature = "link-takeover")]
-    takeover: Bound<LinkTakeover, { <LinkTakeover as PolicyValue>::HELD }>,
+    takes_over: Option<TakesOver>,
     /// Whether a second link to a node, gone the way of one that is up, is the session's link
     /// admission's to refuse (`Self::admit_links`): its `link-admission` policy. Until the
     /// session tells it, the build's.
@@ -3483,7 +3550,7 @@ impl<
             #[cfg(feature = "listen")]
             crossing: Bound::default(),
             #[cfg(feature = "link-takeover")]
-            takeover: Bound::default(),
+            takes_over: None,
             #[cfg(all(feature = "listen", feature = "link-admission"))]
             admits_links: true,
             records: core::marker::PhantomData,
@@ -3584,15 +3651,13 @@ impl<
         }
     }
 
-    /// Have a link taken off a port take the place of an established one taken from the same node
-    /// before it as the session's `link-takeover` names (`Self::read_node`): told by the session
-    /// at its open, as [`Self::cross_links_by`] is, and a value outside the build's domain leaves
-    /// the build's default alike.
+    /// Have a link taken off a port take the place of each link held to the same node that
+    /// `takes_over` answers it does (`Self::read_node`): what the session's `link-takeover`
+    /// answers with (`wz_session_core::link_admission::takeover`), told by the session at its open
+    /// as [`Self::cross_links_by`] is. Untold, no link takes another's place.
     #[cfg(feature = "link-takeover")]
-    pub fn take_over_links(&mut self, takeover: LinkTakeover) {
-        if let Ok(bound) = Bound::select(takeover) {
-            self.takeover = bound;
-        }
+    pub fn take_over_links(&mut self, takes_over: Option<TakesOver>) {
+        self.takes_over = takes_over;
     }
 
     /// Whether each link is a face of its own, judged by no node it reached: `keep-each` where
@@ -4411,14 +4476,26 @@ impl<
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
         let mut closed_by_peer = false;
+        // Whether the read ends a handshake this end closed for a reason no second dial answers
+        // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
+        // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
+        let mut refused = false;
         let read = face.link().wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
+            refused = read.over
+                && !life.rests_when_unreached()
+                && wire
+                    .close_reason()
+                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
             // Asked only where the build may take a peer's Close as final.
             closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
                 && read.input == LinkInput::Ended
                 && wire.closed_by_peer();
             read
         });
+        if refused {
+            face.end_retry(face_row);
+        }
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
@@ -4534,9 +4611,10 @@ impl<
     /// by its retry where a free node is dialled at once (`LinkInput::NodeUnreached`). Only a
     /// table that takes faces besides the dial role's has another face to hold a node.
     ///
-    /// Under `link-takeover` `retire-held`, in a build with the feature of that name, a link taken
-    /// off a port that comes up ends every established link taken off a port from its node before
-    /// it, and is judged against no other (`Self::take_over`), whichever rule judges the rest.
+    /// Under `link-takeover` `package`, in a build with the feature of that name, a link taken off
+    /// a port that comes up ends each link held to its node that the package answers it takes the
+    /// place of, and once it ended one is judged against no other (`Self::take_over`), whichever
+    /// rule judges the rest.
     ///
     /// Under `keep-each` no link that comes up is judged by its node: one that comes up beside
     /// another to its node is kept. A handshake that ended without coming up at a node another
@@ -4607,14 +4685,16 @@ impl<
                 // A link that took one's place is judged against no other.
                 #[cfg(feature = "link-takeover")]
                 let took_over = !own_dialled
-                    && self.takeover.get() == LinkTakeover::RetireHeld
-                    && self.take_over(
-                        faces,
-                        node.as_slice(),
-                        id,
-                        #[cfg(feature = "transport-multilink")]
-                        own.joins(),
-                    );
+                    && self.takes_over.is_some_and(|takes_over| {
+                        self.take_over(
+                            faces,
+                            node.as_slice(),
+                            id,
+                            takes_over,
+                            #[cfg(feature = "transport-multilink")]
+                            own.joins(),
+                        )
+                    });
                 #[cfg(not(feature = "link-takeover"))]
                 let took_over = false;
                 // A link kept each has no rival to be judged against.
@@ -4634,8 +4714,8 @@ impl<
                 };
                 if let Some((rival_at, dialled)) = rival {
                     let tie = self.tie;
-                    // A node the session has not been told orders below every zid in either order,
-                    // so the order named for it decides nothing.
+                    // A node the session has not been told is none, which no order of nodes' ids
+                    // need place: by number it is below every zid, so the link it dialled is kept.
                     let (local, order) = match &tie {
                         Some((zid, order)) => (zid.as_slice(), *order),
                         None => (&[][..], LinkTieOrder::ZidNumber),
@@ -4700,8 +4780,9 @@ impl<
         input
     }
 
-    /// End each established link but `id`'s that was taken off a port from the node `zid`: the
-    /// link `id`, taken off a port after them, takes their place (`link-takeover` `retire-held`).
+    /// End each link but `id`'s held to the node `zid` that `takes_over` answers the link `id`,
+    /// taken off a port after them, takes the place of (`link-takeover` `package`), handed each
+    /// as the session holds it: dialled or taken, established or in its handshake.
     /// Each link's session is ended with nothing more written on it, so no Close reaches whatever
     /// answers at its peer's address now, and its face goes as one whose link was lost. A link that
     /// ran the multilink extension beside a new one that ran it too (`joins`) is a link of the
@@ -4712,6 +4793,7 @@ impl<
         faces: &P,
         zid: &[u8],
         id: FaceId,
+        takes_over: TakesOver,
         #[cfg(feature = "transport-multilink")] joins: bool,
     ) -> bool {
         let mut took = false;
@@ -4722,11 +4804,14 @@ impl<
             let Some(wire) = place.face.link().wire() else {
                 continue;
             };
-            if wire.dialled() || !wire.established() || !wire.reaches(zid) {
+            if !wire.reaches(zid) {
                 continue;
             }
             #[cfg(feature = "transport-multilink")]
             if joins && wire.joins() {
+                continue;
+            }
+            if !takes_over(held_link(zid, wire.dialled(), wire.established())) {
                 continue;
             }
             wire.abort();
@@ -8953,6 +9038,37 @@ mod tests {
         );
     }
 
+    /// Input another link's read sorted for the link reads as input the link holds until a step of
+    /// the link's read takes the tell, whatever the read tells of the link meanwhile: a step that
+    /// ends as the input is sorted tells it took none. A place that holds no link hears of none, so
+    /// a tell that outlives its link leaves nothing to read. Turned red by a tell kept in the
+    /// read's word (`SiteFacts::tell`), by a take that leaves the tell (`SiteFacts::take_sorted`),
+    /// and by a tell heard with no link placed or past its link (`SiteFacts::tell_sorted`,
+    /// `SiteFacts::clear`).
+    #[cfg(feature = "udp-listen")]
+    #[test]
+    fn input_sorted_for_a_link_reads_as_held_until_its_step_takes_the_tell() {
+        let facts = SiteFacts::new();
+        facts.tell_sorted();
+        assert!(!facts.read().holds_input, "no link hears it");
+        facts.hear_sorted();
+        assert!(!facts.read().holds_input, "nothing sorted yet");
+        facts.tell_sorted();
+        assert!(facts.read().holds_input);
+        facts.tell(ReadFacts::default());
+        assert!(
+            facts.read().holds_input,
+            "a step that took none leaves what was sorted as it ended"
+        );
+        facts.take_sorted();
+        assert!(!facts.read().holds_input, "the next step took it");
+        facts.tell_sorted();
+        assert!(facts.read().holds_input, "and the next sort is told anew");
+        facts.clear();
+        facts.tell_sorted();
+        assert!(!facts.read().holds_input, "the link went before the tell");
+    }
+
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
     /// of it and read as the reason that word names, and a word told over another replaces it
     /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
@@ -10559,43 +10675,36 @@ mod tests {
         }
     }
 
-    /// A node whose zid orders above `[7, 1]`, the node these tests reach, in either
-    /// `link-tie-order`: its first byte is higher and so is its number.
+    /// A node whose zid is a higher number than `[7, 1]`, the node these tests reach.
     #[cfg(feature = "listen")]
     fn above_the_node() -> SessionZid {
         SessionZid::new(&[9, 9]).expect("a zid")
     }
 
-    /// A node whose zid orders below `[7, 1]` in either `link-tie-order`.
+    /// A node whose zid is a lower number than `[7, 1]`.
     #[cfg(feature = "listen")]
     fn below_the_node() -> SessionZid {
         SessionZid::new(&[3]).expect("a zid")
     }
 
-    /// A session not yet told its own node judges a second link alike in either
-    /// `link-tie-order`, which is why it names no order of the build's: its node, none, orders
-    /// below every zid, so the link it dialled is the one kept. Turned red by a judgement whose
-    /// untold node reads differently by the order, or orders above a node.
+    /// A session not yet told its own node keeps, of two links that crossed, the one it dialled:
+    /// its node, none, is below every zid by number. Turned red by a judgement whose untold node
+    /// ranks above a node.
     #[cfg(feature = "listen")]
     #[test]
-    fn an_untold_node_judges_a_second_link_alike_in_either_order() {
+    fn an_untold_node_keeps_the_link_it_dialled() {
         let at = SessionZid::new(&[7, 1]).expect("a zid");
         for node in [above_the_node(), below_the_node(), at] {
-            let node = node.as_slice();
-            for (held, new) in [(false, true), (true, false), (true, true), (false, false)] {
-                let by = |order| judge_second_link_by(order, held, new, &[], node);
-                assert_eq!(by(LinkTieOrder::ZidNumber), by(LinkTieOrder::ZidBytes));
-            }
-            assert_eq!(
-                judge_second_link_by(LinkTieOrder::ZidBytes, false, true, &[], node),
-                SecondLink::Replace,
-                "the link the untold node dialled is kept"
-            );
+            let judged = |held, new| {
+                judge_second_link_by(LinkTieOrder::ZidNumber, held, new, &[], node.as_slice())
+            };
+            assert_eq!(judged(false, true), SecondLink::Replace);
+            assert_eq!(judged(true, false), SecondLink::Refuse);
         }
     }
 
-    /// Under the `link-admission` policy off, two nodes that dial each other at once keep, at each
-    /// end, the link the lower zid dialled, judged once both links are up: the link that comes up
+    /// Under the `link-admission` policy off and `crossing-links` `tie-by-zid`, two nodes that
+    /// dial each other at once keep, at each end, the link the lower zid dialled, judged once both links are up: the link that comes up
     /// first is kept whatever the zids say and ends nothing, and the second is judged as it comes
     /// up, so the end state is the same in either order. Where the session's zid is the lower one
     /// the dial role's link is kept: up second, it ends the taken face's link; up first, the taken
@@ -10626,6 +10735,7 @@ mod tests {
             let mut faces = supervisor(Link::Placed(wire(&local, dial, false, true)), 2);
             faces.links.tie_links_by(local_zid, order);
             faces.links.admit_links(false);
+            faces.links.cross_links_by(CrossingLinks::TieByZid);
             let taken = TestFace {
                 life: idle_life(),
                 id: 1,
@@ -11230,7 +11340,8 @@ mod tests {
     /// one: a face of its own in a build without the link admission, or in one told the session
     /// admits nothing (its `link-admission` policy off), as zenoh-pico's peer keeps each link it
     /// dials; with the admission, as told nothing, the second is refused, the link up first kept.
-    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values.
+    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values
+    /// where the session's `crossing-links` is `tie-by-zid`, as told here.
     /// Turned red by a rule that judges a second link that went the same way without the
     /// admission or under the policy off, or not with the admission told nothing.
     #[cfg(feature = "listen")]
@@ -11255,6 +11366,7 @@ mod tests {
             if let Some(admits) = admits {
                 faces.links.admit_links(admits);
             }
+            faces.links.cross_links_by(CrossingLinks::TieByZid);
             let face = TestFace {
                 life: idle_life(),
                 id: 1,
@@ -11311,17 +11423,20 @@ mod tests {
         }
     }
 
-    /// Under `link-takeover` `retire-held`, a link taken off a port that comes up at a node an
-    /// established link taken off a port holds ends that link's session at once, telling its peer
-    /// nothing, and is kept, with the admission told on or off. Under `keep-held`, as told
-    /// nothing, the two are judged as before, here a face each, the held link neither told nor
-    /// ended. No link this session dialled to the node is taken over, nor one still in its
-    /// handshake: the CONTROLS. Turned red by a `read_node` that reads no takeover
-    /// (`LinkSupervisor::take_over`), one that ends a link this session dialled for one taken off
-    /// a port, or one that tells a retired link's peer a Close.
+    /// Under `link-takeover` `package`, a link taken off a port that comes up at a node an
+    /// established link taken off a port holds ends that link's session at once where the package
+    /// answers so, telling its peer nothing, and is kept, with the admission told on or off; and so
+    /// for a link this session dialled where the package takes every link's place. Under
+    /// `keep-held`, as told nothing, the two are judged as before, here a face each, the held link
+    /// neither told nor ended. No link the package leaves is ended: one this session dialled, or
+    /// one still in its handshake, under a package that takes taken and established links alone,
+    /// the CONTROLS. Turned red by a `read_node` that reads no takeover
+    /// (`LinkSupervisor::take_over`), one that hands the package the held link other than as it
+    /// is, or one that tells a retired link's peer a Close.
     #[cfg(feature = "link-takeover")]
     #[test]
     fn a_link_taken_off_a_port_takes_over_the_one_its_node_held_under_link_takeover() {
+        use wz_session_core::link_admission::HeldLink;
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let node = [7u8, 1];
@@ -11332,7 +11447,13 @@ mod tests {
         // A held link `first` to `node` at the dial role's place, its session a task that ends
         // only when it is ended, and a link taken off a port to the same node at a taken place, in
         // its handshake, the session's policies as told.
-        let pair = |first: Session, takeover: Option<LinkTakeover>, admits: bool| {
+        /// What retire-held was: a link taken off a port and established is taken over.
+        fn retire_held(held: HeldLink) -> bool {
+            !held.dialled() && held.established()
+        }
+        let retire: TakesOver = retire_held;
+        let every: TakesOver = |_| true;
+        let pair = |first: Session, takes_over: Option<TakesOver>, admits: bool| {
             let ended = first.ended.clone();
             let running = local.spawn_local(core::future::pending::<DriverOutcome>());
             let held = wire_over(first, running, Quiet { holds: false });
@@ -11342,9 +11463,7 @@ mod tests {
                 .tie_links_by(below_the_node(), SessionPolicy::defaults().link_tie_order());
             faces.links.cross_links_by(CrossingLinks::KeepEach);
             faces.links.admit_links(admits);
-            if let Some(takeover) = takeover {
-                faces.links.take_over_links(takeover);
-            }
+            faces.links.take_over_links(takes_over);
             let face = TestFace {
                 life: idle_life(),
                 id: 1,
@@ -11365,26 +11484,26 @@ mod tests {
         };
 
         for admits in [false, true] {
-            let (mut faces, held_told) = pair(
-                session(true, Some(&node)),
-                Some(LinkTakeover::RetireHeld),
-                admits,
-            );
+            let (mut faces, held_told) = pair(session(true, Some(&node)), Some(retire), admits);
             assert_eq!(
                 up(&mut faces, &held_told),
                 (LinkInput::Established, 0, true),
                 "admitting {admits}: the held link goes untold and the new one is kept"
             );
         }
-        for takeover in [None, Some(LinkTakeover::KeepHeld)] {
-            let (mut faces, held_told) = pair(session(true, Some(&node)), takeover, false);
-            assert_eq!(
-                up(&mut faces, &held_told),
-                (LinkInput::Established, 0, false),
-                "{takeover:?}: each link a face of its own, the held one told nothing"
-            );
-        }
-        let retire = Some(LinkTakeover::RetireHeld);
+        let (mut faces, held_told) = pair(session(true, Some(&node)), None, false);
+        assert_eq!(
+            up(&mut faces, &held_told),
+            (LinkInput::Established, 0, false),
+            "keep-held: each link a face of its own, the held one told nothing"
+        );
+        let (mut faces, held_told) = pair(dialled(session(true, Some(&node))), Some(every), false);
+        assert_eq!(
+            up(&mut faces, &held_told),
+            (LinkInput::Established, 0, true),
+            "a link this session dialled goes where the package takes its place"
+        );
+        let retire = Some(retire);
         let (mut faces, held_told) = pair(dialled(session(true, Some(&node))), retire, false);
         assert_eq!(
             up(&mut faces, &held_told),

@@ -1,0 +1,8 @@
+title = "the collections' core not generic"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["rem-P8"]
+families = ["residue", "rest"]
+cases = ["*"]
+owner = "size"

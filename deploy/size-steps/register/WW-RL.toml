@@ -1,0 +1,11 @@
+title = "one row through the three layers: the runtime's, the core's and the engine's"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "folded"
+into = ["WW-U"]
+families = ["read-turn", "peers", "inbound", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [1000, 2000]
+deletes = ["FaceRx", "EventSink", "SessionDatagramLink", "LinkWaits"]
+after = ["WW-U", "WW-L"]

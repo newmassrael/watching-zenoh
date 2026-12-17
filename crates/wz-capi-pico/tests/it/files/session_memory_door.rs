@@ -179,7 +179,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         let transmit = row(&dialled, "link transmit slots");
         assert_eq!(
             (transmit.door.count, transmit.door.entry_bytes),
-            (wz_capi_coop::arena::LINK_TX_SLOTS, batch)
+            (1, wz_capi_coop::arena::LINK_TX_SLOTS * batch)
         );
         let message = limits
             .pico_frag_max_bytes()
@@ -208,7 +208,10 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         assert!(chains <= stated, "{chains} chains past the stated {stated}");
         assert_eq!(reassembly.basis.as_str(), "REASSEMBLY_CHAINS");
         let buffer = row(&dialled, "link receive buffers");
-        assert_eq!((buffer.door.count, buffer.door.entry_bytes), (1, batch));
+        assert_eq!(
+            (buffer.door.count, buffer.door.entry_bytes),
+            (1, wz_capi_coop::arena::LINK_RX_BATCHES * batch)
+        );
 
         let (_, listened) = unsafe { report(listener) };
         let reassembly = row(&listened, "reassembly buffers");
@@ -240,12 +243,16 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         );
         assert_eq!(
             (receive.door.entry_bytes, transmit.door.entry_bytes),
-            (batch, batch)
+            (
+                wz_capi_coop::arena::LINK_RX_BATCHES * batch,
+                wz_capi_coop::arena::LINK_TX_SLOTS * batch
+            )
         );
         if wz_capi_coop::arena::LINKS_SHARE_POOLS {
             assert!(receive.door.count <= limits.rx_pool_buffers());
             assert!(
-                receive.door.total_bytes <= limits.rx_pool_buffers() * batch,
+                receive.door.total_bytes
+                    <= limits.rx_pool_buffers() * wz_capi_coop::arena::LINK_RX_BATCHES * batch,
                 "the links' receive buffers are the pool's bytes"
             );
         }
@@ -338,18 +345,20 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         let (_, at_build) = report(z_session_loan(&*listener));
         let (_, rows) = report(z_session_loan(&*dialer));
 
-        for part in ["link transmit slots", "link receive buffers"] {
+        // Each buffer holds as many batches as the build's ring or receive buffer is built for.
+        for (part, batches) in [
+            ("link transmit slots", wz_capi_coop::arena::LINK_TX_SLOTS),
+            ("link receive buffers", wz_capi_coop::arena::LINK_RX_BATCHES),
+        ] {
             // Where the open places its buffers it lays each at the arena's alignment.
             let entry = row(&rows, part).door.entry_bytes;
-            let laid = LOWERED_BATCH_BYTES.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
-            assert!(
-                [LOWERED_BATCH_BYTES, laid].contains(&entry),
-                "{part}: {entry}"
-            );
+            let bytes = batches * LOWERED_BATCH_BYTES;
+            let laid = bytes.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
+            assert!([bytes, laid].contains(&entry), "{part}: {entry}");
             // The listener, opened with no document, still counts them at the build's size.
             assert_eq!(
                 row(&at_build, part).door.entry_bytes,
-                SessionLimits::BUILD.pico_unicast_batch_bytes(),
+                batches * SessionLimits::BUILD.pico_unicast_batch_bytes(),
                 "{part}"
             );
         }

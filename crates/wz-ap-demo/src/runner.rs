@@ -99,9 +99,6 @@ use wz::runtime_tokio::session_open::{
     DEFAULT_OPEN_TICK_MS,
 };
 
-// R2592 — the node's per-link-kind socket configuration, carried in
-// `TransportTuning` and threaded into every dial and accept config built here.
-use wz::runtime_tokio::link_socket::LinkDefaults;
 // R2099 (open-debt item 512) — the multi-bind helper's own two names, on the
 // same gate the helper carries: a build with neither binding run-mode compiles
 // no `bind_all_endpoints`, and an ungated import would then be unused.
@@ -305,7 +302,7 @@ struct SpawnedTasks {
 /// And every dial config carries the node's `transport/unicast/open_timeout`
 /// (`--open-timeout-ms`), the bound each open of an endpoint it dials runs within,
 /// and the node's runtime limits, which the loop that dials holds its directory of
-/// locators to.
+/// locators to, and its snapshot's `tcp-keepalive`, which the config's own default is not.
 fn build_dial_config(
     tls_ca: &Option<String>,
     tls_connect: &crate::args::TlsConnectIdentity,
@@ -315,7 +312,8 @@ fn build_dial_config(
     let cfg = DialConfig::default()
         .with_link_defaults(tuning.link_defaults.clone())
         .with_open_timeout(tuning.open_timeout)
-        .with_runtime_limits(tuning.runtime_limits);
+        .with_runtime_limits(tuning.runtime_limits)
+        .with_tcp_keepalive(tuning.policy.tcp_keepalive());
     let cfg = apply_tls_ca(cfg, tls_ca, tls_connect)?;
     let cfg = apply_quic_ca(cfg, quic_ca)?;
     Ok(cfg)
@@ -757,14 +755,14 @@ pub(crate) struct AcceptCertPaths {
 
 #[cfg(feature = "router-hat-router")]
 impl AcceptCertPaths {
-    fn build(&self, link_defaults: &LinkDefaults) -> io::Result<AcceptConfig> {
+    fn build(&self, tuning: &TransportTuning) -> io::Result<AcceptConfig> {
         build_accept_config(
             &self.tls_cert,
             &self.tls_key,
             &self.tls_client_ca,
             &self.quic_cert,
             &self.quic_key,
-            link_defaults,
+            tuning,
         )
     }
 }
@@ -818,9 +816,11 @@ fn build_accept_config(
     tls_client_ca: &Option<String>,
     quic_cert: &Option<String>,
     quic_key: &Option<String>,
-    link_defaults: &LinkDefaults,
+    tuning: &TransportTuning,
 ) -> io::Result<AcceptConfig> {
-    let cfg = AcceptConfig::default().with_link_defaults(link_defaults.clone());
+    let cfg = AcceptConfig::default()
+        .with_link_defaults(tuning.link_defaults.clone())
+        .with_tcp_keepalive(tuning.policy.tcp_keepalive());
     let cfg = apply_tls_accept(cfg, tls_cert, tls_key, tls_client_ca)?;
     let cfg = apply_quic_accept(cfg, quic_cert, quic_key)?;
     Ok(cfg)
@@ -1509,7 +1509,6 @@ async fn establish_link(
     tuning: &TransportTuning,
     offer: SessionOffer,
 ) -> io::Result<(DialedLink, SessionOffer)> {
-    let link_defaults = &tuning.link_defaults;
     match role {
         Role::Acceptor {
             listen,
@@ -1531,7 +1530,7 @@ async fn establish_link(
             // The one-shot listen asks no client for a certificate: `--tls-mtls` is the
             // mesh run-modes' (refused here by `main`).
             let accept_cfg =
-                build_accept_config(tls_cert, tls_key, &None, quic_cert, quic_key, link_defaults)?;
+                build_accept_config(tls_cert, tls_key, &None, quic_cert, quic_key, tuning)?;
             Ok((accept_endpoint(listen, &accept_cfg).await?, offer))
         }
         Role::Initiator {
@@ -4741,7 +4740,7 @@ async fn run_peer_until(
         &opts.tls_client_ca,
         &opts.quic_cert,
         &opts.quic_key,
-        &tuning.link_defaults,
+        &tuning,
     )?;
     // R2099 (item 512) — bind EVERY member of `listen/endpoints`, not the first.
     let listeners = bind_all_endpoints(
@@ -6709,7 +6708,7 @@ async fn run_router_hat_until(
     // R311y406 — thread the router-hat's server cert (--tls-cert/--quic-cert) into the
     // bind's AcceptConfig via the shared build_accept_config, so a `--router-hat tls/`
     // / `--router-hat quic/` presents its cert (was bind_endpoint's cert-free default).
-    let accept_cfg = cert_paths.build(&opts.tuning.link_defaults)?;
+    let accept_cfg = cert_paths.build(&opts.tuning)?;
     // R2099 (item 512) — bind EVERY member of `listen/endpoints`, not the first.
     let listeners = bind_all_endpoints(
         listen,
@@ -8939,7 +8938,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // the storage host's links take the node's per-link-kind socket config too.
     // It carries no server cert (the host has no cert flags), which is what the
     // cert-free `bind_endpoint` it replaces bound with.
-    let accept_cfg = build_accept_config(&None, &None, &None, &None, &None, &tuning.link_defaults)?;
+    let accept_cfg = build_accept_config(&None, &None, &None, &None, &None, &tuning)?;
     let mut listener = bind_endpoint_with_config(listen, &accept_cfg).await?;
     let local = listener.local_addr_display()?;
 
@@ -10754,5 +10753,37 @@ mod peer_failfast_tests {
         // bind_endpoint created the request node; its acceptor Drop unlinks it, but
         // SIGKILL-safe best-effort cleanup here too (mirrors the sibling test).
         let _ = std::fs::remove_file(format!("{base}_uplink"));
+    }
+}
+
+/// The node hands its snapshot's `tcp-keepalive` to every dial and listen config it builds.
+#[cfg(test)]
+mod stream_keepalive_tests {
+    use super::{build_accept_config, build_dial_config, TransportTuning};
+    use wz::runtime_tokio::policy::TcpKeepalive;
+
+    /// Each value the build's domain allows is selected, and the dial and the listen config the
+    /// node builds keep their streams alive as it says. Turned red by a builder that leaves a
+    /// config's own value in place of the node's.
+    #[test]
+    fn the_nodes_dials_and_listens_keep_alive_as_its_snapshot_states() {
+        let mut selected = 0;
+        for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
+            let mut tuning = TransportTuning::default();
+            if tuning.policy.select_tcp_keepalive(keepalive).is_err() {
+                continue;
+            }
+            selected += 1;
+            let dial = build_dial_config(&None, &Default::default(), &None, &tuning)
+                .expect("a dial config");
+            assert_eq!(dial.tcp_keepalive, keepalive, "a dial under {keepalive:?}");
+            let listen = build_accept_config(&None, &None, &None, &None, &None, &tuning)
+                .expect("a listen config");
+            assert_eq!(
+                listen.tcp_keepalive, keepalive,
+                "a listen under {keepalive:?}"
+            );
+        }
+        assert!(selected >= 1, "the build's domain holds its own default");
     }
 }

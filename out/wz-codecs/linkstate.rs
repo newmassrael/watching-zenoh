@@ -1169,7 +1169,6 @@ pub struct LinkstateView<'a> {
     pub links_len: u64,
     pub options_h: LinkstateOptionsHView<'a>,
 }
-
 #[allow(dead_code)]
 impl<'a> LinkstateView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -1187,10 +1186,12 @@ impl<'a> LinkstateView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -1348,16 +1349,31 @@ impl<'a> LinkstateView<'a> {
         Self::read(cursor)
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: LinkstateHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
-    }
-
-    /// [`Self::read`] into a destination the caller owns.
+    /// [`Self::read`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view holds no body, so it is a value of a few
+    /// words, and its value read is its one body, stored whole here
+    /// (docs/adr/0128; docs/adr/0227, amendment of 2026-12-13). On a refusal
+    /// `_out` holds what the reads made of the frame and is not to be read.
+    #[inline(always)]
     pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
         *_out = Self::read(cursor);
+    }
+
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook: no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195, docs/adr/0227).
+    #[inline(always)]
+    pub fn read_into_with<H: LinkstateHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        Self::read_into(cursor, _out);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: LinkstateHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`LinkstateIn`] a sender fills and

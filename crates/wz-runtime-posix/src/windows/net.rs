@@ -478,6 +478,15 @@ impl DatagramSocket for WindowsUdpSocket {
         true
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
+    // As the POSIX socket holds (`crate::hold_for`).
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
+    }
+
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;
 
     /// A wait of no length is refused, where a POSIX socket would read it as "for ever": the link

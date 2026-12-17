@@ -42,6 +42,15 @@ compile_error!(
      crate has are the feature sets its manifest declares (`[package.metadata.wz-docs]`)."
 );
 
+// Datagram sessions are built for the hosts whose `dtls/` link the cooperative engine carries over
+// the platform's UDP sockets, Linux and QNX; a build for another target is refused here rather than
+// left to fail where a link is opened.
+#[cfg(all(feature = "dtls", not(any(target_os = "linux", target_os = "nto"))))]
+compile_error!(
+    "wz-tls-mbedtls: `dtls` builds datagram sessions for Linux and QNX alone; turn it off for \
+     this target."
+);
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -60,12 +69,18 @@ mod windows_entropy;
 mod wire;
 
 pub mod channel;
+// DTLS as the cooperative runtime's datagram socket, over another one.
+#[cfg(feature = "dtls")]
+pub mod datagram;
 // ES256 for a sealed lifecycle command, over the library's PSA Crypto (decision D17).
 #[cfg(feature = "es256")]
 pub mod es256;
 // QUIC's packet protection over the library's PSA Crypto, for a QUIC connection of fixed memory.
 #[cfg(feature = "quic")]
 pub mod quic;
+// Its C side is compiled by this crate's build of the pinned library alone.
+#[cfg(feature = "vendored")]
+pub mod sha256;
 pub mod stream;
 
 // The tests run the channel, so they link the library `vendored` builds.

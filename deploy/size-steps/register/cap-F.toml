@@ -1,0 +1,10 @@
+title = "the document's lists of rows read by one body, and a key named on a link by one door: 8,140 B of the release DLL with cap-C, measured as one"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-cf-1217"
+change = "I2ca90c8440bf13d02219eb72a549651d23562697"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-176"]
+families = ["rest", "declare"]
+cases = ["*"]
+owner = "ship-caps-1216"

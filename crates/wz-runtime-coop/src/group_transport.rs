@@ -139,6 +139,18 @@ pub trait GroupTransport {
         true
     }
 
+    /// Hold the caller for `timeout_us` microseconds, measured by the stack: whether it held, and
+    /// how long the hold took. What a sender that waits in place on a group that paces its
+    /// fragments (`datagram-fragment-pacing`) waits out the gap with, as a datagram socket's hold
+    /// (`udp_link::DatagramSocket::hold_for`): the time is the stack's to take, never the
+    /// group's to read. The provided form holds nothing, `(false, 0)`, for a stack that cannot
+    /// hold a sender (its joiner's `GroupJoiner::HOLDS` says so).
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        let _ = timeout_us;
+        (false, 0)
+    }
+
     /// What a sender with nothing of the session held waits on, from outside the loop that owns
     /// the transport, for the room [`Self::wait_for_room`] waits for: the group's half of
     /// [`SessionDatagramLink::room_wait`](crate::session_drive::SessionDatagramLink::room_wait).
@@ -816,6 +828,11 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
         (**self).wait_for_room(timeout_us)
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        (**self).hold_for(timeout_us)
+    }
+
     #[cfg(feature = "session-unicast")]
     fn room_wait(&self) -> Option<crate::session_drive::WaitOn> {
         (**self).room_wait()
@@ -949,6 +966,11 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
 
     fn wait_for_room(&self, timeout_us: u64) -> bool {
         on_group!(self, group => group.wait_for_room(timeout_us))
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        on_group!(self, group => group.hold_for(timeout_us))
     }
 
     #[cfg(all(
@@ -1194,6 +1216,13 @@ pub trait GroupJoiner<L: RxBytes = ByteBuf> {
     fn tells_groups_apart(&self) -> bool {
         false
     }
+
+    /// Whether every group this joiner joins holds a sender for a hold the transport is asked
+    /// (`GroupTransport::hold_for`). A session whose group's sends wait on its socket refuses the
+    /// `datagram-fragment-pacing` policy over a joiner that answers `false`, the provided answer:
+    /// its sender could not wait out a gap.
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = false;
 }
 
 /// The joiner of links that join no group: every group endpoint is
@@ -1214,6 +1243,10 @@ pub struct NoGroups;
 ))]
 impl<L: RxBytes> GroupJoiner<L> for NoGroups {
     type Transport = NoGroup;
+
+    // A joiner that joins no group holds no sender back.
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
 
     fn join(
         &self,

@@ -178,15 +178,47 @@ THEOREM StepRelease == ASSUME IndInv, NEW l \in Links, Release(l) PROVE IndInv'
   <2>23. L23(j)'
     BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L23, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>24. L24(j)'
-    BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L24, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>1. ASSUME hostPh = "close", hostL = j
+          PROVE released'[j] /\ m'[j] \in Gone
+      <4>1. released[j] /\ m[j] \in Gone
+        BY <3>1, <2>0 DEF LinkInv, L24
+      <4>2. RelM(j) = m[j]
+        BY <4>1 DEF RelM, Gone
+      <4>3. released'[j] /\ m'[j] = m[j]
+        BY <4>1, <4>2 DEF Release
+      <4>. QED
+        BY <4>1, <4>3
+    <3>2. hostPh' = hostPh /\ hostL' = hostL
+      BY DEF Release
+    <3>. QED
+      BY <3>1, <3>2 DEF L24, Gone
   <2>25. L25(j)'
     BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L25, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>26. L26(j)'
     <3>1. CASE j \in {l} \cup Orphans(l)
       <4>1. m[j] # "None"
         BY <3>1, <2>0 DEF Release, Orphans, LinkInv, L37
+      <4>2. m'[j] = RelM(j)
+        BY <3>1 DEF Release
+      <4>3. CASE m[j] = "Opening"
+        <5>1. RelM(j) = "Withdrawing"
+          BY <4>3 DEF RelM
+        <5>. QED
+          BY <4>2, <5>1 DEF L26, Gone
+      <4>4. CASE m[j] \in {"Open", "Blocked"}
+        <5>1. RelM(j) = "Closing"
+          BY <4>4 DEF RelM
+        <5>. QED
+          BY <4>2, <5>1 DEF L26, Gone
+      <4>5. CASE m[j] \in Gone
+        <5>1. RelM(j) = m[j]
+          BY <4>5 DEF RelM, Gone
+        <5>. QED
+          BY <4>2, <4>5, <5>1 DEF L26, Gone
+      <4>6. m[j] = "Opening" \/ m[j] \in {"Open", "Blocked"} \/ m[j] \in Gone
+        BY <4>1 DEF TypeOK, TV1, Machine, Gone
       <4>. QED
-        BY <3>1, <4>1 DEF Release, L26, RelM, TypeOK, TV1, Machine
+        BY <4>3, <4>4, <4>5, <4>6
     <3>2. CASE j \notin {l} \cup Orphans(l)
       BY <3>2, <2>0 DEF Release, L26, LinkInv, TypeOK, TV1, TV4
     <3>. QED
@@ -202,7 +234,32 @@ THEOREM StepRelease == ASSUME IndInv, NEW l \in Links, Release(l) PROVE IndInv'
   <2>31. L31(j)'
     BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L31, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>32. L32(j)'
-    BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L32, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>1. hostPh' = hostPh /\ hostL' = hostL /\ closeOut' = closeOut
+      BY DEF Release
+    <3>2. CASE j \in {l} \cup Orphans(l)
+      <4>1. m'[j] = RelM(j) /\ closeDue'[j] = RelCd(j)
+        BY <3>2 DEF Release
+      <4>2. CASE m[j] \in Ended
+        <5>1. RelM(j) \notin {"Closing", "Withdrawing"}
+          BY <4>2 DEF RelM, Ended
+        <5>. QED
+          BY <4>1, <5>1 DEF L32
+      <4>3. CASE m[j] \notin Ended
+        <5>1. RelCd(j) = TRUE
+          BY <4>3 DEF RelCd
+        <5>. QED
+          BY <4>1, <5>1 DEF L32
+      <4>. QED
+        BY <4>2, <4>3
+    <3>3. CASE j \notin {l} \cup Orphans(l)
+      <4>1. m'[j] = m[j] /\ closeDue'[j] = closeDue[j]
+        BY <3>3 DEF Release
+      <4>2. L32(j)
+        BY <2>0 DEF LinkInv
+      <4>. QED
+        BY <3>1, <4>1, <4>2 DEF L32
+    <3>. QED
+      BY <3>2, <3>3
   <2>33. L33(j)'
     BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L33, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>34. L34(j)'

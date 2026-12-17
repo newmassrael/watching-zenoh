@@ -1,0 +1,6 @@
+title = "a declaration laid out where it is composed"
+design = "docs/design/d7-one-body-helpers.md"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+measured = ["pico-api-coop-nostd=-176", "pico-client-coop-nostd=-96"]
