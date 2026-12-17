@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement l3-W1 step L7a: a joined link lost while its face's place is held owes its parts on the row, and the place's tell or the session's cold pass pays them; no read waits on a send. Carries L6 and its test (items 2682, 2684) with their clippy repair. Carries the L7b and l3-W2 design notes, merged with main.
+'''
+changes = '''
+- LeftWord (None, Placing, JoinedOwed) widens places_first at the same size; OWES_PARTS_BIT on the dial row; begin_handshake pays or ticks; serve_session pays owed parts cold.
+- Deleted old bodies: Session::let_go_turn, the hold_for_placing wait in DirectFace::let_go, DirectIo::lost_joined, the let_go after the lock in look and close_row, PlaceTurn's wz_joins_apart arm.
+- Design notes read-life-by-events 4.3 and 5.1, register rows l3-W1-L7b and l3-W2.
+'''
+verification = '''
+- multilink_join 19 (two new, each red on its named line), session-core 1, coop taken link 2, placing_left 1, listen_host 50 passed; checks rc0; session-core clippy, static gates and wz-verify rc0.
+- Kind: structural replacement step (register l3-W1-L7a), judged at completion.
+- After main a19b794135: coop clippy default, multilink and T forms rc0 (MadeLink large_enum_variant allowed with its reason, as PutGoes).
+'''
+carry = '''
+- L7b and the size note; loom targets with own-kernel.
+'''
