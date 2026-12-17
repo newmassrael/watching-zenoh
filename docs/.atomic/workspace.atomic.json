@@ -4965,6 +4965,66 @@
       "carry_forward_bullets": [
         "The pool allocator step of PF-2 (option C) follows on its own branch."
       ]
+    },
+    "Round 6022": {
+      "decision_summary": "Which zid wins when two links cross is a package's to order: the core keeps pico's order by default and a package face item names the comparison target's, so the core carries no single target's value.",
+      "changes_bullets": [
+        "wz-session-core tie-order policy and its package face item; generated policy files."
+      ],
+      "verification_bullets": [
+        "Size verdict against 7ae8f21e7a: nostd 0, pdef 0, api 0, ship -128, RAM 0 in all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The retraction naming value follows as its own item (1c1ad84102); the rest of the eight points follow by the lane's order."
+      ]
+    },
+    "Round 6023": {
+      "decision_summary": "A program-time test names the machine it stands open: the import the shared drive_to_established move dropped is back, so the tokio test target builds in the program-time form again.",
+      "changes_bullets": [
+        "wz-runtime-tokio tests/it/files/session_program_time.rs: two imports."
+      ],
+      "verification_bullets": [
+        "Fixes a build red the handshake item brought to main in the program-time form; no image code changes, so no size verdict applies."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The handshake lane's points (4)-(6) follow as their own item on this fix."
+      ]
+    },
+    "Round 6024": {
+      "decision_summary": "Main's reds are repaid: the parked offer is asked only where the window push sends, so the session-unicast test build has no dead code, and the replay names test has its census row; the earlier repairs below ride along.",
+      "changes_bullets": [
+        "wz-session-core send_place cfg; docs/census files.md row; earlier red repairs in runtime-coop faces tests, capi-pico link facts and session-mcu."
+      ],
+      "verification_bullets": [
+        "Defect repairs judged by their reproductions: session-unicast clippy --all-targets -D warnings rc 0, logic census ok, faces tests 117, link_facts 13, session-mcu 2 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Still red on main and next for the reds lane: lease_expiry two, coop multilink two, walk_lookup one, pico-ext replay-cache E0433."
+      ]
+    },
+    "Round 6025": {
+      "decision_summary": "A link kind answers whether it is streamed, reliable or names its peer by certificate from one word folded from its row at build time; the per-question match over the kind's facts is gone. A DTLS sender is paced over its socket.",
+      "changes_bullets": [
+        "LinkKind and its facts in wz-session-core, the DTLS datagram link in wz-tls-mbedtls and wz-runtime-coop, and the pico DTLS round trip test."
+      ],
+      "verification_bullets": [
+        "Size verdict of 4c4b43a61a against 80538a862c: nostd -10, pdef -10, api -18, host DLL -16 B, RAM 0 on the four. each_kind_answers_its_own_row fails when the word is flipped and passes as committed; DTLS link, datagram and round trip tests pass; clippy of the two crates is clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

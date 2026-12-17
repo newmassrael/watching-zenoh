@@ -525,16 +525,15 @@ mod tests {
     #[test]
     fn selecting_one_policy_leaves_the_others_at_their_build_default() {
         let mut policy = SessionPolicy::defaults();
-        let other = if LinkTieOrder::DEFAULT == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
+        let other = match CrossingLinks::DEFAULT {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
         };
-        if policy.select_link_tie_order(other).is_err() || LinkTieOrder::DOMAIN.is_singleton() {
-            // The build allows one order: there is no other to select.
+        if policy.select_crossing_links(other).is_err() || CrossingLinks::DOMAIN.is_singleton() {
+            // The build allows one value: there is no other to select.
             return;
         }
-        assert_eq!(policy.link_tie_order(), other);
+        assert_eq!(policy.crossing_links(), other);
         assert_ne!(policy, SessionPolicy::defaults());
         assert_eq!(policy.sn_resolution(), SnResolution::DEFAULT);
         assert_eq!(policy.multicast_loopback(), MulticastLoopback::DEFAULT);

@@ -99,6 +99,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
+    ("link-tls-psk", &["core", "pico"]),
+    ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
     ("tls-material-at-link", &["core", "pico", "c"]),
@@ -874,7 +876,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-tie-order",
         "WZ_POLICY_LINK_TIE_ORDER",
-        &["zid-number", "zid-bytes"],
+        &["zid-number", "package"],
         "zid-number",
     ),
     (

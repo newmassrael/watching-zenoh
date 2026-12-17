@@ -132,6 +132,7 @@
   <sce:feature name="limits-zenoh"/>
   <sce:feature name="link-admission" requires="alloc"/>
   <sce:feature name="link-dial-walk"/>
+  <sce:feature name="link-dtls"/>
   <sce:feature name="link-end-names"/>
   <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>
