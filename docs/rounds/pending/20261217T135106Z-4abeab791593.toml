@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Required feature replay-cache with the replay-room defect fix: the replay lane joined onto main, its held sends in their own system-layer test module.
+'''
+changes = '''
+- Cherry-picks replay-size-1217 (16) and replay-room3 (5) with their Change-Ids; build config schema regenerated.
+- The thread-using replay_cache_doors test moves to replay_cache_doors/held_sends.rs with a system-layer row; Replay::asks becomes one Asks copy so the joined sink reads asks while it borrows the replay.
+- replay_subscriber's old assertion follows the new meaning (declared again is asked again); told-at-once tell_rows takes main's asks.
+'''
+verification = '''
+- coop replay-cache 98, coop default 42, NT 52, NT replay-cache 60, pico replay_cache_doors 9, session-core 24, session-control 7 passed; clippy six forms rc0; static gates and deterministic rc0; router-core and pico clippy wait on reds owned elsewhere.
+- Kind: required feature and defect fix; images off 0 at the last measurement, ship +5,008 before the merge.
+'''
+carry = '''
+- Minimise ship once bx products read again: the symbol table of its growth and a step that shrinks it.
+'''
