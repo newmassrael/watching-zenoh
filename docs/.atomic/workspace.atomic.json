@@ -5461,6 +5461,21 @@
       "carry_forward_bullets": [
         "tls-open-one (1d62f1d54a, tio3) and the TLS 1.3 PSK change (80b856ede8) follow on this branch."
       ]
+    },
+    "Round 6055": {
+      "decision_summary": "An unjudged counter beside expected cell parts answers OK for repeats under every keying: tests only, held at the judge step.",
+      "changes_bullets": [
+        "crates/wz-app-frame tests (e2e unjudged counter)"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-app-frame an_unjudged_counter_beside_expected_cell_parts ran=1 pass; clippy -p wz-app-frame --all-targets rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
