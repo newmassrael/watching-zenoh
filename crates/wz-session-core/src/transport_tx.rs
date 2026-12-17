@@ -1890,14 +1890,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // the priority selects its conduit, so the drain and the staging
             // seam agree by construction on which conduit is which.
             let priority = TxConduits::<R>::conduit_priority(idx);
-            let drain = |batch: &mut BatchTx| self.flush_conduit(priority, batch);
-            let lost = if wait {
-                Some(self.tx.conduits.with_conduit(priority, drain))
-            } else {
-                // `None`: held by a sender, who will ask again. Nothing is open in this call's
-                // view of that conduit that the sender's own call does not own.
-                self.tx.conduits.try_with_conduit(priority, drain)
-            };
+            // `None`: held by a sender, who will ask again. Nothing is open in this call's view
+            // of that conduit that the sender's own call does not own.
+            let lost = self
+                .tx
+                .conduits
+                .take_conduit(priority, wait, |batch| self.flush_conduit(priority, batch));
             drained.every &= lost.is_some();
             drained.lost |= lost == Some(true);
         }
@@ -2242,9 +2240,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// staged) lets go once it has written, and is waited for. Where a wait for room behind a holder
     /// is compiled (`tx-held-wait`), the write's deadline is what that wait left of it.
     ///
-    /// Under the lock the message is written by one body, [`Self::write_under_lock`], and an
-    /// express one is drained with the more urgent conduits once the lock is let go, so no sender
-    /// drains after its send.
+    /// Under the lock the message is written in this body, at the one site that takes the lock, and
+    /// an express one is drained with the more urgent conduits once the lock is let go, so no
+    /// sender drains after its send.
     #[cfg(wz_data_send)]
     #[inline(never)]
     pub(crate) fn send(
@@ -2270,81 +2268,135 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // its sender asked for, and the write takes what is left.
         #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
         let left = core::cell::Cell::new(deadline);
-        let write = |batch: &mut BatchTx| {
+        // The write under the conduit's lock. The sender is marked inside the conduit for the
+        // whole of it, a wait for room included. One load of the windows decides whether the
+        // message joins the conduit's open frame (a reply under the hold of the replies joins it as
+        // a message of a window does) and whether a frame it does not join may be open; such a
+        // frame leaves first, so the message's SN follows it on the wire (an earlier SN sent after
+        // it would read as stale to the peer's reliable channel). The conduit's send place asks the
+        // link for room before a frame opens (none when the sender holds it, `reserved`), writes
+        // the frame where the link lends a slot for it and numbers it once it is written, keeps it
+        // open for the messages after it in the window or sends it at once, and cuts a message past
+        // the budget into a chain. The place's answer is the sender's, but for a chain the wire put
+        // down for a sender that may not wait ([`Pushed::ChainPutDown`]), which the place answers
+        // congested.
+        let write = |batch: &mut BatchTx| -> Pushed {
+            use crate::send_place::{PlaceMessage, PlaceRide};
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             let deadline = left.get();
-            self.write_under_lock(
-                batch,
-                message,
+            #[cfg(feature = "transport-batching")]
+            let held = message.conduit.held;
+            let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
+            let wire = LinkWire::new(self);
+            let placed = PlaceMessage {
                 priority,
+                reliable,
+                express: false,
+                droppable: deadline.droppable(),
+                #[cfg(feature = "link-loss-detail")]
+                control: message.conduit.priority == Priority::Control,
+            };
+            #[cfg(feature = "transport-batching")]
+            let windows = self.tx.conduits.windows();
+            #[cfg(feature = "transport-batching")]
+            let in_window = window_joins(windows, held);
+            // A frame the link fails ahead of the message is told with the message, as a batch
+            // the message itself sends ahead is (`PushOutcome::Lost`).
+            #[cfg(feature = "transport-batching")]
+            let ahead_lost = !in_window
+                && window_may_hold_open(windows)
+                && batch.place.open_frame().is_some()
+                && self.flush_conduit(priority, batch);
+            #[cfg(not(feature = "transport-batching"))]
+            let ahead_lost = false;
+            // A build without batching opens no window and holds no reply.
+            #[cfg(not(feature = "transport-batching"))]
+            let in_window = false;
+            let place = &mut batch.place;
+            #[cfg(not(feature = "tx-lend-only"))]
+            place.lend_mut().size_next_frame(message.size);
+            // A lean message is a batch of its own, which leaves no frame open behind it.
+            #[cfg(feature = "transport-lowlatency")]
+            if lean {
+                let pushed = place.push_lean(&wire, placed, body, reserved, deadline.made());
+                return Pushed::Written(pushed);
+            }
+            let pushed = place.push_riding(
+                &wire,
+                placed,
                 body,
-                reserved,
+                PlaceRide {
+                    in_window,
+                    reserved,
+                },
                 deadline,
-                #[cfg(feature = "transport-lowlatency")]
-                lean,
-            )
+            );
+            match pushed {
+                #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
+                Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
+                    Pushed::ChainPutDown
+                }
+                Ok(crate::tx_deadline::PushOutcome::Pushed) if ahead_lost => {
+                    Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Lost))
+                }
+                pushed => Pushed::Written(pushed),
+            }
         };
-        let conduits = &self.tx.conduits;
-        // A probe's one try is the first try of a take that tries until the lock is free.
+        // A probe's one try is the first try of a take that tries until the lock is free: the
+        // outer `None` waits for the lock, `Some(None)` is a probe.
         let held_drop = match take {
             ConduitTake::Wait | ConduitTake::Reserved => None,
             #[cfg(all(feature = "alloc", feature = "session-unicast"))]
             ConduitTake::Once => Some(None),
             ConduitTake::Try(held_drop) => Some(Some(held_drop)),
         };
-        let pushed = 'taken: {
-            let Some(held_drop) = held_drop else {
-                break 'taken conduits.with_conduit(priority, write);
+        let mut write = Some(write);
+        let pushed = loop {
+            // The write runs in the one call that takes the lock, its one site.
+            let taken = self
+                .tx
+                .conduits
+                .take_conduit(priority, held_drop.is_none(), |batch| {
+                    write.take().map(|write| write(batch))
+                });
+            match taken {
+                Some(Some(pushed)) => break pushed,
+                Some(None) => {
+                    break Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
+                }
+                None => {}
+            }
+            // Only a take that waits for nothing finds the lock held; a probe waits for nothing,
+            // as a held lane has no room for it.
+            let Some(Some(held_drop)) = held_drop else {
+                break Pushed::NotTaken;
             };
-            let mut write = Some(write);
-            loop {
-                let taken = conduits
-                    .try_with_conduit(priority, |batch| write.take().map(|write| write(batch)));
-                match taken {
-                    Some(Some(pushed)) => break 'taken pushed,
-                    // The write runs in the one call that takes the lock.
-                    Some(None) => {
-                        break 'taken Pushed::Written(Ok(
-                            crate::tx_deadline::PushOutcome::Congested,
-                        ));
+            #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
+            let _ = held_drop;
+            #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+            if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
+                let mut spent = left.get();
+                let room = self.room_within(reliability, priority, false, &mut spent);
+                left.set(spent);
+                match room {
+                    crate::link::LinkRoom::Free => {}
+                    crate::link::LinkRoom::Congested => {
+                        break Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
                     }
-                    None => {}
-                }
-                // A probe waits for nothing: a held lane has no room for it.
-                let Some(held_drop) = held_drop else {
-                    break 'taken Pushed::NotTaken;
-                };
-                #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
-                let _ = held_drop;
-                #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-                if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                    let mut spent = left.get();
-                    let room = self.room_within(reliability, priority, false, &mut spent);
-                    left.set(spent);
-                    match room {
-                        crate::link::LinkRoom::Free => {}
-                        crate::link::LinkRoom::Congested => {
-                            break 'taken Pushed::Written(Ok(
-                                crate::tx_deadline::PushOutcome::Congested,
-                            ));
-                        }
-                        crate::link::LinkRoom::Gone => {
-                            break 'taken Pushed::Written(Err(
-                                self.writer_gone(reliability, priority)
-                            ));
-                        }
+                    crate::link::LinkRoom::Gone => {
+                        break Pushed::Written(Err(self.writer_gone(reliability, priority)));
                     }
-                    spin_loop();
-                    continue;
-                }
-                if crate::runtime_cell::FlagCell::load(
-                    self.tx.conduits.sender_flag(priority),
-                    core::sync::atomic::Ordering::Relaxed,
-                ) {
-                    break 'taken Pushed::NotTaken;
                 }
                 spin_loop();
+                continue;
             }
+            if crate::runtime_cell::FlagCell::load(
+                self.tx.conduits.sender_flag(priority),
+                core::sync::atomic::Ordering::Relaxed,
+            ) {
+                break Pushed::NotTaken;
+            }
+            spin_loop();
         };
         // An express message leaves at once with what its conduit and the more urgent ones hold,
         // ascending, once its conduit's lock is let go: the drain takes each conduit's lock in
@@ -2369,92 +2421,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             }
         }
         pushed
-    }
-
-    /// The write of [`Self::send`] under the conduit's lock (`batch`), out of line so that each
-    /// way of taking the lock calls one body. The sender is marked inside the conduit for the whole
-    /// of it, a wait for room included. One load of the windows decides whether the message joins
-    /// the conduit's open frame (a reply under the hold of the replies joins it as a message of a
-    /// window does) and whether a frame it does not join may be open; such a frame leaves first, so
-    /// the message's SN follows it on the wire (an earlier SN sent after it would read as stale to
-    /// the peer's reliable channel). The conduit's send place asks the link for room before a frame
-    /// opens (none when the sender holds it, `reserved`), writes the frame where the link lends a
-    /// slot for it and numbers it once it is written, keeps it open for the messages after it in the
-    /// window or sends it at once, and cuts a message past the budget into a chain. The place's
-    /// answer is the sender's, but for a chain the wire put down for a sender that may not wait
-    /// ([`Pushed::ChainPutDown`]), which the place answers congested.
-    #[cfg(wz_data_send)]
-    #[inline(never)]
-    #[cfg_attr(feature = "transport-lowlatency", allow(clippy::too_many_arguments))]
-    fn write_under_lock(
-        &self,
-        batch: &mut BatchTx,
-        message: Outbound,
-        priority: Priority,
-        body: &dyn crate::tx_buf::WireWrite,
-        reserved: bool,
-        deadline: crate::tx_deadline::DeadlineAsk<'_>,
-        #[cfg(feature = "transport-lowlatency")] lean: bool,
-    ) -> Pushed {
-        use crate::send_place::{PlaceMessage, PlaceRide};
-        let reliable = message.conduit.reliable;
-        #[cfg(feature = "transport-batching")]
-        let held = message.conduit.held;
-        let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
-        let wire = LinkWire::new(self);
-        let placed = PlaceMessage {
-            priority,
-            reliable,
-            express: false,
-            droppable: deadline.droppable(),
-            #[cfg(feature = "link-loss-detail")]
-            control: message.conduit.priority == Priority::Control,
-        };
-        #[cfg(feature = "transport-batching")]
-        let windows = self.tx.conduits.windows();
-        #[cfg(feature = "transport-batching")]
-        let in_window = window_joins(windows, held);
-        // A frame the link fails ahead of the message is told with the message, as a batch the
-        // message itself sends ahead is (`PushOutcome::Lost`).
-        #[cfg(feature = "transport-batching")]
-        let ahead_lost = !in_window
-            && window_may_hold_open(windows)
-            && batch.place.open_frame().is_some()
-            && self.flush_conduit(priority, batch);
-        #[cfg(not(feature = "transport-batching"))]
-        let ahead_lost = false;
-        // A build without batching opens no window and holds no reply.
-        #[cfg(not(feature = "transport-batching"))]
-        let in_window = false;
-        let place = &mut batch.place;
-        #[cfg(not(feature = "tx-lend-only"))]
-        place.lend_mut().size_next_frame(message.size);
-        // A lean message is a batch of its own, which leaves no frame open behind it.
-        #[cfg(feature = "transport-lowlatency")]
-        if lean {
-            let pushed = place.push_lean(&wire, placed, body, reserved, deadline.made());
-            return Pushed::Written(pushed);
-        }
-        let pushed = place.push_riding(
-            &wire,
-            placed,
-            body,
-            PlaceRide {
-                in_window,
-                reserved,
-            },
-            deadline,
-        );
-        match pushed {
-            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
-                Pushed::ChainPutDown
-            }
-            Ok(crate::tx_deadline::PushOutcome::Pushed) if ahead_lost => {
-                Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Lost))
-            }
-            pushed => Pushed::Written(pushed),
-        }
     }
 }
 
@@ -4011,8 +3977,16 @@ impl<R: SessionRuntime> TxConduits<R> {
     }
 
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
-    /// holds the conduit now. Its takers are a send of a network message and a batch's drain.
-    #[cfg(any(feature = "transport-batching", wz_data_send))]
+    /// holds the conduit now. Its takers are the offer of a kept batch and the send of the batches
+    /// open in lent slots.
+    #[cfg(any(
+        wz_link_keeps,
+        all(
+            feature = "transport-batching",
+            feature = "transport-tx-lend",
+            wz_data_send
+        )
+    ))]
     #[inline(always)]
     pub(crate) fn try_with_conduit<U>(
         &self,
@@ -4020,6 +3994,20 @@ impl<R: SessionRuntime> TxConduits<R> {
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> Option<U> {
         R::try_with_own_lock(Self::conduit_of(&self.conduits, priority), f)
+    }
+
+    /// [`Self::with_conduit`] when `wait`, [`Self::try_with_conduit`] otherwise, with `f` at
+    /// one site: the send of a network message and a batch's drain, which choose how to take the
+    /// conduit as they run, compile what they do under the lock once.
+    #[cfg(any(feature = "transport-batching", wz_data_send))]
+    #[inline(always)]
+    pub(crate) fn take_conduit<U>(
+        &self,
+        priority: Priority,
+        wait: bool,
+        f: impl FnOnce(&mut BatchTx) -> U,
+    ) -> Option<U> {
+        R::take_own_lock(Self::conduit_of(&self.conduits, priority), wait, f)
     }
 
     /// The conduit `priority` rides. With `transport-qos` this is zenoh's

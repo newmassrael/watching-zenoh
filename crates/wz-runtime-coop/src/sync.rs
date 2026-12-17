@@ -217,6 +217,22 @@ pub trait LockKind: 'static {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U>;
 
+    /// [`Self::with_own`] when `wait`, [`Self::try_with_own`] otherwise, `f` called at one
+    /// site: a taker that chooses at run time whether to wait compiles its `f` once.
+    #[cfg(feature = "session-unicast")]
+    #[inline(always)]
+    fn take_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        if wait {
+            Some(Self::with_own(lock, f))
+        } else {
+            Self::try_with_own(lock, f)
+        }
+    }
+
     /// A value the session's holders reach one at a time (`SessionRuntime::Local`): a
     /// `RefCell` where one task holds them, a lock of its own where threads do.
     #[cfg(feature = "session-unicast")]
@@ -302,6 +318,20 @@ pub trait Holders: 'static {
         lock: &Self::OwnLock<T, O>,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U>;
+
+    /// [`LockKind::take_own`].
+    #[inline(always)]
+    fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        if wait {
+            Some(Self::with_own(lock, f))
+        } else {
+            Self::try_with_own(lock, f)
+        }
+    }
 }
 
 /// What one holder at a time holds, its words of the kind `W`: handles counted with plain loads
@@ -394,6 +424,16 @@ impl<W: wz_session_core::runtime_cell::WordCell + Send + 'static> Holders for He
     ) -> Option<U> {
         Some(lock.with(f))
     }
+
+    // A try finds no other holder, so a take waits for none either way.
+    #[inline]
+    fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        _wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Some(lock.with(f))
+    }
 }
 
 /// What several threads of a host hold, each driving faces of one session: the handles on what
@@ -480,6 +520,20 @@ impl Holders for HeldByThreads {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
         lock.try_lock().map(|mut held| f(&mut held))
+    }
+
+    #[inline]
+    fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        let held = if wait {
+            Some(lock.lock())
+        } else {
+            lock.try_lock()
+        };
+        held.map(|mut held| f(&mut held))
     }
 }
 
@@ -957,6 +1011,16 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
     }
 
     #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn take_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        <O::Holders as Holders>::take_own::<T, O, U>(lock, wait, f)
+    }
+
+    #[cfg(feature = "session-unicast")]
     type PlaceLock = O::PlaceLock;
 
     // The engine that owns the values places each link's actions in a cell of its own, and the
@@ -1029,6 +1093,15 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
         K::try_with_own(lock, f)
+    }
+
+    #[inline]
+    fn take_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::take_own(lock, wait, f)
     }
     type LinkCount = crate::link_cells::OnHeap<K::LinkCount>;
     type SharedCount = K::SharedCount;
@@ -1129,6 +1202,15 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     ) -> Option<U> {
         K::try_with_own(lock, f)
     }
+
+    #[inline]
+    fn take_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::take_own(lock, wait, f)
+    }
     type LinkCount = crate::link_cells::OnLent<K::LinkCount>;
     type SharedCount = K::SharedCount;
 
@@ -1227,6 +1309,15 @@ impl<K: LockKind> LockKind for LinksPiped<K> {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
         K::try_with_own(lock, f)
+    }
+
+    #[inline]
+    fn take_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::take_own(lock, wait, f)
     }
     type LinkCount = crate::link_cells::Piped<K::LinkCount>;
     type SharedCount = K::SharedCount;

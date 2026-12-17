@@ -3025,6 +3025,22 @@ pub trait SessionRuntime: Runtime + Sized {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U>;
 
+    /// [`Self::with_own_lock`] when `wait`, [`Self::try_with_own_lock`] otherwise, `f` called
+    /// at one site: a taker that chooses at run time whether to wait compiles its `f` once where
+    /// the profile takes its lock in one call, and twice only in this default.
+    #[inline(always)]
+    fn take_own_lock<T: OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        if wait {
+            Some(Self::with_own_lock(lock, f))
+        } else {
+            Self::try_with_own_lock(lock, f)
+        }
+    }
+
     /// The session's one entropy source, as each of its links' handshake bindings holds it
     /// ([`SessionActionsBinding`](crate::session_actions::SessionActionsBinding)): what every
     /// InitAck the session sends draws its cookie nonce and its challenges from. A link's bundle

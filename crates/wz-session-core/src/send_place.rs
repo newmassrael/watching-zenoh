@@ -1868,7 +1868,13 @@ impl PlaceState {
     /// `sns`, within the deadline its sender asked for (`ask`), made here, once, for every sender.
     /// A message that joins the frame open for its lane waits for no room: the place holds nothing
     /// behind an open frame, which a kept datagram closes.
+    // Where one place compiles it and one push calls it (a lean message pushes too), inline in the
+    // one send that calls it: a frame of its own would only move the send's arguments.
     #[cfg_attr(wz_place_one_body, inline(never))]
+    #[cfg_attr(
+        not(any(wz_place_one_body, feature = "transport-lowlatency")),
+        inline(always)
+    )]
     fn push_within<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
