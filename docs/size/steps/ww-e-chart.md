@@ -125,6 +125,32 @@ The peers family is WW-R1's and the read-turn lane's (`Session::place_link_sessi
    which the model cannot break (it holds `heard_ms` fixed) and so weakens the coverage run, or a
    guard on `In()`, which stage 2 does not list. What it saves compiled is one send, cancel and
    assign. The question goes to SCE with E2's; the document stays under `proposed/` as it is.
+
+   SCE's answer names the shape: the common superstate arms on entry, cancels on exit and re-arms
+   (internal, `heard_ms !== armed_heard_ms`); `Established` and `MemberActive` each expire on
+   `heard_ms === armed_heard_ms`. Whether a model that moves `heard_ms` (any increase between two
+   macrosteps, in place of the constant it is today) keeps the coverage run's strength:
+
+   - Only with the properties restated. Under a moving `heard_ms` the correct chart takes
+     `lease.check` in `Established` and stays there (the re-arm), which `TR-ESTABLISHED-EXIT` as
+     written forbids: its lease clause must read "leaves on `lease.check` exactly when
+     `heard_ms === armed_heard_ms`", and `TR-LEASE-TIMER` gains "a lease is pending while
+     `Established` or `MemberActive`".
+   - The alteration named today, the re-arm's condition made true, can then break nothing in this
+     shape: the parent is reached only where the child's condition is false, which is where the
+     re-arm's is true already. It is an equivalent alteration by construction, and the closed list
+     takes two in its place: the child's expiry condition made true (broken by the restated
+     `TR-ESTABLISHED-EXIT`) and the re-arm's send taken out (broken by the restated
+     `TR-LEASE-TIMER`).
+   - The moving word is the generator's to model: the modules are written by `sce-codegen model` and
+     Layer B2 refuses one written by hand, and today a word no event writes is held at its initial
+     value. The model needs `heard_ms` declared as written by the host (a statechart's
+     `sce:direction="in"`, or what SCE names it) and havocked upwards, with the difference
+     `heard_ms - armed_heard_ms` kept finite (0 or one step), which is SCE's proof question (3).
+
+   So E1 is built before ADR 0168's revision only if SCE's model already havocs a host-written word
+   of a statechart; otherwise it waits for that, and lands with the restated properties and the
+   two alterations in one commit.
 2. **E2, at the SCE pin move that compiles it.** The chart moves up beside the four documents it
    replaces, and in that one commit the four documents, their generated forms, the bodies of section
    3 and the hand reading of the deadlines are deleted (6.10 item 5: no image carries both).
