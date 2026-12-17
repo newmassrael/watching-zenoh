@@ -78,6 +78,10 @@ const HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 -->
 "#;
 
+/// What a stale or missing model is told: the landing writes it (bx.toml
+/// `[actions.sce-model-write]`), a lane need not.
+const DERIVED_BY: &str = "the landing derives it ([actions.sce-model-write] of bx.toml)";
+
 /// What `--write` answers: the one writer of the models is still the script.
 const WRITE_REFUSED: &str = "sce-feature-model: --write writes the tree, which a gate never does: \
      run python3 scripts/lib/sce_feature_model.py --write";
@@ -280,7 +284,7 @@ fn check_models(corpus: &Corpus, workspace: &Workspace) -> Report {
         match corpus.file(path).map(|f| f.text()) {
             None => {
                 report.out(format!(
-                    "  sce-feature-model FAIL: {path} is missing: sce_feature_model.py --write"
+                    "  sce-feature-model FAIL: {path} is missing: {DERIVED_BY}"
                 ));
                 fails += 1;
             }
@@ -294,7 +298,7 @@ fn check_models(corpus: &Corpus, workspace: &Workspace) -> Report {
             Some(Ok(text)) if py::universal_newlines(text) != want => {
                 report.out(format!(
                     "  sce-feature-model FAIL: {path} is not the model crates/{crate_name}/Cargo.toml \
-                     gives: sce_feature_model.py --write, and commit it with the manifest"
+                     gives: {DERIVED_BY}"
                 ));
                 fails += 1;
             }
@@ -622,14 +626,14 @@ mod tests {
         assert_eq!(
             report.stdout,
             "  sce-feature-model FAIL: sources/features/wz-session-core.scxml is not the model \
-             crates/wz-session-core/Cargo.toml gives: sce_feature_model.py --write, and commit \
-             it with the manifest\n"
+             crates/wz-session-core/Cargo.toml gives: the landing derives it \
+             ([actions.sce-model-write] of bx.toml)\n"
         );
         let missing = check_models(&Corpus::in_memory(Vec::<(&str, &str)>::new()), &workspace);
         assert_eq!(
             missing.stdout,
-            "  sce-feature-model FAIL: sources/features/wz-session-core.scxml is missing: \
-             sce_feature_model.py --write\n"
+            "  sce-feature-model FAIL: sources/features/wz-session-core.scxml is missing: the \
+             landing derives it ([actions.sce-model-write] of bx.toml)\n"
         );
         let report = check_models(&good, &Workspace::new());
         assert_eq!(

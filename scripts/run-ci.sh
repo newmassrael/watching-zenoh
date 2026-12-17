@@ -3460,7 +3460,8 @@ layer_b2_regen_diff() {
     dirty="$(printf '%s\n%s\n' "$regen_changed" "$regen_new" | sed '/^$/d')"
     if [[ -n "$dirty" ]]; then
         echo "Layer B2 FAIL: committed out/** is stale vs regenerated —" >&2
-        echo "  run scripts/regen-codegen.sh and commit out/:" >&2
+        echo "  the landing derives out/ ([actions.regen-codegen] of bx.toml); stale here, the merged" >&2
+        echo "  tree was not derived yet, or the action's inputs miss what changed:" >&2
         echo "$dirty" >&2
         return 1
     fi

@@ -2492,7 +2492,8 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
     (`measured_findings`)."""
     findings: list[str] = []
     cases = fixture_corpus(decl)
-    stale = "regenerate with wz_package.py --write-fixtures"
+    stale = ("the landing derives it ([actions.wz-config-write] of bx.toml, whose wz_config.py --write runs "
+             "--write-fixtures)")
     want = {f"{c['path']}/{rel}": blob for c in cases for rel, blob in c["files"].items()}
     synthetic = root / "synthetic"
     have = {str(p.relative_to(root)): p.read_bytes() for p in synthetic.rglob("*") if p.is_file()} \

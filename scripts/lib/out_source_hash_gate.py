@@ -550,10 +550,10 @@ def run_check(tree, owed: bool = False) -> int:
               file=sys.stderr)
         return 0
     if stale_files and not owed:
-        print(f"{PROG}: FAIL: regen needed for {len(stale_files)} of {checked} generated files: "
+        print(f"{PROG}: FAIL: {len(stale_files)} of {checked} generated files are stale: "
               f"{', '.join(stale_files)}", file=sys.stderr)
-        print("  run scripts/regen-codegen.sh (bx --action regen-codegen) and stage out/**",
-              file=sys.stderr)
+        print("  the landing derives them ([actions.regen-codegen] of bx.toml); stale on a landed tree, the "
+              "action's inputs miss what changed", file=sys.stderr)
         return 1
     if unjudged:
         print(f"{PROG}: FAIL: {len(unjudged)} of {checked} generated files could not be judged",

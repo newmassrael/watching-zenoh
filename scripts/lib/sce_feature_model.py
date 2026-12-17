@@ -58,6 +58,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 #: The landing's derive of the models (bx.toml `[actions.sce-model-write]`).
 WRITE_RUN = "python3 -I scripts/lib/sce_feature_model.py --write"
+#: What a stale or missing model is told: the landing writes it, a lane need not.
+DERIVED_BY = "the landing derives it ([actions.sce-model-write] of bx.toml)"
 
 #: The crates whose generated state machines are gated, and where each one's model lives. A crate
 #: joins when it compiles a machine from `sources/`; `wz-session-core` compiles all six today.
@@ -157,11 +159,11 @@ def cmd_check() -> int:
         target = ROOT / path
         want = generated(crate, workspace)
         if not target.is_file():
-            print(f"  sce-feature-model FAIL: {path} is missing: sce_feature_model.py --write")
+            print(f"  sce-feature-model FAIL: {path} is missing: {DERIVED_BY}")
             fails += 1
         elif target.read_text() != want:
             print(f"  sce-feature-model FAIL: {path} is not the model crates/{crate}/Cargo.toml "
-                  f"gives: sce_feature_model.py --write, and commit it with the manifest")
+                  f"gives: {DERIVED_BY}")
             fails += 1
         else:
             print(f"  sce-feature-model: OK {path} is the model of crates/{crate}/Cargo.toml")

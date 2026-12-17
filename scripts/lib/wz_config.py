@@ -10614,7 +10614,8 @@ def cmd_check() -> int:
         if not path.is_file():
             findings.append(f"{rel} is missing (--emit {kind} prints it)")
         elif path.read_text(encoding="utf-8") != text:
-            findings.append(f"{rel} is stale: regenerate it with --write")
+            findings.append(f"{rel} is stale: the landing derives it ([actions.wz-config-write] of bx.toml); "
+                            "--write writes it here to build before then")
     if "kconfig-axes" not in files and KCONFIG_AXES.exists():
         findings.append(f"{KCONFIG_AXES.relative_to(ROOT)} exists, but the declaration has no "
                         "global axis: remove it")

@@ -1433,8 +1433,9 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
         if have != now and have != preview:
             want = preview if mine else now
             stale = [path.as_posix() for path in now if have[path] != want[path]]
-            findings.append(f"{', '.join(stale)}: not what `abi_register.py generate` writes from the "
-                            "register" + (" and the pending records" if mine else ""))
+            findings.append(f"{', '.join(stale)}: not what the filing writes from the "
+                            "register" + (" and the pending records" if mine else "")
+                            + "; the landing writes them ([actions.abi-file] of bx.toml) and a lane edits none")
         retiring = {item for record in mine for item in record["retires"]}
         want_rows = {row["name"] for row in register["rows"] if row["retired"] is None} - retiring
         want_rows |= {item for record in mine for item in record["adds"]}
