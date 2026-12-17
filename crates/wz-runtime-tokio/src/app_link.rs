@@ -287,10 +287,10 @@ impl AsyncRead for AppStreamRead {
                 Poll::Ready(Ok(()))
             }
             (StreamRead::Empty, _) => Poll::Pending,
-            // The peer's close is a read of nothing, the end of the stream, as a socket's is.
-            (StreamRead::End, None | Some(crate::LostCause::PeerClosed)) => Poll::Ready(Ok(())),
-            // Any other end fails the read with its cause, which the link's loss reads back
-            // (`crate::lost_of_io`).
+            // The session's own close is a read of nothing, the end of the stream, as a socket's is.
+            (StreamRead::End, None) => Poll::Ready(Ok(())),
+            // An end the program's stack told fails the read with its cause, which the link's loss
+            // reads back (`crate::lost_of_io`).
             (StreamRead::End, Some(cause)) => Poll::Ready(Err(io::Error::other(LinkEnd(cause)))),
         }
     }
@@ -863,8 +863,10 @@ mod tests {
     }
 
     /// A stream the program failed with a cause reads its bytes, then fails its read with the
-    /// cause, which the link's loss reads back as said; one closed with none ends as a socket's
-    /// stream ends. Turned red by an end read as the peer's close although a cause was said.
+    /// cause, which the link's loss reads back as said; one closed with none fails it as its
+    /// stack's statement of the peer's close, which owes the peer no Close. Turned red by an end
+    /// read as the peer's close although a cause was said, or as a stream's end a Close could
+    /// still follow.
     #[tokio::test]
     async fn a_stream_the_program_failed_ends_its_read_with_the_cause_it_said() {
         use wz_link_cause::{LinkCause, LinkCauseKind};
@@ -886,13 +888,16 @@ mod tests {
             let mut buf = [0u8; 2];
             read.read_exact(&mut buf).await.expect("the bytes first");
             let mut rest = Vec::new();
-            match (read.read_to_end(&mut rest).await, stated) {
-                (Err(error), Some(cause)) => {
-                    assert_eq!(crate::lost_of_io(&error), crate::LostCause::Stated(cause));
-                }
-                (Ok(0), None) => {}
-                (other, stated) => panic!("{other:?} for a stated cause {stated:?}"),
-            }
+            let error = read
+                .read_to_end(&mut rest)
+                .await
+                .expect_err("an end the program's stack told");
+            assert_eq!(
+                crate::lost_of_io(&error),
+                crate::LostCause::Stated(
+                    stated.unwrap_or(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+                )
+            );
         }
     }
 
@@ -994,12 +999,17 @@ mod tests {
         let (mut read, mut write) = stream.into_split();
         transport.received(handle, b"x", None).unwrap();
         transport.event(handle, ProgramEvent::Closed).unwrap();
+        let closed = crate::LostCause::Stated(wz_link_cause::LinkCause::new(
+            wz_link_cause::LinkCauseKind::ClosedByPeer,
+            0,
+        ));
         let mut rest = Vec::new();
-        read.read_to_end(&mut rest).await.expect("ends");
+        let ended = read.read_to_end(&mut rest).await.expect_err("ends");
         assert_eq!(rest, b"x", "what came before the close is read");
+        assert_eq!(crate::lost_of_io(&ended), closed);
         let error = write.write_all(b"y").await.expect_err("closed");
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert_eq!(crate::lost_of_io(&error), crate::LostCause::PeerClosed);
+        assert_eq!(crate::lost_of_io(&error), closed);
     }
 
     /// How a stream ends in this test: by the program's close, a send it answers closed or
@@ -1041,10 +1051,12 @@ mod tests {
         use crate::LostCause;
         use wz_link_cause::{LinkCause, LinkCauseKind};
         let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+        let peers = LostCause::Stated(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
+        let unnumbered = LostCause::Stated(LinkCause::new(LinkCauseKind::Other, 0));
         for (end, told) in [
-            (StreamEnd::Close, LostCause::PeerClosed),
-            (StreamEnd::Send(ProgramSend::Closed), LostCause::PeerClosed),
-            (StreamEnd::Send(ProgramSend::Failed), LostCause::OsError(0)),
+            (StreamEnd::Close, peers),
+            (StreamEnd::Send(ProgramSend::Closed), peers),
+            (StreamEnd::Send(ProgramSend::Failed), unnumbered),
             (StreamEnd::Failed(reset), LostCause::Stated(reset)),
         ] {
             for write_first in [true, false] {

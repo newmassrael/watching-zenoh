@@ -550,9 +550,16 @@ fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
         [],
         "the put named a declaration the link was not told yet"
     );
+    // A session that keeps nothing of what its peers were told waits for no declaration: it names
+    // the key whole.
+    let named = if cfg!(wz_told_at_once) {
+        (0, Some(owing.key.to_owned()))
+    } else {
+        (owing.id, None)
+    };
     assert_eq!(
         owing.router.seen(|seen| seen.push_keys.clone()),
-        [(owing.id, None)],
+        [named],
         "the put names the declaration once the link holds it"
     );
     owing.close();
@@ -648,7 +655,8 @@ fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it
 /// put can name one, so no put of pico's waits for one, and a link that cannot take the put now is
 /// one the put is not taken on, as a droppable put is dropped on a link with no room. The caller
 /// is answered at once, well inside the interval before the replay's next turn, and the router
-/// receives no Push. CONTROL: the declaration was owed when the put was made. Turned red by a
+/// receives no Push. Where the session keeps nothing of what its peers were told the link can take
+/// it, its key named whole, and the router receives it. CONTROL: the declaration was owed when the put was made. Turned red by a
 /// droppable put that waits for the declaration as a blocking one does (`Session::legs_unheld`,
 /// `Session::alone_names`), which a replay paced over seconds would hold for each of its turns.
 #[cfg(feature = "push")]
@@ -676,10 +684,15 @@ fn a_droppable_put_is_not_taken_on_a_new_link_that_does_not_hold_its_declaration
         "the put waited {took:?} for a declaration it does not wait for"
     );
     step_for(&owing.engine, Duration::from_millis(100));
+    let sent = if cfg!(wz_told_at_once) {
+        vec![(0, Some(owing.key.to_owned()))]
+    } else {
+        vec![]
+    };
     assert_eq!(
-        owing.router.seen(|seen| seen.pushes),
-        0,
-        "the link was sent nothing"
+        owing.router.seen(|seen| seen.push_keys.clone()),
+        sent,
+        "what the link was sent"
     );
     assert_eq!(
         owing.undeclared(),

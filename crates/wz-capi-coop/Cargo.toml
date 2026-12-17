@@ -592,8 +592,14 @@ link-admission = [
 # (`wz-session-core`'s `publish-statements`). A session whose policy is off refuses a set by
 # name. Without it the engine
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
-# builds it.
-link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# builds it. The engine that honours a set carries the policy (`carries-switch-doors`, the
+# capability whose doors state one): a build without it allows the policy off alone, so no snapshot
+# turns on what no row of it can keep.
+link-sets = [
+    "wz-session-core/link-sets",
+    "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
+]
 # `entity-link-rules`: an entity's set read by a rule it states (`wz-session-core`'s
 # `entity-link-rules`): the links the session numbers and the peers its table names as two
 # conditions that must both hold, a peer no table names admitted on the set's links unless the rule

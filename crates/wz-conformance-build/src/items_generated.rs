@@ -155,6 +155,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("matching-links", &["core", "pico"]),
     ("link-set-reads", &["core", "pico"]),
     ("entity-link-table", &["core", "pico"]),
+    ("named-link-sets", &["core", "pico"]),
     ("entity-link-rules", &["core", "pico"]),
     ("peer-slots", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
@@ -910,7 +911,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-tie-order",
         "WZ_POLICY_LINK_TIE_ORDER",
-        &["zid-number", "zid-bytes"],
+        &["zid-number", "package"],
         "zid-number",
     ),
     (

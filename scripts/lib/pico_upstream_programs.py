@@ -90,7 +90,9 @@ multi-threaded arm starts at open, which nothing starts in that arm.
 THE PROGRAMS are zenoh-pico's, unmodified, from the pinned `vendor/zenoh-pico`: the API tests and
 the client test the integration lane runs
 (`crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs`), built as upstream's
-CMake builds them for the host (the TCP proxy beside the two that take it, on a Unix only); the
+CMake builds them for the host (the TCP proxy beside the two that take it, on a Unix only);
+zenoh-pico's two tests of session-local delivery, on a library whose header states their switches on
+(`LOCAL_TESTS`); the
 other test programs of `tests/` that call zenoh-pico's public API (`PROGRAM_TESTS`); and the example
 programs of `examples/unix/c11`, `examples/unix/c99` and, on Windows, `examples/windows`; and the
 C++ programs of `tests/cpp`, compiled as C++ as upstream's project there compiles them. Units are
@@ -497,7 +499,9 @@ class Program:
     that name states the adapter the host sends the group by (`PlayAddresses`). `arms`: the threading arms it plays
     in, True zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`). `needs_off`: the other switches its
     text gates its code on being off (`gate_needs_off`); against a header that states one of them on
-    it compiles to the stub `main` its gate leaves (`played_by_header`)."""
+    it compiles to the stub `main` its gate leaves (`played_by_header`). `needs_on`: those of
+    `LOCAL_DELIVERY` its gate needs on (`gate_needs_on`), which zenoh-pico's default build leaves off;
+    against a header that does not state one of them on it is that stub too."""
 
     path: str
     body: str | None = "z_open"
@@ -510,6 +514,7 @@ class Program:
     iface_lo: int = 0
     arms: tuple[bool, ...] = (True,)
     needs_off: tuple[str, ...] = ()
+    needs_on: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -558,6 +563,14 @@ ARM_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # The switch the peer tests' gates need off: they are written for a build that does not deliver a
 # session's own puts to its own subscribers.
 NO_LOCAL_DELIVERY = ("Z_FEATURE_LOCAL_SUBSCRIBER",)
+# zenoh-pico's switches of a session's delivery to its own entities, off in its default build
+# (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`). A library
+# whose header leaves one off lacks nothing of the default API, so a test of the switch is not played on
+# it (`Program.needs_on`), where a program whose gate needs any other switch on is a stub that fails.
+LOCAL_DELIVERY = ("Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_LOCAL_QUERYABLE")
+# zenoh-pico's own tests of those switches, each with the one it tests.
+LOCAL_TESTS = {"z_api_local_subscriber_test": ("Z_FEATURE_LOCAL_SUBSCRIBER",),
+               "z_api_local_queryable_test": ("Z_FEATURE_LOCAL_QUERYABLE",)}
 
 # The API tests that need no network have no stub arm, so they import no particular call. They play in
 # both threading arms, as upstream's build of each runs them (its CMake's tests, which its CI job
@@ -582,6 +595,7 @@ FIXED_NETWORK = {
     "z_api_advanced_pubsub_test": (9000,),
     "z_api_callback_drop_on_undeclare_test": (9000,),
     "z_api_batching_test": (12345,),
+    "z_api_local_queryable_test": (10000,),
     "z_test_peer_unicast": (7447, 7448, 7449),
     "z_tls_config_test": (7447,),
 }
@@ -713,6 +727,7 @@ PROGRAM_LIST = (
     [test(n, body=None, arms=BOTH_ARMS) for n in ALONE_TESTS]
     + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
        for n in ROUTED_TESTS]
+    + [test(n, needs_on=on) for n, on in LOCAL_TESTS.items()]
     + [test("z_wildcard_subscription_test"),
        test("z_multi_pubsub_test"), test("z_multi_queryable_test"),
        test("z_condvar_wait_until_test", body="z_condvar_wait_until"),
@@ -757,8 +772,6 @@ _PRIVATE_TIMESTAMP = _private(
     "it builds pico's session struct itself with `_z_session_init`, `_z_session_generate_zid` and "
     "`_z_session_clear`, sets pico's clock through `_z_timestamp_set_time_since_epoch_override` and compares "
     "stamps with `_z_timestamp_cmp` and `_z_timestamp_ntp64_from_time`")
-_LOCAL = ("session-local delivery (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) is off in the "
-          "release profile, as in zenoh-pico's default build; the integration lane runs it on its local arm")
 # A ping that puts the moment it declares its publisher, then waits for the echo with no bound. zenoh-pico's
 # write filter opens only when the router answers the publisher's interest (src/net/filtering.c: a filter
 # is made active), and a put through an active filter sends nothing and returns success, so the first put
@@ -773,8 +786,6 @@ NOT_RUN = {
     "tests/z_api_admin_space_test.c": _PRIVATE_ADMIN_SPACE,
     "tests/z_api_source_info_test.c": _PRIVATE_SOURCE_INFO,
     "tests/z_api_timestamp_test.c": _PRIVATE_TIMESTAMP,
-    "tests/z_api_local_queryable_test.c": _LOCAL,
-    "tests/z_api_local_subscriber_test.c": _LOCAL,
 }
 
 
@@ -991,13 +1002,16 @@ def c11_only_scenarios() -> list[Scenario]:
 
 
 def test_scenarios() -> list[Scenario]:
-    """Each API test alone, or beside a router with its locator as `argv[1]`, its own asserts the
-    verdict."""
+    """Each API test alone, or beside a router with its locator as `argv[1]`, or, a test of the
+    session-local switches, beside a router its two default configs find by scouting; its own asserts
+    the verdict."""
     alone = [Scenario(p(test, n), router=False, bound_s=TEST_BOUND_S) for n in ALONE_TESTS]
     routed = [Scenario(p(test, n, (ROUTER,)), bound_s=TEST_BOUND_OF.get(n, TEST_BOUND_S),
                        listens=FIXED_NETWORK.get(n, ()))
               for n in ROUTED_TESTS]
-    return alone + routed
+    local = [Scenario(p(test, n), scouts=True, bound_s=TEST_BOUND_S, listens=FIXED_NETWORK.get(n, ()))
+             for n in LOCAL_TESTS]
+    return alone + routed + local
 
 
 # What the fragment pair prints, the lines `tests/fragment.py` holds it to.
@@ -2611,6 +2625,8 @@ def scenario_findings(sc: Scenario) -> list[str]:
 
 
 GATE_OFF_RE = re.compile(r"\b(Z_FEATURE_[A-Z0-9_]+)\s*==\s*0\b")
+GATE_ON_RE = re.compile(r"\b(Z_FEATURE_[A-Z0-9_]+)\s*==\s*1\b")
+MAIN_RE = re.compile(r"^\s*int\s+main\s*\(")
 DIRECTIVE_IF_RE = re.compile(r"^\s*#\s*(?:el)?if\b")
 
 
@@ -2622,6 +2638,26 @@ def gate_needs_off(text: str) -> set[str]:
         if DIRECTIVE_IF_RE.match(line):
             out |= set(GATE_OFF_RE.findall(line))
     out.discard(pwp.THREAD_MACRO)
+    return out
+
+
+def gate_needs_on(text: str) -> set[str]:
+    """Those of `LOCAL_DELIVERY` a program's whole body is gated on: each stated `== 1` by the `#if`
+    whose `#else` holds a `main` of its own, the stub. A case of a body that one of them gates is no
+    such gate: without it the rest of the program still runs."""
+    out: set[str] = set()
+    opened: list[tuple[str, bool]] = []
+    for line in text.replace("\\\n", " ").splitlines():
+        words = line.strip().lstrip("#").split(None, 1) if line.lstrip().startswith("#") else []
+        word = words[0] if words else ""
+        if word.startswith("if"):
+            opened.append((line, False))
+        elif word == "else" and opened:
+            opened[-1] = (opened[-1][0], True)
+        elif word == "endif" and opened:
+            opened.pop()
+        elif MAIN_RE.match(line) and len(opened) == 1 and opened[0][1]:
+            out |= set(GATE_ON_RE.findall(opened[0][0])) & set(LOCAL_DELIVERY)
     return out
 
 
@@ -2647,10 +2683,12 @@ def table_findings(pico: pathlib.Path) -> list[str]:
             findings.append(f"{path} is the subject of {subjects.get(path, 0)} scenarios, not one")
         src = pico / path
         if src.is_file():
-            gated = gate_needs_off(src.read_text(encoding="utf-8"))
-            if gated != set(PROGRAMS[path].needs_off):
-                findings.append(f"{path} gates code on {', '.join(sorted(gated)) or 'no switch'} off, and the "
-                                f"table says {', '.join(sorted(PROGRAMS[path].needs_off)) or 'none'}")
+            text = src.read_text(encoding="utf-8")
+            for gated, stated, word in ((gate_needs_off(text), PROGRAMS[path].needs_off, "off"),
+                                        (gate_needs_on(text), PROGRAMS[path].needs_on, "on")):
+                if gated != set(stated):
+                    findings.append(f"{path} gates code on {', '.join(sorted(gated)) or 'no switch'} {word}, and the "
+                                    f"table says {', '.join(sorted(stated)) or 'none'}")
     return findings + script_findings(pico)
 
 
@@ -5892,9 +5930,9 @@ def arm_scenarios(host, subject: Library, sets: list[str] | None,
     arm (`selected`) less those its header leaves a program of to the stub of its gate
     (`played_by_header`), each of which is said."""
     scenarios, gated = played_by_header(selected(host.name, sets, only, subject.multi), subject.on)
-    for sc, off in gated:
+    for sc, needs in gated:
         say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
-            f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
+            f"needs {', '.join(needs)}, and the library's header states otherwise")
     return scenarios
 
 
@@ -6350,14 +6388,17 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
 def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str]) \
         -> tuple[list[Scenario | ScriptCase], list[tuple[Scenario | ScriptCase, list[str]]]]:
     """The scenarios a library whose header states the switches `on` on plays, and those it does not,
-    each with the switches its programs' gates need off that the header states on: built against that
-    header such a program is the stub `main` its gate leaves, which calls nothing of the library."""
+    each with what its programs' gates need of the switches that the header states otherwise (`<switch>
+    off`, `<switch> on`): built against that header such a program is the stub `main` its gate leaves,
+    which calls nothing of the library."""
     kept: list[Scenario | ScriptCase] = []
     left: list[tuple[Scenario | ScriptCase, list[str]]] = []
     for sc in scenarios:
-        off = sorted({switch for path in programs_of([sc]) for switch in PROGRAMS[path].needs_off} & on)
-        if off:
-            left.append((sc, off))
+        programs = [PROGRAMS[path] for path in programs_of([sc])]
+        needs = sorted({f"{switch} off" for program in programs for switch in program.needs_off if switch in on}
+                       | {f"{switch} on" for program in programs for switch in program.needs_on if switch not in on})
+        if needs:
+            left.append((sc, needs))
         else:
             kept.append(sc)
     return kept, left
@@ -8459,7 +8500,7 @@ def selftest() -> int:
            and TASK_CALLS.is_file() and PLAY_ADDRESSES.is_file() and PROXY_PORT.is_file())
     expect("every test the integration lane runs is run here, and the test programs of public calls",
            {p.name for p in PROGRAM_LIST if p.set == "tests"}
-           == set(ALONE_TESTS) | set(ROUTED_TESTS) | set(PROGRAM_TESTS) | set(CXX_TESTS)
+           == set(ALONE_TESTS) | set(ROUTED_TESTS) | set(LOCAL_TESTS) | set(PROGRAM_TESTS) | set(CXX_TESTS)
            and len(ALONE_TESTS) + len(ROUTED_TESTS) == 14
            and not set(PROGRAM_TESTS) & (set(ALONE_TESTS) | set(ROUTED_TESTS)))
     takes_locator = set(ROUTED_TESTS) | {"z_wildcard_subscription_test"}
@@ -8598,9 +8639,23 @@ def selftest() -> int:
     peer, sub = SCENARIO_BY_ID["tests/z_test_peer_unicast"], SCENARIO_BY_ID["c11/z_sub"]
     kept, left = played_by_header([peer, sub], frozenset({"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_QUERY"}))
     expect("a header that states on a switch a program's gate needs off does not play it, and says which",
-           kept == [sub] and left == [(peer, ["Z_FEATURE_LOCAL_SUBSCRIBER"])], (kept, left))
+           kept == [sub] and left == [(peer, ["Z_FEATURE_LOCAL_SUBSCRIBER off"])], (kept, left))
     expect("a header that states none of them on plays every scenario",
            played_by_header([peer, sub], frozenset({"Z_FEATURE_QUERY"})) == ([peer, sub], []))
+    local = [SCENARIO_BY_ID[f"tests/{name}"] for name in LOCAL_TESTS]
+    expect("the tests of the session-local switches play where the header states each on, and are said where it "
+           "does not", played_by_header(local, frozenset(LOCAL_DELIVERY)) == (local, [])
+           and played_by_header(local, frozenset()) == ([], [(sc, [f"{on[0]} on"])
+                                                             for sc, on in zip(local, LOCAL_TESTS.values())]),
+           played_by_header(local, frozenset()))
+    expect("a test of one session-local switch is not played for the other",
+           played_by_header(local, frozenset({"Z_FEATURE_LOCAL_SUBSCRIBER"}))[0] == local[:1])
+    expect("a gate's on switches are the session-local ones of the #if whose #else is the stub main, continued "
+           "lines joined, and not those of a case within a body",
+           gate_needs_on("#if Z_FEATURE_A == 1 && \\\n    Z_FEATURE_LOCAL_SUBSCRIBER == 1\nint main(void) {}\n#else\n"
+                         "int main(void) {}\n#endif\n") == {"Z_FEATURE_LOCAL_SUBSCRIBER"}
+           and gate_needs_on("#if Z_FEATURE_A == 1\n#if Z_FEATURE_LOCAL_QUERYABLE == 1\nvoid f(void) {}\n#endif\n"
+                             "int main(void) {}\n#else\nint main(void) {}\n#endif\n") == set())
     inc, work = pathlib.Path("inc"), pathlib.Path("work")
     lib_w = Library(LIBRARY, "w", [inc], ["w.lib"], [])
     cxx_calls = cl_calls(PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"], lib_w, Crypto([], []), pathlib.Path("t.cpp"),
@@ -8922,7 +8977,7 @@ def selftest() -> int:
            and all(sc.scouts for sc in SCENARIOS if sc.id == "c99/z_pong")
            and {PROGRAMS[sc.subject.program].name for sc in SCENARIOS
                 if sc.scouts and PROGRAMS[sc.subject.program].set == "tests"}
-           == {"z_multi_pubsub_test", "z_multi_queryable_test"})
+           == {"z_multi_pubsub_test", "z_multi_queryable_test"} | set(LOCAL_TESTS))
     # At 1.10.2 zenoh-pico with this cache on answers a key from a lookup older than a subscriber
     # registered after it, and `z_api_advanced_pubsub_test`'s history cases receive nothing
     # (eclipse-zenoh/zenoh-pico PR 1243): the judge of the programs is built without it.
@@ -9406,10 +9461,12 @@ def selftest() -> int:
     unicast_id = "tests/z_test_peer_unicast"
     plain_ids = played_ids("linux", None, None, True, frozenset())
     gated_ids = played_ids("linux", None, None, True, frozenset(NO_LOCAL_DELIVERY))
+    local_ids = {f"tests/{name}" for name, on in LOCAL_TESTS.items() if set(on) <= set(NO_LOCAL_DELIVERY)}
     c11_ids = played_ids("linux", ["c11"], None, True, frozenset())
     expect("a list narrowed to a library names the ids a run on it plays: not one whose gate its header leaves to a "
            "stub, and only those of the sets and ids asked",
-           unicast_id in plain_ids and unicast_id not in gated_ids and set(gated_ids) < set(plain_ids)
+           unicast_id in plain_ids and unicast_id not in gated_ids and local_ids
+           and set(gated_ids) - set(plain_ids) == local_ids
            and c11_ids and all(i.startswith("c11/") for i in c11_ids)
            and played_ids("linux", ["c11"], ["c11/z_pub"], True, frozenset()) == ["c11/z_pub"]
            and set(played_ids("linux", ["tests"], None, False, frozenset())) < set(played_ids("linux", ["tests"], None,

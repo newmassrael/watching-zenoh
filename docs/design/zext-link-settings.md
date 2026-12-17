@@ -234,7 +234,10 @@ refused (`begin_initiator_as`); the udp ports that take whoever sends first are 
   found. A stack that cannot wake the system's wake makes the wait a look bounded at a
   millisecond, as a wait on a handle a stack cannot name is. A session over the system's sockets
   alone waits on them as they are, after one look at the program's side it does not hold; one over
-  the program's transport alone parks the same way on system waits that hold no socket.
+  the program's transport alone parks the same way on system waits that hold no socket. Where the
+  session holds the program's transport, its wake is written once until a wait over it ends: the
+  wait lowers the wake's mark after it drained the wake and before the link is looked at again,
+  so a wake left out in between marked what that look finds.
 
 **The tokio engine** refuses every statement (section 2.1).
 

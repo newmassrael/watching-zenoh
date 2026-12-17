@@ -383,7 +383,8 @@ config WZ_POLICY_RELIABLE_GAP_RECONNECT_ALLOWS_UNTIL_DECLARATIONS_SYNCED_WHEN_BE
 
 config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	bool "entity-link-restriction"
-	default n
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_SWITCH_DOORS
 	help
 	  Whether an entity may be declared with a set of links it is limited to. Off, the
 	  call that states a set is refused and every entity uses every link, which is
@@ -394,7 +395,8 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	  the dialling role is one and each listener is one, and the faces a listener
 	  accepts share its slot. A set is never empty. A restricted entity does not use
 	  a link that has no slot, and a link that comes up later is used if its slot
-	  is named.
+	  is named. A build without the switch-doors capability, whose engine keeps no
+	  set, has only off.
 	  Upstream: Lets every entity use every link of the session: a put reaches every
 	  link that wants it, a declaration is made to every link, a query goes to every
 	  link.
@@ -410,6 +412,7 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF
 config WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON
 	bool "entity-link-restriction allows on" if !WZ_POLICY_ENTITY_LINK_RESTRICTION
 	default y
+	depends on WZ_CAP_SWITCH_DOORS
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -1483,20 +1486,19 @@ choice WZ_POLICY_LINK_TIE_ORDER
 	  moment and both ends must keep the same one of the two links: the link the node
 	  with the lower zid dialled is kept, and this says which zid is lower. `zid-number`
 	  reads each zid as the 128-bit number zenoh reads, its first wire byte the least
-	  significant. `zid-bytes` compares the two ids byte by byte from the first wire
-	  byte, as zenoh-pico compares ids. The two orders disagree on most pairs of zids,
-	  so both ends of a link must state the same value: a peer that keeps one link by
-	  the other order closes the link this node kept, and neither link survives.
+	  significant. `package` takes the order the package's crate of the build states
+	  (CONFIG_WZ_PACKAGE_SLOT), and only a build that links one may allow it. Both ends
+	  of a link must order the two zids alike: a peer that keeps one link by another
+	  order closes the link this node kept, and neither link survives.
 	  Upstream: Two nodes that dial each other at once keep one transport; zenoh
 	  orders the two zids as the 128-bit numbers they are, the wire carrying a zid's
-	  little-endian bytes. zenoh-pico keeps no such rule, and compares two ids byte
-	  by byte from the first wire byte (`_z_id_cmp`).
+	  little-endian bytes. zenoh-pico keeps no such rule.
 
 config WZ_POLICY_LINK_TIE_ORDER_ZID_NUMBER
 	bool "zid-number"
 
-config WZ_POLICY_LINK_TIE_ORDER_ZID_BYTES
-	bool "zid-bytes"
+config WZ_POLICY_LINK_TIE_ORDER_PACKAGE
+	bool "package"
 
 endchoice
 
@@ -1508,13 +1510,13 @@ config WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_NUMBER
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_BYTES
-	bool "link-tie-order allows zid-bytes" if !WZ_POLICY_LINK_TIE_ORDER_ZID_BYTES
-	default y
+config WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE
+	bool "link-tie-order allows package" if !WZ_POLICY_LINK_TIE_ORDER_PACKAGE
+	default y if WZ_POLICY_LINK_TIE_ORDER_PACKAGE
 	help
-	  Whether `zid-bytes` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+	  Whether a session may take `package`: the answer of the package's crate the build
+	  links (WZ_PACKAGE_SLOT, the item ZID_ORDER). Off unless this is set here: a
+	  build that allows it and links no crate that states the item does not compile.
 
 choice WZ_POLICY_CROSSING_LINKS
 	prompt "crossing-links"

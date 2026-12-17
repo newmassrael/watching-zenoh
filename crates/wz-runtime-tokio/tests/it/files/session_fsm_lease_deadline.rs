@@ -33,7 +33,9 @@ use wz_runtime_tokio::session_glue::{
     check_lease_deadline, new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason,
     LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, fixture_session_init_params, NoopOutboundDriver,
+};
 use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
 
 fn fresh_setup() -> (
@@ -59,14 +61,6 @@ fn assert_ended_by_the_lease(
     } else {
         assert!(engine.is_in_final_state());
     }
-}
-
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 // ── Scenario 1: pre-Established → NotMonitored, state unchanged. The

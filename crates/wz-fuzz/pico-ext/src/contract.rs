@@ -143,8 +143,8 @@ pub const KEY_UNDECLARE: Answers = Answers(&[
     (Z_ERR_SESSION_CLOSED, LinkEnded),
 ]);
 
-/// A config's table of sets (`links.h`): its rows are judged one by one, so which of the two a
-/// table of several bad rows answers is not stated.
+/// A config's table of sets (`links.h`): its sets are judged one by one, so which of the two a
+/// table of several bad sets answers is not stated.
 pub const TABLE: Answers = Answers(&[(Z_OK, Always), (Z_ERR_NULL, Always), (Z_EINVAL, Always)]);
 
 /// A link events listener (`links.h`).

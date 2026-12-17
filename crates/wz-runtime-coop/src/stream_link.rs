@@ -6927,10 +6927,10 @@ mod tests {
     }
 
     /// A stream whose writes stand on its stack once the stack has no room, as a socket's on a
-    /// completion port do: a write takes what the stack has room for now (`takes`, `None` for all)
-    /// and leaves the rest standing until the test completes it ([`Sending::complete`]), which the
-    /// next write handed the same bytes takes. What the stack took, in order, is `sent`. The state
-    /// lies apart, as a [`Pipe`]'s does, so the socket fits the test's place.
+    /// completion port do: a write takes as much as the stack has room for (`takes`, `None` for
+    /// all) and leaves the rest standing until the test completes it ([`Sending::complete`]), which
+    /// the next write handed the same bytes takes. What the stack took, in order, is `sent`. The
+    /// state lies apart, as a [`Pipe`]'s does, so the socket fits the test's place.
     #[cfg(feature = "posted-writes")]
     #[derive(Default)]
     struct Sending(std::boxed::Box<SendingState>);
@@ -6966,7 +6966,7 @@ mod tests {
 
     #[cfg(feature = "posted-writes")]
     impl Sending {
-        /// Take what the stack has room for now of `bytes`: how many.
+        /// Take as much of `bytes` as the stack has room for: how many.
         fn take_now(&self, bytes: &[u8]) -> usize {
             let taken = self
                 .takes

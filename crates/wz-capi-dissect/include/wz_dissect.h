@@ -83,7 +83,7 @@
  * here would only ever be a copy. (The envelope carries one more key for a
  * document that declares planes -- see the paragraph on planes below.) The names are "census",
  * "fields", "summary", "readable_surfaces", "selector_diagnose", "selector_bind",
- * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" — one per function group, because a consumer calls the
+ * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "declarations_from_proto_many", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" — one per function group, because a consumer calls the
  * function it wants and a single library-wide number would tell a reader of the
  * census that a document it never calls had moved.
  *
@@ -2435,7 +2435,7 @@ extern "C" {
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 72
+#define WZ_DISSECT_ABI_REVISION 73
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -5883,7 +5883,9 @@ typedef struct wz_dissect_proto_file {
  * (the field document's `typed`, `type` and `typed_value`). The name lines
  * name what the schema names already, and keep naming the fields of a rule you
  * rewrite to a bare `protobuf`. Two texts this function wrote for two keys of one
- * schema concatenate into one valid text.
+ * schema concatenate into one valid text, which carries the files twice; for many
+ * keys of one schema, wz_dissect_declarations_from_proto_many below reads the
+ * files once and carries them once.
  *
  * A person who owns the .proto file should not type those lines, and a program
  * that lets them choose the file must not read .proto itself: that is a second
@@ -6042,6 +6044,93 @@ int wz_dissect_declarations_from_proto(const char *key_pattern,
                                        const wz_dissect_proto_file *files,
                                        size_t file_count, size_t root_file,
                                        char **out);
+
+/* One pair wz_dissect_declarations_from_proto_many declares: a key pattern and
+ * the message its payloads carry. Two pointers, and like wz_dissect_proto_file it
+ * is raw memory a consumer fills by OFFSET, so a change to it is a new struct and
+ * a new function. Both are read during the call and neither is retained. */
+typedef struct wz_dissect_proto_binding {
+    /* NUL-terminated UTF-8: a key expression as its author means it, not
+     * declaration text. The characters that dialect reserves are quoted for
+     * you. */
+    const char *key_pattern;
+    /* NUL-terminated UTF-8: the message's full name, package included. */
+    const char *root_message;
+} wz_dissect_proto_binding;
+
+/* (ABI 73) -- ONE DECLARATION TEXT FOR MANY KEYS OF ONE .proto SCHEMA.
+ *
+ * The function above answers for one key, and its answer carries every file the
+ * root file reaches. A message database that binds hundreds of keys to the
+ * messages of one schema would have the schema compiled once a key and its text
+ * handed back once a key. This one takes the schema once and the pairs as a list:
+ * the files are compiled ONCE, however many pairs there are, and the text holds
+ * each file once.
+ *
+ * THE TEXT is the dialect wz_dissect_declarations_from_proto writes, and goes
+ * unchanged wherever that text goes:
+ *
+ *     #@a.proto="syntax ..."         each file read, once, as one JSON string
+ *     demo/a=protobuf@pkg.A          the first pair's rule
+ *     demo/a:1=value                 and its names
+ *     demo/b=protobuf@pkg.B          the second pair's rule
+ *     demo/b:1=label                 and its names
+ *
+ * It is what the texts of the pairs concatenate to, without the file lines that
+ * repeat, so a payload reads under it as it reads under its own pair's text.
+ * `files`, `file_count` and `root_file` are read as that function reads them, a
+ * root message is looked up among the messages of the files that were read, and
+ * everything it says of what is read, what is refused and how a field is named
+ * holds here. The bound of 16384 lines is each PAIR's, the file lines counted, so
+ * a pair is refused for its size exactly when it would be refused alone.
+ *
+ * THE ORDER OF THE LIST IS THE ORDER OF THE RULES, and the first rule that covers
+ * a key reads it. Two different patterns that overlap (one key and a wildcard that
+ * covers it) are both declared: list the narrower one first. The SAME pattern twice is not two
+ * rules: the first pair that can be declared declares it, and a later pair with
+ * that pattern is refused, whatever message it names, because its rule could never
+ * be used.
+ *
+ * A PAIR IS REFUSED ALONE. It gets a row in `refused`, nothing of it is in the
+ * text, and the other pairs are declared as if it had not been listed. Refused so
+ * are a root message that is not defined, is not a message, contains itself or
+ * reaches a group or an extend block; a key pattern that is empty, is no key
+ * expression, holds a line break or is declared by an earlier pair; and a pair
+ * over the bounds. What no pair can be declared without refuses the whole call: a
+ * file that does not compile, an import that is not in the list, a file name a
+ * declaration line cannot carry.
+ *
+ * THE VERDICT. Returns WZ_DISSECT_OK for any well-formed arguments and writes
+ *
+ *     {"document":{"name":"declarations_from_proto_many","revision":1},
+ *      "ok":true,"declarations":"#@a.proto=\"...\"\ndemo/a=protobuf@pkg.A\n
+ *      demo/a:1=value\n","installed":3,
+ *      "refused":[{"pair":1,"file":"a.proto","line":9,"column":3,
+ *                  "reason":"...","message":"a.proto: line 9: ..."}]}
+ *
+ * or, when the schema is refused,
+ *
+ *     {"document":{...},"ok":false,"file":"a.proto","line":3,"column":9,
+ *      "reason":"...","message":"a.proto: line 3: ..."}
+ *
+ * SO `ok` IS NOT "every pair was declared": it says the schema was read, and
+ * `refused` says which pairs were not declared, in the order of the list. `pair`
+ * is the index in `bindings`, from 0. The other keys of a row are the ones a
+ * refusal of wz_dissect_declarations_from_proto has, with the same words, present
+ * where they apply and absent where they do not, never null: a key pattern's
+ * refusal has no `file`, and a root message that is not defined has a `file` and
+ * no `line`. `installed` is the count wz_dissect_declarations_diagnose reports
+ * for the text. When no pair was declared, an empty list among them, the text is
+ * empty and `installed` is 0: a file no rule reads declares nothing.
+ *
+ * Returns WZ_DISSECT_ERR_INVALID_ARG, and no string, for what
+ * wz_dissect_declarations_from_proto returns it for; a pair whose `key_pattern` or
+ * `root_message` is null or not UTF-8 is the caller's bug too, and is not a row.
+ * `bindings` may be null only when `binding_count` is zero. */
+int wz_dissect_declarations_from_proto_many(
+    const wz_dissect_proto_binding *bindings, size_t binding_count,
+    const wz_dissect_proto_file *files, size_t file_count, size_t root_file,
+    char **out);
 
 /* (ABI 34) -- WHICH FORMAT RULE OF A DECLARATION TEXT COVERS A KEY, by the
  * decoder's own judgement.

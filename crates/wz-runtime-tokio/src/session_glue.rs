@@ -5441,6 +5441,7 @@ mod rx_sn_gate_tests {
             actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
             let mut engine = super::new_session_engine(&actions);
             engine.initialize().unwrap_or_else(|never| match never {});
+            wz_runtime_tokio_test_support::drive_to_established(&mut engine);
             let mut reasm: ReassemblyDispatcher<4, 4096> =
                 ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
             let mut reader = DatagramReader::new();
@@ -5496,6 +5497,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reasm: ReassemblyDispatcher<4, 4096> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut reader = DatagramReader::new();
@@ -5548,6 +5550,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reasm: ReassemblyDispatcher<1, 4096> = ReassemblyDispatcher::new(
             ReassemblyConfig::new(2, 5_000).with_pool_overflow(PoolOverflow::OldestWins),
         );
@@ -5589,6 +5592,7 @@ mod rx_sn_gate_tests {
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reader = DatagramReader::new();
         let mut dropped = 0usize;
         let mut sink = |e: IterationEvent<'_, '_>| {
@@ -5643,6 +5647,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some(zid.into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut face: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, FacePeers> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut shared: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, ManyPeers> =
@@ -5730,6 +5735,7 @@ mod rx_sn_gate_tests {
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
         let mut reasm: ReassemblyDispatcher<4, 4096> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut reader = DatagramReader::new();
