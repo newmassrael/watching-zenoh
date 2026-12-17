@@ -396,6 +396,7 @@ impl<S: OamStorage> OamIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    #[inline(never)]
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: OamFrom<'f> {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
@@ -881,6 +882,7 @@ impl OamWire {
 
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn write_printed<S: OamForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = src.body().tag();
@@ -1587,6 +1589,7 @@ impl<'a> OamView<'a> {
     /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
+    #[inline(never)]
     pub fn read_into_with<H: OamHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
@@ -1791,20 +1794,6 @@ impl<'a> OamView<'a> {
         Some(0),
     );
 
-    /// What the chain `extensions` adds to the identities it knows
-    /// (docs/adr/0199): the value of its entries' carrier it reserves and the
-    /// read of each body a codec of its own reads, which its admission is
-    /// ruled by.
-    const LAYOUT_EXTENSIONS_RULES: &'static ::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: read_oam_extensions_body_0x42 }]);
-
-    /// What the chain `extensions` admits of the entries it reads
-    /// (docs/adr/0173 decision 5), which the table's read judges each entry by.
-    const LAYOUT_EXTENSIONS_ADMIT: &'static ::sce_forge_runtime::codec::ChainAdmit = &::sce_forge_runtime::codec::ChainAdmit::new(
-        &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
-        ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-        ::sce_forge_runtime::codec::Span::range(4, 1),
-    ).ruled(Self::LAYOUT_EXTENSIONS_RULES);
-
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
     /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
@@ -1823,7 +1812,7 @@ impl<'a> OamView<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &OAM_EXTENSIONS_SITE, admit: Some(Self::LAYOUT_EXTENSIONS_ADMIT), kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &OAM_EXTENSIONS_SITE, admit: Some(&super::shared_bodies::CHAIN_ADMIT_BA8E39C7440D5CB5), kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
     ];
 }

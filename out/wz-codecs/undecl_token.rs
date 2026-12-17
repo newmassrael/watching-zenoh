@@ -954,10 +954,10 @@ impl<'a> UndeclTokenView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The read is the one body of the views of its set read alike with it, in
-    /// the set's module of shared bodies (docs/adr/0225, D4 and D6), handed
-    /// this view's sites; it answers the fields it read, which this view holds.
-    #[inline(always)]
+    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
+    /// view that embeds, dispatches to or lists this one reads it through this
+    /// one function, out of line where the set reads it from two sites or more
+    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     pub fn read_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
@@ -994,23 +994,6 @@ impl<'a> UndeclTokenView<'a> {
             wire_expr: _kept_wire_expr,
         }
 
-    /// [`Self::read_into_with`] with `()` for the hook, which is shown
-    /// nothing.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        Self::read_into_with(cursor, _out, &mut ());
-    }
-
-    /// [`Self::read_with`] into `_out`, the place the caller names
-    /// (docs/adr/0227): the view its one read builds, stored whole. On a
-    /// refusal `_out` holds what the reads made of the frame and is not to
-    /// be read.
-    ///
-    /// The view is read by the one body of the views of its set read alike
-    /// with it, in the set's module of shared bodies (docs/adr/0225, D4 and
-    /// D6), which builds it as a value.
-    #[inline(always)]
-    pub fn read_into_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        *_out = Self::read_with(cursor, _hook);
     }
 
     /// [`Self::read_into_with`] with `()` for the hook, which is shown
@@ -1113,20 +1096,6 @@ impl<'a> UndeclTokenView<'a> {
         },
     ];
 
-    /// What the chain `extensions` adds to the identities it knows
-    /// (docs/adr/0199): the value of its entries' carrier it reserves and the
-    /// read of each body a codec of its own reads, which its admission is
-    /// ruled by.
-    const LAYOUT_EXTENSIONS_RULES: &'static ::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x5f, read: read_undecl_token_extensions_body_0x5f }]);
-
-    /// What the chain `extensions` admits of the entries it reads
-    /// (docs/adr/0173 decision 5), which the table's read judges each entry by.
-    const LAYOUT_EXTENSIONS_ADMIT: &'static ::sce_forge_runtime::codec::ChainAdmit = &::sce_forge_runtime::codec::ChainAdmit::new(
-        &[(0x5f, ::sce_forge_runtime::codec::Repeat::Last)],
-        ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-        ::sce_forge_runtime::codec::Span::range(4, 1),
-    ).ruled(Self::LAYOUT_EXTENSIONS_RULES);
-
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
     /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
@@ -1145,7 +1114,7 @@ impl<'a> UndeclTokenView<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: Some(Self::LAYOUT_EXTENSIONS_ADMIT), kept: Self::LAYOUT_EXTENSIONS_KEPT, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: Some(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2), kept: Self::LAYOUT_EXTENSIONS_KEPT, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 

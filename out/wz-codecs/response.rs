@@ -828,11 +828,34 @@ impl ResponseWire {
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_printed<S: ResponseForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         match src.body() {
             ResponseVariantForm::CodecZenohReply(_b) => super::reply::ReplyForm::write_form(_b, w)?,
             ResponseVariantForm::CodecZenohErr(_b) => super::err::ErrForm::write_form(_b, w)?,
             ResponseVariantForm::Default { body: _b, .. } => super::reply::ReplyForm::write_form(_b, w)?,
+        }
+        Ok(())
+    }
+
+    /// The writes [`Self::write_printed`] makes before the body of the arm
+    /// `src` holds, over the fields they read, each handed in as `src`
+    /// returned it: one copy for the values whose fields have these types,
+    /// whatever arm each holds (docs/adr/0126).
+    #[inline(never)]
+    fn write_envelope<K: SceSink>(_s_header: u8, _s_request_id: u32, _s_keyexpr: &impl super::wireexpr::WireexprForm, _s_extensions: Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>, w: &mut K) -> Result<(), K::Error> {
+        let _k_extensions: usize = _s_extensions.clone().map_or(0, |_l| _l.len());
+        let _n_d_header_n_0: usize = usize::from(super::wireexpr::WireexprWire::input_n(_s_keyexpr));
+        let _d_header_m: u8 = match super::wireexpr::WireexprForm::body(_s_keyexpr) { super::wireexpr::WireexprVariantForm::WireexprNonlocal(_) => 0, super::wireexpr::WireexprVariantForm::WireexprLocal(_) => 1 };
+        let _p_header_z_0: bool = _s_extensions.clone().is_some();
+        let _v_header_n: u8 = _n_d_header_n_0 as u8;
+        let _c_header: u8 = (((((_s_header & !0x20) | (_v_header_n << 5)) & !0x40) | (_d_header_m << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, u64::from(_s_request_id), 32)?;
+        super::wireexpr::WireexprForm::write_form(_s_keyexpr, w)?;
+        if let Some(_v) = _s_extensions.clone() {
+            for (_i, _e) in _v.enumerate() {
+                super::ext_entry::ExtEntryForm::write_form_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+            }
         }
         Ok(())
     }
@@ -877,7 +900,7 @@ impl ResponseWire {
     /// [`Self::encode_codec_zenoh_reply`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_codec_zenoh_reply<K: SceSink>(src: &ResponseEnvelopeParts<'_>, body: &super::reply::ReplyParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         super::reply::ReplyForm::write_form(body, w)?;
         Ok(())
     }
@@ -919,7 +942,7 @@ impl ResponseWire {
     /// [`Self::encode_codec_zenoh_err`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_codec_zenoh_err<K: SceSink>(src: &ResponseEnvelopeParts<'_>, body: &super::err::ErrParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         super::err::ErrForm::write_form(body, w)?;
         Ok(())
     }
@@ -962,7 +985,7 @@ impl ResponseWire {
     #[doc(hidden)]
     pub fn write_default<K: SceSink>(src: &ResponseEnvelopeParts<'_>, tag: ResponseUnknownTag, body: &super::reply::ReplyParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _ = tag;
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.request_id(), src.keyexpr(), src.extensions(), w)?;
         super::reply::ReplyForm::write_form(body, w)?;
         Ok(())
     }

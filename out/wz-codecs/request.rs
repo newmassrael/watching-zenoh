@@ -1454,7 +1454,7 @@ impl RequestWire {
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_printed<S: RequestForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         match src.body() {
             #[cfg(feature = "request-put-del")]
             RequestVariantForm::CodecZenohMsgPut(_b) => super::msg_put::MsgPutForm::write_form(_b, w)?,
@@ -1540,7 +1540,7 @@ impl RequestWire {
     #[doc(hidden)]
     #[cfg(feature = "request-put-del")]
     pub fn write_codec_zenoh_msg_put<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::msg_put::MsgPutParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::msg_put::MsgPutForm::write_form(body, w)?;
         Ok(())
     }
@@ -1585,7 +1585,7 @@ impl RequestWire {
     #[doc(hidden)]
     #[cfg(feature = "request-put-del")]
     pub fn write_codec_zenoh_msg_del<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::msg_del::MsgDelParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::msg_del::MsgDelForm::write_form(body, w)?;
         Ok(())
     }
@@ -1630,7 +1630,7 @@ impl RequestWire {
     #[doc(hidden)]
     #[cfg(feature = "request-query")]
     pub fn write_codec_zenoh_query<K: SceSink>(src: &RequestEnvelopeParts<'_>, body: &super::query::QueryParts<'_>, w: &mut K) -> Result<(), K::Error> {
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::query::QueryForm::write_form(body, w)?;
         Ok(())
     }
@@ -1676,7 +1676,7 @@ impl RequestWire {
     #[cfg(feature = "request-query")]
     pub fn write_default<K: SceSink>(src: &RequestEnvelopeParts<'_>, tag: RequestUnknownTag, body: &super::query::QueryParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _ = tag;
-        super::shared_bodies::write_shaped_702ae09c20969c35(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
+        Self::write_envelope(src.header(), src.rid(), src.keyexpr(), src.extensions(), w)?;
         super::query::QueryForm::write_form(body, w)?;
         Ok(())
     }
