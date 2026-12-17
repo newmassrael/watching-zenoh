@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay a main red: the MCU dial test holds a dial to its node under either establishment-failure policy, since the default became fin, as pico's dial does.
+'''
+changes = '''
+- session-mcu dial test runs both policy values: close-with-reason keeps its old assertions; fin asserts the dial ended before established and the acceptor neither established nor sent a Close.
+- nondefault_test_legs gains the wz-session-mcu dial leg.
+'''
+verification = '''
+- session-mcu dial tests 6 passed over both branches; clippy session-mcu dial rc0; row_table and nondefault_feature_legs --check rc0; static gates rc0.
+- Kind: defect fix (test red from 117cb9bf94, found by bisect), images 0.
+'''
+carry = '''
+- None.
+'''
