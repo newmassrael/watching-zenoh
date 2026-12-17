@@ -334,6 +334,17 @@ impl<F: CellFlag> TxRegion<F> {
         unsafe { self.ring.resume(index) }
     }
 
+    /// The byte at `at` of the reservation lent as `slot`: none past it or once it is not lent.
+    /// What a link that keeps frames to pace them reads a kept frame's header and its last byte by.
+    pub fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.byte(slot, at);
+        }
+        let lent = self.lent(slot)?;
+        self.ring.bytes(&lent).get(at).copied()
+    }
+
     /// Let the reservation lent as `slot` go unsent.
     pub fn abort(&self, slot: TxSlot) {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
@@ -1098,6 +1109,23 @@ mod tests {
             rest.len()
         });
         seen
+    }
+
+    /// A lent frame's byte is read where it lies, and none past its reservation or once it is let
+    /// go. Turned red by a `TxRegion::byte` that reads past the reservation or answers none
+    /// inside it.
+    #[test]
+    fn a_lent_frame_byte_is_read_inside_its_reservation_alone() {
+        let buffers = table(16, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 8);
+        let lent = region.lend(4, 0).expect("a frame");
+        // SAFETY: the frame's 4 bytes were lent to this test alone.
+        unsafe { core::ptr::copy_nonoverlapping(b"head".as_ptr(), lent.base, 4) };
+        assert_eq!(region.byte(lent.grant.slot, 0), Some(b'h'));
+        assert_eq!(region.byte(lent.grant.slot, 3), Some(b'd'));
+        assert_eq!(region.byte(lent.grant.slot, 4), None, "past it");
+        region.abort(lent.grant.slot);
+        assert_eq!(region.byte(lent.grant.slot, 0), None, "let go");
     }
 
     /// A buffer of a table is one ring of frames of the stated length, lent only where a frame

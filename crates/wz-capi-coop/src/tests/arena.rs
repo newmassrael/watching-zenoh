@@ -1497,21 +1497,6 @@ fn each_faces_peer_tables_are_lent_no_stage() {
             "a limit of the held replies over the build's refuses the open"
         );
     }
-    // A region of the dial role's face alone lends no peer tables from its arena: its one face's
-    // lie in the region (`crate::region::StateRegion`), held to the limit by the tables themselves.
-    #[cfg(wz_face_spans)]
-    {
-        use wz_session_core::peer_tables::PeerTables;
-
-        let tables = |plan: &ArenaPlan| row(plan, "peer tables").entry_bytes;
-        assert_eq!(
-            Some(tables(&built)),
-            PeerTables::<Lent>::arena_bytes(built.peers().rows),
-            "the row is what the tables of the rows the open resolved take"
-        );
-    }
-    #[cfg(not(wz_face_spans))]
-    assert!(built.rows().all(|laid| laid.part() != "peer tables"));
 }
 
 /// The pools of what the faces' peers write hold the fewer of the session's limit and what the
@@ -2764,10 +2749,10 @@ fn a_session_held_to_two_liveliness_subscribers_holds_an_advanced_subscribers_tw
     });
 }
 
-/// The parts of an arena held once for each face: the tables of what its peer writes and is owed,
-/// its table of pending gets, and the ends of their legs and their callbacks.
+/// The parts of an arena held once for each face: its table of pending gets, and the ends of their
+/// legs and their callbacks.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]
-const FACE_PARTS: [&str; 4] = ["peer tables", "pending gets", "ended legs", "leg callbacks"];
+const FACE_PARTS: [&str; 3] = ["pending gets", "ended legs", "leg callbacks"];
 
 /// The parts of an arena held once for the session whose size follows its faces: the pools of what
 /// the faces' peers write, each one area.
@@ -2962,8 +2947,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             // The pool holds what the links claim at once, up to the build's.
             assert_eq!(ours.count, chains_of(1));
             chains_of(faces + handshakes)
-        } else if theirs.part() == "peer tables" {
-            ours.count * faces
         } else if ["room places", "face rows"].contains(&theirs.part()) {
             // Its dial role's face holds a place all the same, first, beside the faces'.
             ours.count * (1 + faces)

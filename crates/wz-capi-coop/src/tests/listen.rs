@@ -138,7 +138,7 @@ fn arrived<T>(
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -177,7 +177,7 @@ pub(super) fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> Hande
 
 /// A connection the test holds from the host `10.0.0.{last}` to the port `endpoint` names, which
 /// never speaks.
-fn raw_dial(endpoint: &str, last: u8) -> SimStream {
+pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
     let at: SocketAddr = endpoint
         .trim_start_matches("tcp/")
         .parse()
@@ -433,8 +433,7 @@ fn refusing(
 /// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
 /// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
 /// that holds no such InitAck, or a cookie whose length takes more than one byte.
-#[cfg(feature = "link-admission")]
-fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
+pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     let unit = stream.get(2..)?;
     let header = *unit.first()?;
     let zid = usize::from(unit.get(2)? >> 4).saturating_add(1);
@@ -450,7 +449,7 @@ fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
 
 /// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
 /// stream read past every byte before it. A stream still open reads nothing more.
-fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
+pub(super) fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
     let mut buf = [0u8; 256];
     loop {
         match stream.try_read(&mut buf) {

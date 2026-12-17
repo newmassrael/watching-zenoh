@@ -772,8 +772,8 @@
 # take; `matching-links`, `link-set-reads` and
 # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
 # read a write filter link by link, an entity's set and a key's set, and the structs they
-# write; `entity-link-table` gates `pub mod link_table`, whose public items are
-# `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
+# write; `entity-link-table` gates `pub mod link_table`, whose public item is
+# `zext_config_set_link_sets`. All declared in `zext.h`; off by
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico publish-retry" = ""
 "off_axis wz-capi-pico publisher-metadata" = ""
