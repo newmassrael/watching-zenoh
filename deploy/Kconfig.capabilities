@@ -208,7 +208,7 @@ config WZ_CAP_ZENOH_SESSION_RULES
 	bool "zenoh-session-rules"
 	default n
 	help
-	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target and consolidation-numbering. Off, each of those policies holds zenoh-pico's value alone.
+	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering and liveliness-interest-qos. Off, each of those policies holds zenoh-pico's value alone.
 	  Exported by: c.
 
 config WZ_CAP_CLOCK_SOURCE

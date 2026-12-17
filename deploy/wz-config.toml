@@ -1342,7 +1342,7 @@ os_needs = []
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target and consolidation-numbering. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering and liveliness-interest-qos. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -12080,6 +12080,37 @@ zenoh-c = "auto-at-zero"
 zenoh = "auto-at-zero"
 
 [[policy]]
+id = "liveliness-interest-qos"
+kind = "choice"
+kconfig = "WZ_POLICY_LIVELINESS_INTEREST_QOS"
+choices = ["omit", "carry"]
+default = "omit"
+capability = "zenoh-session-rules"
+upstream = "Writes the QoS of an interest into the Interest of a liveliness subscriber (`zenoh/src/api/session.rs` @ `ext_qos: interest::ext::QoSType::INTEREST,`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Interest carries the QoS extension or does not.
+wire = "visible"
+since = 2
+help = '''
+Whether the Interest of a liveliness subscriber carries the QoS extension.
+`carry` is zenoh's: the extension states the control priority every interest
+of zenoh's routing goes at, and the session sends it at that priority.
+`omit`, as zenoh-pico does, writes no extension into any Interest, which is
+then sent and read at the default QoS.
+A build without the zenoh-session-rules capability has only omit.
+'''
+
+[policy.original_default]
+# zenoh-pico's Interest encoder writes the header and the body and no extension
+# (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+# `return _z_interest_encode(wbf, &interest->_interest, is_final);`).
+zenoh-pico = "omit"
+zenoh-c = "carry"
+zenoh = "carry"
+
+[[policy]]
 id = "liveliness-interest-keyexprs"
 kind = "choice"
 kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
@@ -12657,6 +12688,7 @@ reply-err-key = "empty"
 reply-err-qos = "data-block"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
+liveliness-interest-qos = "omit"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -12771,6 +12803,7 @@ reply-err-key = "empty"
 reply-err-qos = "data-block"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
+liveliness-interest-qos = "omit"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"

@@ -2084,6 +2084,46 @@ impl Default for ConsolidationNumbering {
     }
 }
 
+/// `liveliness-interest-qos`: Whether the Interest of a liveliness subscriber carries the
+/// QoS extension. `carry` is zenoh's: the extension states the control priority every
+/// interest of zenoh's routing goes at, and the session sends it at that priority. `omit`,
+/// as zenoh-pico does, writes no extension into any Interest, which is then sent and read
+/// at the default QoS. A build without the zenoh-session-rules capability has only omit.
+/// Upstream: Writes the QoS of an interest into the Interest of a liveliness subscriber
+/// (`zenoh/src/api/session.rs` @ `ext_qos: interest::ext::QoSType::INTEREST,`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LivelinessInterestQos {
+    /// `omit`.
+    Omit,
+    /// `carry`.
+    Carry,
+}
+
+impl LivelinessInterestQos {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Omit => "omit",
+            Self::Carry => "carry",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["omit", "carry"];
+    const ALL: [Self; 2] = [Self::Omit, Self::Carry];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Omit)
+    }
+}
+
+impl Default for LivelinessInterestQos {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `liveliness-interest-keyexprs`: What the Interest of a liveliness subscriber and of a
 /// liveliness get asks the peer for besides its tokens. `ask` is upstream's, and
 /// zenoh-pico's: the peer's key expression declarations too, so the peer may declare an id
@@ -2710,6 +2750,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("request-target", Original::Zenoh, "carry"),
     ("consolidation-numbering", Original::ZenohC, "auto-at-zero"),
     ("consolidation-numbering", Original::Zenoh, "auto-at-zero"),
+    ("liveliness-interest-qos", Original::ZenohC, "carry"),
+    ("liveliness-interest-qos", Original::Zenoh, "carry"),
     ("retraction-naming", Original::ZenohC, "none"),
     ("retraction-naming", Original::Zenoh, "none"),
     ("entity-key-declaration", Original::ZenohC, "zenoh"),
@@ -3178,6 +3220,10 @@ pub struct SessionPolicy {
     /// `Auto` 0 and the modes `None`, `Monotonic` and `Latest` 1 to 3
     /// (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`).
     consolidation_numbering: ConsolidationNumberingBound,
+    /// `liveliness-interest-qos`. Upstream: Writes the QoS of an interest into the Interest
+    /// of a liveliness subscriber (`zenoh/src/api/session.rs` @
+    /// `ext_qos: interest::ext::QoSType::INTEREST,`).
+    liveliness_interest_qos: LivelinessInterestQosBound,
     /// `liveliness-interest-keyexprs`. Upstream: Asks the peer for its key expression
     /// declarations with its tokens in the Interest of a liveliness subscriber and of a
     /// liveliness get (`zenoh/src/api/session.rs` @
@@ -3348,6 +3394,7 @@ impl SessionPolicy {
             reply_err_qos: Bound::build_default(),
             request_target: Bound::build_default(),
             consolidation_numbering: Bound::build_default(),
+            liveliness_interest_qos: Bound::build_default(),
             liveliness_interest_keyexprs: Bound::build_default(),
             declared_key_announce: Bound::build_default(),
             declared_key_retire: Bound::build_default(),
@@ -3418,6 +3465,7 @@ impl SessionPolicy {
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
             request_target: Bound::inside(RequestTarget::of_original(original)),
             consolidation_numbering: Bound::inside(ConsolidationNumbering::of_original(original)),
+            liveliness_interest_qos: Bound::inside(LivelinessInterestQos::of_original(original)),
             retraction_naming: Bound::inside(RetractionNaming::of_original(original)),
             entity_key_declaration: Bound::inside(EntityKeyDeclaration::of_original(original)),
             initial_push_interest_id: Bound::inside(InitialPushInterestId::of_original(original)),
@@ -3544,6 +3592,11 @@ impl SessionPolicy {
             self,
             Self::select_consolidation_numbering,
             ConsolidationNumbering::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_liveliness_interest_qos,
+            LivelinessInterestQos::STATED,
         )?;
         pick.select(
             self,
@@ -4817,6 +4870,20 @@ impl SessionPolicy {
         value: ConsolidationNumbering,
     ) -> Result<(), OutsideDomain<ConsolidationNumbering>> {
         self.consolidation_numbering = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `liveliness-interest-qos` as this snapshot holds it.
+    pub const fn liveliness_interest_qos(&self) -> LivelinessInterestQos {
+        self.liveliness_interest_qos.get()
+    }
+
+    /// Selects `liveliness-interest-qos`, when the build's domain holds `value`.
+    pub fn select_liveliness_interest_qos(
+        &mut self,
+        value: LivelinessInterestQos,
+    ) -> Result<(), OutsideDomain<LivelinessInterestQos>> {
+        self.liveliness_interest_qos = Bound::select(value)?;
         Ok(())
     }
 
@@ -15013,6 +15080,122 @@ impl PolicyField for ConsolidationNumbering {
     }
 }
 
+/// How `liveliness-interest-qos` is held: in no byte when its domain is one value.
+type LivelinessInterestQosBound = Bound<LivelinessInterestQos, { LivelinessInterestQos::HELD }>;
+
+impl PolicyValue for LivelinessInterestQos {
+    const POLICY: &'static str = "liveliness-interest-qos";
+    const ALL: &'static [Self] = &[Self::Omit, Self::Carry];
+    const IDS: &'static [&'static str] = &["omit", "carry"];
+    const NAMES: &'static str = "liveliness-interest-qos\0omit\0carry";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_OMIT"),
+            option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY"),
+        Self::Carry as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY"),
+        Self::Carry as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Omit,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LivelinessInterestQos {
+    /// The domain the build states of `liveliness-interest-qos`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_OMIT"),
+            option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl LivelinessInterestQos {
+    /// Whether the build's environment states `liveliness-interest-qos` (`WZ_POLICY_LIVELINESS_INTEREST_QOS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Carry,
+            Original::Zenoh => Self::Carry,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY"),
+            Original::Zenoh => option_env!("WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    LivelinessInterestQos::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LivelinessInterestQos>(LivelinessInterestQos::DEFAULT as usize),
+    "the default of liveliness-interest-qos is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-zenoh-session-rules")]
+impl PolicyField for LivelinessInterestQos {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LivelinessInterestQos);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_liveliness_interest_qos(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.liveliness_interest_qos.get()
+    }
+}
+
 /// How `liveliness-interest-keyexprs` is held: in no byte when its domain is one value.
 type LivelinessInterestKeyexprsBound =
     Bound<LivelinessInterestKeyexprs, { LivelinessInterestKeyexprs::HELD }>;
@@ -16324,7 +16507,7 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 49] = [
+const CARRIED: [bool; 50] = [
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -16367,6 +16550,7 @@ const CARRIED: [bool; 49] = [
     cfg!(feature = "carries-outbound-key-canon"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
+    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -16529,6 +16713,8 @@ pub enum SnapshotField {
     RequestTarget,
     #[cfg(feature = "carries-zenoh-session-rules")]
     ConsolidationNumbering,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    LivelinessInterestQos,
     LivelinessInterestKeyexprs,
     DeclaredKeyAnnounce,
     DeclaredKeyRetire,
@@ -16688,6 +16874,8 @@ impl SnapshotField {
             Self::RequestTarget => RequestTarget::NAMES,
             #[cfg(feature = "carries-zenoh-session-rules")]
             Self::ConsolidationNumbering => ConsolidationNumbering::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::LivelinessInterestQos => LivelinessInterestQos::NAMES,
             Self::LivelinessInterestKeyexprs => LivelinessInterestKeyexprs::NAMES,
             Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
@@ -16855,6 +17043,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(RequestTarget, request_target),
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(ConsolidationNumbering, consolidation_numbering),
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    field_held!(LivelinessInterestQos, liveliness_interest_qos),
     field_held!(LivelinessInterestKeyexprs, liveliness_interest_keyexprs),
     field_held!(DeclaredKeyAnnounce, declared_key_announce),
     field_held!(DeclaredKeyRetire, declared_key_retire),
@@ -17017,6 +17207,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RequestTarget>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ConsolidationNumbering>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    PolicyEntry::of::<LivelinessInterestQos>(),
     PolicyEntry::of::<LivelinessInterestKeyexprs>(),
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyRetire>(),
@@ -17041,7 +17233,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 102] = [
+pub const STATABLE_POLICY_NAMES: [&str; 103] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -17131,6 +17323,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 102] = [
     ReplyErrQos::NAMES,
     RequestTarget::NAMES,
     ConsolidationNumbering::NAMES,
+    LivelinessInterestQos::NAMES,
     LivelinessInterestKeyexprs::NAMES,
     DeclaredKeyAnnounce::NAMES,
     DeclaredKeyRetire::NAMES,
@@ -17287,6 +17480,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("request-target", "omit"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("consolidation-numbering", "none-at-zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
+        Statement::new("liveliness-interest-qos", "omit"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -17450,6 +17645,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("request-target", "omit"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("consolidation-numbering", "none-at-zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
+        Statement::new("liveliness-interest-qos", "omit"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
@@ -17478,7 +17675,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 104] = [
+const OWN_ZENOH_PICO: [OwnValue; 105] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -17926,6 +18123,11 @@ const OWN_ZENOH_PICO: [OwnValue; 104] = [
         <ConsolidationNumbering as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "liveliness-interest-qos",
+        "omit",
+        <LivelinessInterestQos as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "liveliness-interest-keyexprs",
         "ask",
         <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
@@ -18091,6 +18293,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("reply-err-qos", "data-block"),
         Statement::new("request-target", "omit"),
         Statement::new("consolidation-numbering", "none-at-zero"),
+        Statement::new("liveliness-interest-qos", "omit"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -18109,7 +18312,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 104] = [
+const OWN_ZENOH_C: [OwnValue; 105] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18555,6 +18758,11 @@ const OWN_ZENOH_C: [OwnValue; 104] = [
         "consolidation-numbering",
         "auto-at-zero",
         <ConsolidationNumbering as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-qos",
+        "carry",
+        <LivelinessInterestQos as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "liveliness-interest-keyexprs",
@@ -18722,6 +18930,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("reply-err-qos", "query"),
         Statement::new("request-target", "carry"),
         Statement::new("consolidation-numbering", "auto-at-zero"),
+        Statement::new("liveliness-interest-qos", "carry"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -18740,7 +18949,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 104] = [
+const OWN_ZENOH: [OwnValue; 105] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19188,6 +19397,11 @@ const OWN_ZENOH: [OwnValue; 104] = [
         <ConsolidationNumbering as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "liveliness-interest-qos",
+        "carry",
+        <LivelinessInterestQos as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "liveliness-interest-keyexprs",
         "ask",
         <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
@@ -19353,6 +19567,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("reply-err-qos", "query"),
         Statement::new("request-target", "carry"),
         Statement::new("consolidation-numbering", "auto-at-zero"),
+        Statement::new("liveliness-interest-qos", "carry"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),

@@ -68,6 +68,35 @@ impl ErrForm {
     }
 }
 
+/// How a session writes an Interest of its own, read off its policy where the Interest is
+/// written: whether a liveliness interest asks for the key expressions too
+/// (`liveliness-interest-keyexprs`) and whether a liveliness subscriber's carries the QoS
+/// extension (`liveliness-interest-qos`). The form is the writing session's: every interest a
+/// session asks goes in one form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterestForm {
+    /// What a liveliness interest asks for besides the tokens.
+    pub keyexprs: LivelinessInterestKeyexprs,
+    /// Whether a liveliness subscriber's Interest carries the QoS extension.
+    pub qos: LivelinessInterestQos,
+}
+
+impl InterestForm {
+    /// The form of a session at the build's defaults, zenoh-pico's.
+    pub const DEFAULT: Self = Self {
+        keyexprs: <LivelinessInterestKeyexprs as crate::policy_binding::PolicyValue>::DEFAULT,
+        qos: <LivelinessInterestQos as crate::policy_binding::PolicyValue>::DEFAULT,
+    };
+
+    /// The form `policy` states.
+    pub const fn of(policy: &SessionPolicy) -> Self {
+        Self {
+            keyexprs: policy.liveliness_interest_keyexprs(),
+            qos: policy.liveliness_interest_qos(),
+        }
+    }
+}
+
 /// How a session writes the Request of a query it asks, read off its policy where the Request is
 /// written: whether the Request carries the target its asker states (`request-target`) and how
 /// it numbers the consolidation mode (`consolidation-numbering`). The form is the writing
@@ -856,6 +885,7 @@ mod tests {
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(RequestTarget, Omit, Carry);
         zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
+        zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
@@ -899,6 +929,33 @@ mod tests {
                 QueryForm::of(&policy).consolidation,
                 ConsolidationNumbering::AutoAtZero
             );
+        }
+    }
+
+    /// A session's interest form is its `liveliness-interest-keyexprs` and its
+    /// `liveliness-interest-qos`: zenoh-pico's writes no QoS extension, zenoh's carries it where the
+    /// build carries the capability. Turned red by a form that reads another policy, or a default
+    /// that carries the extension.
+    #[test]
+    fn an_interest_form_is_the_keyexprs_and_qos_its_policy_states() {
+        let defaults = SessionPolicy::defaults();
+        let form = InterestForm::of(&defaults);
+        assert_eq!(form.keyexprs, defaults.liveliness_interest_keyexprs());
+        assert_eq!(form.qos, defaults.liveliness_interest_qos());
+        if !LivelinessInterestQos::STATED {
+            assert_eq!(form.qos, InterestForm::DEFAULT.qos);
+            assert_eq!(
+                InterestForm::DEFAULT.qos,
+                LivelinessInterestQos::Omit,
+                "zenoh-pico's"
+            );
+        }
+        if LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Carry) {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_liveliness_interest_qos(LivelinessInterestQos::Carry)
+                .expect("inside the domain");
+            assert_eq!(InterestForm::of(&policy).qos, LivelinessInterestQos::Carry);
         }
     }
 
@@ -1476,6 +1533,14 @@ mod tests {
                     ConsolidationNumbering::NoneAtZero
                 );
             }
+            if !LivelinessInterestQos::STATED && !LivelinessInterestQos::own_allowance_stated(pico)
+            {
+                assert!(LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Omit));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).liveliness_interest_qos(),
+                    LivelinessInterestQos::Omit
+                );
+            }
             if !RetractionNaming::STATED && !RetractionNaming::own_allowance_stated(pico) {
                 assert!(RetractionNaming::DOMAIN.contains(RetractionNaming::Declared));
                 assert_eq!(
@@ -1797,6 +1862,7 @@ mod tests {
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(RequestTarget, RequestTarget::Omit);
         pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
+        pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);

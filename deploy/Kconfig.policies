@@ -3703,6 +3703,46 @@ config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_LIVELINESS_INTEREST_QOS
+	prompt "liveliness-interest-qos"
+	default WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether the Interest of a liveliness subscriber carries the QoS extension.
+	  `carry` is zenoh's: the extension states the control priority every interest
+	  of zenoh's routing goes at, and the session sends it at that priority.
+	  `omit`, as zenoh-pico does, writes no extension into any Interest, which is
+	  then sent and read at the default QoS.
+	  A build without the zenoh-session-rules capability has only omit.
+	  Upstream: Writes the QoS of an interest into the Interest of a liveliness
+	  subscriber (`zenoh/src/api/session.rs` @
+	  `ext_qos: interest::ext::QoSType::INTEREST,`).
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	bool "omit"
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_CARRY
+	bool "carry"
+
+endchoice
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_OMIT
+	bool "liveliness-interest-qos allows omit" if !WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY
+	bool "liveliness-interest-qos allows carry" if !WZ_POLICY_LIVELINESS_INTEREST_QOS_CARRY
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `carry` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
 	prompt "liveliness-interest-keyexprs"
 	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK

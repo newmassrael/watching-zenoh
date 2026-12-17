@@ -14316,7 +14316,6 @@ fn declare_liveliness_subscriber_aliased_wire_frame_uses_alias_form() {
     // suffix }), matching zenoh-pico's
     // _z_n_interest_encode behaviour when the caller hands a
     // previously-declared keyexpr to z_liveliness_declare_subscriber.
-    use crate::session_glue::build_interest_liveliness_subscriber;
     let (session, driver) = build_session();
     // Install the keyexpr mapping (7 -> "liveliness/dev7"); first
     // wire frame is this Declare(DeclKexpr).
@@ -14341,9 +14340,10 @@ fn declare_liveliness_subscriber_aliased_wire_frame_uses_alias_form() {
         baseline_frames + 1,
         "aliased declare emits exactly one Interest frame",
     );
-    let expected = build_interest_liveliness_subscriber(
+    let expected = wz_session_core::interest_build::build_interest_asked(
         /*interest_id=*/ 0,
-        /*history=*/ false,
+        wz_session_core::session_actions::InterestAsk::tokens(/*current=*/ false, true),
+        session.actions().interest_form(),
         /*mapping_id=*/ 7,
         Some("/sensor"),
     )
