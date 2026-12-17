@@ -6794,6 +6794,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6132": {
+      "decision_summary": "A size register row records a step's change on each image the landing verdict judges: nostd, pdef, api and ship.",
+      "changes_bullets": [
+        "size_register_gate VERDICT_IMAGES are size-verdict.sh's nostd, pdef, api and ship; nostd and api are the same images as the ledger cases pico-client-coop-nostd and pico-api-coop-nostd.",
+        "measured takes the four image names whatever cases a step names; it refuses an unknown name, an unnamed case, or one image twice.",
+        "The README view gives nostd, pdef, api and ship columns and a measured-on-a-case column."
+      ],
+      "verification_bullets": [
+        "size_register_gate --selftest (ten new arms) and --check rc0; static gates and wz-verify pf, ff rc0.",
+        "Kind: defect fix (size record lost pdef and ship growth)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
