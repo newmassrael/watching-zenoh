@@ -15561,7 +15561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup
-            // is the dial of until the lookup writes the node's (`direct`'s `step_look`).
+            // is the dial of until the lookup writes the node's (`direct`'s `lookup_turn`).
             unsafe { (*at).engine.transport.endpoints.dials() }.max(usize::from(config.looks_up())),
         );
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]

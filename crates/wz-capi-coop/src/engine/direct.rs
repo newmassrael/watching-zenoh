@@ -5335,7 +5335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A lookup under way is the dial of the walk's first row, and holds no link yet.
         #[cfg(feature = "lookup-walk")]
-        if let Some(input) = self.step_look(core, now_us) {
+        if let Some(input) = self.lookup_turn(core, LookupTurn::Step(now_us)) {
             return input;
         }
         let at = self.at();
@@ -5358,7 +5358,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first row of a walk that looks its node up is the lookup's: it writes the rows.
         #[cfg(feature = "lookup-walk")]
         if row == 0 {
-            if let Some(input) = self.begin_look(state) {
+            if let Some(input) = self.lookup_turn(state, LookupTurn::Begin) {
                 return input;
             }
         }
@@ -5394,72 +5394,71 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ask_dial(&mut state.faces, at, begun, &transport.endpoints)
     }
 
-    /// Begin the lookup of the node of the dial role's walk, where the session looks it up
-    /// (`DialFrom::LookedUp`): the rows the last one wrote let go of, the walk told it goes over
-    /// the lookup's row alone until the lookup writes the node's, and the Scout sent. What it came
-    /// to at once: under way, or refused where no socket opens. `None` for a face that dials
-    /// what its config lists.
-    // Out of line: the open's look and the read's look each reach it, and each inlined carried the
-    // lookup's begin of its own.
+    /// The lookup of the node of the dial role's walk, where the session looks it up
+    /// (`DialFrom::LookedUp`): begun where the life asks the walk's first row dialled (`Begin`),
+    /// the rows the last one wrote let go of, the walk told it goes over the lookup's row alone and
+    /// the Scout sent; stepped at a look's `now_us` while one is under way (`Step`). A node found
+    /// has its locators written as the walk's rows, the walk told it goes over them, and the first
+    /// dialled at once in the lookup's place; none found, or no socket that opens, is the lookup's
+    /// row refused. A lookup still waiting holds the dial under way to the lookup's budget
+    /// (`LinkLife::hold_dial_until`). What it came to for the face's life; `None` for a face that
+    /// dials what its config lists, or no lookup under way to step.
+    // Out of line: the open's look and the read's look each reach it, by the dial and by the input.
     #[cfg(feature = "lookup-walk")]
     #[inline(never)]
-    fn begin_look(&self, state: &mut EngineState<L, C, Abi>) -> Option<LinkInput> {
+    fn lookup_turn(
+        &self,
+        state: &mut EngineState<L, C, Abi>,
+        turn: LookupTurn,
+    ) -> Option<LinkInput> {
+        use crate::look_up::LookStep;
         // Only the dial role's face, at the table's first row, walks over the session's own
         // endpoints.
         let at = self.at();
         if at != 0 {
             return None;
         }
-        let now_us = state.engine.now_us();
-        let ask = state.engine.config.look_ask()?;
-        let lookup = state.engine.lookup.as_mut()?;
-        state.engine.transport.endpoints.clear_dials();
-        if let Some(place) = state.faces.get_mut(at) {
-            place.row.life.walk_over(1);
-        }
-        // The session's own zid where the look names it, as zenoh-pico's does, or the ask's.
-        let asker = if ask.names_session {
-            Some(state.engine.transport.wire_zid)
-        } else {
-            ask.scout.zid
-        };
-        if lookup.begin(ask, asker, now_us) {
-            return Some(LinkInput::DialPending);
-        }
-        keep_refusal(state, at, EndpointAt::Dial(0), Refusal::NoNodeFound);
-        Some(LinkInput::DialRefused)
-    }
-
-    /// Step the lookup under way of the dial role's walk at `now_us`, where one is: what it came
-    /// to for the face's life. A node found has its locators written as the walk's rows, the walk
-    /// told it goes over them, and the first dialled at once in the lookup's place; none found is
-    /// the lookup's row refused. A lookup still waiting holds the dial under way to the lookup's
-    /// budget (`LinkLife::hold_dial_until`). `None` where no lookup is under way.
-    // Out of line: as `Self::begin_look`, for the lookup's step and the rows it writes.
-    #[cfg(feature = "lookup-walk")]
-    #[inline(never)]
-    fn step_look(&self, state: &mut EngineState<L, C, Abi>, now_us: u64) -> Option<LinkInput> {
-        use crate::look_up::LookStep;
-        let at = self.at();
-        if at != 0 {
-            return None;
-        }
-        let lookup = state.engine.lookup.as_mut()?;
         // The rows the node a look found is written as; a look that found none writes none.
-        let rows = match lookup.step(now_us) {
-            LookStep::Idle => return None,
-            LookStep::Waiting => {
-                if let (Some(place), Some(until_us)) = (state.faces.get_mut(at), lookup.until_us())
-                {
-                    place.row.life.hold_dial_until(until_us);
+        let rows = match turn {
+            LookupTurn::Begin => {
+                let now_us = state.engine.now_us();
+                let ask = state.engine.config.look_ask()?;
+                let lookup = state.engine.lookup.as_mut()?;
+                state.engine.transport.endpoints.clear_dials();
+                if let Some(place) = state.faces.get_mut(at) {
+                    place.row.life.walk_over(1);
                 }
-                return Some(LinkInput::Tick);
+                // The session's own zid where the look names it, as zenoh-pico's does, or the
+                // ask's.
+                let asker = if ask.names_session {
+                    Some(state.engine.transport.wire_zid)
+                } else {
+                    ask.scout.zid
+                };
+                if lookup.begin(ask, asker, now_us) {
+                    return Some(LinkInput::DialPending);
+                }
+                0
             }
-            LookStep::NoneFound => 0,
-            LookStep::Found => {
-                let endpoints = &mut state.engine.transport.endpoints;
-                endpoints.clear_dials();
-                lookup.write_rows(|text| endpoints.write_dial(text).is_ok())
+            LookupTurn::Step(now_us) => {
+                let lookup = state.engine.lookup.as_mut()?;
+                match lookup.step(now_us) {
+                    LookStep::Idle => return None,
+                    LookStep::Waiting => {
+                        if let (Some(place), Some(until_us)) =
+                            (state.faces.get_mut(at), lookup.until_us())
+                        {
+                            place.row.life.hold_dial_until(until_us);
+                        }
+                        return Some(LinkInput::Tick);
+                    }
+                    LookStep::NoneFound => 0,
+                    LookStep::Found => {
+                        let endpoints = &mut state.engine.transport.endpoints;
+                        endpoints.clear_dials();
+                        lookup.write_rows(|text| endpoints.write_dial(text).is_ok())
+                    }
+                }
             }
         };
         if rows == 0 {
@@ -5471,6 +5470,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Some(self.dial_endpoint(state, 0))
     }
+}
+
+/// Which turn of the dial role's lookup a face makes (`DirectFace::lookup_turn`).
+#[cfg(feature = "lookup-walk")]
+#[derive(Clone, Copy)]
+enum LookupTurn {
+    /// The life asked the walk's first row dialled: the lookup begins.
+    Begin,
+    /// A look at the session's clock reading, in microseconds: the lookup under way is stepped.
+    Step(u64),
 }
 
 /// The face of a session whose read steps the one link itself: the link's session and what its
