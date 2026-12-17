@@ -570,25 +570,20 @@ impl Shared {
 
     /// Let go of the cache, after which nothing of the program's storage is read or written. An
     /// answer whose final still waits for its link is ended here, and what it held is sent, since
-    /// nothing sends it later. A thread that sends what was held is waited for, unless it is this
-    /// one, inside a put of its own.
+    /// nothing sends it later. With the cache gone no frame is copied out any more, so the one
+    /// thread that may still read a copy is one that sends what was held: it is waited for, unless
+    /// it is this one, inside a put of its own, which reads nothing once that put returns.
     fn finish(&self) {
-        let thread = wz_host_sync::current_thread();
-        loop {
-            if let Some(cache) = locked(&self.cache).as_mut() {
-                while cache.phase() == Phase::Serving {
-                    cache.end_answer();
-                }
-            }
-            self.release_held();
-            match self.releasing.load(Ordering::Acquire) {
-                0 if self.releases() => {}
-                0 => break,
-                releasing if releasing == thread => break,
-                _ => drop(locked(&self.release)),
+        if let Some(cache) = locked(&self.cache).as_mut() {
+            while cache.phase() == Phase::Serving {
+                cache.end_answer();
             }
         }
+        self.release_held();
         *locked(&self.cache) = None;
+        if self.releasing.load(Ordering::Acquire) != wz_host_sync::current_thread() {
+            drop(locked(&self.release));
+        }
     }
 
     /// End the answer to `query` once its final has left, where sends are held, so what was held is

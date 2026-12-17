@@ -21526,6 +21526,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// says it left. A query no row says that of (the session's own get's, the router's) is named by
     /// the call that ends it alone. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
+    #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
@@ -21535,7 +21536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None if row.generation == query::LOCAL_QUERY => false,
             None => true,
         };
-        self.answered.run(|row| names(row) && !self.answers(row));
+        self.answered.run(&|row| names(row) && !self.answers(row));
     }
 
     /// Whether the query `row` names is being answered: a callback runs on it, the program keeps
