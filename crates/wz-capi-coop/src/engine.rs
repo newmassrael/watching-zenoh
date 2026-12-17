@@ -3338,6 +3338,11 @@ pub struct Session<
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(feature = "group")]
     joins_groups: bool,
+    /// Whether the session is a client, whose flush and stop return once its link wrote what they
+    /// handed it (`Self::batch_written`): its config's, fixed at the open, and read with no take
+    /// of the session's lock, so a session of another kind takes none for it.
+    #[cfg(wz_blocking_waits)]
+    waits_written: bool,
     /// Whether a group of the session is joined (`GroupRecord::joined`), as the last turn of a
     /// group's row that changed what the row reaches left it (`Session::group_turn`): what
     /// the session's transport is read by with no take of its lock (`Self::has_transport`).
@@ -16322,6 +16327,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(feature = "group")]
         let joins_groups = !core.engine.config.groups.is_empty();
+        #[cfg(wz_blocking_waits)]
+        let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.holds.arena.bytes();
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
@@ -16356,6 +16363,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
+            #[cfg(wz_blocking_waits)]
+            addr_of_mut!((*at).waits_written).write(waits_written);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
@@ -16520,6 +16529,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     transmit_holder: _,
                 #[cfg(feature = "group")]
                     joins_groups: _,
+                #[cfg(wz_blocking_waits)]
+                    waits_written: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
                 #[cfg(feature = "group")]
@@ -24238,15 +24249,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A link whose stack failed the write is not waited on.
     #[cfg(wz_blocking_waits)]
     fn batch_written(&self) -> bool {
-        // A session whose transport is a joined group alone has no link to wait on, and the step
-        // wrote its group's window on this thread: read with no take of its lock, as
-        // [`Self::has_transport`] reads the group. Beside unicast links, none of whose faces is
-        // awake, as a put to its groups alone reads it (`Self::puts_to_groups_alone`).
-        #[cfg(feature = "group")]
-        if self.joins_groups
-            && self.groups_joined.load(Ordering::Acquire)
-            && (cfg!(not(feature = "multicast-beside-unicast")) || !self.direct.any_awake())
-        {
+        // Only a client waits for its link's write: a session of another kind reads nothing of its
+        // state for it, and so takes no lock a group's or a listener's step would not.
+        if !self.waits_written {
             return !self.closed.load(Ordering::Acquire);
         }
         let mut left_us = None;
@@ -24255,9 +24260,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return false;
             };
             let config = &core.0.engine.config;
-            if config.whatami != WhatAmI::Client {
-                return true;
-            }
             let now_us = core.0.now_us();
             let until_us = *left_us.get_or_insert_with(|| {
                 now_us.saturating_add(blocking_wait_us(
