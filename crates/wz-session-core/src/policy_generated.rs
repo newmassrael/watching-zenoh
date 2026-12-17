@@ -1776,13 +1776,14 @@ impl Default for DeclaredKeyRetire {
 /// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
 /// the key expression declared for it and the rest of the key, or the whole key where none
 /// was declared; an entity that library retracts by its id alone, as zenoh-pico does a
-/// client's subscribers and queryables, is retracted so. `whole` names the whole key as one
-/// text wherever `declared` names a key, so a peer reads it without the declaration. Every
-/// peer finds the entity by its id under each value, and a key that cannot be composed
-/// within the bound of a key goes by the id alone. The retraction of a key expression and
-/// the end of an Interest carry no key under any value. A session opens at the value its
-/// document or profile states, else at the build's; a build that keeps one value has no
-/// other.
+/// client's subscribers and queryables, is retracted so. `package` names what the package's
+/// crate the build links answers for the entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item
+/// RETRACTION_NAME): no key, the key as `declared` names it, or the whole key as one text,
+/// which a peer reads without the declaration. Every peer finds the entity by its id under
+/// each value, and a key that cannot be composed within the bound of a key goes by the id
+/// alone. The retraction of a key expression and the end of an Interest carry no key under
+/// any value. A session opens at the value its document or profile states, else at the
+/// build's; a build that keeps one value has no other.
 /// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
 /// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
@@ -1793,8 +1794,8 @@ pub enum RetractionNaming {
     None,
     /// `declared`.
     Declared,
-    /// `whole`.
-    Whole,
+    /// `package`.
+    Package,
 }
 
 impl RetractionNaming {
@@ -1803,12 +1804,12 @@ impl RetractionNaming {
         match self {
             Self::None => "none",
             Self::Declared => "declared",
-            Self::Whole => "whole",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 3] = ["none", "declared", "whole"];
-    const ALL: [Self; 3] = [Self::None, Self::Declared, Self::Whole];
+    const CHOICES: [&str; 3] = ["none", "declared", "package"];
+    const ALL: [Self; 3] = [Self::None, Self::Declared, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_RETRACTION_NAMING");
@@ -13217,14 +13218,14 @@ type RetractionNamingBound = Bound<RetractionNaming, { RetractionNaming::HELD }>
 
 impl PolicyValue for RetractionNaming {
     const POLICY: &'static str = "retraction-naming";
-    const ALL: &'static [Self] = &[Self::None, Self::Declared, Self::Whole];
-    const IDS: &'static [&'static str] = &["none", "declared", "whole"];
-    const NAMES: &'static str = "retraction-naming\0none\0declared\0whole";
+    const ALL: &'static [Self] = &[Self::None, Self::Declared, Self::Package];
+    const IDS: &'static [&'static str] = &["none", "declared", "package"];
+    const NAMES: &'static str = "retraction-naming\0none\0declared\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
-            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE"),
+            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -13238,6 +13239,11 @@ impl PolicyValue for RetractionNaming {
         option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
         Self::None as usize,
         !Self::STATED && cfg!(feature = "original-zenoh"),
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -13295,6 +13301,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<RetractionNaming>(RetractionNaming::DEFAULT as usize),
     "the default of retraction-naming is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<RetractionNaming>(
+        RetractionNaming::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::RETRACTION_NAME.is_some(),
+    ),
+    "retraction-naming allows `package`, and the package crate of this build states no RETRACTION_NAME"
 );
 
 impl PolicyField for RetractionNaming {

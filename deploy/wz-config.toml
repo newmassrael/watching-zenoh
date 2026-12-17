@@ -11671,7 +11671,8 @@ zenoh-pico = "at-undeclare"
 id = "retraction-naming"
 kind = "choice"
 kconfig = "WZ_POLICY_RETRACTION_NAMING"
-choices = ["none", "declared", "whole"]
+choices = ["none", "declared", "package"]
+package_item = "RETRACTION_NAME"
 default = "declared"
 upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
 scope = "session"
@@ -11688,10 +11689,11 @@ zenoh-pico, names the key as the declaring library names the entity's own key:
 the id of the key expression declared for it and the rest of the key, or the
 whole key where none was declared; an entity that library retracts by its id
 alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
-`whole` names the whole key as one text wherever `declared` names a key, so a
-peer reads it without the declaration. Every peer finds the entity by its id
-under each value, and a key that cannot be composed within the bound of a key
-goes by the id alone. The retraction of a key expression and the end of an
+`package` names what the package's crate the build links answers for the
+entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
+key as `declared` names it, or the whole key as one text, which a peer reads
+without the declaration. Every peer finds the entity by its id under each value,
+and a key that cannot be composed within the bound of a key goes by the id alone. The retraction of a key expression and the end of an
 Interest carry no key under any value. A session opens at the value its
 document or profile states, else at the build's; a build that keeps one value
 has no other.

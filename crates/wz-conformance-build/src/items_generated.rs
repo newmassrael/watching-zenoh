@@ -1202,7 +1202,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "retraction-naming",
         "WZ_POLICY_RETRACTION_NAMING",
-        &["none", "declared", "whole"],
+        &["none", "declared", "package"],
         "declared",
     ),
     (

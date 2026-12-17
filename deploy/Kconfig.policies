@@ -3391,10 +3391,11 @@ choice WZ_POLICY_RETRACTION_NAMING
 	  the id of the key expression declared for it and the rest of the key, or the
 	  whole key where none was declared; an entity that library retracts by its id
 	  alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
-	  `whole` names the whole key as one text wherever `declared` names a key, so a
-	  peer reads it without the declaration. Every peer finds the entity by its id
-	  under each value, and a key that cannot be composed within the bound of a key
-	  goes by the id alone. The retraction of a key expression and the end of an
+	  `package` names what the package's crate the build links answers for the
+	  entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
+	  key as `declared` names it, or the whole key as one text, which a peer reads
+	  without the declaration. Every peer finds the entity by its id under each value,
+	  and a key that cannot be composed within the bound of a key goes by the id alone. The retraction of a key expression and the end of an
 	  Interest carry no key under any value. A session opens at the value its
 	  document or profile states, else at the build's; a build that keeps one value
 	  has no other.
@@ -3410,8 +3411,8 @@ config WZ_POLICY_RETRACTION_NAMING_NONE
 config WZ_POLICY_RETRACTION_NAMING_DECLARED
 	bool "declared"
 
-config WZ_POLICY_RETRACTION_NAMING_WHOLE
-	bool "whole"
+config WZ_POLICY_RETRACTION_NAMING_PACKAGE
+	bool "package"
 
 endchoice
 
@@ -3431,13 +3432,13 @@ config WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE
-	bool "retraction-naming allows whole" if !WZ_POLICY_RETRACTION_NAMING_WHOLE
-	default y
+config WZ_POLICY_RETRACTION_NAMING_ALLOWS_PACKAGE
+	bool "retraction-naming allows package" if !WZ_POLICY_RETRACTION_NAMING_PACKAGE
+	default y if WZ_POLICY_RETRACTION_NAMING_PACKAGE
 	help
-	  Whether `whole` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+	  Whether a session may take `package`: the answer of the package's crate the build
+	  links (WZ_PACKAGE_SLOT, the item RETRACTION_NAME). Off unless this is set here: a
+	  build that allows it and links no crate that states the item does not compile.
 
 choice WZ_POLICY_ENTITY_KEY_DECLARATION
 	prompt "entity-key-declaration"

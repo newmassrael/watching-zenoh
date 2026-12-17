@@ -1710,7 +1710,7 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
             // Named as the link named the declaration, which may be other than the session's.
             #[cfg(feature = "key-wire-forms")]
             let names = match (names, whole) {
-                (Some(named), Some(whole)) => Some(actions.retraction_on_link(named, whole)),
+                (Some(named), Some(whole)) => Some(actions.retraction_on_link(kind, named, whole)),
                 _ => names,
             };
             actions

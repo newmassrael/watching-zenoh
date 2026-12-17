@@ -3272,6 +3272,108 @@ impl DeclaredKind {
     }
 }
 
+/// What a session under `naming` names beside the id of an entity of `kind` it retracts, in a
+/// build that links the package `P`: no key under `none`, the key as declared under `declared`,
+/// and under `package` what `P` answers for the kind. A build whose domain holds `package`
+/// links a package that answers (the generated module asserts it), so one that answers nothing
+/// names as `declared`, the policy's default.
+#[cfg(all(
+    any(feature = "key-wire-forms", feature = "declare-undeclare"),
+    any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    )
+))]
+fn retraction_name<P: wz_package_face::Package>(
+    naming: crate::policy::RetractionNaming,
+    kind: DeclaredKind,
+) -> wz_package_face::RetractionName {
+    use crate::policy::RetractionNaming;
+    use wz_package_face::{RetractedEntity, RetractionName};
+    match (naming, P::RETRACTION_NAME) {
+        (RetractionNaming::None, _) => RetractionName::NoKey,
+        (RetractionNaming::Package, Some(name_of)) => name_of(match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => RetractedEntity::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => RetractedEntity::Queryable,
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => RetractedEntity::Token,
+        }),
+        (RetractionNaming::Declared | RetractionNaming::Package, _) => RetractionName::AsDeclared,
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "declare-undeclare",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+mod retraction_name_tests {
+    use super::{retraction_name, DeclaredKind};
+    use crate::policy::RetractionNaming;
+    use wz_package_face::{Package, RetractedEntity, RetractionName};
+
+    /// A package that names a token's key whole and every other kind's as declared.
+    struct TokensWhole;
+    impl Package for TokensWhole {
+        const FACE_MAJOR: u16 = wz_package_face::MAJOR;
+        const FACE_REVISION: u32 = wz_package_face::REVISION;
+        const RETRACTION_NAME: Option<wz_package_face::RetractionNamer> = Some(|kind| match kind {
+            RetractedEntity::Token => RetractionName::Whole,
+            RetractedEntity::Subscriber => RetractionName::AsDeclared,
+            RetractedEntity::Queryable => RetractionName::NoKey,
+        });
+    }
+
+    const KINDS: [DeclaredKind; 3] = [
+        DeclaredKind::Subscriber,
+        DeclaredKind::Queryable,
+        DeclaredKind::Token,
+    ];
+
+    /// Under `package` each kind is named as the package answers for that kind, handed as its own
+    /// kind. Turned red by a kind handed the package as another, or by the package asked under
+    /// another value.
+    #[test]
+    fn under_package_each_kind_is_named_as_the_package_answers_for_it() {
+        let named =
+            KINDS.map(|kind| retraction_name::<TokensWhole>(RetractionNaming::Package, kind));
+        assert_eq!(
+            named,
+            [
+                RetractionName::AsDeclared,
+                RetractionName::NoKey,
+                RetractionName::Whole
+            ]
+        );
+    }
+
+    /// `none` and `declared` are wz's own whatever the package answers, and a package that
+    /// answers nothing leaves `package` at the default's naming. Turned red by a package read
+    /// under a value of wz's, or by an unanswered `package` that names no key.
+    #[test]
+    fn wzs_own_values_name_alike_whatever_the_package_answers() {
+        for kind in KINDS {
+            assert_eq!(
+                retraction_name::<TokensWhole>(RetractionNaming::None, kind),
+                RetractionName::NoKey
+            );
+            assert_eq!(
+                retraction_name::<TokensWhole>(RetractionNaming::Declared, kind),
+                RetractionName::AsDeclared
+            );
+            assert_eq!(
+                retraction_name::<wz_package_slot::Selected>(RetractionNaming::Package, kind),
+                RetractionName::AsDeclared
+            );
+        }
+    }
+}
+
 #[cfg(all(
     test,
     feature = "declare-subscriber",
@@ -16427,14 +16529,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// by the dictionary's id and the rest after its entry. Under `on-use` `names` is kept: a
     /// retraction declares nothing, and one whose declaration the link was not told is named
     /// whole where it is sent (`Self::retraction_key`).
-    #[cfg(feature = "key-wire-forms")]
+    #[cfg(all(
+        feature = "key-wire-forms",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
     pub fn retraction_on_link<'k>(
         &self,
+        kind: DeclaredKind,
         names: (crate::wire_id::ExprId, &'k str),
         whole: &'k str,
     ) -> (crate::wire_id::ExprId, &'k str) {
         // A key named whole needs no form of the link's.
-        if self.retraction_naming() == crate::policy::RetractionNaming::Whole {
+        if self.retraction_form(kind) == wz_package_face::RetractionName::Whole {
             return (0, whole);
         }
         #[cfg(feature = "keyexpr-declare-on-use")]
@@ -16907,17 +17017,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What an entity's retraction names beside its id on this link: the one reading of the
-    /// session's `retraction-naming` (`Self::retraction_naming`), which every retraction of a
+    /// session's `retraction-naming` (`Self::retraction_form`), which every retraction of a
     /// subscriber, a queryable or a token asks before it is written. `named` is the key as the
     /// declaring API names the entity's own key (a declaration of the session's and the rest of the
     /// key past it, or `0` and the whole key), `None` for an entity that API retracts by its id
-    /// alone. `none` names no key, as upstream's session writes a retraction of `kind`: beside an
-    /// empty key, or by the id alone ([`DeclaredKind::retracted_beside_an_empty_key`]);
-    /// `declared` names `named`, under `on-use` as the link was told
-    /// it (`Self::retraction_key`); `whole` names the whole key, composed in `whole` from the
-    /// declaration's text and the rest. A key that cannot be composed goes by the id alone, which
-    /// the peer retracts by as well. A runtime that writes a retraction on a handle of its own
-    /// asks it too, so no retraction leaves the session in a form its policy does not give.
+    /// alone. A runtime that writes a retraction on a handle of its own asks it too, so no
+    /// retraction leaves the session in a form its policy does not give.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -16935,14 +17040,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         named: Option<(crate::wire_id::ExprId, &'k str)>,
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
-        use crate::policy::RetractionNaming;
-        match self.retraction_naming() {
-            RetractionNaming::None => kind.retracted_beside_an_empty_key().then_some((0, "")),
+        self.retraction_names_as(self.retraction_form(kind), kind, named, whole)
+    }
+
+    /// What a retraction of `kind` names beside its id when it names `form`. `NoKey` is as
+    /// upstream's session writes a retraction of `kind`: beside an empty key, or by the id alone
+    /// ([`DeclaredKind::retracted_beside_an_empty_key`]); `AsDeclared` is `named`, under
+    /// `on-use` as the link was told it (`Self::retraction_key`); `Whole` is the whole key,
+    /// composed in `whole` from the declaration's text and the rest. A key that cannot be composed
+    /// goes by the id alone, which the peer retracts by as well.
+    #[cfg(all(
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    #[inline(always)]
+    fn retraction_names_as<'k>(
+        &self,
+        form: wz_package_face::RetractionName,
+        kind: DeclaredKind,
+        named: Option<(crate::wire_id::ExprId, &'k str)>,
+        whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<(crate::wire_id::ExprId, &'k str)> {
+        use wz_package_face::RetractionName;
+        match form {
+            RetractionName::NoKey => kind.retracted_beside_an_empty_key().then_some((0, "")),
             #[cfg(feature = "keyexpr-declare-on-use")]
-            RetractionNaming::Declared => self.retraction_key(named, whole),
+            RetractionName::AsDeclared => self.retraction_key(named, whole),
             #[cfg(not(feature = "keyexpr-declare-on-use"))]
-            RetractionNaming::Declared => named,
-            RetractionNaming::Whole => {
+            RetractionName::AsDeclared => named,
+            RetractionName::Whole => {
                 let (mapping_id, rest) = named?;
                 Some((0, self.whole_key(mapping_id, rest, whole)?))
             }
@@ -16976,21 +17106,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Some(whole.as_str())
     }
 
-    /// The session's `retraction-naming`, read by [`Self::retraction_names`] and, for a link
+    /// What the session's `retraction-naming` names beside the id of an entity of `kind`, in this
+    /// build, whose package is the slot's: read by [`Self::retraction_names`] and, for a link
     /// that names keys in a form of its own, by `Self::retraction_on_link`.
-    #[cfg(any(
-        feature = "key-wire-forms",
-        all(
-            feature = "declare-undeclare",
-            any(
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token"
-            )
+    #[cfg(all(
+        any(feature = "key-wire-forms", feature = "declare-undeclare"),
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
         )
     ))]
-    fn retraction_naming(&self) -> crate::policy::RetractionNaming {
-        self.params.policy.retraction_naming()
+    fn retraction_form(&self, kind: DeclaredKind) -> wz_package_face::RetractionName {
+        retraction_name::<wz_package_slot::Selected>(self.params.policy.retraction_naming(), kind)
     }
 
     /// The key an entity's retraction names on this link, `key` (the declaration its key was
