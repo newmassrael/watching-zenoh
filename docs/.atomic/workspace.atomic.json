@@ -6146,6 +6146,62 @@
       "carry_forward_bullets": [
         "Step 2 of the DTLS engine lane."
       ]
+    },
+    "Round 6095": {
+      "decision_summary": "Replacement G0 step 3 of 6 (G0-f interface): a group face is a FaceRx; begin sends, serve sweeps members when due, and the group step runs on the one FaceRead walk.",
+      "changes_bullets": [
+        "FaceRx gains begin (empty default) and FaceRead::serve; the Due walk runs begin, first unit, serve, the rest; the walk module builds under session-multicast.",
+        "GroupStep::begin only sends; judge sweeps members; settle sets due; StepReads is a FaceRx; the engine GroupPlace::step runs reading, reads.run, settle, ended.",
+        "Member lease is judged after the first datagram, as a link's is.",
+        "Deleted old bodies: GroupStep::step's read_one loop and settle loop, StepReads::serve's empty body, the engine step's begin Result branch, Hold::assume."
+      ],
+      "verification_bullets": [
+        "session-core group_step:: face_read::walk:: multicast_rx:: 57 passed; session-mcu group_drive:: 3 passed; check capi-coop and mcu forms rc0; clippy session-core, capi-coop group, session-mcu rc0; static gates, size_register, merge_keeps_parents, deterministic_test_layer ok.",
+        "Kind: structural replacement G0, step 3 of 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "capi-coop tests::group:: with app-transport run once the step_group test fix lands.",
+        "perform_link_duties and GroupFace::due_us go with the L2 merge."
+      ]
+    },
+    "Round 6096": {
+      "decision_summary": "Replacement CONN step WS-1 3 of 3: the seat ring lives flat in Order and its three flags and the history count fold into one word, so the replacement finishes with RAM at or below the stamp-era build.",
+      "changes_bullets": [
+        "SeatQueue deleted; the ring sits in Order; owed, telling and heap mark fold with the history count into Marks (u32; flags in the top 3 bits, count saturating at 2^29-1); Order is 40 B on 64-bit and 32-bit (48 B at step 2).",
+        "WS-1o register row filed not-started; the design note gains the step 3 paragraph.",
+        "Deleted old bodies: SeatQueue, Order::owed, telling, seats_of_heap, histories."
+      ],
+      "verification_bullets": [
+        "session-core SCF form 38/38 ran, two new: an_order_takes_its_counts_and_no_padding (Order <= 40 B), the_marks_and_the_count_of_histories_keep_apart.",
+        "clippy session-core SCF and coop connectivity,group rc0; static gates and deterministic_test_layer 0.",
+        "Kind: structural replacement CONN, step 3 of 3 (finishing). RAM against stamp-era Order: +8 B per order, at least -8 B per cell."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The finished CONN replacement is judged by measurement: the CONN cell against pico 848 B."
+      ]
+    },
+    "Round 6097": {
+      "decision_summary": "Design note for replacement G0-o (group open): pico's open bodies read line by line with bytes, per-body targets, three steps, and the bodies each deletes.",
+      "changes_bullets": [
+        "group-one-face.md section 2.4: pico open 4,510 B in nine rows; wz open 12,582 B in ten rows with targets (open_group 2,600, settle_groups 900, join_group 1,100, parse_group_locator 450, leaving_by 0).",
+        "G0-o register row: section 2.4, estimate [5200,6950], deletes LinkPlan::laid and leaving_by."
+      ],
+      "verification_bullets": [
+        "Static gates (size_register included) and merge_keeps_parents ok; documents only.",
+        "Kind: structural replacement G0-o, design note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 1 to 3 of G0-o."
+      ]
     }
   },
   "inventory_entries": {

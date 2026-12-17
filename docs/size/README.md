@@ -13,7 +13,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 149,869 to 233,443 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 151,069 to 233,793 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -449,7 +449,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | G0-e: a group's join placed as a link's placing, by the look's one placing | not-started | multicast | pico-api-coop-nostd | 1,500 to 2,500 | - | [steps/group-one-face.md 2.2](steps/group-one-face.md) | l3-group |
 | G0-f: a group's step made by the face walk, the group's receive a face's | not-started | multicast | pico-api-coop-nostd | 2,000 to 3,000 | - | [steps/group-one-face.md 2.2](steps/group-one-face.md) | l3-group |
 | G0-g: the member table as the face's peers: the dispatcher's named bodies one body of the member's row | not-started | multicast | pico-api-coop-nostd | 600 to 1,100 | - | [steps/group-one-face.md 2.2](steps/group-one-face.md) | l3-group |
-| G0-o: the group's open one body, read by line against zenoh-pico's open of a group | not-started | multicast | pico-api-coop-nostd | 4,000 to 6,600 | - | [steps/group-one-face.md 2.2](steps/group-one-face.md) | l3-group |
+| G0-o: the group's open one body, read by line against zenoh-pico's open of a group | not-started | multicast | pico-api-coop-nostd | 5,200 to 6,950 | - | [steps/group-one-face.md 2.4](steps/group-one-face.md) | l3-group |
 | KH-2: a declared key's text read at its row, held by its one count | not-started | doors, declare | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | 150 to 300 | - | [steps/key-hold-one-life.md 7](steps/key-hold-one-life.md) | edge-doors |
 | LR-6: the finds and walks of a face's row that LR-1 left in line, where no message passes | not-started | read-turn, inbound, transport, query, declare, open-close | pico-api-coop-nostd | 250 to 1,270 | - | [docs/design/d6-one-lock.md 14.4](../design/d6-one-lock.md) | a27f |
 | OL-2b: one relation: one dispatcher and one hand-out of what a peer declared | not-started | declare, inbound, interest-replay | * | 8,000 to 11,000 | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | perf-rx |
@@ -491,6 +491,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | WP-7: the standing wait set kept by the host's own readiness set where it has one | not-started | read-turn | pico-peer-coop | 0 to 500 | - | [win-design/win-peer.md 6](win-design/win-peer.md) | pp-wait |
 | WP-8: the open's look the dial of the face table's first row, its own holding gone | not-started | scouting, rest | pico-peer-coop, pico-api-coop-nostd | 300 to 700 | - | [win-design/win-peer.md 5.8](win-design/win-peer.md) | win-peer |
 | WP-9: a Hello decoded once into its row, the door and the look handed the row | not-started | scouting | pico-peer-coop, pico-api-coop-nostd | 500 to 1,000 | - | [win-design/win-peer.md 5.9](win-design/win-peer.md) | win-peer |
+| WS-1o: the faces' order: its ring flat and its marks in one word | not-started | connectivity | pico-api-coop-nostd | - | - | [win-design/win-sessions.md 4.1](win-design/win-sessions.md) | ws-conn-1216 |
 | WS-1s: the faces' changes told from a ring of seats, the stamps and their walk gone | not-started | connectivity | pico-api-coop-nostd | - | - | [win-design/win-sessions.md 4.1](win-design/win-sessions.md) | ws-conn-1216 |
 | WS-2: one locator reader, in the driver, for links, groups and scouts | not-started | text, multicast, scouting | * | 2,100 to 3,200 | - | [win-design/win-sessions.md 4.2](win-design/win-sessions.md) | ws-text-scout-1216 |
 | WS-3: the scout one stepped body over the stack's datagram sockets | not-started | scouting, rest | pico-api-coop-nostd, pico-peer-coop | 1,200 to 1,800 | - | [win-design/win-sessions.md 4.3](win-design/win-sessions.md) | ws-text-scout-1216 |
