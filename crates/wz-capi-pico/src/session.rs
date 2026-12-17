@@ -65,6 +65,12 @@ use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
 };
+#[cfg(not(feature = "multi-thread"))]
+use crate::result::{
+    Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES, Z_ERR_TRANSPORT_RX_FAILED, Z_NO_DATA_PROCESSED,
+};
+#[cfg(not(feature = "multi-thread"))]
+use wz_capi_coop::{ReadTook, TransportHeld};
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -6559,9 +6565,17 @@ mod coop_open_refusal_tests {
 }
 
 /// Close a session (pico `z_close`): stop the drive loop and join the driver
-/// thread. Does not free the owned struct — that is `z_session_drop`.
+/// thread. Does not free the owned struct — that is `z_session_drop`. A loan of no session (a
+/// dropped one, or one never opened) has nothing to close and answers `Z_OK`, as zenoh-pico's
+/// does (`vendor/zenoh-pico/src/api/api.c` @
+/// `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {`); a null pointer, which
+/// zenoh-pico reads through, answers `Z_ERR_NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
+    // SAFETY: the caller's: `zs` is null or a live loan, whose word is read here alone.
+    if !zs.is_null() && unsafe { (*zs)._val.is_null() } {
+        return Z_OK;
+    }
     // The engine's close lets go of every closure the session held and returns once a call of
     // them still running on another thread finished and their drops ran (`SessionDrive::close`).
     close_by(zs, |drive| {
@@ -7018,10 +7032,28 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
     unsafe { write_defaults(options.cast(), &READ_DEFAULTS) };
 }
 
-/// pico `zp_read`: read and process what the session's link holds (one message with
-/// `single_read`). An engine that reads continuously on its own runtime answers `Z_OK` for a
-/// live session; one the program steps reads here. A null or closed session answers
-/// `_Z_ERR_SESSION_CLOSED`, the code pico's session check uses.
+/// pico `zp_read`: read and process what the session's links hold. zenoh-pico's read answers by
+/// its transport (`vendor/zenoh-pico/src/transport/common/read.c` @
+/// `z_result_t _z_read(_z_transport_t *zt, bool single_read) {`), and so does this one:
+///
+/// - a session with no transport, one closed (its close let its links go) or a client's whose
+///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing;
+/// - one whose transport carries no peer and joined no group, a peer that listens and that no
+///   peer dialled, as the read's own facts of its faces tell it, answers
+///   `_Z_ERR_TRANSPORT_RX_FAILED`, the code of zenoh-pico's guard against
+///   no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+///   `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`), and reads nothing. That guard never holds
+///   upstream: the first peer of an empty list is not null
+///   (`vendor/zenoh-pico/src/collections/list.c` @
+///   `void *_z_slist_value(const _z_slist_t *node) { return _z_slist_node_value(node); }`), and
+///   zenoh-pico's read goes through it, so upstream defines no answer there;
+/// - a read that took input answers `Z_OK`, and one that found none `_Z_NO_DATA_PROCESSED`, or
+///   for a single read, whose message never came, `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` on a
+///   stream and `_Z_ERR_TRANSPORT_RX_FAILED` on a link of datagrams, whose receive found none
+///   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`;
+///   [`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
+///
+/// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
 /// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
@@ -7037,12 +7069,22 @@ pub unsafe extern "C" fn zp_read(
 ) -> ZResult {
     guarded(|| {
         let single = !options.is_null() && (*options).single_read;
-        let read = session_handle(zs).map(|handle| handle.drive.read(single));
+        let Some(handle) = session_handle(zs) else {
+            return Z_ERR_SESSION_CLOSED;
+        };
+        let read = engine_ref(handle).read_took();
         // The read is over: what it told the library's log is handed on, on the program's thread.
         wz_session_core::diag::flush();
         match read {
-            Some(Ok(())) => Z_OK,
-            _ => Z_ERR_SESSION_CLOSED,
+            Ok(ReadTook::Input) => Z_OK,
+            Ok(ReadTook::NoLink) => Z_ERR_TRANSPORT_RX_FAILED,
+            Ok(ReadTook::NoDatagram) if single => Z_ERR_TRANSPORT_RX_FAILED,
+            Ok(ReadTook::Nothing | ReadTook::NoDatagram) if single => {
+                Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES
+            }
+            Ok(ReadTook::Nothing | ReadTook::NoDatagram) => Z_NO_DATA_PROCESSED,
+            // Closed before or while it read: its links went with the close.
+            Ok(ReadTook::NoTransport) | Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
         }
     })
 }
@@ -7061,20 +7103,39 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     unsafe { write_defaults(options.cast(), &SEND_KEEP_ALIVE_DEFAULTS) };
 }
 
-/// pico `zp_send_keep_alive`: send a KeepAlive now. An engine that keeps its lease on its own
-/// schedule answers `Z_OK` for a live session; one the program steps sends it here.
+/// pico `zp_send_keep_alive`: send a KeepAlive now, on each link that is up. A session with no
+/// transport, one closed (its close let its links go) or a client's whose link is gone, answers
+/// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
+/// (`vendor/zenoh-pico/src/transport/common/lease.c` @
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
+/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
+/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
+/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
+/// that dialled it are the engine's step's to keep. A null session answers
+/// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_keep_alive(
     zs: *const z_loaned_session_t,
     _options: *const zp_send_keep_alive_options_t,
 ) -> ZResult {
-    guarded(
-        || match session_handle(zs).map(|handle| handle.drive.send_keep_alive()) {
-            Some(Ok(())) => Z_OK,
-            _ => Z_ERR_SESSION_CLOSED,
-        },
-    )
+    guarded(|| {
+        let Some(handle) = session_handle(zs) else {
+            return Z_ERR_SESSION_CLOSED;
+        };
+        match engine_ref(handle).transport_held() {
+            TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+            TransportHeld::Links => {}
+        }
+        match handle.drive.send_keep_alive() {
+            Ok(()) => Z_OK,
+            // Closed while it sent: its links went with the close.
+            Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        }
+    })
 }
 
 /// The defaults [`zp_send_join_options_default`] writes.
@@ -7089,41 +7150,32 @@ pub unsafe extern "C" fn zp_send_join_options_default(options: *mut zp_send_join
     unsafe { write_defaults(options.cast(), &SEND_JOIN_DEFAULTS) };
 }
 
-/// pico `zp_send_join`: send a Join now. Upstream sends one only on a multicast or
-/// raw-ethernet transport and answers `_Z_RES_OK` on a unicast one without sending
-/// (`vendor/zenoh-pico/src/transport/common/lease.c` @ `z_result_t _z_send_join(`). A
-/// session that joined a group asks the group's loop for its JOIN, which then keeps its
-/// cadence from it; a session with none sends nothing. A live session answers `Z_OK`.
+/// pico `zp_send_join`: send a Join now. zenoh-pico sends one only on a multicast or raw-ethernet
+/// transport and answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` on any other: a unicast one, or one its
+/// close or the loss of its link cleared (`vendor/zenoh-pico/src/transport/common/lease.c` @
+/// `// Join task only applies to multicast transports`). A session that joined a group asks the
+/// group's loop for its JOIN, which then keeps its cadence from it, and answers `Z_OK`; one that
+/// joined none, or that is closed, its close having let its links go, has no such transport. A null
+/// session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_join(
     zs: *const z_loaned_session_t,
     _options: *const zp_send_join_options_t,
 ) -> ZResult {
-    guarded(|| {
-        let live = live_session_result(zs);
-        // Either engine's groups, through the port; a session closed meanwhile answers as one
-        // closed before the call.
+    guarded(|| match session_handle(zs) {
+        None => Z_ERR_SESSION_CLOSED,
+        // Either engine's groups, through the port; a session closed meanwhile is refused there.
         #[cfg(feature = "multicast-transport")]
-        if live == Z_OK {
-            if let Some(handle) = session_handle(zs) {
-                if let Err(refused) = engine_ref(handle).send_join_on_groups() {
-                    return crate::refusal::refusal_code(refused, crate::refusal::Door::Session);
-                }
-            }
+        Some(handle)
+            if engine_ref(handle)
+                .send_join_on_groups()
+                .is_ok_and(|asked| asked != 0) =>
+        {
+            Z_OK
         }
-        live
+        Some(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
     })
-}
-
-/// What `zp_send_join` answers for `zs`: `Z_OK` for an open session,
-/// `_Z_ERR_SESSION_CLOSED` for a null or closed one.
-#[cfg(not(feature = "multi-thread"))]
-unsafe fn live_session_result(zs: *const z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
-        Some(handle) if !handle.drive.is_closed() => Z_OK,
-        _ => Z_ERR_SESSION_CLOSED,
-    }
 }
 
 // --- TX batching (pico `zp_batch_*`) ---------------------------------------
@@ -8634,7 +8686,9 @@ mod session_place_tests {
     /// A copy of an owned session kept past `z_session_drop`, while the session's memory still
     /// stands (here a hold on the engine the test keeps, as a declared entity keeps one), finds the
     /// handle's place vacant: it is refused by `z_close` and by every door that reads the handle,
-    /// and dropping it again lets go of nothing.
+    /// and dropping it again lets go of nothing. The emptied session itself is closed with `Z_OK`,
+    /// as zenoh-pico closes a loan of no session; turned red by a `z_close` that reads the empty
+    /// loan as a null pointer.
     #[test]
     fn a_session_kept_past_its_drop_is_refused_not_read() {
         // SAFETY: every pointer is to a live owned value of this frame, and the copy is read only
@@ -8652,6 +8706,16 @@ mod session_place_tests {
             z_session_drop(z_session_move(&mut session));
             assert!(session._val.is_null(), "the owned session is emptied");
             assert!(engine.is_closed(), "the drop closed the session");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK,
+                "a loan of no session has nothing to close"
+            );
+            assert_eq!(
+                z_close(core::ptr::null_mut(), core::ptr::null()),
+                Z_ERR_NULL,
+                "a null pointer"
+            );
             assert!(
                 session_handle(z_session_loan(&copy)).is_none(),
                 "the copy finds the handle's place vacant"
