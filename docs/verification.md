@@ -150,7 +150,11 @@ code that has no test, or no build the interpreter can make, is unread; their co
 `miri_inventory.py --check` (Layer C0s), which fails when it rises and when it falls without the
 ceiling falling with it. Each part `<unit>.<crate>` runs alone (`WZ_VMIRI_PART`, listed by
 `python3 scripts/lib/verify_plan.py --parts miri`) and is keyed, as Layer Vasan's are, by what a
-test build of its crate reads; a part fails when a filter it names runs no test. A test that opens
+test build of its crate reads; a part fails when a filter it names runs no test. The hosted
+nightly runs the whole lane in one job under a time budget (`WZ_VERIFY_BUDGET_S` of
+`scripts/verify.sh`): past it no further part starts, and the parts left are named in a red with
+no verdict for them rather than ended by the job's limit. The parts' sum is to stay inside it, by
+their tiers. A test that opens
 the host's sockets is marked `#[cfg_attr(miri, ignore = "...")]`: the interpreter has no sockets.
 Leaks are not judged, for the reason above.
 
