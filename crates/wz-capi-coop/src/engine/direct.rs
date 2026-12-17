@@ -107,9 +107,9 @@ use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
 #[cfg(feature = "group")]
 use wz_session_core::group_step::RunReader;
-#[cfg(any(feature = "listen", feature = "group"))]
-use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_life::{FaceIo, LetGoIo, LinkInput, LoseIo, Refused, SessionEndedBy};
+use wz_session_core::link_life::{
+    FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
+};
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
