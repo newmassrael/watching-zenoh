@@ -1132,10 +1132,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The row at cursor `at` of the established faces' links: each face's links in order, the
     /// faces in the order [`Self::face_snapshots`] lists them; `None` past the last. A caller
     /// walks the faces by asking `0`, `1`, ... until `None`. The session's lock is held only
-    /// while the one row is read, and the row is handed with the texts it names copied out of the
-    /// engine's table ([`LinkTexts`]), so a caller may hand each to a program's callback between
-    /// two calls. A face that comes up or goes down between
-    /// two calls may be skipped or met twice: a reader that must miss none watches the faces
+    /// while the one row is read, and the row is handed with its ends' locators written out of the
+    /// engine's table ([`LinkTexts::read`]), so a caller may hand each to a program's callback
+    /// between two calls. A face that comes up or goes down between two calls may be skipped or
+    /// met twice: a reader that must miss none watches the faces
     /// ([`Self::watch_faces`]) before it walks them, and the watch's events cover the difference.
     /// Every engine answers it from its faces where it keeps them, one row read and nothing else:
     /// a reader walks every row, so a row read through a snapshot of every face made a walk cost

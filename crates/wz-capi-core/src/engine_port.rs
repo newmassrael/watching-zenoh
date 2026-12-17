@@ -938,7 +938,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     )> {
         let mut names = wz_session_core::face::EndNames::default();
         match SharedSession::unicast_link_at(self, at, &mut names) {
-            Ok((_, row)) => Some(wz_session_core::face::LinkTexts::copied(&row, &names)),
+            Ok((_, row)) => Some(wz_session_core::face::LinkTexts::read(&row, &names)),
             #[cfg(feature = "multicast-transport")]
             Err(rest) => self.group_member_link_at(rest),
             #[cfg(not(feature = "multicast-transport"))]
@@ -982,7 +982,7 @@ impl wz_capi_port::SessionApi for SharedSession {
                 );
                 facts.lost_frames = actions.link_lost_frames_at(row.link);
                 facts.messages_lost_this_life = actions.link_messages_lost_at(row.link);
-                let (row, texts) = LinkTexts::copied(&row, &names);
+                let (row, texts) = LinkTexts::read(&row, &names);
                 Some((row, texts, facts))
             }
             #[cfg(feature = "multicast-transport")]

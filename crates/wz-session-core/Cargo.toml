@@ -1974,11 +1974,11 @@ link-loss-count = []
 link-loss-detail = ["link-loss-count"]
 
 # `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
-# address, a pipe, a device) or a locator written whole, as an engine that reports its faces by
-# their snapshots keeps one (`face::RowEnds::Written`), and a face's row and what is handed with it
-# hold the two texts in place (`face::EndNames`, `face::LinkTexts`). Named by the links whose ends
-# are names and by the engines that keep snapshots; a build whose links are all IP sockets writes
-# each locator from its address and holds neither text. On by default.
+# address, a pipe, a device), which a face's record keeps beside its row, in place
+# (`face::EndNames`), and an engine that reports its faces by their snapshots reads a row of each
+# link of a snapshot (`face::FaceLinkRow::of_snapshot`). Named by the links whose ends are names
+# and by the engines that keep snapshots; a build whose links are all IP sockets writes each
+# locator from its address and keeps no name. On by default.
 link-end-names = []
 
 # `row-said-at`: each row of a face's link names where the engine that made it keeps what the link

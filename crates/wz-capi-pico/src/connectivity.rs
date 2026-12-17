@@ -485,7 +485,7 @@ fn pico_transport(zid: [u8; 16], whatami: u8, is_multicast: bool) -> z_loaned_tr
 /// (`vendor/zenoh-pico/src/api/api.c` @
 /// `z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_transport_t *callback) {`).
 /// No lock of the session is held between two rows, so a program's callback runs between them:
-/// each is handed with the texts it names copied out of the session's.
+/// each is handed with its ends' locators written out of the session's.
 fn rows(engine: &Engine) -> impl Iterator<Item = (FaceLinkRow, LinkTexts)> + '_ {
     let mut at = 0;
     core::iter::from_fn(move || {
@@ -546,8 +546,9 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
 /// bytes of the source MAC (`vendor/zenoh-pico/src/link/transport/udp/raweth_unix.c` @
 /// `addr->len = sizeof(ETH_ALEN);`). MEASURED against the real library: `dst=` and `mtu=1514`.
 ///
-/// Each end is written here, once, into the string handed out, from the facts the row holds of
-/// it and the texts handed with it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
+/// Each end is copied into the string handed out from the texts the row was read out with, which
+/// hold its locator written once, as the row was read ([`LinkTexts::read`]); a member's start
+/// alone is written here, as pico writes the endpoint of its group.
 /// [`NoRoom`] when the heap refuses either end's block, with neither end kept, as pico's link
 /// keeps neither (`vendor/zenoh-pico/src/api/api.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_string_copy(&link->_dst, &peer->_link_dst), _z_string_clear(&link->_src));`).
@@ -559,19 +560,14 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
     } else {
         pico_link_properties(row.kind, row.mtu)
     };
-    // Both ends through one writer, so the sink's two passes are compiled once for the link.
-    let end = |src: bool| {
-        ConnText::written(|text| match group {
-            Some(endpoint) if src => write_group_text(endpoint, text),
-            _ if src => row.write_src(texts, text),
-            _ => row.write_dst(texts, text),
-        })
+    let mut src = match group {
+        Some(endpoint) => ConnText::written(|text| write_group_text(endpoint, text))?,
+        None => ConnText::new(texts.src().as_bytes())?,
     };
-    let mut src = end(true)?;
     let dst = if raweth {
         ConnText::EMPTY
     } else {
-        match end(false) {
+        match ConnText::new(texts.dst().as_bytes()) {
             Ok(dst) => dst,
             Err(no_room) => {
                 // SAFETY: the text was made here and no copy of it is in use.
@@ -3075,16 +3071,17 @@ mod told_tests {
         }
     }
 
-    /// A link's two ends are written into the strings handed out from the facts its row holds,
-    /// as the driver's ends write them, an end whose locator is of the longest length a link is
-    /// admitted with whole too.
+    /// A link's two ends are written once, as its row is read out, as the driver's ends write
+    /// them, an end whose locator is of the longest length a link is admitted with whole too, and
+    /// the strings handed out are copied from those texts, not written again from the row's ends.
     ///
     /// # Control
     ///
-    /// A door that writes the row's ends with another scheme, or writes none, reds the TCP
-    /// link's assertion; one that holds a name of the bound in a shorter place reds the pipe's.
+    /// A read that writes the row's ends with another scheme, or writes none, reds the TCP
+    /// link's assertion; one that holds a name of the bound in a shorter place reds the pipe's. A
+    /// door that writes the ends again from the row reds the last, whose texts name other ends.
     #[test]
-    fn a_links_ends_are_written_where_they_are_handed_out() {
+    fn a_links_ends_are_written_once_as_its_row_is_read_out() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
         let peer = core::net::SocketAddr::from(([10, 0, 0, 1], 7447));
         let long = "p".repeat(wz_session_core::caps::MAX_LOCATOR_LEN - "unixpipe/".len());
@@ -3095,7 +3092,7 @@ mod told_tests {
             let (mut told, _) = row(1, "");
             let mut names = EndNames::default();
             told.ends = names.keep(Some(lent));
-            let (told, texts) = LinkTexts::copied(&told, &names);
+            let (told, texts) = LinkTexts::read(&told, &names);
             let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
             let (mut src, mut dst) = (String::new(), String::new());
             lent.write_src(&mut src);
@@ -3112,8 +3109,13 @@ mod told_tests {
             src: LentEnd::Ip(local),
             dst: LentEnd::Ip(peer),
         };
-        let held = HeldLink(link_of_row(&told, &LinkTexts::none()).expect("the test's heap"));
-        assert_eq!(held.0.dst.as_bytes(), b"tcp/10.0.0.1:7447");
+        let (_, _, texts) = LinkTexts::written("tcp/192.0.2.1:1", "tcp/192.0.2.2:2", None);
+        let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
+        assert_eq!(
+            (held.0.src.as_bytes(), held.0.dst.as_bytes()),
+            (&b"tcp/192.0.2.1:1"[..], &b"tcp/192.0.2.2:2"[..]),
+            "the ends as the texts hold them"
+        );
     }
 
     /// A row is the link a program names when its peer and both its written ends are the link's,
@@ -3487,17 +3489,17 @@ mod told_tests {
         }
     }
 
-    /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it
-    /// names: the group's endpoint.
+    /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, read out with its
+    /// texts as a session reads it: its ends written and the group's endpoint.
     fn member_of(joined: &str) -> (FaceLinkRow, LinkTexts) {
         let (mut member, _) = row(2, "");
-        let (_, group, texts) = LinkTexts::written("", "", Some(joined));
+        let (_, group, list) = LinkTexts::written("", "", Some(joined));
         member.is_multicast = true;
         member.ends = RowEnds::Member {
             at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
         member.group = group;
-        (member, texts)
+        LinkTexts::read(&member, &list)
     }
 
     /// The row of a peer whose zid starts with `n`'s bytes, from `src`, with the texts it names.
