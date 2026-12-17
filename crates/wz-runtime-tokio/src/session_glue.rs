@@ -642,7 +642,7 @@ pub use wz_session_core::declare_build::build_declare_final;
 
 // build_interest_* moved to wz-session-core::interest_build (shared
 // INTEREST builders for the tokio AP + lwIP MCU profiles; the private
-// build_liveliness_token_interest body-header SSOT moved with them).
+// body-header SSOT, now build_interest_asked, moved with them).
 // Re-exported so the action methods + crate::session_glue::* paths keep
 // the bare names.
 pub use wz_session_core::interest_build::{
@@ -8208,7 +8208,7 @@ mod reconnect_tx_tests {
         assert!(
             matches!(
                 cache[0],
-                CachedDeclaration::LivelinessSubscriberInterest {
+                CachedDeclaration::Interest {
                     interest_id: 13,
                     ..
                 }

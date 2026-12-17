@@ -302,6 +302,11 @@ pub struct Taken {
     pub unjoined: Option<Unjoined>,
     /// Its place in its transfer, when it joins one.
     pub place: Option<Place>,
+    /// Which part began the transfer it joins, this one or an earlier: its
+    /// place, from 1, among the parts handed to [`SegmentLedger::join`]. No other transfer
+    /// of the ledger has the same, whatever number it has, so it names the
+    /// transfer where a number used again does not.
+    pub begun: Option<u64>,
     /// The ranges `[from, to)` of the whole still missing below the furthest
     /// byte the transfer has received, after this piece; empty when it joins
     /// none.
@@ -335,6 +340,8 @@ struct Transfer {
     /// The furthest byte received.
     high: u64,
     completed: bool,
+    /// The part that began it, by the ledger's own count.
+    begun: u64,
     /// When it was last fed, by the ledger's own count, for eviction.
     touched: u64,
 }
@@ -572,6 +579,7 @@ impl SegmentLedger {
                 }
                 current.total = current.total.or(total);
                 current.touched = self.clock;
+                taken.begun = Some(current.begun);
                 if current.completed {
                     taken.place = Some(Place::AfterClosing);
                     taken.overlap = true;
@@ -603,12 +611,14 @@ impl SegmentLedger {
             have: Vec::new(),
             high: 0,
             completed: false,
+            begun: touched,
             touched,
         });
         // Always there: the entry was found or has just been made.
         let Some(transfer) = made else {
             return taken;
         };
+        taken.begun = Some(transfer.begun);
         let holds = transfer.buffer.len() + grows;
         transfer.buffer.resize(holds, 0);
         let first = transfer.have.is_empty();
@@ -665,6 +675,13 @@ impl SegmentLedger {
     /// How many streams the ledger keeps, open or completed.
     pub fn streams(&self) -> usize {
         self.streams.len()
+    }
+
+    /// The part that began each transfer the ledger keeps, as
+    /// [`Taken::begun`] names it, in no order: what a caller that keeps
+    /// something beside each transfer lets the rest go by.
+    pub fn begun(&self) -> impl Iterator<Item = u64> + '_ {
+        self.streams.iter().map(|(_, transfer)| transfer.begun)
     }
 
     /// End the least recently fed open transfers, and never the one being fed

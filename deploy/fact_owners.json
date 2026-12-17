@@ -720,14 +720,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine::query::answering",
-      "fact": "queries",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "Heads.0"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine::registry::placed",
       "fact": "entities",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
@@ -1137,6 +1129,7 @@
     "wz-capi-coop::engine::push::atomic::Asked.held",
     "wz-capi-coop::engine::push::atomic::Asked.rooms",
     "wz-capi-coop::engine::push::atomic::Verdicts.answered",
+    "wz-capi-coop::engine::query::answering::Heads.0",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
     "wz-capi-coop::engine::router_role::LocalFace.answering",
     "wz-capi-coop::engine::router_role::LocalFace.hosted",

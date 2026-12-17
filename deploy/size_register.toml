@@ -52,7 +52,7 @@ about = "declarations told to the faces, again to a peer that comes up, and the 
 id = "multicast"
 kind = "W"
 areas = ["sessions", "driver", "transport"]
-wz = ["group", "multicast", "Multicast", "GroupStep", "join_group", "leave_group", "GapLost"]
+wz = ["group", "multicast", "Multicast", "GroupStep", "join_group", "leave_group", "GapLost", "answered_join"]
 pico = ["multicast", "_z_join"]
 about = "a group (multicast) session: its join, its members, its step"
 
@@ -60,7 +60,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer(?!_dial\\b|_on\\b)", "_gets", "get_call", "selector_params", "lent_request"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query"]
 about = "gets, queries, queryables and their replies"
 
@@ -124,7 +124,7 @@ about = "a put decided, placed and sent"
 id = "peers"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "face_link_at", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass"]
+wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "::answer_on\\b", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "face_link_at", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass"]
 pico = ["_z_transport_peer", "accept_task", "_z_open_connect_locator", "_z_new_peer", "_z_add_peers", "_zp_add_peers", "_z_pending_peers", "_z_open_bind_listener", "reopen", "has_router_peer", "_zp_start_transport_tasks"]
 about = "the faces of a session: accept, the second link to a node, the face table and its rows"
 
@@ -363,6 +363,184 @@ owner = "sz-get"
 estimate = [200, 600]
 measured = ["pico-api-coop-nostd=-1180"]
 after = ["get-G2"]
+
+[[step]]
+id = "F5-1"
+title = "the end of a get one step of L3 and one loop of the engine"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "I3156fb7d1ffca57540e8fb542b8a3fcd87ac016d"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [700, 1500]
+# Its bodies on 784bd28b9a against 01397011e9, the four steps by one verdict (api -696):
+# get_end_step +1,227, next_to_end +463, retire_gets_by -1,183, next_get -195,
+# next_get_to_end -150, next_claimed -141, cancel_get's mark -71.
+measured = ["pico-api-coop-nostd=-50"]
+after = ["get-G3"]
+
+[[step]]
+id = "F5-2"
+title = "the legs of a get's issue owed and taken back as one column each"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "Ie8d7568af8a8c42385d277fbfd043cabb58249f1"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [200, 400]
+# owe +188, take_links +188, DirectSink::request +170, take +121, answer +118, get_on +6,
+# settle_leg -183: F5-2r takes it back.
+measured = ["pico-api-coop-nostd=+608"]
+after = ["F5-1"]
+
+[[step]]
+id = "F5-2t"
+title = "a get's Request written by the one face write a put takes, in the commit of that write"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [800, 1300]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-2g"
+title = "a get's groups asked in the hold that counts their members, on one member table"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [800, 1500]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-3"
+title = "a peer's query answered at the place its arrival read, with no second lookup"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "I217e6439449a0fbc8a0f246fea4c7c1c31d4be1b"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [100, 250]
+# The same body as F5-6a: F5-3's look was inlined into run_peer_queryable, which F5-6a also
+# changes, so the two have one reading, carried by both rows and counted once.
+measured = ["pico-api-coop-nostd=-1215"]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-6a"
+title = "a query's answer kept in its row, every reply made by one path from any thread"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "I33e2b341a2edf40aed6fb72852cace8167d8ba62"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [600, 1000]
+# F5-3 with it: run_peer_queryable -694, RowCall::keep -319, send_final -186, reply_row -135,
+# take_record_apart -60, stage -27, put_row -19, end_answer +183, five bodies +42; answering's
+# HEADS -200 of RAM.
+measured = ["pico-api-coop-nostd=-1215"]
+after = ["F5-3"]
+
+[[step]]
+id = "F5-4"
+title = "a held reply kept as its Response, read by the one reader"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [400, 700]
+after = ["F5-3"]
+
+[[step]]
+id = "F5-5"
+title = "the selector's parameters read once, into one value every reader takes"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [500, 700]
+after = ["F5-4"]
+
+[[step]]
+id = "F5-6"
+title = "one answer turn and one route of a reply, by one writer from any answerer"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [1500, 2300]
+after = ["F5-7"]
+
+[[step]]
+id = "F5-7"
+title = "one decision of an operation: a put's and a get's sends decided by one body"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [1500, 3000]
+after = ["F5-2t"]
+
+[[step]]
+id = "F5-8"
+title = "a get's replies, held replies and end handed out by the one hand-out"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [800, 1800]
+after = ["F5-6"]
+
+[[step]]
+id = "F5-2r"
+title = "the issue's column written by the one settle: no body of its own a change of a leg"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [400, 550]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-1r"
+title = "the end's step and its one loop one body, with no state carried between two"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [400, 800]
+after = ["F5-1"]
 
 [[step]]
 id = "rem-P3"
