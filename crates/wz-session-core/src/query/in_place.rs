@@ -566,7 +566,7 @@ impl QueryPeer {
         // value of its own, as the owned path decodes it (`dispatch_request`): a queryable is shown
         // it and its replies carry it back, and nothing else of the Request leaves the frame.
         #[cfg(feature = "pubsub-ts-stack")]
-        let ts_stack = crate::ts_stack::read_ts_stack(request.ts_stack.as_option());
+        let ts_stack = crate::ts_stack::read_ts_stack(lent.read.view.ts_stack.as_option());
         let projection = lent_projection(
             query,
             exts,
