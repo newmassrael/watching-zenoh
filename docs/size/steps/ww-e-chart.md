@@ -118,10 +118,13 @@ The peers family is WW-R1's and the read-turn lane's (`Session::place_link_sessi
 
 ## 6. Steps
 
-1. **E1, now.** The chart is restructured to the 6.10 ruling before SCE's review: `lease.check` and its
-   lazy re-arm written once on a superstate `Established` and `MemberActive` both sit in, the
-   keep-alive and the JOIN beacon on the transmit side's superstate (today `lease.check` is written in
-   each). The document stays under `proposed/`: no image changes.
+1. **E1, after SCE's review sets its shape.** The 6.10 ruling's two superstates cannot both hold:
+   `Established` would sit in the lease's (with `MemberActive`) and in the transmit side's (with
+   `GroupRunning`), and the JOIN beacon is not re-armed by `sent_ms` as the keep-alive is. The lease's
+   alone, written on a parent, needs its expiry guarded where the child's transition is taken first,
+   which the model cannot break (it holds `heard_ms` fixed) and so weakens the coverage run, or a
+   guard on `In()`, which stage 2 does not list. What it saves compiled is one send, cancel and
+   assign. The question goes to SCE with E2's; the document stays under `proposed/` as it is.
 2. **E2, at the SCE pin move that compiles it.** The chart moves up beside the four documents it
    replaces, and in that one commit the four documents, their generated forms, the bodies of section
    3 and the hand reading of the deadlines are deleted (6.10 item 5: no image carries both).
