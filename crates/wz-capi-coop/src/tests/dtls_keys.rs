@@ -103,7 +103,7 @@ fn meet(
 ) -> Result<(), LinkOpenError> {
     let mut buf = [0u8; 2048];
     for _ in 0..TURNS {
-        if Host::connected(dial)? {
+        if dial.connected()? {
             return Ok(());
         }
         assert!(

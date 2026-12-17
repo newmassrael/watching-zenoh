@@ -185,10 +185,6 @@ where
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone(), self.handshake_ms)
     }
 
-    fn connected(session: &Self::Session) -> Result<bool, LinkOpenError> {
-        session.connected()
-    }
-
     fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError> {
         let psk = channel_key(self.listen_key(at).ok_or(LinkOpenError::Unsupported)?)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
