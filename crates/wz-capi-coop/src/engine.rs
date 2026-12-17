@@ -19624,7 +19624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
-            |core, legs| -> Result<(Made<'k>, KeyView), DeclareRefusal> {
+            |core, legs| -> Result<(Made<'k>, KeyView, EntityRow), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
                 let exposed = exposed_by(&core.engine.policy);
                 // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -19801,11 +19801,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
-                Ok((made, lent))
+                // The word the port names the row by, read while it stands under this hold.
+                Ok((made, lent, entity_row(&core.app, row)))
             },
         );
-        // The row it was made in and its id, and its key as the program is lent it.
-        let ((stepped, lent), refused_at_write) = match declared {
+        // The row it was made in and its id, its key as the program is lent it and the word the
+        // port names it by.
+        let ((stepped, lent, word), refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
             None => return Err(closed),
@@ -19857,7 +19859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_matching(matched);
         }
         let declared = Declared {
-            id: entity_row(made.0),
+            id: word,
             key: lent,
         };
         // A token lends no key; a liveliness subscriber is handed its history now, past the
@@ -21675,6 +21677,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         on: MatchingOn<'_>,
         sink: Abi::Matching,
     ) -> Result<MatchId, Declined> {
+        let on_filter = matches!(on, MatchingOn::Filter(_));
         let declare = |core: &mut EngineState<L, C, Abi>| -> MatchingDeclared<Abi::Matching> {
             let on = match on {
                 MatchingOn::Key {
@@ -21715,7 +21718,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
-            Ok(watching.handle.to_word())
+            // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
+            // so the one undeclaration of every entity retracts it; one on a key by its handle's.
+            Ok(if on_filter {
+                tables(&core.app)
+                    .entity_word(DeclaredRow::of(watching.handle))
+                    .unwrap_or(0)
+            } else {
+                watching.handle.to_word()
+            })
         });
         drop(refused_call);
         match declared {
@@ -23237,8 +23248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
         // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named by its handle's word under a listener's tag, so the one undeclaration of every
-        // entity retracts it.
+        // named by its word, as an entity's (`SessionTables::entity_word`), under a listener's
+        // tag, so the one undeclaration of every entity retracts it.
         self.declare_matching(MatchingOn::Filter(handle), sink)
             .map(EntityRow::of_matching)
     }
