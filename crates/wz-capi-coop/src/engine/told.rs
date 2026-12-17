@@ -122,8 +122,10 @@ pub(super) const FACE_SEATS: usize = SEATS_PER_CELL * FACE_CELLS;
 /// The bits a member's row takes of its seat, below the place of its group's face.
 const MEMBER_ROW_BITS: u32 = 20;
 /// The seat of a cell of a joined link, beside the place's number.
+#[cfg(wz_face_joins)]
 const LINK_SEAT: u32 = 1 << 30;
 /// The seat of a member's row, beside its group's place and its row.
+#[cfg(feature = "group")]
 const MEMBER_SEAT: u32 = 1 << 31;
 
 // Every cell is numbered apart: a place's number lies below the link's mark and below the bits a
