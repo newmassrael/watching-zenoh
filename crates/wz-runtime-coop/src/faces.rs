@@ -53,8 +53,8 @@ use crate::link_cells::{CountKind, FaceHeld, FaceParts, OneTask};
 #[cfg(feature = "dial-in-flight")]
 use crate::session_drive::DialBegun;
 use crate::session_drive::{
-    CloseClock, CloseTurn, LinkBody, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
+    CloseClock, CloseTurn, LinkBody, LinkReadiness, LinkWait, LinkWaits, MadeHold, OpenedLink,
+    PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
@@ -349,9 +349,14 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// a setting beside the life's moves, which moves no count of them.
     fn end_retry(&mut self, row: &mut Self::Row);
 
-    /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
+    /// What owns a link the face's dial made, as the face holds it for its handshake: its two
+    /// handles where the link lies in a cell of its own ([`OpenedLink`]), or what owns it in a
+    /// place of the session's (`MadeHold::Made`).
+    type Made;
+
+    /// Hold `made`, the link the face's dial made, for its handshake: made to the endpoint
     /// `named` names apart, or to the session's own its life dials where it names none.
-    fn hold_made(&mut self, opened: OpenedLink<Self::Pump, N>, named: DialNamed);
+    fn hold_made(&mut self, made: Self::Made, named: DialNamed);
 
     /// Whether the face holds a link its dial made ([`Self::hold_made`]) whose handshake is not
     /// begun: one made as its dial began reads as the dial made at the face's next read
@@ -2653,7 +2658,7 @@ impl<D> Dial<D> {
     /// Ask the dial whether its link is made: the link, the refusal, or `None` while it is still
     /// being made. What a session's driver reads of a dial at each move of its face
     /// ([`LinkSupervisor::read_face`]).
-    pub fn answer<B, N: CountKind>(&mut self) -> DialAnswer<B::Pump, N>
+    pub fn answer<B, N: CountKind>(&mut self) -> DialAnswer<OpenedLink<B::Pump, N>>
     where
         B: LinkBody<N>,
         D: PendingDial<B, N>,
@@ -2672,22 +2677,32 @@ impl<D> Dial<D> {
     /// address of the endpoint the dial reaches, as the first was (`crate::dial::begin`): the one
     /// it names apart, or the session's own to dial in `row` of `texts` ([`Self::endpoint_text`]).
     #[inline(never)]
-    pub fn answer_on<N: CountKind, L, Q: Storage>(
+    pub fn answer_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
         &mut self,
         links: &L,
+        hold: &mut H,
         row: usize,
         texts: &EndpointTexts<Q>,
-    ) -> DialAnswer<L::Pump, N>
+    ) -> DialAnswer<H::Made>
     where
         L: SessionLinks<N, Dial = D>,
         D: PendingDial<L::Body, N>,
     {
-        let answer = self.pending.poll();
+        let pending = &mut self.pending;
+        let answer = match hold.open(&pending.link_cells(), |place| {
+            match pending.poll_in(place) {
+                None => Ok((false, ())),
+                Some(answer) => answer.map(|()| (true, ())),
+            }
+        }) {
+            Ok((made, ())) => made.map(Ok),
+            Err(why) => Some(Err(why)),
+        };
         #[cfg(feature = "dial-in-flight")]
         if let Some(Err(refused)) = answer {
             let peer = dial_peer(&self.named, row, texts);
             let (walk, earlier) = (&mut self.walk, &self.pending);
-            let passed = L::Body::held(&links.link_cells(), |place| {
+            let passed = hold.open(&links.link_cells(), |place| {
                 let next = walk.pass_on::<N, L>(links, earlier, refused, peer, place);
                 Ok((matches!(next, Ok(DialBegun::Made)), next))
             });
@@ -2756,7 +2771,7 @@ fn dial_peer<'a, Q: Storage>(
 
 /// The answer of a face's dial under way: the link it made, the refusal, or `None` while it is
 /// still being made.
-pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+pub type DialAnswer<M> = Option<Result<M, LinkOpenError>>;
 
 /// Which links to a node [`LinkSupervisor`]'s scan of the faces answers.
 #[cfg(feature = "listen")]
@@ -3866,21 +3881,28 @@ impl<
     /// endpoint.
     // Always inlined: the dial's one body is `crate::dial::begin`, out of line and cold.
     #[inline(always)]
-    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<BegunDial<L, N>, Refusal> {
-        crate::dial::begin_held::<N, L>(peer, &self.links)
+    pub fn begin_dial<H: MadeHold<L::Body, N, Made = F::Made>>(
+        &self,
+        peer: DialPeer<'_>,
+        hold: &mut H,
+    ) -> Result<BegunDial<L, F::Made, N>, Refusal> {
+        crate::dial::begin_in::<N, L, H>(peer, &self.links, hold)
     }
 
     /// [`Self::begin_dial`] over the stack a link stated to ride `carrier` rides
     /// (`SessionLinks::begin_dial_on`, `link-settings`).
     #[cfg(feature = "link-settings")]
     #[inline(always)]
-    pub fn begin_dial_on(
+    pub fn begin_dial_on<H: MadeHold<L::Body, N, Made = F::Made>>(
         &self,
         peer: DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<BegunDial<L, N>, Refusal> {
+        hold: &mut H,
+    ) -> Result<BegunDial<L, F::Made, N>, Refusal> {
         let links = &self.links;
-        crate::dial::held::<N, L>(links, |place| links.begin_dial_on(peer, carrier, place))
+        crate::dial::held::<N, L, H>(links, hold, |place| {
+            links.begin_dial_on(peer, carrier, place)
+        })
     }
 
     /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
@@ -4387,12 +4409,17 @@ impl<
     /// is let go of, and reads as under way. The time the dial is given up at is its face's
     /// life's, read once the ask returned, so a host whose ask blocks (a refused loopback connect
     /// on Windows) does not spend the dial's time on it.
-    pub fn ask_dial<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
+    pub fn ask_dial<
+        P: FacePlaces<F, N, Dial = L::Dial>,
+        Q: Storage,
+        H: MadeHold<L::Body, N, Made = F::Made>,
+    >(
         &mut self,
         faces: &mut P,
         at: usize,
-        begun: BegunDial<L, N>,
+        begun: BegunDial<L, F::Made, N>,
         texts: &EndpointTexts<Q>,
+        hold: &mut H,
     ) -> LinkInput {
         let pending = match begun.pending {
             DialStart::UnderWay(pending) => pending,
@@ -4415,7 +4442,7 @@ impl<
             #[cfg(feature = "dial-in-flight")]
             walk: begun.walk,
         }));
-        let answered = self.answer_dial(place.face, place.row, place.up, place.dials, texts);
+        let answered = self.answer_dial(place.face, place.row, place.up, place.dials, texts, hold);
         answered.unwrap_or(LinkInput::DialPending)
     }
 
@@ -4429,7 +4456,7 @@ impl<
         faces: &mut P,
         at: usize,
         named: DialNamed,
-        begun: BegunDial<L, N>,
+        begun: BegunDial<L, F::Made, N>,
     ) -> LinkInput {
         match begun.pending {
             DialStart::Made(opened) => {
@@ -4457,14 +4484,14 @@ impl<
         &mut self,
         faces: &mut P,
         at: usize,
-        opened: OpenedLink<L::Pump, N>,
+        made: F::Made,
         named: DialNamed,
     ) -> bool {
         let Some(place) = self.relink(faces, at, Link::Idle) else {
             return false;
         };
         Dial::let_go_in(place.dials);
-        place.face.hold_made(opened, named);
+        place.face.hold_made(made, named);
         true
     }
 
@@ -4512,12 +4539,17 @@ impl<
     // Always inlined: an engine reads its faces in one place, its look at a face's life, which
     // this is the body of.
     #[inline(always)]
-    pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
+    pub fn read_face<
+        P: FacePlaces<F, N, Dial = L::Dial>,
+        Q: Storage,
+        H: MadeHold<L::Body, N, Made = F::Made>,
+    >(
         &mut self,
         faces: &mut P,
         at: usize,
         now_us: u64,
         texts: &EndpointTexts<Q>,
+        hold: &mut H,
     ) -> FaceRead {
         let role = P::role_at(at);
         let Some(PlaceMut {
@@ -4575,7 +4607,7 @@ impl<
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
-            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
+            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts, hold) {
                 return FaceRead {
                     role,
                     input,
@@ -4629,13 +4661,14 @@ impl<
     /// no read once a link is made reaches it.
     #[cold]
     #[inline(never)]
-    fn answer_dial<Q: Storage>(
+    fn answer_dial<Q: Storage, H: MadeHold<L::Body, N, Made = F::Made>>(
         &mut self,
         face: &mut F,
         row: &mut F::Row,
         up: &mut FaceUp,
         dials: &mut DialPlace<L::Dial>,
         texts: &EndpointTexts<Q>,
+        hold: &mut H,
     ) -> Option<LinkInput> {
         // The faces lie apart from the links, so that a refused address can begin its host's next
         // on the links while its face is held.
@@ -4643,7 +4676,7 @@ impl<
         // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
         let endpoint_row = face.life(row)?.endpoint_row();
         let dial = dials.as_mut()?;
-        let answer = dial.answer_on::<N, L, Q>(links, endpoint_row, texts)?;
+        let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts)?;
         // Taken from the dial in hand, not looked up in the row again: a second look would keep
         // a path, never taken, that lets go of the answer.
         let endpoint = dial.take_endpoint(endpoint_row);
@@ -5238,7 +5271,9 @@ mod tests {
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
-    use crate::session_drive::{BodyPlace, DialBegun, DynLink, HeapBody, LinkListener, Locator};
+    use crate::session_drive::{
+        BodyPlace, DialBegun, DynLink, HeapBody, InCell, LinkListener, Locator,
+    };
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
     use wz_session_core::driver_loop::DriverOutcome;
     #[cfg(feature = "listen")]
@@ -5461,7 +5496,13 @@ mod tests {
     impl<L, F, const NP: usize> Supervised<L, F, NP>
     where
         L: SessionLinks,
-        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()> + TestLife,
+        F: FaceRecord<
+                Pump = L::Pump,
+                Dial = L::Dial,
+                Row = (),
+                Told = (),
+                Made = OpenedLink<L::Pump>,
+            > + TestLife,
     {
         /// The faces, each link's wire read off its record.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
@@ -5572,8 +5613,11 @@ mod tests {
             self.links.advance_face_id();
         }
 
-        fn begin_dial(&self, peer: DialPeer<'_>) -> Result<BegunDial<L>, Refusal> {
-            self.links.begin_dial(peer)
+        fn begin_dial(
+            &self,
+            peer: DialPeer<'_>,
+        ) -> Result<BegunDial<L, OpenedLink<L::Pump>>, Refusal> {
+            self.links.begin_dial(peer, &mut InCell)
         }
 
         fn place_face(&mut self, at: usize, face: F) -> Result<(), F> {
@@ -5602,7 +5646,8 @@ mod tests {
 
         fn ask_dial(&mut self, at: usize, begun: Begun<L::Dial>) -> LinkInput {
             let begun = begun.map(DialStart::UnderWay);
-            self.links.ask_dial(&mut self.table, at, begun, &self.texts)
+            self.links
+                .ask_dial(&mut self.table, at, begun, &self.texts, &mut InCell)
         }
 
         /// What the dial under way in the face at `at` came to, as the one reading of the face
@@ -5610,7 +5655,9 @@ mod tests {
         /// the network has not answered.
         fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<LinkInput> {
             self.face_dial(at)?;
-            let read = self.links.read_face(&mut self.table, at, 0, &self.texts);
+            let read = self
+                .links
+                .read_face(&mut self.table, at, 0, &self.texts, &mut InCell);
             matches!(read.input, LinkInput::DialMade | LinkInput::DialRefused).then_some(read.input)
         }
 
@@ -5653,7 +5700,7 @@ mod tests {
 
         fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
             self.links
-                .read_face(&mut self.table, at, now_us, &self.texts)
+                .read_face(&mut self.table, at, now_us, &self.texts, &mut InCell)
         }
 
         #[cfg(feature = "listen")]
@@ -6152,7 +6199,9 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
 
         fn holds_made(&self) -> bool {
             false
@@ -6460,8 +6509,8 @@ mod tests {
     }
 
     /// `dial`, a dial of the session's first endpoint [`NAMED`] over `hosts`, asked once.
-    fn answered(dial: &mut Dial<Answer>, hosts: &Hosts) -> DialAnswer<OwnedHeapLink> {
-        dial.answer_on::<OneTask, Hosts, OnUse>(hosts, 0, &texts_of(NAMED))
+    fn answered(dial: &mut Dial<Answer>, hosts: &Hosts) -> DialAnswer<OpenedLink<OwnedHeapLink>> {
+        dial.answer_on::<OneTask, Hosts, OnUse, InCell>(hosts, &mut InCell, 0, &texts_of(NAMED))
     }
 
     impl SessionLinks for Hosts {
@@ -6620,7 +6669,7 @@ mod tests {
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
-            .answer_on::<OneTask, Hosts, OnUse>(&hosts, 1, &texts)
+            .answer_on::<OneTask, Hosts, OnUse, InCell>(&hosts, &mut InCell, 1, &texts)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
@@ -7838,7 +7887,9 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
 
         fn holds_made(&self) -> bool {
             false
@@ -8113,7 +8164,9 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
 
         fn holds_made(&self) -> bool {
             false
@@ -10021,7 +10074,9 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
 
         fn holds_made(&self) -> bool {
             false
@@ -10311,7 +10366,9 @@ mod tests {
             self.face.end_retry(row);
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
 
         fn holds_made(&self) -> bool {
             false
@@ -10597,7 +10654,7 @@ mod tests {
     }
 
     /// A link made as its dial began, counting in `gone` the times it is let go of.
-    fn made_at_once(gone: &Rc<Cell<u32>>) -> BegunDial<Net, OneTask> {
+    fn made_at_once(gone: &Rc<Cell<u32>>) -> BegunDial<Net, OpenedLink<OwnedHeapLink>> {
         let opened = HeapBody::made(&Default::default(), |place| {
             HeapBody::write(place, Handed(gone.clone()))
         })
@@ -10639,8 +10696,10 @@ mod tests {
             self.face.end_retry(row);
         }
 
-        fn hold_made(&mut self, opened: OpenedLink<Self::Pump>, _: DialNamed) {
-            self.made = Some(opened);
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, made: Self::Made, _: DialNamed) {
+            self.made = Some(made);
         }
 
         fn holds_made(&self) -> bool {
@@ -10679,9 +10738,13 @@ mod tests {
         faces.put_dial(0, dialing(None));
         assert!(faces.face_dial(0).is_some(), "a dial under way");
         let gone = Rc::new(Cell::new(0));
-        let input = faces
-            .links
-            .ask_dial(&mut faces.table, 0, made_at_once(&gone), &faces.texts);
+        let input = faces.links.ask_dial(
+            &mut faces.table,
+            0,
+            made_at_once(&gone),
+            &faces.texts,
+            &mut InCell,
+        );
         assert_eq!(input, LinkInput::DialMade, "the dial role's dial is made");
         assert!(
             faces.face_dial(0).is_none(),

@@ -28,9 +28,9 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use crate::link_cells::CountKind;
 use crate::link_cells::OneTask;
 use crate::locator_text::{dial_reader, DialReader, DialTarget, NamedHost, NamedLink};
-use crate::session_drive::{
-    BodyPlace, DialBegun, LinkBody, LinkProto, Locator, OpenedLink, SessionLinks, SharedPump,
-};
+use crate::session_drive::{BodyPlace, DialBegun, LinkProto, Locator, MadeHold, SessionLinks};
+#[cfg(test)]
+use crate::session_drive::{InCell, OpenedLink};
 use crate::stream_link::DialPeer;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::Refusal;
@@ -302,52 +302,64 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     }
 }
 
-/// What a dial begun by a holder that keeps each link in a cell of its own starts as
-/// ([`begin_held`]): the link the stack made in the call that began it, held in a cell of the
-/// stack's, or the stack's dial under way.
-pub enum DialStart<D, P: SharedPump<N>, N: CountKind = OneTask> {
+/// What a dial begun into a holder's place starts as ([`begin_in`]): the link the stack made in
+/// the call that began it, owned as the holder owns a link written in its place
+/// ([`MadeHold::Made`]), or the stack's dial under way.
+pub enum DialStart<D, M> {
     /// The link, made at once.
-    Made(OpenedLink<P, N>),
+    Made(M),
     /// The dial, under way.
     UnderWay(D),
 }
 
-/// A dial begun over the links `L` by a holder that keeps each link in a cell of its own
-/// ([`begin_held`]), with the addresses of its host it passes to.
-pub type BegunDial<L, N = OneTask> =
-    Begun<DialStart<<L as SessionLinks<N>>::Dial, <L as SessionLinks<N>>::Pump, N>>;
+/// A dial begun over the links `L` into a holder's place whose made link is owned by `M`
+/// ([`begin_in`]), with the addresses of its host it passes to.
+pub type BegunDial<L, M, N = OneTask> = Begun<DialStart<<L as SessionLinks<N>>::Dial, M>>;
 
 /// [`begin`] for a holder that keeps each link in a cell of its own: a link made in the call is
 /// held in a cell of `links`' ([`SessionLinks::link_cells`]), claimed when the stack asks for its
 /// place.
+#[cfg(test)]
 pub(crate) fn begin_held<N: CountKind, L: SessionLinks<N>>(
     peer: DialPeer<'_>,
     links: &L,
-) -> Result<BegunDial<L, N>, Refusal> {
-    held::<N, L>(links, |place| begin::<N, L>(peer, links, place))
+) -> Result<BegunDial<L, OpenedLink<L::Pump, N>, N>, Refusal> {
+    begin_in::<N, L, _>(peer, links, &mut InCell)
 }
 
-/// The dial `begin` begins in the place it is handed, a cell of `links`' claimed when it asks
-/// for it: a link made in the call is held there, and a cell none is left of refuses the dial as
-/// the memory does. Out of line: every dial a holder begins, over any stack it rides, is held by
-/// this one body.
-#[inline(never)]
-pub(crate) fn held<N: CountKind, L: SessionLinks<N>>(
+/// [`begin`] into the place `hold` hands: a link made in the call is written there and owned as
+/// the holder owns it, the place asked for only once the stack has its link to write.
+pub(crate) fn begin_in<N: CountKind, L: SessionLinks<N>, H: MadeHold<L::Body, N>>(
+    peer: DialPeer<'_>,
     links: &L,
+    hold: &mut H,
+) -> Result<BegunDial<L, H::Made, N>, Refusal> {
+    held::<N, L, H>(links, hold, |place| begin::<N, L>(peer, links, place))
+}
+
+/// The dial `begin` begins in the place `hold` hands, a cell of `links`' for a holder that keeps
+/// each link in one: a link made in the call is held there, and a holder with no place left
+/// refuses the dial as the memory does. Out of line: every dial a holder begins, over any stack
+/// it rides, is held by this one body.
+#[inline(never)]
+pub(crate) fn held<N: CountKind, L: SessionLinks<N>, H: MadeHold<L::Body, N>>(
+    links: &L,
+    hold: &mut H,
     begin: impl FnOnce(&mut dyn BodyPlace<L::Body>) -> Result<Begun<DialBegun<L::Dial>>, Refusal>,
-) -> Result<BegunDial<L, N>, Refusal> {
-    let (made, begun) = L::Body::held(&links.link_cells(), |place| {
-        let begun = begin(place);
-        let made = matches!(
-            begun,
-            Ok(Begun {
-                pending: DialBegun::Made,
-                ..
-            })
-        );
-        Ok((made, begun))
-    })
-    .map_err(Refusal::Link)?;
+) -> Result<BegunDial<L, H::Made, N>, Refusal> {
+    let (made, begun) = hold
+        .open(&links.link_cells(), |place| {
+            let begun = begin(place);
+            let made = matches!(
+                begun,
+                Ok(Begun {
+                    pending: DialBegun::Made,
+                    ..
+                })
+            );
+            Ok((made, begun))
+        })
+        .map_err(Refusal::Link)?;
     let begun = begun?;
     let pending = match (begun.pending, made) {
         (DialBegun::Pending(dial), _) => DialStart::UnderWay(dial),

@@ -4326,7 +4326,7 @@ mod tests {
         /// dial under way, asked once.
         fn opened_of<L: SessionLinks>(
             _: &L,
-            begun: crate::dial::BegunDial<L>,
+            begun: crate::dial::BegunDial<L, OpenedLink<L::Pump>>,
         ) -> Option<Result<OpenedLink<L::Pump>, LinkOpenError>> {
             use crate::session_drive::PendingDial;
             match begun.pending {

@@ -2472,6 +2472,43 @@ impl<N: crate::link_cells::CountKind> HeapBody<N> {
     }
 }
 
+/// Where a holder keeps the link an open of its own makes (a face's dial): the open is handed a
+/// place of the holder's, and what the holder is handed back owns the link written there
+/// ([`Self::Made`]), so the link goes when that goes.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait MadeHold<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// What owns a link written in the holder's place.
+    type Made;
+
+    /// Hand `open` the holder's place, which answers whether it wrote it, beside a value of its
+    /// own: the owner of the link written, `None` where it wrote nothing. `cells` are those a
+    /// holder that keeps each link in a cell of its own claims the cell of
+    /// ([`LinkBody::held`]); refused as the open is, or as the holder has no place.
+    fn open<T>(
+        &mut self,
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError>;
+}
+
+/// The holder that keeps each link in a cell of its own ([`LinkBody::held`]): a link written
+/// is owned by its two handles ([`OpenedLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct InCell;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InCell {
+    type Made = OpenedLink<B::Pump, N>;
+
+    fn open<T>(
+        &mut self,
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError> {
+        B::held(cells, open)
+    }
+}
+
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<P, N> LinkBody<N> for OpenedBody<P, N>
 where

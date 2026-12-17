@@ -92,7 +92,7 @@ use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
-use wz_runtime_coop::session_drive::LinkReadiness;
+use wz_runtime_coop::session_drive::{InCell, LinkReadiness};
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::session_runtime::RowCell;
 use wz_runtime_coop::stream_link::DialPeer;
@@ -5407,9 +5407,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let at = self.at();
         let transport = &mut core.engine.transport;
-        let read = transport
-            .links
-            .read_face(&mut core.faces, at, now_us, &transport.endpoints);
+        let read = transport.links.read_face(
+            &mut core.faces,
+            at,
+            now_us,
+            &transport.endpoints,
+            &mut InCell,
+        );
         if wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL && read.closed_by_peer {
             if let Some(place) = core.faces.get_mut(at) {
                 place.row.life.closed_by_peer();
@@ -5440,7 +5444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let at = self.at();
         let transport = &mut state.engine.transport;
         let peer = DialPeer::in_row(transport.endpoints.dial_text(row), row);
-        let begun = match transport.begin_dial(peer) {
+        let begun = match transport.begin_dial(peer, &mut InCell) {
             Ok(begun) => begun,
             Err(why) => {
                 keep_refusal(state, at, EndpointAt::Dial(row), why);
@@ -5456,9 +5460,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return LinkInput::DialRefused;
             }
         };
-        transport
-            .links
-            .ask_dial(&mut state.faces, at, begun, &transport.endpoints)
+        transport.links.ask_dial(
+            &mut state.faces,
+            at,
+            begun,
+            &transport.endpoints,
+            &mut InCell,
+        )
     }
 
     /// The lookup of the node of the dial role's walk, where the session looks it up

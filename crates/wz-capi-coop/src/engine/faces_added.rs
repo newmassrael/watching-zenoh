@@ -8,6 +8,7 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::{DialNamed, NodeZid};
+use wz_runtime_coop::session_drive::InCell;
 use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
@@ -345,12 +346,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let begun = match &dial {
             Beside::Row { row, .. } => {
                 let peer = DialPeer::in_row(self.engine.transport.endpoints.dial_text(*row), *row);
-                self.engine.transport.begin_dial(peer)
+                self.engine.transport.begin_dial(peer, &mut InCell)
             }
             Beside::Named { named, .. } => self
                 .engine
                 .transport
-                .begin_dial(DialPeer::of(named.as_str())),
+                .begin_dial(DialPeer::of(named.as_str()), &mut InCell),
         };
         let begun = match (begun, &dial) {
             (Ok(begun), _) => Some(begun),

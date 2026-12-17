@@ -8795,9 +8795,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         row.life.end_retry();
     }
 
+    type Made = OpenedLink<L::Pump, LinkCount>;
+
     /// The made link waits in the record for its handshake.
-    fn hold_made(&mut self, opened: OpenedLink<L::Pump, LinkCount>, named: DialNamed) {
-        self.opened = Some((opened, named));
+    fn hold_made(&mut self, made: Self::Made, named: DialNamed) {
+        self.opened = Some((made, named));
     }
 
     fn holds_made(&self) -> bool {
