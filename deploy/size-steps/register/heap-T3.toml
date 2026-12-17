@@ -1,0 +1,8 @@
+title = "no 64-bit atomic on the image's path (static RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "folded"
+into = ["D6-left"]
+families = []
+cases = ["*"]
+owner = "d6"

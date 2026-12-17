@@ -1,0 +1,10 @@
+title = "a group's row turned by the row's one turn, its look and step a face row's"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+after = ["GK5b"]
+estimate = [700, 1200]
+deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed"]

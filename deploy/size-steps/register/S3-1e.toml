@@ -1,0 +1,9 @@
+title = "a send's wait for room is one walk of the lines and one hold of the links"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "7"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "perfput"
+# The five steps S3-1a to S3-1e landed and were measured as one.
+measured = ["pico-api-coop-nostd=-1454", "pico-client-coop-nostd=-30"]
+after = ["S3-1d"]

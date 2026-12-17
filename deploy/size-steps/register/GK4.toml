@@ -1,0 +1,10 @@
+title = "a member's owed answer an OwedAnswer as a link's, in the row's cells"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [400, 800]
+measured = ["pico-api-coop-nostd=-1159"]
+after = ["GKN-1"]
+deletes = ["OwedAsk", "MemberAsk::owed", "RowCells::owe_answer", "RowCells::take_owed"]

@@ -1,0 +1,10 @@
+title = "a get's seven columns one record of each leg's outcome"
+design = "docs/size/steps/get-one-life.md"
+section = "8"
+status = "withdrawn"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [400, 900]
+measured = ["pico-api-coop-nostd=+295"]
+after = ["get-G1"]

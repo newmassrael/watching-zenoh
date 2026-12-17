@@ -1,0 +1,7 @@
+title = "one trait between the life and its I/O"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "3"
+status = "withdrawn"
+families = ["read-turn", "links"]
+cases = ["*"]
+owner = "size"

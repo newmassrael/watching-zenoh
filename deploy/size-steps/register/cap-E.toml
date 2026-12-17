@@ -1,0 +1,11 @@
+title = "the faces of a promised put walked by one body for its asking and its sending"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-e-1217"
+change = "I5f3ed4e89af26c670f7225f0253cb35cee9e62eb"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+after = ["cap-B"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "ship-caps-1216"

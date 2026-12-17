@@ -1,0 +1,10 @@
+title = "a group's link life: a group lost once joined backs off to the redial, one event of the machine"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "gk5-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+after = ["GK2c"]
+estimate = [0, 0]

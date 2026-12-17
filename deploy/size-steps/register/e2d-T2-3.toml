@@ -1,0 +1,8 @@
+title = "a placed link's parts hold its session half, end and handle as fields"
+design = "docs/design/e2d-face-site-steps.md"
+section = "3"
+families = ["peers"]
+cases = ["*"]
+owner = "sizemisc"
+measured = ["pico-api-coop-nostd=-43", "pico-client-coop-nostd=-151"]
+estimate = [50, 200]

@@ -1,0 +1,9 @@
+title = "every declaration told through the one writer"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "branch"
+branch = "perfdecl-s28"
+families = ["declare"]
+cases = ["*"]
+owner = "perfdecl"
+after = ["S2-0"]
