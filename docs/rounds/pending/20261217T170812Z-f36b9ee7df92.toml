@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement l3-W1, step L6: a taken link is placed like a dialled one, by one try; the read never waits on the send.
+'''
+changes = '''
+- MadeLink{Dialled,Taken} in the face record, its size equal to DialNamed by const assert; begin_handshake places by one try and leaves a held place with NEXT_TELL.
+- Deleted old bodies: take_link's hold_for_placing wait, its send_held wait, Takes::before_placing_wait.
+'''
+verification = '''
+- a_taken_links_placing 1/1 (deterministic), listen_host 50/50, placing_left 1/1, owner 33/33; other failures match the base; checks rc0; static gates rc0.
+- Kind: structural replacement l3-W1, step L6.
+'''
+carry = '''
+- a test of the taken link whose session is not made; clippy after item 2659.
+'''
