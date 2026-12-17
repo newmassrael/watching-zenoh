@@ -51,10 +51,11 @@
 //! and the selftest arm of `wz_config.py` assert the same digest of the same fixture, so the two
 //! writers of this form cannot drift apart unseen.
 //!
-//! The fixture holds the form; `statement_vectors.json` holds the reading. It lists builds over the
+//! The fixture holds the form; the statement vectors hold the reading. They list builds over the
 //! declaration's whole domain: each capability and layout switch alone, each limit off its
 //! default, each policy value, and seeded random mixes. Each comes with the digest `wz_config.py`
-//! states for it (`--emit statement-vectors`, held by `--check`). The test reproduces each through
+//! states for it. The test runs `wz_config.py --emit statement-vectors` on the tree it tests, so
+//! the vectors are never a copy that could lag the declaration, and reproduces each through
 //! [`of_build`], from the same features and environment a build script would see.
 
 use std::env;
@@ -593,6 +594,35 @@ mod tests {
         assert_eq!(router.engine, "coop");
     }
 
+    /// The statement vectors as `wz_config.py --emit statement-vectors` prints them for the
+    /// declaration of the tree under test. Python reads the declaration with the ABI crates' roots
+    /// (their `rides_on_any` cfgs), so those are this test's reads too.
+    fn stated_vectors() -> serde_json::Value {
+        use wz_codegen_build::{data, data_dir};
+
+        let generator = data("scripts/lib/wz_config.py");
+        let _imports = data_dir("scripts/lib");
+        let _declaration = data("deploy/wz-config.toml");
+        let _abi_roots = [
+            data("crates/wz-capi-core/src/lib.rs"),
+            data("crates/wz-capi-pico/src/lib.rs"),
+            data("crates/wz-capi-c/src/lib.rs"),
+        ];
+        let printed = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&generator)
+            .args(["--emit", "statement-vectors"])
+            .output()
+            .expect("python3 runs");
+        assert!(
+            printed.status.success(),
+            "wz_config.py --emit statement-vectors ended {}: {}",
+            printed.status,
+            String::from_utf8_lossy(&printed.stderr)
+        );
+        serde_json::from_slice(&printed.stdout).expect("the printed vectors are JSON")
+    }
+
     /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
     /// reads it, the digest the statement gives it. The test also requires that every name a
     /// vector states is one `of_build` asked for. A name nobody reads would let a vector state
@@ -601,11 +631,9 @@ mod tests {
     fn every_statement_vector_has_the_digest_wz_config_states_for_it() {
         use std::cell::RefCell;
 
-        let doc: serde_json::Value =
-            serde_json::from_str(include_str!("../statement_vectors.json"))
-                .expect("statement_vectors.json is JSON");
-        let vectors = doc["vectors"].as_array().expect("the file lists vectors");
-        assert!(!vectors.is_empty(), "the file lists no vector");
+        let doc = stated_vectors();
+        let vectors = doc["vectors"].as_array().expect("the output lists vectors");
+        assert!(!vectors.is_empty(), "the output lists no vector");
         let mut wrong = Vec::new();
         for v in vectors {
             let case = v["case"].as_str().expect("a vector names its case");
