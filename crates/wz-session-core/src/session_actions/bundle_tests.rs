@@ -15768,7 +15768,11 @@ mod ring_lend {
             link.fails.store(fails, Ordering::SeqCst);
             assert_eq!(at_rest(&group, true, b"v"), Some(answered));
         }
-        assert_eq!(group.next_sn(Priority::DEFAULT, true), 2);
+        assert_eq!(
+            group.next_sn(Priority::DEFAULT, true),
+            9,
+            "a number past the group's first, 7, for each put"
+        );
         assert_eq!(link.committed().len(), 1);
     }
 
