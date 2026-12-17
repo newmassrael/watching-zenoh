@@ -47,10 +47,10 @@ use super::query;
 use super::registry::FACE_SETS;
 #[cfg(feature = "connectivity")]
 use super::FacePlane;
+#[cfg(all(feature = "queryable", not(wz_on_use)))]
+use super::FinalHold;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
-#[cfg(all(feature = "queryable", not(wz_on_use)))]
-use super::{FinalHold, KeptRow};
 #[cfg(not(wz_on_use))]
 use super::{RoomPlace, RoomPlaces};
 #[cfg(feature = "queryable")]
@@ -77,8 +77,6 @@ use crate::arena::ArenaRefused;
 pub(super) struct PlacedTables {
     #[cfg(feature = "queryable")]
     pub(super) held_finals: query::HeldFinals<StatePolicy>,
-    #[cfg(feature = "queryable")]
-    pub(super) kept_answers: query::KeptRows<StatePolicy>,
 }
 
 #[cfg(all(feature = "queryable", wz_on_use))]
@@ -90,8 +88,6 @@ impl PlacedTables {
         Self {
             #[cfg(feature = "queryable")]
             held_finals: BoundedVec::counted(rows.held_queries()),
-            #[cfg(feature = "queryable")]
-            kept_answers: BoundedVec::counted(rows.held_queries()),
         }
     }
 }
@@ -120,11 +116,9 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     #[cfg(not(wz_on_use))]
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
-    /// queryables' plane answers, and what a reply to each one a program keeps is built from.
+    /// queryables' plane answers.
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
-    #[cfg(all(feature = "queryable", not(wz_on_use)))]
-    kept_answers: [MaybeUninit<KeptRow>; caps::MAX_PENDING_FINALS],
 }
 
 // SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes.
@@ -162,11 +156,6 @@ impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
                 #[cfg(feature = "queryable")]
                 held_finals: BoundedVec::placed_over(
                     NonNull::new_unchecked(addr_of_mut!((*at).held_finals)),
-                    rows.held_queries(),
-                ),
-                #[cfg(feature = "queryable")]
-                kept_answers: BoundedVec::placed_over(
-                    NonNull::new_unchecked(addr_of_mut!((*at).kept_answers)),
                     rows.held_queries(),
                 ),
             }
@@ -539,8 +528,6 @@ mod tests {
             assert!(held <= caps::MAX_PENDING_FINALS);
             assert_eq!(tables.held_finals.free_slots(), held);
             assert!(within.contains(&(tables.held_finals.as_ptr() as usize)));
-            assert_eq!(tables.kept_answers.free_slots(), held);
-            assert!(within.contains(&(tables.kept_answers.as_ptr() as usize)));
         }
         drop(tables);
     }
@@ -561,11 +548,6 @@ mod tests {
             let held = rows.held_queries();
             assert_eq!(tables.held_finals.free_slots(), held);
             assert!(!tables.held_finals.holds_rows(), "no row before the first");
-            assert_eq!(tables.kept_answers.free_slots(), held);
-            assert!(
-                !tables.kept_answers.holds_rows(),
-                "no kept answer before the first"
-            );
         }
         drop(tables);
     }
@@ -579,11 +561,9 @@ mod tests {
     fn the_plain_tables_on_use_at_the_bound_are_zero_bytes() {
         fn zero_empty<T: ZeroEmpty>() {}
         zero_empty::<query::HeldFinals<StatePolicy>>();
-        zero_empty::<query::KeptRows<StatePolicy>>();
         const BOUND: usize = wz_session_core::caps::MAX_PENDING_FINALS;
         let at_bound = PlacedTables {
             held_finals: BoundedVec::counted(BOUND),
-            kept_answers: BoundedVec::counted(BOUND),
         };
         // SAFETY: the tables are read as plain bytes: each a column's pointer, length and lowered
         // count, with no padding between.
@@ -600,11 +580,9 @@ mod tests {
         // SAFETY: each field is an on-use `BoundedVec`, `ZeroEmpty` (checked above).
         let zeroed: PlacedTables = unsafe { core::mem::zeroed() };
         assert_eq!(zeroed.held_finals.free_slots(), BOUND);
-        assert_eq!(zeroed.kept_answers.free_slots(), BOUND);
-        assert!(!zeroed.held_finals.holds_rows() && !zeroed.kept_answers.holds_rows());
+        assert!(!zeroed.held_finals.holds_rows());
         let lowered = PlacedTables {
             held_finals: BoundedVec::counted(BOUND.saturating_sub(1)),
-            kept_answers: BoundedVec::counted(BOUND),
         };
         assert_eq!(lowered.held_finals.free_slots(), BOUND.saturating_sub(1));
     }
