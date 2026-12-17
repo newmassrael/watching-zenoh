@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement T-BYTES, step 2b: a walked reply payload is lent as a chain of its pieces under a named policy; every reader goes through one walk.
+'''
+changes = '''
+- ByteBuf lent chain (CHAIN bit, no block); policy held-payload-pieces, default whole as pico, fragments lends the chain; kept values laid by Block::laid.
+- Deleted old bodies: Block::kept_parts, get::lend_whole, get::lend_copied, get::whole_parts, type Whole.
+'''
+verification = '''
+- capi-pico block, get, query and pubsub tests 119/119 incl. two new chain tests; session-core policy default test 1/1; checks rc0; static gates rc0.
+- Kind: structural replacement T-BYTES, step 2b.
+'''
+carry = '''
+- TB-3; clippy after item 2659; size at landing.
+'''
