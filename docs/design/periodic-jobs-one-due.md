@@ -35,10 +35,12 @@ The reading that paired `run_due_tickers` with zenoh-pico's lease and keep-alive
 table with two of the futures it would run: wz's lease and keep-alive are no periodic jobs, they
 are each link's dues, read in the lease family and moved by the read lane's L2
 (`docs/design/read-life-by-events.md`). Mechanism against mechanism, wz is under the reference by
-4,689 B. The register's rows do not show it, because the families split the mechanism: zenoh-pico's
-executor counts in `platform` (`_z_executor`, `background_executor`), wz's table in `tasks`
-(`start_ticker`, `stop_ticker`), `lease` (`next_due_ms`, `jobs_due_at`), `read-turn` (the run,
-inlined into `session_turn`) and `open-close` (`take_all`, inlined into the close).
+4,689 B, so this is no losing cell and its steps are a diet. The register's family `executor` reads
+both mechanisms by their sources wherever they were inlined (`deploy/size_register.toml`); before
+it, zenoh-pico's executor counted in `platform` and wz's table in `tasks`, `lease`, `read-turn` and
+`open-close`, which showed the cell as lost. The family's rows still split by area: wz's table is in
+`sessions` and zenoh-pico's executor in `driver`. What the register then still reads in
+`read-turn` is the run's own lines in the engine, inlined into `session_turn`.
 
 ## 2. zenoh-pico's bodies, read
 
@@ -100,11 +102,11 @@ walks and its count go, and its run is the session row's ticker entry (the read 
 1. **The table keeps its earliest due**, a field every operation writes exactly in the walk it
    makes already: a start and a rearm lower it, a take and a stop write the earliest of the rows
    they walked past, a close writes none. `next_due_ms` is the field; the hold's let-go compares the
-   field itself, and `MoveCount`, its trait and its every count go.
+   field itself, and `MoveCount`, its trait and its every count go. The two flags and the job's
+   `Option` are one state (waiting with its job, running, stopped), so the row pays for the field.
 2. **One turn a job**: one out-of-line body of the table, under one take of the lock, puts back the
    job that ran, hands out the row's hold of a job stopped while it ran, and takes the next due one,
-   in one walk. The two flags and the job's `Option` are one state (waiting with its job, running,
-   stopped). The run is the loop of turns, and the session row's ticker entry is its one caller.
+   in one walk. The run is the loop of turns, and the session row's ticker entry is its one caller.
 3. **The close takes the table whole**: the waiting jobs leave with the table it swaps out, and only
    the running rows are moved back, so no row is pushed one by one.
 
@@ -112,10 +114,11 @@ walks and its count go, and its run is the session row's ticker entry (the read 
 
 | step | lands | deletes | test that turns red without it |
 |---|---|---|---|
-| T1 | the earliest due a field of the table | `PeriodicJobs::next_due_ms`'s walk, `MoveCount`, `DueMoves`, `NoMoves` and the engine's `JobMoves`, `Timing::jobs_due_at`'s read of the walk | a stop of the earliest job moves the due to the next one, and a let-go after a stop writes it; a start under the earliest lowers it |
-| T2 | one turn a job, the row's state one value | `PeriodicJobs::rearm`, `PeriodicJobs::take_next_due`, `PeriodicJobs::let_go` as walks of their own, the second take of a job that ends | a job stopped while it runs is let go of by the turn that follows, and its stop returns after that; two jobs due at once run in their due order |
+| T1 | the earliest due a field of the table, the row's state one value | `PeriodicJobs::next_due_ms`'s walk, `MoveCount`, `DueMoves`, `NoMoves` and the engine's `JobMoves`, `Timing::jobs_due_at`'s read of the walk | a stop of the earliest job moves the due to the next one, and a let-go after a stop writes it; a start under the earliest lowers it |
+| T2 | one turn a job | `PeriodicJobs::rearm`, `PeriodicJobs::take_next_due`, `PeriodicJobs::let_go` as walks of their own, the second take of a job that ends | a job stopped while it runs is let go of by the turn that follows, and its stop returns after that; two jobs due at once run in their due order |
 | T3 | the close takes the table whole | `PeriodicJobs::take_all`'s push of each row | a close during a run leaves the running job's row for its runner, and its stop returns after the run |
 
+PJ-1 is a diet: each step lands only where none of the four images grows and RAM does not grow.
 T1 changes no caller and lands as soon as it is ready. T2 lands after the read lane's L4 (register
 row `l3-W1`), whose session row calls the run. Each step keeps the tests of
 `wz_session_core::periodic_jobs` and the advanced publisher's and subscriber's tests as they are.
@@ -130,9 +133,9 @@ row `l3-W1`), whose session row calls the run. Each step keeps the tests of
 Each step is measured on the api image after bx defect 626 is mended, with the per-line reading of
 the bodies of section 2 and 3 (`_z_executor_|_z_background_executor_` and
 `run_due_tickers|take_next_due|rearm|let_go|next_due_ms|take_all|start_ticker|stop_ticker|jobs_due_at`).
-The images that build no ticker (`nostd`, `pdef`) stay at 0. RAM: T1 adds the field (8 B) and
-removes the count (4 B); T2's state folds the two flags into the job's niche. The completed
-replacement holds the session at or under today's size, read by the size verdict's RAM column.
+The images that build no ticker (`nostd`, `pdef`) stay at 0. RAM: T1 adds the field (8 B), removes
+the count (4 B) and folds the two flags into the job's niche; each step holds the session at or
+under today's size, read by the size verdict's RAM column.
 
 ## 7. The boundary with the read lane
 

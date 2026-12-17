@@ -2,10 +2,10 @@ title = "the periodic jobs one due: the table keeps its earliest, one turn a job
 design = "docs/design/periodic-jobs-one-due.md"
 section = "5"
 status = "not-started"
-families = ["tasks", "lease", "read-turn", "open-close"]
+families = ["executor", "read-turn"]
 cases = ["pico-api-coop-nostd"]
 owner = "wire-ticker"
-# T1 to T3 together; T2 follows the read lane's session row.
+# A diet (the cell is not lost, design section 1): each of T1 to T3 lands only where no image grows.
 estimate = [1300, 2200]
 after = ["l3-W1"]
 deletes = ["PeriodicJobs::next_due_ms", "MoveCount", "DueMoves", "NoMoves", "PeriodicJobs::rearm", "PeriodicJobs::take_next_due", "PeriodicJobs::let_go", "PeriodicJobs::take_all"]
