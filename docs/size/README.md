@@ -711,6 +711,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/close-drain.md](steps/close-drain.md) | a link's close by one path, and the read turn's wait | - |
 | [steps/codec-one-form.md](steps/codec-one-form.md) | one form a message: the writer reads the record, the reader hands the record, a reply is a publication | - |
 | [steps/codec-parity.md](steps/codec-parity.md) | Codec parity: the codec job at zenoh-pico's bytes | - |
+| [steps/core-inline.md](steps/core-inline.md) | the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell | - |
 | [steps/face-site-lends.md](steps/face-site-lends.md) | the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink | - |
 | [steps/fixed-socket-calls.md](steps/fixed-socket-calls.md) | a socket read as its one type where the place names one, with no table between | - |
 | [steps/get-one-life.md](steps/get-one-life.md) | One get life: its legs owed at once, one end walk | - |

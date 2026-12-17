@@ -8637,6 +8637,23 @@
       "carry_forward_bullets": [
         "DT-1 spike measuring the completion proof."
       ]
+    },
+    "Round 6241": {
+      "decision_summary": "Reading: code inlined from core is spread evenly over every area, so it is no structural lever; its ceiling is about 3% of api.",
+      "changes_bullets": [
+        "New note core-inline.md reads the inlined core lines of all bodies by kind, with each lever's ceiling.",
+        "size_register document row for the reading."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None; the lane moves to the driver area."
+      ]
     }
   },
   "inventory_entries": {
