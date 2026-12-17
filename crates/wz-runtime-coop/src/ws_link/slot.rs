@@ -29,7 +29,7 @@ use wz_session_core::session_slot::SlotDriver;
 use super::handshake::{answer_request, client_keys, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotBody};
-use crate::link_body::{Held, LinkBody};
+use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
@@ -138,9 +138,7 @@ where
             tx,
             StreamFraming::Ws(WsFraming::client_awaiting(keys, key)),
         );
-        out.write(LinkBody::Stream(
-            Held::stream(flow).ok_or(LinkOpenError::Unsupported)?,
-        ));
+        out.write(LinkBody::Flow(flow));
         Ok(())
     }
 
@@ -335,8 +333,7 @@ where
                         TxRegion::whole(tx),
                         StreamFraming::Ws(WsFraming::server()),
                     );
-                    let held = Held::stream(flow).ok_or(LinkOpenError::Unsupported)?;
-                    return Ok(Some(LinkBody::Stream(held)));
+                    return Ok(Some(LinkBody::Flow(flow)));
                 }
             }
         }

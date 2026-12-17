@@ -205,8 +205,8 @@ use wz_session_core::owned_send::OwnedSend;
 // R311ma/R311mb/R311md — the no_std multicast reply backing (MulticastReplyQueue,
 // below): the observer drains its staged replies through the shared generic
 // wz_session_core::multicast_reply_sink::MulticastReplySink<MulticastReplyQueue>,
-// which constructs each owned reply and calls this backing's
-// MulticastReplyEnqueue::enqueue (push_back); the loop's next_tx seam drains them
+// which hands each reply to this backing to be queued as the send its writer wrote
+// (MulticastReplyEnqueue::enqueue_reply); the loop's next_tx seam drains them
 // back out via pop(). Backed by alloc (Rc<RefCell<VecDeque>>) rather than a tokio
 // mpsc, because the busy-poll loop is single-task (no cross-thread Send). R311md
 // folded the ResponseSink / DeclareReplySink construction into the shared sink,
@@ -339,8 +339,8 @@ pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 /// sink to `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
 /// session core's `interest-answer` is on; the group transport does not bring it), or to
 /// [`dispatch_event_replying`](wz_session_core::observer::ApplicationLayerObserver::dispatch_event_replying)
-/// as its replies as well (queryable, each written as it is made); the sink constructs each owned reply ([`OwnedSend`]) and
-/// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
+/// as its replies as well (queryable, each written as it is made); the sink hands each reply to
+/// this backing, which queues the send its writer wrote ([`OwnedSend`]), and the loop's
 /// `next_tx` seam drains them back out via [`Self::pop`], sending each through
 /// the group's transmit state.
 ///
@@ -512,15 +512,15 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
         self.push(item);
     }
 
-    // The queue holds owned items: a reply lent for the call is queued as its owned item, and one
-    // the wire cannot carry is not queued, and is the sink's to answer.
+    // The loop sends what the queue holds later: a reply lent for the call is queued as the send
+    // its writer wrote, and one the wire cannot carry is not queued, and is the sink's to answer.
     #[inline(always)]
     fn enqueue_reply(
         &self,
         reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
     ) -> wz_session_core::multicast_reply_sink::Enqueued {
         use wz_session_core::multicast_reply_sink::Enqueued;
-        match reply.owned() {
+        match reply.written() {
             Some(item) => {
                 self.push(item);
                 Enqueued::Taken
@@ -736,14 +736,14 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
         self.push(item);
     }
 
-    // As the heap form's: the reply lent for the call queued as its owned item.
+    // As the heap form's: the reply lent for the call queued as the send its writer wrote.
     #[inline(always)]
     fn enqueue_reply(
         &self,
         reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
     ) -> wz_session_core::multicast_reply_sink::Enqueued {
         use wz_session_core::multicast_reply_sink::Enqueued;
-        match reply.owned() {
+        match reply.written() {
             Some(item) => {
                 self.push(item);
                 Enqueued::Taken
@@ -1161,11 +1161,11 @@ impl ExecutorPass {
     }
 }
 
-/// How a pump keeps its own transmit state: on the heap form in memory of the heap, where
-/// `GroupTransmit::new` puts its batch, so that a pump sending through its holder's stage
+/// How a pump keeps its own transmit state: on the heap form in a block of the heap's one body,
+/// where `GroupTransmit::new` puts its batch, so that a pump sending through its holder's stage
 /// instead (as every pump of the C ABI's group does) carries a pointer, not the whole state.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-type OwnTransmit<C> = alloc::boxed::Box<GroupTransmit<C>>;
+type OwnTransmit<C> = wz_runtime_coop::kept::Block<GroupTransmit<C>>;
 
 /// See the heap form: the fixed-memory profile has no heap and no shared stage, so the pump keeps
 /// its own state by value.
@@ -2929,11 +2929,9 @@ mod tests {
         );
     }
 
-    /// The pump is due at its beacon, at the judgment of its members' leases, and on its tick only
-    /// while the socket holds back a datagram of the data emit. Under the build's lease rule:
-    /// `once-a-lease` judges a lease apart from the open whether or not a member stands, as
-    /// zenoh-pico's lease task wakes a lease after each turn; `after-last-receipt` judges a
-    /// member a whole lease after it was heard, as a link's lease is due. Read on a clock that
+    /// The pump is due at its beacon, at its members' first lapse, and on its tick only while the
+    /// socket holds back a datagram of the data emit: a member is judged a whole lease after it was
+    /// heard, as a link's lease is due, whatever the build's lease rule. Read on a clock that
     /// stands at 0, so the reading is what is left. Turned red by a pump that sweeps on a tick of
     /// its own (`MulticastPump::next_due_us`), or that leaves the members' judgment out of its due.
     #[test]
@@ -2952,14 +2950,9 @@ mod tests {
             return;
         }
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let config = MulticastConfig::new(5_000);
-        // Under `once-a-lease` the group judges its members a lease after each judgment, the first
-        // at its first step, whether or not it has any; under `after-last-receipt` only a member's
-        // own lapse is due.
-        let once_a_lease =
-            config.lease_expiry.get() == wz_session_core::policy::LeaseExpiry::OnceALease;
-        let idle_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
-        let mut dispatcher = MulticastDispatcher::<4>::new(config);
+        // With no member only the beacon is due, ten seconds on.
+        let idle_us = 10_000_000;
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
@@ -2979,7 +2972,7 @@ mod tests {
         assert_eq!(
             pump.next_due_us(),
             idle_us,
-            "no member: the beacon ten seconds on, or the judgment a lease on"
+            "no member: the beacon ten seconds on"
         );
 
         // With the hold a put the socket has no room for is held, and the tick offers it again;
@@ -2997,7 +2990,7 @@ mod tests {
         assert_eq!(pump.next_due_us(), idle_us, "CONTROL: nothing held");
 
         // A member's JOIN admits it: heard at 0 and held 5 s, it is lost a lease after it was
-        // heard, or at the judgment already due, which no JOIN moves.
+        // heard.
         let mut theirs = params.clone();
         theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
         let mut join = [0u8; JOIN_MAX_BYTES];
@@ -3011,9 +3004,7 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        // A member's JOIN moves no judgment under `once-a-lease`.
-        let lapse_us = if once_a_lease { 5_000_000 } else { 5_001_000 };
-        assert_eq!(pump.next_due_us(), lapse_us, "the member's first lapse");
+        assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
     }
 
     /// What the group receives and sends is counted into the counters of the pump's transmit

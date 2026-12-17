@@ -617,6 +617,7 @@ impl Drop for PosixTcpListener {
 
 impl StreamSocket for PosixTcpSocket {
     type Error = PosixNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     fn lost_cause_of(error: &PosixNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
@@ -1518,7 +1519,7 @@ mod tests {
                     }
                 }
             });
-            link.close_lingering();
+            link.close(wz_session_core::link::CloseWait::PeerEnd);
             let took = started.elapsed();
             assert_eq!(link.lost(), Some(LostCause::PeerClosed), "the peer ended");
             drop(link);

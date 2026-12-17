@@ -1,0 +1,10 @@
+title = "the dyn seams out: the face sets, the sends and the legs called directly"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "folded"
+into = ["OL-2d", "OL-3a", "OL-3b", "OL-3c", "OL-3d", "OL-3e"]
+families = ["declare", "peers", "interest-replay", "lease", "rest"]
+cases = ["*"]
+owner = "ws-conn-1216"
+estimate = [500, 1200]
+deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets", "OtherSets", "SendTo", "MemberReplies", "LegAfterTake"]

@@ -8,7 +8,7 @@
 //! (`crate::entity_handle`); nor have a publisher and a querier, whose handles are their engine
 //! and their write filter's row (`crate::pubsub::PublisherHandle`, `crate::querier::QuerierHandle`),
 //! nor a transport or a link events listener, whose handle is its engine and its id on its
-//! session's hub (`crate::connectivity::ListenerHandle`).
+//! session's face plane (`crate::connectivity::ListenerHandle`).
 //!
 //! Each such object is placed with [`Slot::take`] and [`Slot::fill`] (or [`Slot::fill_in_place`]),
 //! and let go with [`release`], or held by value as a [`Placed`]; a session of the cooperative
@@ -67,7 +67,7 @@ pub(crate) enum Kind {
     // 18 was a declaration watch's, whose handle is an entity's, its engine and its row
     // (`crate::entity_handle::EntityHandle`).
     // 19 was a transport events listener's, whose handle is its engine and its id on its
-    // session's hub, whose row keeps the rest of it (`crate::connectivity::ListenerHandle`).
+    // session's face plane, whose row keeps the rest of it (`crate::connectivity::ListenerHandle`).
     /// An advanced publisher (`crate::advanced::AdvPubPlace`). Its number follows those the
     /// listeners and the watches took.
     #[cfg(feature = "advanced")]
@@ -1469,7 +1469,7 @@ mod tests {
     /// engine and their row ([`crate::entity_handle::EntityHandle`]), so the open lays none out
     /// for them and no kind of the build names their entity kinds; nor do a publisher and a
     /// querier, whose handles name their filter's row, nor a transport or a link events listener,
-    /// whose handles name their row of their session's hub. The CONTROL is an advanced publisher,
+    /// whose handles name their row of their session's face plane. The CONTROL is an advanced publisher,
     /// which keeps one. Turned red by a place laid out for any of the ten.
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {

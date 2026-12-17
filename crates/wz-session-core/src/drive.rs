@@ -874,9 +874,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
 /// `event` for the engine and `outcome` under `fail`, and the message dropped with nothing of it
 /// recorded, the step waiting on for one it takes, under `ignore`.
-#[cfg(any(
-    feature = "codec-init-body",
-    all(feature = "session-unicast-accept", feature = "codec-open-body")
+#[cfg(all(
+    wz_frame_admission,
+    any(
+        feature = "codec-init-body",
+        all(feature = "session-unicast-accept", feature = "codec-open-body")
+    )
 ))]
 fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
@@ -2060,9 +2063,9 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
-    // Read for its length alone. One whose extension chain must be refused ends the session, as
-    // any message's does.
-    if passed_over && !message.ext_admission().is_refusal() {
+    // Read for its length alone. One whose extension chain must be refused ended the read above,
+    // and with it the session, as any message's does.
+    if passed_over {
         let outcome = if silent {
             DriverLoopOutcome::HandshakeStrayIgnored
         } else {
@@ -2071,7 +2074,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         return (outcome, None, used);
     }
     let mut decided = None;
-    let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
+    let outcome = match crate::inbound::control_event(facts) {
         Some(event) => decide_admitted(event, facts, message.chain(), &mut decided, actions),
         None => match facts {
             #[cfg(feature = "codec-keep-alive")]
@@ -2696,12 +2699,25 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
+    // A first sync of the peer's that outlasted its time ends the link however long the lease
+    // still has: lost where this node dialled it, which the session's reconnect dials again, and
+    // closed with a generic Close where it accepted it, which nothing dials again.
+    #[cfg(feature = "declaration-sync-lose-link")]
+    if deadlines
+        .episode
+        .is_some_and(|deadline_ms| now_ms >= deadline_ms)
+    {
+        let event = if actions.link_accepted() {
+            E::SessionClose
+        } else {
+            E::LinkLost
+        };
+        step_session(engine, event);
+        return LeaseCheckOutcome::DeclarationsStalled;
+    }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
+        actions.lease_lost();
         let event = failing_event(&actions.params, true, E::LinkLost);
         step_session(engine, event);
         LeaseCheckOutcome::Expired
@@ -3158,16 +3174,22 @@ pub(crate) struct LeaseDeadlines {
     /// one (`declaration-sync-watch`).
     #[cfg(feature = "declaration-sync-watch")]
     watch: Option<u64>,
+    /// When the peer's first declaration sync is taken as one that will not end, under the
+    /// `lose-link` value of `declaration-sync-timeout`, in a build that carries it
+    /// (`declaration-sync-lose-link`).
+    #[cfg(feature = "declaration-sync-lose-link")]
+    episode: Option<u64>,
 }
 
 impl LeaseDeadlines {
-    /// The earlier of the two: when a driver wakes for the lease.
+    /// The earliest of them: when a driver wakes for the lease.
     pub(crate) fn wake(self) -> u64 {
+        let wake = self.expiry;
         #[cfg(feature = "declaration-sync-watch")]
-        if let Some(watch) = self.watch {
-            return self.expiry.min(watch);
-        }
-        self.expiry
+        let wake = self.watch.map_or(wake, |watch| wake.min(watch));
+        #[cfg(feature = "declaration-sync-lose-link")]
+        let wake = self.episode.map_or(wake, |episode| wake.min(episode));
+        wake
     }
 }
 
@@ -3211,6 +3233,8 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
         ),
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(word_stamp(established)),
+        #[cfg(feature = "declaration-sync-lose-link")]
+        episode: actions.declaration_episode_deadline_after(word_stamp(established)),
     })
 }
 
@@ -3517,13 +3541,14 @@ pub fn new_session_engine<R: SessionRuntime, T: TimeSource>(
 
 /// [`new_session_engine`] built inside `slot`: the same engine, written where it will live, so a
 /// caller that keeps it in a cell of a table never holds all of it (1 KB and more on the fixed
-/// client) on its own stack. The slot may be uninitialised; whatever it held is not dropped.
-pub fn new_session_engine_in<'s, R: SessionRuntime, T: TimeSource>(
-    slot: &'s mut core::mem::MaybeUninit<SessionEngine<R, T>>,
-    actions: &R::ActionsHandle<T>,
+/// client) on its own stack. The slot may be uninitialised; whatever it held is not dropped. The
+/// machine keeps `actions`, its holder's one handle on them ([`SessionActionsBinding::actions_handle`]).
+pub fn new_session_engine_in<R: SessionRuntime, T: TimeSource>(
+    slot: &mut core::mem::MaybeUninit<SessionEngine<R, T>>,
+    actions: R::ActionsHandle<T>,
     entropy: R::EntropyDraw,
-) -> &'s mut SessionEngine<R, T> {
-    let binding = SessionActionsBinding::new(actions.clone(), entropy);
+) -> &mut SessionEngine<R, T> {
+    let binding = SessionActionsBinding::new(actions, entropy);
     SessionFsmUnicastMachine::new_in_place(
         slot,
         PolicyConstructor::<BINDING_PERFORMS>.build(binding),
@@ -3760,8 +3785,9 @@ mod mandatory_extension_seam_tests {
     /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
     /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
     /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
-    /// both. Turned red by a seam that judges a Reply's chain by the `M` bit alone, or by the
-    /// build's rule and not the one it is handed.
+    /// both, by zenoh-pico's rules and by the build's. Turned red by a seam that judges a Reply's
+    /// chain by the `M` bit alone, or by the build's rule and not the one it is handed, or by a
+    /// chain hook that asks the Reply's rule only beside C33's rules.
     #[cfg(all(feature = "alloc", feature = "codec-response"))]
     #[test]
     fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
@@ -3780,19 +3806,21 @@ mod mandatory_extension_seam_tests {
             .map(|messages| messages.len())
         };
         let mut judged = 0;
-        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-            if !ReplyExtChain::DOMAIN.contains(rule) {
-                continue;
+        for base in [ChainRules::PICO, ChainRules::BUILD] {
+            for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
+                if !ReplyExtChain::DOMAIN.contains(rule) {
+                    continue;
+                }
+                judged += 1;
+                let rules = base.reading_replies_by(rule);
+                let want = if rule == ReplyExtChain::Refuse {
+                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
+                } else {
+                    Ok(1)
+                };
+                assert_eq!(admitted(rules, &with_ext), want, "{base:?} {rule:?}");
+                assert_eq!(admitted(rules, &without), Ok(1), "{base:?} {rule:?}");
             }
-            judged += 1;
-            let rules = ChainRules::BUILD.reading_replies_by(rule);
-            let want = if rule == ReplyExtChain::Refuse {
-                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
-            } else {
-                Ok(1)
-            };
-            assert_eq!(admitted(rules, &with_ext), want, "{rule:?}");
-            assert_eq!(admitted(rules, &without), Ok(1), "{rule:?}");
         }
         assert!(judged >= 1, "the build's domain holds a value");
     }

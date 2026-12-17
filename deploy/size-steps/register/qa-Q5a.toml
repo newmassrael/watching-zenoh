@@ -1,0 +1,9 @@
+title = "a query's dispatch one hold of its row, its Final sent at the last release"
+design = "docs/design/query-area-one-structure.md"
+section = "7.3"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [600, 900]
+deletes = ["QueryPlane::end_arrivals", "QueryPlane::end_arrivals_unsent", "FinalHolds::end_next_arrival", "FinalHolds::end_owed", "FinalHolds::end_arrival", "FinalHolds::end_owing", "Arrival::owe_final", "Arrival::hand_on", "Arrival::untaken", "DirectFace::end_arrivals"]

@@ -55,6 +55,8 @@ impl DatagramSocket for Session {
 
     type Waits = NoWaits;
 
+    type Carried = crate::erased_socket::Present;
+
     type Net = ();
 
     const LINK: DatagramLink = DatagramLink {

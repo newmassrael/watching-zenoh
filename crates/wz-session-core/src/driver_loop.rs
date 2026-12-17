@@ -1667,6 +1667,14 @@ pub trait EventSink {
     /// Defaults to nothing, for a host that shares none of it or holds its lock through.
     fn hold(&mut self) {}
 
+    /// Whether the host has room for what it keeps beside one more row of a group's member table,
+    /// asked as the table grows a row past the most it grew to, before the row is made: a host
+    /// that answers `false` has the JOIN refused as one the table has no row for. Defaults to
+    /// `true`, for a host that keeps nothing beside the rows. A sink around another asks that one.
+    fn room_for_member(&self) -> bool {
+        true
+    }
+
     /// Whether this host judges the records it is handed ([`Self::admit`]): a host that states
     /// an ingress answers `true`, and the walk reads the facts of each record for it. Defaults to
     /// `false`, so a host with no policy has no record's facts read.
@@ -1853,6 +1861,10 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
 
     fn hold(&mut self) {
         self.sink.hold()
+    }
+
+    fn room_for_member(&self) -> bool {
+        self.sink.room_for_member()
     }
 
     #[cfg(feature = "alloc")]
@@ -2928,11 +2940,7 @@ impl<'a> LentWalk<'a> {
         if self.place.member.is_some() {
             return false;
         }
-        self.lends
-            && !cfg!(any(
-                feature = "transport-stats",
-                feature = "rx-shared-bytes"
-            ))
+        self.lends && cfg!(wz_walk_repeats)
     }
 
     /// This walk with each record's member alias read in `aliases`, the sending member's table.
@@ -3750,7 +3758,7 @@ mod record_view_tests {
     feature = "rx-push",
     feature = "session-unicast",
     feature = "storage-profile",
-    not(any(feature = "transport-stats", feature = "rx-shared-bytes"))
+    wz_walk_repeats
 ))]
 mod repeats_tests {
     use super::{

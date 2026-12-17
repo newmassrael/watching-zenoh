@@ -253,7 +253,6 @@ where
             pump_link,
             actions.clone(),
             entropy,
-            CoopTime::new(runtime),
             config,
         ) else {
             return Err(OpenRefused::PumpCell);

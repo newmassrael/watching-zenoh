@@ -159,7 +159,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             delta,
             push_id,
             #[cfg(not(wz_plans))]
-            waits: matches!(self, Self::Held { waits: true, .. }),
+            ask: (!matches!(self, Self::Held { waits: true, .. }))
+                .then_some(wz_session_core::session_actions::RoomAsk::Tries),
             no_room: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(false),
         };
@@ -336,6 +337,12 @@ pub(super) struct Replay {
     /// the peer was told is every row before it.
     #[cfg(wz_told_at_once)]
     next: usize,
+    /// The first id of a liveliness subscriber the link's peer is asked of: one numbered before it
+    /// was declared before the link came up, where the session's dialect asks a new link nothing
+    /// ([`Self::came_up`]). `0`, which numbers no entity, where every id was handed out as the
+    /// link came up, so none is asked.
+    #[cfg(feature = "liveliness")]
+    asks_from: EntityId,
 }
 
 /// How many of the session's faces have a replay under way (`Replay::finished` is false): what
@@ -384,7 +391,40 @@ impl Replay {
             excluded: false,
             #[cfg(wz_told_at_once)]
             next: 0,
+            #[cfg(feature = "liveliness")]
+            asks_from: 1,
         }
+    }
+
+    /// The link came up as the session had numbered its entities up to `made_from` (`None` where
+    /// it had no id left): where the dialect asks a new link nothing (`asks` false), its peer is
+    /// asked of none of the liveliness subscribers numbered before it, as zenoh-pico's peer tells a
+    /// new peer its declarations alone.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn came_up(&mut self, asks: bool, made_from: Option<EntityId>) {
+        self.asks_from = if asks { 1 } else { made_from.unwrap_or(0) };
+    }
+
+    /// Whether the link's peer is told `change` of the row `row` names: every change but the Interest
+    /// of a liveliness subscriber its peer is asked of none of ([`Self::came_up`]) and that
+    /// Interest's end. zenoh-pico sends the end to every peer, asked or not
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_interest_t interest = _z_make_interest_final(_Z_RC_IN_VAL(&s)->_id);`), a preset defect
+    /// fixed here: the peer never held the Interest, and zenoh's drops the end.
+    #[inline(always)]
+    pub(super) fn asked(&self, row: DeclaredRow, change: &Delta<'_>) -> bool {
+        #[cfg(feature = "liveliness")]
+        if row.table == DeclaredTable::LivelinessSubscribers {
+            let id = match change {
+                Change::Ask { id, .. } => u64::from(*id),
+                Change::InterestEnds { id, .. } => *id,
+                _ => return true,
+            };
+            return self.asks_from != 0 && id >= u64::from(self.asks_from);
+        }
+        #[cfg(not(feature = "liveliness"))]
+        let _ = (row, change);
+        true
     }
 
     /// Whether the peer was told the row at place `at`, or is to be told it as it is made: not a
@@ -1205,19 +1245,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return None;
         }
-        // The peer of a link that comes up holds nothing, and is asked nothing of the session's
-        // liveliness subscribers where the dialect asks a new link nothing.
-        let tables = super::tables_mut(&mut self.app);
-        tables.forget_told(at);
-        #[cfg(feature = "liveliness")]
-        if !self
-            .engine
-            .config
-            .wire_dialect
-            .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client)
-        {
-            tables.tell_asks(at);
-        }
+        // The peer of a link that comes up holds nothing: what it is not asked of the session's
+        // liveliness subscribers its writer leaves out (`Replay::asked`).
+        super::tables_mut(&mut self.app).forget_told(at);
         let face = self.engine.transport.links.face_mut(&mut self.faces, at)?;
         face.up
             .replay
@@ -1330,6 +1360,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             telling,
             budget,
             &mut |read, owed, change| {
+                let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
+                // What the peer is not asked it holds as told, with nothing written.
+                if !face.up.replay.asked(row, change) {
+                    return Wrote::Took;
+                }
                 #[cfg(feature = "interest-answer")]
                 let took = tell_face_by(
                     &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
@@ -1645,14 +1680,15 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
-/// or the next operation to write once it has room (`Replays::tell_owed`). One that `waits` is
-/// sent as a message of an operation's own is, waiting for its link's room.
+/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`
+/// is sent as a message of an operation's own is, waiting for its link's room, and one whose wait
+/// was spent before the operation's take asks as such a send (`RoomAsk::Spent`).
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
     /// The interest id the envelope of a declaration carries (`Replay::push_id`).
     push_id: PushId,
     #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
-    waits: bool,
+    ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
 }
@@ -1660,14 +1696,14 @@ struct OwedSend<'d, 't> {
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
-        let waits = self.waits;
+        let ask = self.ask;
         // A change sent as it is made where the reader waits for no room asks once and waits for
         // it itself (`at_once::send`).
         #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
-        let waits = false;
+        let ask = Some(wz_session_core::session_actions::RoomAsk::Tries);
         let before = actions.room_ask();
-        if !waits {
-            actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
+        if let Some(ask) = ask {
+            actions.set_room_ask(ask);
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();

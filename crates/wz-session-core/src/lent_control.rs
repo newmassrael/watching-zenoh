@@ -1119,9 +1119,8 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
 // ── One writer of every declaration ─────────────────────────────────────────
 
 /// A declaration written from its parts, as the arguments of the writer of this module that
-/// makes it: every declaration a session with no allocator or a lend-only session
-/// (`tx-lend-only`) sends its link, and every one a group sends, where an owned `DeclareOwned`
-/// would be built only to be encoded and dropped. Its writer (its `WireWrite`) is one body, not
+/// makes it: every declaration a session sends its link, and every one a group sends, where an
+/// owned `DeclareOwned` would be built only to be encoded and dropped. Its writer (its `WireWrite`) is one body, not
 /// generic, so the encoder of each kind is compiled once into it whoever sends the declaration.
 ///
 /// Each kind is here where a sender of it is: a link's under its own declaration plane, and a
@@ -1130,40 +1129,23 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
     feature = "codec-declare",
     any(
         all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
     )
 ))]
 #[derive(Clone, Copy)]
 pub enum LentDeclaration<'a> {
     /// The close of an interest's answer.
-    #[cfg(all(
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        any(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            all(feature = "session-multicast", feature = "alloc")
-        )
-    ))]
+    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     FinalReply {
         /// The interest it closes.
         interest_id: u64,
     },
     /// A subscriber declared in answer to an interest.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        any(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            all(feature = "session-multicast", feature = "alloc")
-        )
-    ))]
+    #[cfg(feature = "declare-subscriber")]
     SubscriberReply {
         /// The interest it answers.
         interest_id: u64,
@@ -1176,8 +1158,7 @@ pub enum LentDeclaration<'a> {
     #[cfg(all(
         feature = "declare-queryable",
         any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "alloc",
-        any(feature = "tx-lend-only", feature = "session-multicast")
+        feature = "alloc"
     ))]
     QueryableReply {
         /// The interest it answers.
@@ -1205,13 +1186,7 @@ pub enum LentDeclaration<'a> {
     /// The answer to an interest in liveliness tokens for one held token, written as the token
     /// responder's borrowed reply (`declare::local_token::build_token_reply`): its envelope
     /// carries no `ext_qos`.
-    #[cfg(all(
-        feature = "liveliness-token",
-        any(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            all(feature = "session-multicast", feature = "alloc")
-        )
-    ))]
+    #[cfg(feature = "liveliness-token")]
     TokenReply {
         /// The held token's id.
         token_id: u64,
@@ -1221,13 +1196,7 @@ pub enum LentDeclaration<'a> {
         interest_id: u64,
     },
     /// A subscriber declared on `mapping_id` and `suffix`.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        any(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            all(feature = "session-multicast", feature = "alloc")
-        )
-    ))]
+    #[cfg(feature = "declare-subscriber")]
     Subscriber {
         /// The subscriber's id.
         id: u64,
@@ -1237,13 +1206,7 @@ pub enum LentDeclaration<'a> {
         suffix: Option<&'a str>,
     },
     /// A queryable declared on `mapping_id` and `suffix`.
-    #[cfg(all(
-        feature = "declare-queryable",
-        any(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            all(feature = "session-multicast", feature = "alloc")
-        )
-    ))]
+    #[cfg(feature = "declare-queryable")]
     Queryable {
         /// The queryable's id.
         id: u64,
@@ -1256,10 +1219,7 @@ pub enum LentDeclaration<'a> {
     },
     /// A liveliness token declared on `mapping_id` and `suffix`.
     #[cfg(any(
-        all(
-            feature = "declare-token",
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ),
+        feature = "declare-token",
         all(
             feature = "liveliness-token",
             all(feature = "session-multicast", feature = "alloc")
@@ -1275,10 +1235,7 @@ pub enum LentDeclaration<'a> {
     },
     /// A keyexpr declared as `mapping_id`.
     #[cfg(any(
-        all(
-            feature = "declare-keyexpr",
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ),
+        feature = "declare-keyexpr",
         all(feature = "session-multicast", feature = "alloc")
     ))]
     Keyexpr {
@@ -1289,11 +1246,7 @@ pub enum LentDeclaration<'a> {
     },
     /// The undeclaration of the keyexpr declared as `mapping_id`.
     #[cfg(any(
-        all(
-            feature = "declare-keyexpr",
-            feature = "declare-undeclare",
-            any(not(feature = "alloc"), feature = "tx-lend-only")
-        ),
+        all(feature = "declare-keyexpr", feature = "declare-undeclare"),
         all(feature = "session-multicast", feature = "alloc")
     ))]
     UndeclareKeyexpr {
@@ -1304,7 +1257,7 @@ pub enum LentDeclaration<'a> {
     #[cfg(all(
         feature = "declare-subscriber",
         any(
-            all(feature = "tx-lend-only", feature = "declare-undeclare"),
+            feature = "declare-undeclare",
             all(feature = "session-multicast", feature = "alloc")
         )
     ))]
@@ -1318,7 +1271,7 @@ pub enum LentDeclaration<'a> {
     #[cfg(all(
         feature = "declare-queryable",
         any(
-            all(feature = "tx-lend-only", feature = "declare-undeclare"),
+            feature = "declare-undeclare",
             all(feature = "session-multicast", feature = "alloc")
         )
     ))]
@@ -1330,11 +1283,7 @@ pub enum LentDeclaration<'a> {
     },
     /// The retraction of a liveliness token, naming its key when `key` holds it.
     #[cfg(any(
-        all(
-            feature = "tx-lend-only",
-            feature = "declare-token",
-            feature = "declare-undeclare"
-        ),
+        all(feature = "declare-token", feature = "declare-undeclare"),
         all(
             feature = "liveliness-token",
             all(feature = "session-multicast", feature = "alloc")
@@ -1352,16 +1301,11 @@ pub enum LentDeclaration<'a> {
     feature = "codec-declare",
     any(
         all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
     )
 ))]
 impl LentDeclaration<'_> {
@@ -1425,13 +1369,7 @@ impl LentDeclaration<'_> {
             },
         };
         match *self {
-            #[cfg(all(
-                any(feature = "liveliness-token", feature = "declare-subscriber"),
-                any(
-                    any(not(feature = "alloc"), feature = "tx-lend-only"),
-                    all(feature = "session-multicast", feature = "alloc")
-                )
-            ))]
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
             Self::FinalReply { interest_id } => {
                 let body = wz_codecs::decl_final::DeclFinalParts {
                     header: wire_const::D_MID_FINAL,
@@ -1443,13 +1381,7 @@ impl LentDeclaration<'_> {
                     out,
                 );
             }
-            #[cfg(all(
-                feature = "declare-subscriber",
-                any(
-                    any(not(feature = "alloc"), feature = "tx-lend-only"),
-                    all(feature = "session-multicast", feature = "alloc")
-                )
-            ))]
+            #[cfg(feature = "declare-subscriber")]
             Self::SubscriberReply {
                 interest_id,
                 subscriber_id,
@@ -1474,8 +1406,7 @@ impl LentDeclaration<'_> {
             #[cfg(all(
                 feature = "declare-queryable",
                 any(feature = "liveliness-token", feature = "declare-subscriber"),
-                feature = "alloc",
-                any(feature = "tx-lend-only", feature = "session-multicast")
+                feature = "alloc"
             ))]
             Self::QueryableReply {
                 interest_id,
@@ -1538,13 +1469,7 @@ impl LentDeclaration<'_> {
                     out,
                 );
             }
-            #[cfg(all(
-                feature = "liveliness-token",
-                any(
-                    any(not(feature = "alloc"), feature = "tx-lend-only"),
-                    all(feature = "session-multicast", feature = "alloc")
-                )
-            ))]
+            #[cfg(feature = "liveliness-token")]
             Self::TokenReply {
                 token_id,
                 keyexpr,
@@ -1568,13 +1493,7 @@ impl LentDeclaration<'_> {
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_token(&envelope, &body, out);
             }
-            #[cfg(all(
-                feature = "declare-subscriber",
-                any(
-                    any(not(feature = "alloc"), feature = "tx-lend-only"),
-                    all(feature = "session-multicast", feature = "alloc")
-                )
-            ))]
+            #[cfg(feature = "declare-subscriber")]
             Self::Subscriber {
                 id,
                 mapping_id,
@@ -1596,13 +1515,7 @@ impl LentDeclaration<'_> {
                     out,
                 );
             }
-            #[cfg(all(
-                feature = "declare-queryable",
-                any(
-                    any(not(feature = "alloc"), feature = "tx-lend-only"),
-                    all(feature = "session-multicast", feature = "alloc")
-                )
-            ))]
+            #[cfg(feature = "declare-queryable")]
             Self::Queryable {
                 id,
                 mapping_id,
@@ -1637,10 +1550,7 @@ impl LentDeclaration<'_> {
                     DeclareWire::encode_codec_zenoh_decl_queryable(&envelope(interest), &body, out);
             }
             #[cfg(any(
-                all(
-                    feature = "declare-token",
-                    any(not(feature = "alloc"), feature = "tx-lend-only")
-                ),
+                feature = "declare-token",
                 all(
                     feature = "liveliness-token",
                     all(feature = "session-multicast", feature = "alloc")
@@ -1665,10 +1575,7 @@ impl LentDeclaration<'_> {
                     DeclareWire::encode_codec_zenoh_decl_token(&envelope(interest), &body, out);
             }
             #[cfg(any(
-                all(
-                    feature = "declare-keyexpr",
-                    any(not(feature = "alloc"), feature = "tx-lend-only")
-                ),
+                feature = "declare-keyexpr",
                 all(feature = "session-multicast", feature = "alloc")
             ))]
             Self::Keyexpr { mapping_id, suffix } => {
@@ -1686,11 +1593,7 @@ impl LentDeclaration<'_> {
                     DeclareWire::encode_codec_zenoh_decl_kexpr(&envelope(interest), &body, out);
             }
             #[cfg(any(
-                all(
-                    feature = "declare-keyexpr",
-                    feature = "declare-undeclare",
-                    any(not(feature = "alloc"), feature = "tx-lend-only")
-                ),
+                all(feature = "declare-keyexpr", feature = "declare-undeclare"),
                 all(feature = "session-multicast", feature = "alloc")
             ))]
             Self::UndeclareKeyexpr { mapping_id } => {
@@ -1705,7 +1608,7 @@ impl LentDeclaration<'_> {
             #[cfg(all(
                 feature = "declare-subscriber",
                 any(
-                    all(feature = "tx-lend-only", feature = "declare-undeclare"),
+                    feature = "declare-undeclare",
                     all(feature = "session-multicast", feature = "alloc")
                 )
             ))]
@@ -1726,7 +1629,7 @@ impl LentDeclaration<'_> {
             #[cfg(all(
                 feature = "declare-queryable",
                 any(
-                    all(feature = "tx-lend-only", feature = "declare-undeclare"),
+                    feature = "declare-undeclare",
                     all(feature = "session-multicast", feature = "alloc")
                 )
             ))]
@@ -1745,11 +1648,7 @@ impl LentDeclaration<'_> {
                     DeclareWire::encode_codec_zenoh_undecl_queryable(&envelope(None), &body, out);
             }
             #[cfg(any(
-                all(
-                    feature = "tx-lend-only",
-                    feature = "declare-token",
-                    feature = "declare-undeclare"
-                ),
+                all(feature = "declare-token", feature = "declare-undeclare"),
                 all(
                     feature = "liveliness-token",
                     all(feature = "session-multicast", feature = "alloc")
@@ -1781,16 +1680,11 @@ impl LentDeclaration<'_> {
     feature = "codec-declare",
     any(
         all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
     )
 ))]
 #[derive(Clone, Copy)]
@@ -1804,16 +1698,11 @@ pub struct WrittenDeclaration<'d, 'a> {
     feature = "codec-declare",
     any(
         all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
     )
 ))]
 impl WrittenDeclaration<'_, '_> {
@@ -1848,16 +1737,11 @@ impl WrittenDeclaration<'_, '_> {
     feature = "codec-declare",
     any(
         all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
     )
 ))]
 impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
@@ -1969,7 +1853,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2000,7 +1883,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2029,7 +1911,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2058,7 +1939,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2169,7 +2049,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2222,7 +2101,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2280,7 +2158,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2461,7 +2338,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -2516,7 +2392,6 @@ mod tests {
         any(
             feature = "session-multicast",
             all(
-                feature = "tx-lend-only",
                 feature = "declare-keyexpr",
                 feature = "declare-token",
                 feature = "declare-undeclare"
@@ -3218,24 +3093,12 @@ mod tests {
         }
     }
 
-    /// The lent declaration a lend-only session or a group writes is the owned one's bytes in
+    /// The lent declaration a session or a group writes is the owned one's bytes in
     /// either form, and is framed at the declare QoS, a token reply too under `implied`. Compiled
     /// where the lent declaration is (`LentDeclaration`). Turned red by an envelope that stamps
     /// under `implied` (`lent_control::envelope_chain`), or a token reply framed at the default
     /// QoS under `implied` (`WrittenDeclaration::qos`).
-    #[cfg(any(
-        feature = "session-multicast",
-        all(
-            feature = "tx-lend-only",
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    ))]
+    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     #[test]
     fn an_implied_lent_declare_is_written_as_zenoh_picos_and_framed_at_the_declare_qos() {
         let last = LentDeclaration::FinalReply { interest_id: 0 };
@@ -3462,11 +3325,7 @@ mod tests {
         #[cfg(all(
             feature = "storage-profile",
             feature = "session-unicast",
-            any(
-                feature = "declare-keyexpr",
-                not(feature = "tx-lend-only"),
-                feature = "routing-namespace"
-            )
+            feature = "routing-namespace"
         ))]
         assert_eq!(
             owned_declare(&owned::in_envelope_of(

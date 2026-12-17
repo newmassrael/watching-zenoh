@@ -283,7 +283,6 @@ fn a_datagram_of_two_frames_is_read_where_it_lies_without_a_heap() {
         a_link,
         a_actions.clone(),
         a_entropy,
-        CoopTime::new(&runtime),
         config(SessionRole::Acceptor),
     )
     .expect("the heap has room");
@@ -292,7 +291,6 @@ fn a_datagram_of_two_frames_is_read_where_it_lies_without_a_heap() {
         i_link,
         i_actions.clone(),
         i_entropy,
-        CoopTime::new(&runtime),
         config(SessionRole::Initiator),
     )
     .expect("the heap has room");
