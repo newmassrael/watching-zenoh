@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+End a liveliness Interest only on a link that was asked it, which repays a preset defect: pico ends it on every peer.
+'''
+changes = '''
+- One rule Replay::asked(row, change): a link that comes up records asks_from (EntityId, 0 = asked none, n = rows from n), read by at-once walk_rows and retracted and by the TOLD_KEPT owed sink.
+- Deleted old bodies: SessionTables::tell_asks and its test, the asks argument of at_once walk_rows, tell_rows, tell_rows_counted, and two dialect computations.
+- Carries the preset-wire merged tip 39b3d27b9d.
+'''
+verification = '''
+- capi-coop a_liveliness_subscribers_end_goes_where_it_was_asked_alone_a_preset_defect_fixed passed (liveliness and std,liveliness forms); tests::liveliness:: 10/10 at-once.
+- clippy wz-capi-coop liveliness forms and session-core rc0; static gates rc0.
+- Kind: defect fix; RAM 4 B per face in liveliness builds.
+'''
+carry = '''
+- The liveliness lost-link test red at seed 0x5eed0001 predates this branch and is owned by the reds lane.
+'''
