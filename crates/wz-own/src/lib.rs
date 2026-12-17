@@ -13,7 +13,8 @@
 //! the number of its live `Owed`. What re-enters from a raw pointer ([`Owed::from_raw`],
 //! [`Owed::another_of`]), where a held value's count lies ([`CountLayout`]) and a child's
 //! reference to the parent it lies under, which counts nothing ([`Under::of`]), are the trusted
-//! surface left, each an `unsafe` its caller states the contract of.
+//! surface left, each an `unsafe` its caller states the contract of. A parent retires those
+//! children first, in its last holder's run ([`RetiresFirst`]).
 //!
 //! Every atomic of the kernel goes through one module (`sync`), which a test build with
 //! `--cfg loom` makes loom's, so loom searches the interleavings of the counts and the claims
@@ -47,4 +48,4 @@ mod sequences;
 pub use claim::{Claim, ClaimCell};
 pub use count::{DynCount, MOST_HOLDERS};
 pub use owed::{CountLayout, Owed};
-pub use under::Under;
+pub use under::{RetiresFirst, Under};

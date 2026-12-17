@@ -1,9 +1,11 @@
 title = "the kernel crate; holders made only from an owed count, the release's refusal unreachable"
 design = "docs/design/own-kernel.md"
 section = "7.3"
-status = "not-started"
+status = "branch"
+branch = "own-kernel-ok1"
+change = "Iea57007b395c87e96bbae58746194a06f095cb43"
 families = ["rest"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "own-kernel-1217"
 estimate = [-16, 16]
-deletes = ["kept::Kept::retain", "kept::Kept::retain_live", "kept::Kept::release", "kept::Shared::drop", "kept::Shared::from_counted", "kept::KeptHold::drop", "lent_tx::PlacedBatch::drop"]
+deletes = ["kept::Kept::retain", "kept::Kept::retain_live", "kept::Kept::release", "kept::Shared::drop", "kept::Shared::from_counted", "kept::KeptHold::drop", "lent_tx::PlacedBatch::drop", "kept::give_back"]
