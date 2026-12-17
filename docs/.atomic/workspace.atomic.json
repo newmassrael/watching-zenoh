@@ -5491,6 +5491,21 @@
       "carry_forward_bullets": [
         "Accept bound 65535 row is stale (package re-checks at its next pin). Slot images refuse the two words with their reason."
       ]
+    },
+    "Round 6057": {
+      "decision_summary": "A publication outcome is built where its only asker is: publication_outcome takes the alloc cfg its caller owned_publication_outcome has (cfg defect from 68dce74230).",
+      "changes_bullets": [
+        "crates/wz-session-core/src/query.rs"
+      ],
+      "verification_bullets": [
+        "clippy -p wz-session-core --no-default-features --features <kit form>+request-put-del --lib -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
