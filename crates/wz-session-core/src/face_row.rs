@@ -11,9 +11,9 @@
 //!
 //! A row is written where it lies, in two parts, and never moved: the peer's tables and the life's
 //! machine make it many kilobytes. Its set columns come first, written by whichever form the
-//! session's tables take their rows in ([`FaceRow::write_set_over_zero`] over zero bytes, then
-//! [`FaceRow::lend_set_at`] where an arena lends the rows; `FaceRow::count_set_at` where they
-//! are taken on use), and its number and life after, by the record that holds the row as the face
+//! session's tables take their rows in ([`FaceRow::write_set_over_zero`] over zero bytes, the
+//! rows its peer writes lying in the session's pools; `FaceRow::count_set_at` where they are
+//! taken on use), and its number and life after, by the record that holds the row as the face
 //! is made ([`FaceRow::write_face`]). A row is whole, and may be referenced, only once both are
 //! written; before that only its peer's tables are reached, through the row's place
 //! ([`FaceRow::peer_at`]). A region lays a row out at its open and its face is made later, so
@@ -22,14 +22,10 @@
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
-use crate::bounded::{LaidOut, RegionLines, Storage, ZeroEmpty};
+use crate::bounded::{Storage, ZeroEmpty};
 use crate::limits::SessionLimits;
 use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
-use crate::peer_tables::{PeerTables, PEER_TABLE_LINES};
-
-/// The lines a row's description holds, at most: its peer's tables' and the Finals owed to its
-/// peer's queries.
-pub const FACE_ROW_LINES: usize = PEER_TABLE_LINES + 1;
+use crate::peer_tables::PeerTables;
 
 /// The session half of one face's row, its peer's tables of the storage policy `P`, its read of
 /// its peer's Responses `R` (`()` in a session that
@@ -77,8 +73,8 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
     }
 
     /// Write the set columns of the row at `at` over the zero bytes of its peer's tables, which
-    /// are tables of the policy holding no row, held to `limits`; an arena's walk
-    /// ([`Self::lend_set_at`]) or a region's hands them their rows after.
+    /// are tables of the policy holding no row, held to `limits`; the rows its peer writes lie in
+    /// the session's pools, which the key arena it is handed after names.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, the bytes of its peer's tables
@@ -185,55 +181,6 @@ impl<P: Storage, R> FaceRow<P, R> {
     /// declare their own keyexprs, past one peer's bound (`SubscriberPeer::hold_aliases_at_least`).
     pub fn hold_aliases_for(&mut self, aliases: usize) {
         self.peer.subscribers.hold_aliases_at_least(aliases);
-    }
-}
-
-impl<P: LaidOut, R> FaceRow<P, R> {
-    /// The description of a row at `at`: its peer's tables' lines and, with `finals` (where the
-    /// session answers its peer's queries), the line of their Finals; a policy whose peer's tables
-    /// keep no stage of them has none. A plan lends each line the arena's next span.
-    pub const fn places(at: usize, finals: bool) -> RegionLines<FACE_ROW_LINES> {
-        let peer = at.wrapping_add(core::mem::offset_of!(Self, peer));
-        let lines = RegionLines::EMPTY.with(&PeerTables::<P>::places(peer), 0);
-        if finals {
-            lines.seq(PeerTables::<P>::finals_place(peer))
-        } else {
-            lines
-        }
-    }
-}
-
-impl<R> FaceRow<crate::bounded::Lent, R> {
-    /// Lend the peer's tables of the row at `at`, written over zero bytes
-    /// ([`Self::write_set_over_zero`]), their rows where they lie, from `arena`, by one walk of
-    /// `lines`, the row's description ([`Self::places`] at `0`): `peer` rows of each, each
-    /// table's keys kept in `keys`, the session's key arena; then the row its peer's side composes
-    /// keys in. Refused when the arena has not the rows; the tables stay whole, with what was lent
-    /// before the refusal.
-    ///
-    /// # Safety
-    /// `at` points at a row whose peer's tables are whole and hold no row, reached by nothing
-    /// else during the call; `lines` is the row's description from its start; `keys` is the
-    /// session's, which outlives the row.
-    pub unsafe fn lend_set_at<const L: usize>(
-        at: core::ptr::NonNull<Self>,
-        lines: &RegionLines<L>,
-        arena: &mut crate::bounded::Arena,
-        keys: crate::key_arena::KeySpace,
-        peer: crate::peer_tables::PeerRows,
-    ) -> Result<(), crate::bounded::LendRefused> {
-        let mut lend = crate::bounded::TableLender::new(arena);
-        // SAFETY: the caller's contract: each line names a table of the row's peer, which holds no
-        // value, and states the bytes of its rows, and each key line a table's handle to the key
-        // arena, which holds no key.
-        unsafe {
-            crate::key_arena::lend_region(at.cast::<u8>(), keys, lines, &peer.counts(), &mut lend);
-        }
-        lend.finish()?;
-        // SAFETY: the caller's contract: the peer's tables are whole and reached by this alone.
-        unsafe { Self::peer_at(at.as_ptr()) }
-            .subscribers
-            .lend_compose_row(arena)
     }
 }
 

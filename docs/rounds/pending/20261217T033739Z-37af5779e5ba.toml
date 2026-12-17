@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face's room is kept inline where one face holds it, and the side's room is gated on the paths that compose it; the arena counts no face-table row for a group's members.
+'''
+changes = '''
+wz-session-core room storage and gating; wz arena row count for group members; size readings of the peer case by layer.
+'''
+verification = '''
+Size verdict against ffd7551167: nostd 0, pdef 0, api -149, ship -240, RAM 0 in all four; the arena count fix bbbcfa1767 carries its own test.
+'''
+carry = '''
+The pool allocator step of PF-2 (option C) follows on its own branch.
+'''
