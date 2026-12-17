@@ -1390,6 +1390,14 @@ config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	  A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built.
 	  Exported by: pico.
 
+config WZ_CAP_CONNECT_JOINS_GROUP
+	bool "connect-joins-group"
+	default n
+	select WZ_CAP_MULTICAST_TRANSPORT
+	help
+	  A connect locator that names a group joined as the session's one transport, under the connect-joins-group policy (wz-own). Off, as zenoh-pico's connect has no multicast link, such a locator is dialled as a unicast UDP endpoint and a group is joined only from the listen locator.
+	  Exported by: pico.
+
 config WZ_CAP_GROUP_SHARED_PORT
 	bool "group-shared-port"
 	default n

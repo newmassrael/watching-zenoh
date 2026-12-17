@@ -1,0 +1,8 @@
+summary = '''
+One capability a build may carry: connect-joins-group, the connect-joins-group policy's on, where
+a connect locator that names a group is joined as the session's one transport. Off, as in the
+zenoh-pico preset, such a locator is dialled as a unicast UDP endpoint, a group is joined only from
+the listen locator, and a policy that states on is refused.
+'''
+change = "addition"
+adds = ["connect-joins-group"]

@@ -252,6 +252,15 @@ multicast-transport = [
 multicast-beside-unicast = [
     "wz-capi-coop?/multicast-beside-unicast",
 ]
+# `connect-joins-group`: a connect locator that names a group joined as the session's one
+# transport, under the session's policy of the same name (wz-own). Off, as zenoh-pico's connect
+# opens no multicast link (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(`), such
+# a locator is dialled as a unicast UDP endpoint, and a group is joined only from the listen
+# locator: the library links no reading of a group off the connect locators.
+connect-joins-group = [
+    "multicast-transport",
+    "wz-session-core/carries-connect-joins-group",
+]
 # `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
 # sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
 # feature of the same name) (wz-own). Off, as zenoh-pico has none of it, a later group on an
@@ -1999,6 +2008,7 @@ pinning-lock = [
     "group-tx-coalesce",
     "group-rx-burst",
     "multicast-beside-unicast",
+    "connect-joins-group",
     "group-shared-port",
     "session-groups",
     "advanced-source-retention",
