@@ -58,11 +58,16 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
   (2026-12-17: the dissection library, twice). A form of a presubmit lane (`lanes.toml`'s `tier`)
   must resolve every package that build compiles with that build's features; Layer C1bf's
   `library` configuration is one. A workspace of its own is built alone by whoever builds it.
+* **The consumer shapes** (`consumer_shapes`): each shape a member's manifest declares a program
+  outside the workspace builds it in (`[[package.metadata.wz.consumer-shapes]]`: its features,
+  default set and profile) is built so by a presubmit form too; Layer C1bf's `consumer-<name>`
+  configuration builds and links it.
 
 ## The verdict
 
-A shipped library no presubmit form builds alone (`ALONE <dir>`) fails, and no list holds it: a
-landing it lets through ships a library no one compiled. A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
+A shipped library no presubmit form builds alone (`ALONE <dir>`) and a declared consumer shape no
+presubmit form builds (`SHAPE <dir> <name>`) fail, and no list holds them: a landing they let
+through ships a build no one compiled. A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
 (`<dir> <feature> on|off`), a program that spawns cargo from an argv list no reader names
 (`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way or `FORMLESS_SPAWNERS` says
 why no lane builds one of its), or a lane's or a hosted job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
@@ -128,6 +133,76 @@ LIBRARY_LABEL = "library"
 #: What the program that links a shipped library asks of its package: the library target, the
 #: default features, no dev-dependency.
 CONSUMER_ASK = lane_graph.Ask(frozenset(), True, frozenset({"lib"}), False)
+#: The prefix of the label of a shape a manifest declares a consumer builds its package in
+#: (`CONSUMER_PREFIX` of the planner), and the keys such a shape may hold.
+CONSUMER_PREFIX = "consumer-"
+SHAPE_KEYS = frozenset({"name", "features", "default-features", "profile"})
+_SHAPE_NAME = re.compile(r"[a-z0-9-]+\Z")
+
+
+class Shape(NamedTuple):
+    """A shape a program outside the workspace builds a package in
+    (`[[package.metadata.wz.consumer-shapes]]`): its name, features, default set and profile."""
+    name: str
+    features: tuple[str, ...]
+    default: bool
+    profile: str
+
+    @property
+    def label(self) -> str:
+        return CONSUMER_PREFIX + self.name
+
+    def args(self) -> list[str]:
+        """The arguments of its `cargo build` after the package, as the planner writes them."""
+        out = [] if self.profile == "dev" else ["--release"] if self.profile == "release" \
+            else [f"--profile={self.profile}"]
+        if not self.default:
+            out.append("--no-default-features")
+        if self.features:
+            out.append(f"--features={','.join(self.features)}")
+        return out
+
+    def ask(self) -> lane_graph.Ask:
+        """What its build asks of the package: its library and binaries, no dev-dependency."""
+        return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
+
+
+def consumer_shapes(manifest: dict, declared: Iterable[str]) -> list[Shape]:
+    """The shapes a manifest declares a consumer builds its package in, as the planner reads them
+    (`consumer_shapes` of allfeat_clippy_plan.rs); a ValueError says what of one does not read."""
+    listed = ((manifest.get("package") or {}).get("metadata") or {}).get("wz") or {}
+    listed = listed.get("consumer-shapes") if isinstance(listed, dict) else None
+    if listed is None:
+        return []
+    if not isinstance(listed, list):
+        raise ValueError("`consumer-shapes` is no list of tables")
+    known = set(declared)
+    out: list[Shape] = []
+    for shape in listed:
+        if not isinstance(shape, dict):
+            raise ValueError("a consumer shape is no table")
+        if set(shape) - SHAPE_KEYS:
+            raise ValueError(f"a consumer shape has the key `{sorted(set(shape) - SHAPE_KEYS)[0]}`, which no shape reads")
+        name = shape.get("name")
+        if not isinstance(name, str) or not _SHAPE_NAME.match(name):
+            raise ValueError(f"a consumer shape's name {name!r} is not lower-case letters, digits and `-`")
+        if any(s.name == name for s in out):
+            raise ValueError(f"two consumer shapes are named `{name}`")
+        profile = shape.get("profile", "dev")
+        default = shape.get("default-features", True)
+        features = shape.get("features", [])
+        if not isinstance(profile, str) or not profile:
+            raise ValueError(f"the consumer shape `{name}`'s `profile` is no profile name")
+        if not isinstance(default, bool):
+            raise ValueError(f"the consumer shape `{name}`'s `default-features` is no boolean")
+        if not isinstance(features, list) or not all(isinstance(x, str) for x in features):
+            raise ValueError(f"the consumer shape `{name}`'s `features` is no list of names")
+        unknown = [x for x in features if x not in known]
+        if unknown:
+            raise ValueError(f"the consumer shape `{name}` names the feature `{unknown[0]}`, which the package "
+                             "does not declare")
+        out.append(Shape(name, tuple(features), default, profile))
+    return out
 
 
 def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
@@ -433,8 +508,9 @@ def declared_package(name: str, manifest: dict) -> dict:
 def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
     """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies, as its
     planner deals them (`allfeat_clippy_plan`): each declared set of each member, and the member as
-    it builds alone where it declares a feature, and its library alone where it ships one
-    (`ships_a_library`). A manifest whose sets do not read is unread."""
+    it builds alone where it declares a feature, its library alone where it ships one
+    (`ships_a_library`), and each shape its manifest declares a consumer builds it in, built
+    (`consumer_shapes`). A manifest whose sets or shapes do not read is unread."""
     import doc_feature_sets as sets
 
     out: list[tuple[str, str]] = []
@@ -454,6 +530,13 @@ def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], l
             asked = [*asked, (LIBRARY_LABEL, ["--lib"])]
         out += [(f"{p.name} {label}", f"cd {ws.root or '.'}\ncargo clippy -p {p.name} {' '.join(args)} -- -D warnings\n")
                 for label, args in asked]
+        try:
+            shapes = consumer_shapes(manifest, package["features"])
+        except ValueError as err:
+            unread.append(f"UNREAD lane {PLAN_LANE}: the consumer shapes of {p.name}: {err}")
+            continue
+        out += [(f"{p.name} {s.label}", f"cd {ws.root or '.'}\ncargo build -p {' '.join([p.name, *s.args()])}\n")
+                for s in shapes]
     return out, unread
 
 
@@ -469,11 +552,13 @@ def _resolves_as(tree, ws: lane_graph.Workspace, form: Form, want: dict) -> bool
     return all(got.get(k) == on for k, on in want.items())
 
 
-def alone_findings(tree, ws: lane_graph.Workspace, forms: Iterable[Form], tiers: dict[str, str]) -> list[str]:
+def consumer_findings(tree, ws: lane_graph.Workspace, forms: Iterable[Form], tiers: dict[str, str]) -> list[str]:
     """`ALONE <dir>` for each member of `ws` that ships a library (`ships_a_library`) and no form
-    of a presubmit lane builds as the program that links it does: one that resolves each package
-    `CONSUMER_ASK` of the member compiles with the features that build gives it. A form is a
-    lane's where its source is `lane <id> ...`; `tiers` is each lane's tier."""
+    of a presubmit lane builds as the program that links it does, and `SHAPE <dir> <name>` for each
+    shape its manifest declares a consumer builds it in (`consumer_shapes`) that no such form
+    builds: a form that resolves each package that build compiles with the features the build
+    gives it. A form is a lane's where its source is `lane <id> ...`; `tiers` is each lane's
+    tier. A shape that does not read is the plan's to say (`plan_texts`)."""
     def presubmit(source: str) -> bool:
         words = source.split()
         return len(words) > 1 and words[0] == "lane" and tiers.get(words[1]) == "presubmit"
@@ -482,13 +567,23 @@ def alone_findings(tree, ws: lane_graph.Workspace, forms: Iterable[Form], tiers:
     out: list[str] = []
     for key in ws.members:
         p = ws.packages[key]
-        if not ships_a_library(lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")):
-            continue
-        alone = lane_graph.feature_sets(tree, ws, {key: CONSUMER_ASK})
-        if any(_resolves_as(tree, ws, f, alone) for f in gating if key in f.keys):
-            continue
-        out.append(f"ALONE {p.dirs[0]}: no presubmit lane builds {p.name}'s library as the program that "
-                   f"links it does (`-p {p.name} --lib`, its default features, no dev-dependency)")
+        manifest = lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")
+        wants: list[tuple[lane_graph.Ask, str]] = []
+        if ships_a_library(manifest):
+            wants.append((CONSUMER_ASK, f"ALONE {p.dirs[0]}: no presubmit lane builds {p.name}'s library as the "
+                                        f"program that links it does (`-p {p.name} --lib`, its default features, "
+                                        "no dev-dependency)"))
+        try:
+            shapes = consumer_shapes(manifest, declared_package(p.name, manifest)["features"])
+        except ValueError:
+            shapes = []
+        wants += [(s.ask(), f"SHAPE {p.dirs[0]} {s.name}: no presubmit lane builds {p.name} in the shape its "
+                            f"manifest declares a consumer builds it in (`cargo build -p "
+                            f"{' '.join([p.name, *s.args()])}`)") for s in shapes]
+        for ask, finding in wants:
+            want = lane_graph.feature_sets(tree, ws, {key: ask})
+            if not any(_resolves_as(tree, ws, f, want) for f in gating if key in f.keys):
+                out.append(finding)
     return out
 
 
@@ -649,7 +744,7 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     unread += image_findings(images(tree.text(SIZE_VERDICT)), action_runs(tree.text(BX_TOML)),
                              image_builds(tree.text(SIZE_IMAGE)), cases)
     if PLAN_ROOT in spaces:
-        unread += alone_findings(tree, spaces[PLAN_ROOT], forms, {i: d.tier for i, d in ctx.decls.items()})
+        unread += consumer_findings(tree, spaces[PLAN_ROOT], forms, {i: d.tier for i, d in ctx.decls.items()})
     unread += formless_findings(UNNAMED)
     arms = population(tree, spaces)
     built = compiled(tree, spaces, forms)
@@ -787,7 +882,8 @@ def selftest() -> int:
         "w/Cargo.toml": '[workspace]\nmembers = ["bare", "both", "pick"]\n',
         "w/bare/Cargo.toml": '[package]\nname = "bare"\nversion = "0.1.0"\n',
         "w/both/Cargo.toml": '[package]\nname = "both"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib", "rlib"]\n\n'
-                             '[features]\na = []\n',
+                             '[[package.metadata.wz.consumer-shapes]]\nname = "app"\nfeatures = ["a"]\n'
+                             'default-features = false\nprofile = "release"\n\n[features]\na = []\n',
         "w/pick/Cargo.toml": '[package]\nname = "pick"\nversion = "0.1.0"\n\n[package.metadata.wz-docs]\n'
                              'feature-sets = [\n    { name = "heap", except = ["slot"] },\n'
                              '    { name = "slot", except = ["heap"], clippy-targets = ["--lib"] },\n]\n\n'
@@ -812,12 +908,15 @@ def selftest() -> int:
               "both all": "cargo clippy -p both --all-targets --all-features -- -D warnings",
               "both default": "cargo clippy -p both --all-targets -- -D warnings",
               "both library": "cargo clippy -p both --lib -- -D warnings",
+              "both consumer-app": "cargo build -p both --release --no-default-features --features=a",
               "pick heap": f"cargo clippy -p pick --all-targets {held(['default', 'heap', 'bare'])} -- -D warnings",
               "pick slot": f"cargo clippy -p pick --lib {held(['slot', 'bare'])} -- -D warnings",
               "pick default": "cargo clippy -p pick --all-targets -- -D warnings"}, (calls, unread))
     shipping = MemoryTree({
         "w/Cargo.toml": '[workspace]\nmembers = ["lib", "dep", "plain"]\n',
         "w/lib/Cargo.toml": '[package]\nname = "lib"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib"]\n\n'
+                            '[[package.metadata.wz.consumer-shapes]]\nname = "app"\nfeatures = ["fast"]\n'
+                            'profile = "release"\n\n[features]\nfast = ["dep/extra"]\n\n'
                             '[dependencies]\ndep = { path = "../dep" }\n\n'
                             '[dev-dependencies]\ndep = { path = "../dep", features = ["extra"] }\n',
         "w/plain/Cargo.toml": '[package]\nname = "plain"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
@@ -831,17 +930,37 @@ def selftest() -> int:
     tested = Form("lane T", "w", (lib,), lane_graph.Ask(frozenset(), True))
     linked = Form("lane T library", "w", (lib,), CONSUMER_ASK)
     late = Form("lane P", "w", (lib,), CONSUMER_ASK)
+    shaped = Form("lane T consumer-app", "w", (lib,), Shape("app", ("fast",), True, "release").ask())
     tiers = {"T": "presubmit", "P": "postsubmit"}
-    alone = alone_findings(shipping, sws, [tested], tiers)
+    alone = consumer_findings(shipping, sws, [tested, shaped], tiers)
     # Red if a test build, whose dev-dependency turns `extra` on, is taken for the library's own
     # build, or if a member that ships no library is held to one.
     check("a shipped library that only its tests build is a finding, and an rlib is none",
           len(alone) == 1 and alone[0].startswith("ALONE w/lib: no presubmit lane builds lib's library"), alone)
-    check("a presubmit build of the library alone holds it",
-          alone_findings(shipping, sws, [tested, linked], tiers) == [],
-          alone_findings(shipping, sws, [tested, linked], tiers))
+    check("a presubmit build of the library alone and of its shape holds both",
+          consumer_findings(shipping, sws, [tested, linked, shaped], tiers) == [],
+          consumer_findings(shipping, sws, [tested, linked, shaped], tiers))
     # Red if a postsubmit lane's build is read as one that gates a landing.
-    check("a postsubmit lane's build of it does not", len(alone_findings(shipping, sws, [late], tiers)) == 1)
+    check("a postsubmit lane's build of it does not",
+          len(consumer_findings(shipping, sws, [late, shaped], tiers)) == 1)
+    shapeless = consumer_findings(shipping, sws, [linked, tested], tiers)
+    # Red if a build of another feature set (the library's default, or its tests', which turn
+    # `extra` on as `fast` does) is taken for the declared shape, which names `fast`.
+    check("a declared shape no presubmit form builds in its features is a finding",
+          len(shapeless) == 1 and shapeless[0].startswith("SHAPE w/lib app: no presubmit lane builds lib")
+          and "cargo build -p lib --release --features=fast" in shapeless[0], shapeless)
+    for bad, says in [({"name": "x", "features": ["gone"]}, "`gone`"), ({"name": "X"}, "lower-case"),
+                      ({"name": "x", "target": "y"}, "`target`"), ({"name": "x", "profile": True}, "`profile`")]:
+        try:
+            consumer_shapes({"package": {"metadata": {"wz": {"consumer-shapes": [bad]}}}}, ["fast"])
+            check(f"a consumer shape refused for {says}", False)
+        except ValueError as err:
+            check(f"a consumer shape refused for {says}", says in str(err), str(err))
+    try:
+        consumer_shapes({"package": {"metadata": {"wz": {"consumer-shapes": [{"name": "x"}, {"name": "x"}]}}}}, [])
+        check("two shapes of one name are refused", False)
+    except ValueError as err:
+        check("two shapes of one name are refused", "two consumer shapes" in str(err), str(err))
 
     holed = MemoryTree({**{p: planned.text(p) for p in planned.entries},
                         "w/pick/Cargo.toml": planned.text("w/pick/Cargo.toml").replace('except = ["heap"]',

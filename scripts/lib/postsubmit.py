@@ -124,6 +124,14 @@ after another (`schedule-ready`, which reads the sheriff's records of main's fir
 0 then); only after it says so does the workflow leave the push for a daily run at 00:00 UTC and a
 manual one. Asked in another clone it answers nothing, as those records are not the sheriff's.
 
+## The images of each landing
+
+Every clone, not the sheriff's alone, reads the four images a landing is judged by at each landing
+since the last one read, against its first parent (`scripts/lib/landing_size.py`,
+docs/design/size-per-landing.md): `scripts/postsubmit.sh` runs the size lane at each commit whose
+reading the store does not hold, recorded in the mode `reading`, and the records go under
+`postsubmit/<landing>/size/`, which `newest_record` does not read.
+
 ## What it holds
 
 A plan of a tip asks for an analysis of every lane, and an analysis holds what it read: the planner
@@ -150,7 +158,7 @@ It moves no branch and reverts nothing: a red on main is a debt paid in a round 
 Usage:
     python3 scripts/lib/postsubmit.py plan --head <tip> [--only <ids>] [--ids-out <file>]
     python3 scripts/lib/postsubmit.py units --head <commit> --ids <ids>
-    python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect \\
+    python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect|reading \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
     python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --results <file> --out <file>
     python3 scripts/lib/postsubmit.py close --head <tip> [--only <ids>] [--red-out <file>]
@@ -187,9 +195,10 @@ LANE_DIGEST = Path(__file__).resolve().with_name("lane_digest.py")
 #: The tips' records and the kept logs, beside the lanes' directories of the store.
 TIPS_DIR = "postsubmit"
 LOGS_DIR = "logs"
-#: The mode a receipt carries: a tip's run, a failed lane's confirmation at the tip, or one lane
-#: run on a landing between two tips.
-RECORD_MODES = ("postsubmit", "confirm", "bisect")
+#: The mode a receipt carries: a tip's run, a failed lane's confirmation at the tip, one lane run on
+#: a landing between two tips in a culprit search, or the size lane run at a landing or its first
+#: parent for the landing's reading (scripts/lib/landing_size.py).
+RECORD_MODES = ("postsubmit", "confirm", "bisect", "reading")
 TIP_SCHEMA = 1
 #: Exit codes of `close` and `show`: every lane passed; a lane is red or unmeasured; usage or a
 #: store that cannot be read; no lane is red and a lane is flaky; the tip has no record (`show`).

@@ -2414,6 +2414,13 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1tw/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1tw
 
+      - name: Layer C1ls — the four images a landing is judged by, read
+        # The fleet's postsubmit tier reads this lane's log at each landing and its first parent
+        # (docs/design/size-per-landing.md); this step wires it into hosted CI (unwired_lane_lint.py),
+        # on each shard, as C1tw: the shard whose C1cs built a case reads it again from its directory.
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1ls/{0}', matrix.shard)) }}
+        run: bash scripts/run-ci.sh --layer C1ls
+
       - name: Layer C1uw — the release library's frames, read by a debugger from its debug file
         # A probe library of the release form, packaged as the C library is, walked by GDB (the
         # apt list of this job): seconds, so each shard runs it, as each runs C1tw.
