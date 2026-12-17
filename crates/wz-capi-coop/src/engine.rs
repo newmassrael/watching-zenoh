@@ -21100,7 +21100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         hand.state.engine.ledger.owe_leg_due(due);
-        let row = tables(&hand.state.app).pending_get(begun.request);
+        let row = tables(&hand.state.app).pending_get(begun.request());
         // The engine took the get: its callback, let go of with no end noted
         // from here, is told closed.
         if let Some((_, row)) = row {

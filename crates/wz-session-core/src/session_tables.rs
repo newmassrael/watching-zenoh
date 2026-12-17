@@ -3958,16 +3958,21 @@ pub struct PendingGetAsk<'k> {
     pub told: crate::reply_sink::DeadlineTold,
 }
 
-/// A get begun: its row, the request id its row is found by, and the id each leg's ask carries.
+/// A get begun: its row, and the id each leg's ask carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetBegun {
     /// Its row.
     pub handle: PendingGetHandle,
-    /// The request id.
-    pub request: RequestId,
     /// What each leg carries and each answer names: a query's request id, a liveliness
     /// snapshot's Interest id.
     pub asked: u32,
+}
+
+impl GetBegun {
+    /// The request id its row is found by ([`request_of`]).
+    pub fn request(&self) -> RequestId {
+        request_of(self.handle)
+    }
 }
 
 /// Which ids a key expression declaration of the session's own may take
@@ -7092,19 +7097,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             callback: Latched::new(callback),
         });
         self.lower_get_due(deadline);
-        let request = request_of(handle);
         #[cfg(feature = "liveliness-get")]
         let asked = match kind {
-            GetKind::Query => request,
+            GetKind::Query => request_of(handle),
             GetKind::Snapshot => interest,
         };
         #[cfg(not(feature = "liveliness-get"))]
-        let asked = request;
-        Ok(GetBegun {
-            handle,
-            request,
-            asked,
-        })
+        let asked = request_of(handle);
+        Ok(GetBegun { handle, asked })
     }
 
     /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
