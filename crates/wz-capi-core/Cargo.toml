@@ -1189,6 +1189,8 @@ wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
 
 [dev-dependencies]
+# A peer's declarations, built apart from the session's writer, which a test's peer pushes.
+wz-session-core-test-support = { path = "../wz-session-core-test-support" }
 # For `free_port()`, the workspace's one source of a loopback port no other caller in the
 # process has been given. The drive tests' own bind-read-drop probe let two of their threads be
 # handed one number; on Windows both listeners then bind it, because a wz listener sets

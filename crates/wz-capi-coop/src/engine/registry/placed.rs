@@ -679,16 +679,10 @@ mod tests {
 
         /// Declare to the face at `row` its peer's subscriber `sub` of `key`.
         fn declare(&mut self, row: *mut FaceRow, sub: u64, key: &str) {
-            use wz_session_core::declare_build::build_declare_subscriber;
+            use wz_session_core_test_support as fx;
             // SAFETY: the row's peer's tables are whole, reached by this call alone.
             let peer = unsafe { FaceRow::peer_at(row) };
-            let declare = build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                sub,
-                0,
-                Some(key),
-            )
-            .expect("a declaration");
+            let declare = fx::stamped(fx::declare(fx::decl_subscriber(sub, 0, Some(key))));
             let views = peer.views_mut();
             self.app.remote_subscribers.dispatch_declare(
                 views.remote.into_subscribers(),

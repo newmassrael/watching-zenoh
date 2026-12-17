@@ -4044,6 +4044,7 @@ dependencies = [
  "wz-runtime-posix",
  "wz-session-control",
  "wz-session-core",
+ "wz-session-core-test-support",
  "wz-session-mcu",
  "wz-shm-host",
  "wz-tls-mbedtls",
@@ -4069,6 +4070,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "wz-session-core-test-support",
  "wz-session-wire-fixtures",
  "wz-shm-host",
 ]

@@ -16215,10 +16215,8 @@ mod face_match_tests {
     #[tokio::test]
     async fn a_listener_counts_the_subscribers_a_pico_peer_pushes_on_accept() {
         use wz_runtime_tokio_test_support::{establish_pair_with_responder_engine, hand_responder};
-        use wz_session_core::declare_build::{
-            build_declare_final_reply, build_declare_subscriber_reply_with_id,
-        };
         use wz_session_core::network_message::NetworkMessage;
+        use wz_session_core_test_support as fx;
         let mut verdicts = Vec::new();
         for (listener_first, stamped) in
             [(false, true), (true, true), (false, false), (true, false)]
@@ -16255,17 +16253,11 @@ mod face_match_tests {
                         return;
                     }
                     let pushed = [
-                        build_declare_subscriber_reply_with_id(
-                            wz_session_core::policy::DeclareQosExt::Stamped,
+                        fx::stamped(fx::answering(
+                            fx::declare(fx::decl_subscriber(1, 0, Some("demo/example/**"))),
                             0,
-                            1,
-                            "demo/example/**",
-                        )
-                        .expect("the pushed subscriber encodes"),
-                        build_declare_final_reply(
-                            wz_session_core::policy::DeclareQosExt::Stamped,
-                            0,
-                        ),
+                        )),
+                        fx::stamped(fx::answering(fx::declare(fx::decl_final()), 0)),
                     ];
                     for declare in pushed {
                         peer.send_network_message(

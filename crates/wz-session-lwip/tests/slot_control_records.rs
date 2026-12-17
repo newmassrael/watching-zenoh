@@ -320,22 +320,28 @@ fn frame_wire(sn: u64, chain: &[u8], payload: &[u8]) -> Vec<u8> {
 
 /// The kinds of record this file sends, as the bytes of one network message.
 mod record {
-    use wz_session_core::declare_build::{
-        build_declare_final, build_declare_kexpr, build_declare_subscriber,
-        build_undeclare_subscriber,
-    };
+    use wz_codecs::wire_const;
     use wz_session_core::interest_build::{build_interest_final, build_interest_subscribers};
     use wz_session_core::response_final_build::build_response_final;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::wire_id::{ExprId, RequestId};
 
-    /// The bytes of an owned `Declare`, through the borrowed view that owns the
-    /// encoder.
-    fn declare_bytes(declare: &wz_session_core::transport_profile::owned::DeclareOwned) -> Vec<u8> {
-        declare
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec()
+    /// `value` as the protocol's variable-length integer, onto `wire`.
+    fn vle(wire: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            wire.push((value as u8 & 0x7f) | 0x80);
+            value >>= 7;
+        }
+        wire.push(value as u8);
+    }
+
+    /// A `Declare` as zenoh writes it around `body`: the envelope's header with the flag of its
+    /// extension chain, the one `ext_qos` of a declaration (id 1 in a z64, priority Control and
+    /// congestion control Block: `0x08`), then the declaration.
+    fn declare_bytes(body: &[u8]) -> Vec<u8> {
+        let mut wire = vec![wire_const::N_MID_DECLARE | 0x80, 0x21, 0x08];
+        wire.extend_from_slice(body);
+        wire
     }
 
     /// The bytes of an owned `Interest`.
@@ -348,53 +354,46 @@ mod record {
             .encode_to_vec()
     }
 
-    /// A `DeclKexpr` binding `id` to `suffix`.
+    /// The key `suffix` after the keyexpr id `mapping` (0 for a literal key), as a declaration
+    /// names it: the id, the suffix's length, the suffix.
+    fn key(body: &mut Vec<u8>, mapping: ExprId, suffix: &str) {
+        vle(body, u64::from(mapping));
+        vle(body, suffix.len() as u64);
+        body.extend_from_slice(suffix.as_bytes());
+    }
+
+    /// A `DeclKexpr` binding `id` to `suffix`: its header carries `N`, the key's suffix.
     pub fn alias(id: ExprId, suffix: &str) -> Vec<u8> {
-        declare_bytes(
-            &build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, id, suffix)
-                .expect("a DeclKexpr"),
-        )
+        let mut body = vec![wire_const::D_MID_KEXPR | wire_const::FLAG_D_N];
+        vle(&mut body, u64::from(id));
+        key(&mut body, 0, suffix);
+        declare_bytes(&body)
     }
 
     /// A `DeclSubscriber` of `id` on the literal `suffix`.
     pub fn subscriber(id: u64, suffix: &str) -> Vec<u8> {
-        declare_bytes(
-            &build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                id,
-                0,
-                Some(suffix),
-            )
-            .expect("a DeclSubscriber"),
-        )
+        subscriber_on_alias(id, 0, suffix)
     }
 
-    /// A `DeclSubscriber` of `id` on `suffix` under the alias `mapping`.
+    /// A `DeclSubscriber` of `id` on `suffix` under the alias `mapping`: its header carries
+    /// `N`, the key's suffix, and `M` (`0x40`), a key of the sender's own table.
     pub fn subscriber_on_alias(id: u64, mapping: ExprId, suffix: &str) -> Vec<u8> {
-        declare_bytes(
-            &build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                id,
-                mapping,
-                Some(suffix),
-            )
-            .expect("a DeclSubscriber"),
-        )
+        let mut body = vec![wire_const::D_MID_SUBSCRIBER | wire_const::FLAG_D_N | 0x40];
+        vle(&mut body, id);
+        key(&mut body, mapping, suffix);
+        declare_bytes(&body)
     }
 
     /// An `UndeclSubscriber` of `id`.
     pub fn undeclare_subscriber(id: u64) -> Vec<u8> {
-        declare_bytes(&build_undeclare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            id,
-        ))
+        let mut body = vec![wire_const::D_MID_UNDECL_SUBSCRIBER];
+        vle(&mut body, id);
+        declare_bytes(&body)
     }
 
     /// A `DeclFinal`.
     pub fn declare_final() -> Vec<u8> {
-        declare_bytes(&build_declare_final(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-        ))
+        declare_bytes(&[wire_const::D_MID_FINAL])
     }
 
     /// A subscriber `Interest` on the literal `suffix`, for the current
@@ -504,11 +503,9 @@ fn one_record(
     )
 }
 
-/// What the session's reply sink still allocates to answer a CURRENT interest: it
-/// builds the owned `Declare` that carries the terminating `Final`
-/// (`declare_build::build_declare_final_reply`), whose envelope extension chain is a
-/// heap list. That is the drain of the staged answer, not the receive of the
-/// interest, and it is the one allocation a frame of control records has left.
+/// The most the session's reply sink may allocate to answer a CURRENT interest: the
+/// drain of the staged answer, not the receive of the interest, and the one
+/// allocation a frame of control records is allowed.
 const ANSWER_BUILD_ALLOCATIONS: usize = 1;
 
 /// A frame of every control kind this file sends costs the heap nothing on the slot

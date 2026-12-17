@@ -1858,6 +1858,9 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
+# A peer's declarations, built apart from the session's writer: what a test hands the engine as
+# a face's peer declared it, and what a test's stand-in peer sends.
+wz-session-core-test-support = { path = "../wz-session-core-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
 # The network a group test enters for itself (`enter_network`): the host's group tests
