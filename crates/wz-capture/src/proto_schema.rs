@@ -284,27 +284,6 @@ pub(crate) fn read_set(files: &[ProtoFile<'_>]) -> Result<SchemaSet, ProtoDiagno
     SchemaSet::read(files)
 }
 
-/// How many times this thread read a set of `.proto` files.
-#[cfg(test)]
-pub(crate) mod readings {
-    use core::cell::Cell;
-
-    std::thread_local! {
-        static TAKEN: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn count() {
-        TAKEN.with(|taken| taken.set(taken.get() + 1));
-    }
-
-    /// The readings `run` makes, and what it returns.
-    pub(crate) fn during<T>(run: impl FnOnce() -> T) -> (usize, T) {
-        let before = TAKEN.with(Cell::get);
-        let out = run();
-        (TAKEN.with(Cell::get) - before, out)
-    }
-}
-
 /// Refuse a key pattern no declaration line can hold. What else is wrong with
 /// one is the installer's to say.
 fn check_key_pattern(key_pattern: &str) -> Result<(), ProtoDiagnostic> {
@@ -473,5 +452,26 @@ impl NameSink for Emitter {
         self.text.push_str(name);
         self.text.push('\n');
         Ok(())
+    }
+}
+
+/// How many times this thread read a set of `.proto` files.
+#[cfg(test)]
+pub(crate) mod readings {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static TAKEN: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        TAKEN.with(|taken| taken.set(taken.get() + 1));
+    }
+
+    /// The readings `run` makes, and what it returns.
+    pub(crate) fn during<T>(run: impl FnOnce() -> T) -> (usize, T) {
+        let before = TAKEN.with(Cell::get);
+        let out = run();
+        (TAKEN.with(Cell::get) - before, out)
     }
 }
