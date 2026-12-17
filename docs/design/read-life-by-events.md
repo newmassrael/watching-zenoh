@@ -116,6 +116,7 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 | L5 | WW-R2's rest, folded into this replacement: the read waits for no send (section 4.1). A placing whose try finds the face's send place held is left to the place, one word the place's holder carries out as it lets go, waking the read through the reader the place keeps whether or not it holds parts; the look that wakening brings places the link | `Session::owe_placing` (62 B), the placing a look owed its next (`FaceRecord::handshake_owed`, the life's due armed again at once for it, and the look's wait for the place that followed) | a handshake begun while a send holds the place is placed by the look the place's holder wakes the read for, with no look waiting and no due armed for it; a holder of the empty place wakes the read too |
 | L6 | the link a port's take hands a face row placed by the same hand-off (section 4.1): the taken link waits in the face's record as a dial's made link does (`MadeLink`), and its one placing is the look's try | the take's wait for the face's send place, and before it for the session's send lock, ahead of the session's lock (`Session::take_link`'s `hold_for_placing`), and the test hook at that wait (`Takes::before_placing_wait`) | a link taken while a send holds its row's place is left to it, no face up while held, and placed by the look the holder wakes the read for; a taken link whose session is not made takes its face out |
 | L7a | a lost joined link's parts let go of by the same hand-off (section 4.2): the read tries the place of the face the link joined, and a held place keeps the parts owed in the link's row (`DirectFace::left`), the table marked owing (`FaceMarks::owes_parts`), a tell left to the place; the session's entry pays what is owed by a try again (`Session::pay_owed_parts`), and a placing into an owing row waits for that payment (`Session::begin_handshake`) | the read's wait for the face's place after the session's lock as a joined link is lost (`DirectFace::let_go`'s `hold_for_placing`), the flag that carried the loss past the lock (`DirectIo::lost_joined`), the let go after the lock in `Session::look` and `Session::close_row`, and the turn kept for it (`Session::let_go_turn`) | a joined link lost while a send holds its face's place: the read returns, the row owes the parts, a link taken into the row begins no handshake until the place is let go of, then is placed; a joined link lost with its face: the place's let go wakes the reader and the parts are paid |
+| L7b | an answer the read owes a link, and in the form of one send place the session's send lock before it, taken by a try (section 4.3): a held place keeps the answer in the face's owed mark or its query's row and is told; a held send lock is left a tell in its own word | the read's wait for the face's place in `Session::send_owed_at` and `Session::keep_refused_final`, and the wait for the session's send lock before it (`PlaceTurn`'s `SendHeld` taken by a wait) | an answer owed while a send holds its face's place is sent by the pass the holder wakes, with the read never waiting; in the form of one send place, a read that finds the send lock held returns and is woken by its let go |
 
 ### 4.1 The read waits for no send (L5)
 
@@ -193,6 +194,43 @@ payment; (2) the joined link lost in the same look the face ends, the parts neve
 A group's row keeps its own wait for its send half; part (c) of this step, the group's lane, takes
 it under the same rule.
 
+### 4.3 A send's turn the read needs is taken by a try (L7b)
+
+What the read still waits for after L7a is a send's: an answer it owes a link (a held reply, a
+refused Request's Final, a Final left in its query's row: `Session::send_answers_owed`,
+`Session::keep_refused_final`) is written under the face's send place, waited for, and, in the
+form where the faces share one send place (`wz_send_lock`), under the session's send lock, waited
+for before it (`PlaceTurn`, `Session::send_held`). L7b takes both by a try.
+
+The place: a try that finds the face's place held leaves the answer where it is already kept, the
+face's owed mark (`owed::OwesMark`) or its query's row, and a tell to the place
+(`FaceSite::tell_reader_or_next`); the pass the holder's let go wakes sends it
+(`Session::send_answers_owed` at the walk's start). A refused Final whose place is held goes to its
+query's row, as one whose link went does. Nothing new is kept: the marks and the row are the ones
+the reader keeps for a link with no room.
+
+The send lock: the same device. A read that finds the lock held leaves a tell and returns; the
+holder carries the tell out as it lets go (`SendHeld`'s drop), after the release, by the fence pair
+of `FaceSite::leave` and `FaceSite::after_let_go`, waking the session's reader (the waker
+`FaceSite::know_reader` told the dial role's row). Where the tell is kept decides the room:
+
+| where | room | why not |
+|---|---:|---|
+| a byte of its own beside the lock | 4 B a session: the lock is two 32-bit words (`wz_host_sync::RawLock`'s `state` and `taken`), so a byte beside it pads to a third | grows RAM |
+| a bit of the lock's word | 0 | the word's bits above its three flags count its sleepers (`SLEEPER`), and the lock is the host crate's, shared by every place: a bit taken there is taken from every lock |
+| a bit of the read's own word, the dial role's row's marks (`FaceMarks`), as L7a's `OWES_PARTS_BIT` | 0 | chosen |
+
+So the tell is `FaceMarks`' bit, which only a read sets and only a send lock's let go clears: a
+build asserts at compile time that it is disjoint from the word's other bits and that the marks take
+no more room than before (`size_of` and `align_of` of `FaceMarks` equal to its word's).
+
+A group's row keeps its own wait for its send half (`Session::answer_owed`,
+`Session::group_row_place`); part (c), the group's lane, takes it under the same rule.
+
+Loom targets for the own-kernel lane: (1) a read's try of the send lock against its let go, the
+tell never lost; (2) an owed answer left to a held place against the place's let go, sent once and
+in order with the replies before it.
+
 ## 5. The estimate
 
 Two readings, which differ, and the step is judged on the image:
@@ -205,12 +243,54 @@ Two readings, which differ, and the step is judged on the image:
 The accept (`accept_at` 1,234 B against zenoh-pico's `_z_tcp_accept`, accept task and `_z_unicast_handshake_listen`)
 and the ticker (1,396 B) are cells of their own, with lanes of their own, not this replacement's.
 
-After L4 the `read_pass` cell still holds `pump` (4,544 B: the pass on the kept set 874 B, `walk_rows`'s
-`next_declared` 884 B, the kept set's `keep` 391 B) and `Session::look` (`look_input` 1,389 B, the carry).
-The next replacement's candidates: the kept set, which a pass whose wait names its rows' entries
-(as L4 (a) names the ports') no longer needs to hold apart from the walk; and the look's body, which
-L1 to L3 left as the one carry of a face's input, against zenoh-pico's `_z_unicast_process_messages`.
-Each step's measurement is the register row's (`deploy/size-steps/register/l3-W1.toml`).
+### 5.1 The next replacement: the standing wait and the read with no look (W2)
+
+The cell: `read_pass` on `pico-api-coop-nostd`, 10,711 B against zenoh-pico's 1,308 B, the main
+session's reading of 2026-12-17 **L**. After L4 it still holds `pump` (4,544 B: the pass on the kept
+set 874 B, `walk_rows`'s `next_declared` 884 B, the kept set's `keep` 391 B) and `Session::look`
+(`look_input` 1,389 B, the carry) **L**.
+
+zenoh-pico's read task, line by line (`src/transport/unicast/read.c` of the reference `8a5b922d52b4`):
+
+| line | what it does | bytes | wz's body for it |
+|---|---|---:|---|
+| `_zp_unicast_read_task_fn` @ `ztu->_common._state == _Z_TRANSPORT_STATE_CLOSED` | a closed transport ends the task | **M** | the pump's closed check |
+| @ `!_z_transport_peer_unicast_slist_is_empty(ztu->_peers)` | no peer: wake again later | **M** | none: the dial role's row is always walked |
+| `_z_unicast_wait_peer_event` @ `_z_socket_wait_iter_t iter = {` | the wait over the peers as the list stands | 80 **L** | the wait gathered under the session's lock (`Session::link_wait`), or the kept set judged steady (`KeptWaits`, `Session::pass_on_kept`) |
+| `_zp_unicast_process_peer_event` @ `curr_peer->_pending = false;` | the peer the wait found, marked on the peer | **M** | `ReadyRows` |
+| @ `peer->flow_buff = _z_zbuf_make(` (three) | a peer's flow buffer | 55 each **L** | the row's receive buffer, made at the placing |
+| @ `_z_connectivity_peer_disconnected(` | the let go of a peer whose read failed | 40 **L** | the loss at the step (L1) |
+
+No line gathers the wait anew or judges whether the last one still holds: the list of peers is the
+wait, changed only where a peer is added or dropped. No line reads what a link brings apart from the
+read that brought it.
+
+W2 makes wz's read the same shape, in two parts, each a step that deletes what it names:
+
+- **(a) The standing wait.** Each row's wait entry is written where the row's wait changes, the
+  events that move `PumpRows::moves` today (a link placed, let go of, come to rest, woken; a port held
+  or let go of as a handshake begins and ends), and the session's own entries and marks (L4) are its
+  dues. The pass waits on the entries as they stand, with no take of the session's lock, and the rows
+  it found are marked found, as `_pending` is. Deletes: `KeptWaits`'s judgement (`judged`,
+  `stepped`, `turned_whole`, `moves`, `begin_pass`, `settle`, `keep`, `hold`, `fresh`,
+  `begin_wait`, `take_set`, `faces_turned`, `Turned`, `OnKept`), `Session::pass_on_kept`,
+  `Session::step_kept`, `Session::goes_on`, `Session::end_at_bound`, `Session::settle_kept`, the gather
+  under the session's lock in `Session::link_wait` (`hold_ports_while_handshaking` as a read,
+  `dues`, `counts_moved`), and `Session::unlent_due_us`'s walk.
+- **(b) The read with no look.** Each input the look reads is told where it happens: a placing left
+  to a place by the row's own entry, which the place's tell wakes (`DirectFace::left` read by the
+  row's turn, not a look); the open by the open, as it opens each row; the dial's answer by its row's
+  entry (L4 (b)); a handshake completed and a link's end by the step that read them (L1); the time by
+  the row's due entry (L2); a group's input where the group's step notes it. Deletes:
+  `Session::look_input`, `DirectFace::next_input`, `LinkSupervisor::read_face`'s classification, and
+  the look's own reading of `dial_opened`.
+
+Targets, per case, R until each step is measured: `pico-api-coop-nostd`, the cell down by at least the
+bodies named above with bytes, 874 + 391 + 1,389 = 2,654 B, to at most 8,057 B; the rest of
+`link_wait`'s gather and of `KeptWaits` is **M**. `pico-client-coop-nostd` holds no kept set (a build
+without `listen` and `group` keeps none): (b) alone, down by `look_input`'s share there, **M**. The
+target of the whole replacement stays zenoh-pico's cell, 1,308 B. Each step's measurement is its
+register row's (`deploy/size-steps/register/l3-W2.toml`).
 
 ## 6. The measurement asked for (L0)
 

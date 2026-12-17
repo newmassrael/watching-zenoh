@@ -1,0 +1,9 @@
+title = "L7b: an answer the read owes, and the send lock before it, taken by a try"
+design = "docs/design/read-life-by-events.md"
+section = "4.3"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+estimate = [0, 100]
+after = ["l3-W1-L7a"]
