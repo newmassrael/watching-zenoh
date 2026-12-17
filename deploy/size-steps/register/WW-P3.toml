@@ -1,0 +1,10 @@
+title = "a slot of a pool and a lent place, two types"
+design = "docs/size/steps/one-give-of-objects.md"
+section = "4"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [40, 150]
+deletes = ["object_slot::Slot::lent"]
+after = ["WW-P1"]
