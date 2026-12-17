@@ -51,7 +51,9 @@ use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryEnvelope, Que
 use crate::driver_loop::InPlaceRecord;
 #[cfg(feature = "request-query")]
 use crate::driver_loop::OwedToProjection;
-use crate::network_message::{RequestExts, RequestRead};
+#[cfg(feature = "request-query")]
+use crate::network_message::RequestExts;
+use crate::network_message::RequestRead;
 use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
 #[cfg(feature = "request-query")]
 use crate::wireexpr_resolve::KeyexprPastBound;

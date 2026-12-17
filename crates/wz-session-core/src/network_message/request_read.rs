@@ -14,8 +14,11 @@ use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::request::RequestView;
 
 use crate::ext_admit::ChainAdmission;
+#[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
 use crate::parse_error::InboundParseError;
 
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 use super::RequestExts;
 use super::RequestRead;
 
@@ -25,10 +28,9 @@ use super::RequestRead;
 /// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Request ([`read_request_view`])
 /// where the session tier, the one reader of them, is compiled. The Request's own entries its
 /// view keeps.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 impl<'f> RequestExts<'f> {
     /// The next entry of the Query's chain.
-    #[cfg(feature = "request-query")]
     #[inline(always)]
     pub(crate) fn keep_query_entry(
         &mut self,
@@ -60,7 +62,10 @@ pub(super) fn read_request_view<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut RequestRead<'f>,
 ) -> Result<(), InboundParseError> {
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     let mut hook = ChainAdmission::request(rules, &mut out.exts);
+    #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+    let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
     let read = RequestView::decode_with(cursor, &mut out.view, &mut hook);
     hook.admitted(read)
 }
@@ -277,6 +282,7 @@ mod tests {
             {
                 continue;
             }
+            #[cfg(feature = "request-query")]
             assert_eq!(read.exts, RequestExts::walked(&read.view), "{shape:02x?}");
             assert_eq!(own_kept(&read.view), own_walked(&read.view), "{shape:02x?}");
             for first in &all {
@@ -292,6 +298,7 @@ mod tests {
                     &mut held,
                 );
                 assert!(again.is_ok(), "{first:02x?} then {shape:02x?}");
+                #[cfg(feature = "request-query")]
                 assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
                 assert_eq!(
                     own_kept(&held.view),

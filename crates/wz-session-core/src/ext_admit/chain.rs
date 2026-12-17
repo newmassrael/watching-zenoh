@@ -97,7 +97,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     /// `None` for a read that keeps none.
     #[cfg(all(
         feature = "codec-frame",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "rx-request",
         feature = "storage-profile",
         any(
@@ -175,7 +175,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             refused: None,
             #[cfg(all(
                 feature = "codec-frame",
-                feature = "codec-request",
+                feature = "request-query",
                 feature = "rx-request",
                 feature = "storage-profile",
                 any(
@@ -210,7 +210,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// emptied first, and filled as the read shows each. The Request's own entries its view keeps.
     #[cfg(all(
         feature = "codec-frame",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "rx-request",
         feature = "storage-profile",
         any(
