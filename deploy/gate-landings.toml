@@ -46,6 +46,7 @@
 "lock-offline-grade.sh" = "5491"
 "lock_form_gate.py" = "5780"
 "merge_drivers.py" = "5569"
+"miri_inventory.py" = "6193"
 "night_dispatch.py" = "4982"
 "no_panic_gate.py" = "5006"
 "nondefault_records.py" = "5750"

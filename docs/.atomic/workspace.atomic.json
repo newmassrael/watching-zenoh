@@ -7820,6 +7820,215 @@
       "carry_forward_bullets": [
         "PR-2, router-egress-one-form."
       ]
+    },
+    "Round 6193": {
+      "decision_summary": "Replacement open-input, steps OI-1c and OI-3 with the OI-1b fix: the ports' rows are counted from the plan, not from texts not yet written.",
+      "changes_bullets": [
+        "ListenRows counted by plan.transport().port_rows() in region and on-use forms.",
+        "OI-1c and OI-3 as before (replace cancelled items 2657 and 2658)."
+      ],
+      "verification_bullets": [
+        "a_listener_hears_and_asks_every_client_it_has_taken red at 0850ba6199, green at the tip, both forms ran=1; bisect 28e43f405e green, 6dbb3d8e93 first red; static gates rc0.",
+        "Kind: structural replacement open-input (with a defect fix)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "three listen tests red on main, owned separately."
+      ]
+    },
+    "Round 6194": {
+      "decision_summary": "Replacement open-input, step OI-4: a zid has one wire form, trimmed once.",
+      "changes_bullets": [
+        "WireZid::trimmed.",
+        "Deleted old bodies: wire_form, wire_zid, the pico door's own zid trim."
+      ],
+      "verification_bullets": [
+        "listen zid test, the listener test and a_drawn_zid ran=3 ok; static gates rc0.",
+        "Kind: structural replacement open-input, step OI-4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6195": {
+      "decision_summary": "Replacement lease-one, step LO-3: the lease duty is read off the establish phase; no separate armed flag.",
+      "changes_bullets": [
+        "lease_armed reads in_established; start and stop of the monitor move the phase and rearm; a reopen lowers the phase before it clears the stamps.",
+        "Deleted old bodies: LinkState::lease_armed, set_lease_armed, drive::lease_monitored, the lease stamps_while."
+      ],
+      "verification_bullets": [
+        "link_stamps 42 passed; tokio reopen test 1 and r57 wire bytes 1 passed; clippy session-core and tokio rc0; static gates rc0.",
+        "Kind: structural replacement lease-one, step LO-3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LO-4."
+      ]
+    },
+    "Round 6196": {
+      "decision_summary": "One TLS opener for every transport key: tls/ joins main's DTLS cookies and the DTLS slot chain, and the size doors name symbols that exist after the join.",
+      "changes_bullets": [
+        "tlsb merged with main and the DTLS slot chain: one opener keeps main's cookie code and the certificate guard (certificate_answer, conf_answer under X.509).",
+        "capability_cost_gate doors: PSK_LINK ^mbedtls_ssl_conf_psk$, DTLS_LINK ^wz_tls_cookies_new$; the legacy PSK suite needs no OS.",
+        "Deleted old bodies: dtls_ready, wz_tls_dtls_open_psk (one opener)."
+      ],
+      "verification_bullets": [
+        "wz-tls-mbedtls tests 47, datagram 19, psk 9; runtime-coop dtls_link 7; checks rc0; capability_cost_gate selftest 261/261; static gates rc0.",
+        "Kind: defect fix (landing conflict) with the door patterns."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "door re-measure after landing; Zephyr no-X.509 build judged by its lane."
+      ]
+    },
+    "Round 6197": {
+      "decision_summary": "Replacement lease-one, step LO-4 (last): the jobs' earliest due is read in one pass of the dues.",
+      "changes_bullets": [
+        "PeriodicJobs::next_due_ms folds the dues once; a running job's due u64::MAX is passed over as before.",
+        "Deleted old bodies: the map, filter and min chain."
+      ],
+      "verification_bullets": [
+        "periodic_jobs tests 12 passed incl. the new running-job test; clippy session-core rc0; static gates rc0.",
+        "Kind: structural replacement lease-one, step LO-4; completion judged with LO-1..LO-4 measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "drive keepalive and lease deadlines go with WW-E."
+      ]
+    },
+    "Round 6198": {
+      "decision_summary": "Replacement WW-ROW, step R3b-1: a face's record owns the link its dial made; where the link is kept moves to the record.",
+      "changes_bullets": [
+        "MadeHold and its cell holder InCell; FaceRecord::Made and hold_made; the dial start, begun dial and answer take the hold; CellRef::over_place.",
+        "Behavior unchanged; R3b-2 swaps the holder for the row's room and deletes the cell."
+      ],
+      "verification_bullets": [
+        "runtime-coop faces, dial, ip_stack, transport, dtls_link 219 passed; capi-coop sim and dial tests 115 passed, three known main reds; checks rc0; static gates rc0.",
+        "Kind: structural replacement WW-ROW, step R3b-1."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R3b-2 deletes PartsMade::held, LinkCells::_held and the row cell; R3b-3 after L5."
+      ]
+    },
+    "Round 6199": {
+      "decision_summary": "Layer Vmiri reads every module of unsafe code that has tests: its units are made from an inventory of the workspace's modules, and the unread ones are a two-way ratchet.",
+      "changes_bullets": [
+        "miri_inventory.py walks 118 libraries (1905 modules, 636 with unsafe, 79 FFI excluded by rule) into 48 units of 1116 filters; UNREAD_CEILING 120 both ways; C0s legs.",
+        "verify_plan and verify.sh: a filter that passes zero tests fails its unit in every V lane; runci_plan parts Vmiri per crate (63 parts)."
+      ],
+      "verification_bullets": [
+        "miri_inventory selftest 13 and check OK, verify_plan selftest 26, runci_plan selftest 108; static gates rc0; no Rust change.",
+        "Kind: required feature (verification), images 0 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "V2 cost table from one fleet run; V3 tiers."
+      ]
+    },
+    "Round 6200": {
+      "decision_summary": "A nightly Vmiri run names the parts its time budget left out instead of ending on a timeout; the budget stays off the fleet's units.",
+      "changes_bullets": [
+        "verify.sh WZ_VERIFY_BUDGET_S: past it no unit starts and the lane fails with the parts not run; nightly verify-miri sets 4200 s.",
+        "runci_plan HOSTED_ONLY keeps the budget off every fleet unit."
+      ],
+      "verification_bullets": [
+        "runci_plan selftest 109 incl. the budget-off-fleet case and check rc0; shellcheck rc0; static gates rc0.",
+        "Kind: required feature (verification), images 0 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "V2 cost table; V3 tiers keep the parts inside the budget."
+      ]
+    },
+    "Round 6201": {
+      "decision_summary": "Match zenoh-pico at three C API doors: a default config reads as pico's client config, a null zid is refused, and an empty hello copies and moves to an empty hello.",
+      "changes_bullets": [
+        "zp_config_get answers pico's defaults for an unset mode or scouting key (no rows spent, so small entry tables still take a connect).",
+        "z_entity_global_id_new refuses a null zid with Z_ERR_NULL; z_hello_clone and take_from_loaned answer Z_OK with an empty hello."
+      ],
+      "verification_bullets": [
+        "config tests 19, global id 1, hello 4 and 4 (with and without scout), abi copy 1, limits key 1 passed; clippy three forms rc0; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6202": {
+      "decision_summary": "A group named to connect to is dialled as UDP unicast, as zenoh-pico does; joining a group on connect is the policy connect-joins-group, off by default.",
+      "changes_bullets": [
+        "opened_group reads listen locators only; the connect walk is behind cfg and the policy.",
+        "New capability and policy connect-joins-group (default off), regenerated config, ABI addition and meaning records; the old connect join loop is gone from the default image."
+      ],
+      "verification_bullets": [
+        "pico lib tests 6 (default), 6 (policy on), 2 (no multicast), session-core 1, netns integration 1 passed; abi_register check PASS; static gates rc0.",
+        "Kind: defect fix (preset parity)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a group dial with #iface= binds the socket to that interface, as pico does; the policy-on integration tests need the multi-thread target green."
+      ]
+    },
+    "Round 6203": {
+      "decision_summary": "Move the SCE pin to faeb18764bf and take what it makes: a codec reads a text as a run of pieces (SR23), chains keep their items in their verdict's rank (SR19, SR20), a known body is read once per frame (SR21).",
+      "changes_bullets": [
+        "vendor/sce to faeb18764bf alone; out/ regenerated by the pinned binary (56 files).",
+        "The key text is lent to the codec's parts where it is held; gossip rows hold an empty locator text by default.",
+        "Merged with DW-B (fb872378c3): the control writers' bound tests take the lent key text."
+      ],
+      "verification_bullets": [
+        "check session-core, capi-coop, capi-pico, router-core rc0; session-core 70, 23 and 1, codecs 4, router-core gossip 24, capi-coop group 34, capi-pico 21 passed; static gates rc0.",
+        "Kind: required feature (SCE pin).",
+        "On the merge: lent_control tests 20 and 10, lent_control_alloc 1, capi-coop group 34 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DW-N on this pin; SR24 in the next SCE batch."
+      ]
+    },
+    "Round 6204": {
+      "decision_summary": "Structural replacement T-BYTES step 3a: a writer cuts its pieces where zenoh-pico cuts them and gathers its small head pieces, so its one limit is K pieces of the largest block room, however it started. Carries TB-2b (a reply payload lent as its pieces) with its clippy repair.",
+      "changes_bullets": [
+        "ChainWriter: exact first write, then the tail doubles up to the largest room; at K the tail grows or the first part-filled piece is filled from behind, one block of copy at a time.",
+        "Deleted old bodies: ByteBuf reserve, put_after, write_all, append, the table's OPEN bit, the one-shot writer; ABI meaning record.",
+        "TB-2b: get.rs lend_parts reads the laid parts without indexing; the writer's cut clamps to the largest room."
+      ],
+      "verification_bullets": [
+        "bytes, serde and chain send and reply tests 51, put_options 1, e2e-sender quota form 19 passed, four new writer tests; checks three forms rc0; static gates 19 and abi_register rc0.",
+        "Kind: structural replacement step (register TB-3a), measured with the step.",
+        "After main a19b794135: clippy of the full, query-off and default forms rc0; get and bytes block tests 66 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TB-3b: a writer's state in its handle, the Writer pool and HELD_WRITERS gone."
+      ]
     }
   },
   "inventory_entries": {
