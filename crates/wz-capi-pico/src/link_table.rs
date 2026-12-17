@@ -193,13 +193,6 @@ pub(crate) struct EntitySets {
 }
 
 impl EntitySets {
-    /// No set and no entity: every entity keeps the set its door stated.
-    pub(crate) const EMPTY: Self = Self {
-        sets: LinkSets::EMPTY,
-        #[cfg(feature = "key-set-closed")]
-        entities: None,
-    };
-
     /// What a session opened from `cfg` reads: its sets ([`LinkSets::of_config`], the group
     /// its listen key names being `listened`) and its closed key set's entities.
     pub(crate) fn of_config(
@@ -541,7 +534,7 @@ pub(crate) mod tests {
         };
         assert_eq!(no_table.entity_set(publisher, "demo/k/*", any), any);
         assert_eq!(
-            EntitySets::EMPTY.entity_set(publisher, "demo/k/*", any),
+            EntitySets::default().entity_set(publisher, "demo/k/*", any),
             any
         );
     }

@@ -25,7 +25,7 @@ use crate::pubsub::{
     z_moved_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_options_t,
 };
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::session::{open_before_links, requested, BeforeLinks};
+use crate::session::{open_before_links, BeforeLinks};
 use crate::session::{
     z_close, z_close_options_t, z_internal_session_null, z_loaned_session_t, z_open,
     z_open_options_t, z_owned_session_t, z_subscriber_options_t,
@@ -910,20 +910,12 @@ unsafe fn open_judged(
     elements: &Elements,
     later: bool,
 ) -> ZResult {
-    let mut request = match requested(session, config, options) {
-        Ok(request) => request,
-        Err(code) => {
-            elements.forgo(0);
-            return code;
-        }
-    };
-    request.start_later = later;
     let mut declaring = Declaring {
         elements,
         handed: 0,
         declared: 0,
     };
-    let code = open_before_links(session, request, &mut declaring);
+    let code = open_before_links(session, config, options, later, &mut declaring);
     if code != Z_OK {
         elements.forgo(declaring.handed);
     }
