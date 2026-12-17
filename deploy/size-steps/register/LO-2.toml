@@ -6,5 +6,5 @@ families = ["lease"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "lease-one"
 estimate = [40, 120]
-deletes = ["drive::keepalive_deadlines", "LinkState::line_words", "StampWords::line"]
+deletes = ["LinkState::line_words", "StampWords::line"]
 after = ["LO-1"]

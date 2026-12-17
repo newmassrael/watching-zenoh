@@ -1801,11 +1801,11 @@ pub struct LinkStamps {
     /// them as pure `u64` arithmetic.
     pub established_at: Option<u64>,
     /// The instant the link's current keepalive tick began: `None` until the first tick ends,
-    /// when the establishment stamp is the tick's start. A tick lasts the session's keepalive
-    /// interval and ends at its judge (`crate::drive::check_keepalive_deadline`), which sends a
-    /// KeepAlive only if the line did not speak in it, as zenoh-pico's keep-alive task does with
-    /// its `_transmitted` flag (`src/transport/unicast/lease.c`), and starts the next tick at
-    /// its own time. What a frame sets is the link's transmitted mark, not this stamp, so a frame
+    /// when the establishment stamp is the tick's start, and while no keepalive worker runs. A
+    /// tick lasts the session's keepalive interval and ends at its judge
+    /// (`crate::drive::check_keepalive_deadline`), which sends a KeepAlive only if the line did
+    /// not speak in it, as zenoh-pico's keep-alive task does with its `_transmitted` flag
+    /// (`src/transport/unicast/lease.c`), and starts the next tick at its own time. What a frame sets is the link's transmitted mark, not this stamp, so a frame
     /// takes neither the clock nor this stamp. Storage form and clock epoch match
     /// `last_inbound_at` (u64 ms).
     pub keepalive_tick_at: Option<u64>,
@@ -1860,16 +1860,6 @@ pub struct LinkState<R: SessionRuntime> {
     /// The send limits this link was established with.
     #[cfg(wz_data_send)]
     tx_limits: TxLimits,
-    /// Whether this link's keepalive worker runs: set by the FSM's
-    /// `start_keepalive_worker` on `Established` entry and cleared by
-    /// `stop_keepalive_worker` on its exit (and by
-    /// [`SessionLinkActions::reset_for_reopen`]). It is what the drive loops'
-    /// [`crate::drive::keepalive_wake_deadline`] and
-    /// [`crate::drive::check_keepalive_deadline`] read, so the duty the
-    /// machine releases on leaving `Established` stops the emits with it: a
-    /// session in `Closing` sends nothing after its Close frame.
-    #[cfg(feature = "transport-keepalive")]
-    keepalive_armed: core::sync::atomic::AtomicBool,
     /// Whether this link's lease monitor runs: set by the FSM's
     /// `start_lease_monitor` on `Established` entry and cleared by
     /// `stop_lease_monitor` on its exit (and by
@@ -1877,8 +1867,11 @@ pub struct LinkState<R: SessionRuntime> {
     /// lease deadline ([`crate::drive::lease_wake_deadline`] is `None`) and
     /// [`crate::drive::check_lease_deadline`] raises nothing, so the machine
     /// is never told the lease's end outside the state that handles it.
-    /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew, as
-    /// `keepalive_armed` is through `Self::set_keepalive_armed`.
+    /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew. The
+    /// keepalive worker's state is a value of its word (`Self::keepalive_armed`): set by the
+    /// FSM's `start_keepalive_worker` on `Established` entry and cleared by
+    /// `stop_keepalive_worker` on its exit and by a reopen's clear, so a session in `Closing`
+    /// sends nothing after its Close frame.
     lease_armed: core::sync::atomic::AtomicBool,
     /// Where the link's session stands against its establishment, as the session machine's
     /// effects move it ([`EstablishPhase`]): the one answer to "is the session established"
@@ -2054,6 +2047,22 @@ pub(crate) fn word_stamp(word: u64) -> Option<u64> {
     (word != NO_STAMP).then_some(word)
 }
 
+/// The keep-alive's word of a link whose worker runs and whose first tick has not ended, which
+/// ends at the establishment. In that word `NO_STAMP` is no worker, and a tick's start is kept
+/// below both, so the worker's state and the tick it is in are one word, read with one load.
+const FIRST_TICK: u64 = NO_STAMP - 1;
+
+/// What the keep-alive's word `word` holds (`LinkStamps::keepalive_tick_at`): `None` while no
+/// worker runs, `Some(None)` while its first tick has not ended, and `Some(Some(start))` while the
+/// tick that began at `start` runs.
+pub(crate) fn keepalive_start(word: u64) -> Option<Option<u64>> {
+    match word {
+        NO_STAMP => None,
+        FIRST_TICK => Some(None),
+        start => Some(Some(start)),
+    }
+}
+
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
 /// holds none, and no stamp where neither does. One above each word is compared, where the word
 /// of no stamp is 0 and below every other.
@@ -2084,10 +2093,12 @@ pub enum EstablishPhase {
 ///
 /// Each stamp has one writer at a time: the receive for `last_inbound_at`, the machine's
 /// `Established` entry for `established_at`, the keepalive judge for `keepalive_tick_at` (one
-/// compare-and-swap, so two judges of one tick end it once), and a reopen for all three. A reader
-/// that compares two of them reads them while the duty that compares them is armed
-/// (`LinkState::stamps_while`): a reopen lowers both duties before it clears the stamps, so a
-/// reader that saw a stamp cleared sees its duty lowered too and is answered with nothing.
+/// compare-and-swap, so two judges of one tick end it once), and a reopen for all three. The
+/// keep-alive's word holds its worker's state too ([`keepalive_start`]), so its reader reads the
+/// duty and the tick in one load, and a reopen's clear stops the worker. A reader of the lease's
+/// stamps reads them while its duty is armed (`LinkState::stamps_while`): a reopen lowers that
+/// duty before it clears the stamps, so a reader that saw a stamp cleared sees its duty lowered
+/// too and is answered with nothing.
 pub(crate) struct StampWords<W: crate::runtime_cell::WordCell> {
     established_at: W,
     last_inbound_at: W,
@@ -2113,7 +2124,11 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         LinkStamps {
             established_at: Self::read(&self.established_at),
             last_inbound_at: Self::read(&self.last_inbound_at),
-            keepalive_tick_at: Self::read(&self.keepalive_tick_at),
+            keepalive_tick_at: keepalive_start(
+                self.keepalive_tick_at
+                    .load(core::sync::atomic::Ordering::Acquire),
+            )
+            .flatten(),
         }
     }
 
@@ -2150,20 +2165,14 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         (established, later_word(established, received))
     }
 
-    /// The words of the establishment, of the keepalive tick's start and of the later of the two.
-    #[cfg(feature = "transport-keepalive")]
-    #[inline]
-    fn line(&self) -> (u64, u64, u64) {
-        let acquire = core::sync::atomic::Ordering::Acquire;
-        let established = self.established_at.load(acquire);
-        let tick = self.keepalive_tick_at.load(acquire);
-        (established, tick, later_word(established, tick))
-    }
-
     /// End the keepalive tick whose start the word `read` holds by starting the next at `now_ms`:
     /// `false`, and nothing written, when the tick running is no longer that one.
     #[cfg(feature = "transport-keepalive")]
     fn end_tick(&self, read: u64, now_ms: u64) -> bool {
+        debug_assert!(
+            now_ms < FIRST_TICK,
+            "a clock does not reach the first tick's word"
+        );
         self.keepalive_tick_at
             .compare_exchange(
                 read,
@@ -2207,7 +2216,7 @@ macro_rules! link_stamp_doors {
             }
 
             /// What `read` takes off the link's stamps, for a duty that runs while `armed`
-            /// reads it raised ([`Self::lease_armed`], `Self::keepalive_armed`): `None` when it
+            /// reads it raised ([`Self::lease_armed`]): `None` when it
             /// is lowered before the stamps are read or after. A reopen lowers the duties before
             /// it clears the stamps, so stamps read in part after a clear are never answered.
             #[inline]
@@ -2230,17 +2239,30 @@ macro_rules! link_stamp_doors {
                 self.stamps.heard()
             }
 
-            /// The establishment, the keepalive tick's start and the later of the two, as the
-            /// words that hold them: what the keepalive counts from.
+            /// The keep-alive's word: its worker's state and the start of the tick that runs
+            /// ([`keepalive_start`]), read with one load.
             #[cfg(feature = "transport-keepalive")]
             #[inline]
-            pub(crate) fn line_words(&self) -> (u64, u64, u64) {
-                self.stamps.line()
+            pub(crate) fn keepalive_word(&self) -> u64 {
+                crate::runtime_cell::WordCell::load(
+                    &self.stamps.keepalive_tick_at,
+                    core::sync::atomic::Ordering::Acquire,
+                )
             }
 
-            /// End the keepalive tick whose start a judge read in the word `read`
-            /// ([`Self::line_words`]), starting the next at `now_ms`: `false` when another
-            /// judge ended it first.
+            /// The word of the establishment's stamp: what the keep-alive's first tick ends at.
+            #[cfg(feature = "transport-keepalive")]
+            #[inline]
+            pub(crate) fn established_word(&self) -> u64 {
+                crate::runtime_cell::WordCell::load(
+                    &self.stamps.established_at,
+                    core::sync::atomic::Ordering::Acquire,
+                )
+            }
+
+            /// End the keepalive tick a judge read in the word `read`
+            /// ([`Self::keepalive_word`]), starting the next at `now_ms`: `false` when another
+            /// judge ended it first or the worker stopped since.
             #[cfg(feature = "transport-keepalive")]
             #[inline]
             pub(crate) fn end_keepalive_tick(&self, read: u64, now_ms: u64) -> bool {
@@ -2253,7 +2275,6 @@ macro_rules! link_stamp_doors {
 link_stamp_doors! {
     fact_established_at => established_at,
     fact_last_inbound_at => last_inbound_at,
-    fact_keepalive_tick_at => keepalive_tick_at,
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
@@ -2403,21 +2424,58 @@ impl<R: SessionRuntime> LinkState<R> {
         self.rearm();
     }
 
-    /// Whether this link's keepalive worker runs: what gives it a keepalive deadline.
+    /// Whether this link's keepalive worker runs: what gives it a keepalive deadline, read off the
+    /// keep-alive's word ([`keepalive_start`]).
     #[cfg(feature = "transport-keepalive")]
     #[inline]
     pub fn keepalive_armed(&self) -> bool {
-        self.keepalive_armed
-            .load(core::sync::atomic::Ordering::SeqCst)
+        keepalive_start(self.keepalive_word()).is_some()
     }
 
     /// Arm or lower the link's keepalive worker, and have the due read anew, as
-    /// [`Self::set_lease_armed`] does.
+    /// [`Self::set_lease_armed`] does. Armed, a worker that did not run begins its first tick,
+    /// which ends at the establishment, and one that runs keeps the tick it is in; lowered, the
+    /// tick it was in is gone, so a judge that read it ends nothing.
     #[cfg(feature = "transport-keepalive")]
     pub fn set_keepalive_armed(&self, armed: bool) {
-        self.keepalive_armed
-            .store(armed, core::sync::atomic::Ordering::SeqCst);
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering;
+        let word = &self.stamps.keepalive_tick_at;
+        if armed {
+            let _ = WordCell::compare_exchange(
+                word,
+                NO_STAMP,
+                FIRST_TICK,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else {
+            WordCell::store(word, NO_STAMP, Ordering::Release);
+        }
         self.rearm();
+    }
+
+    /// The link's `keepalive_tick_at`, lent to `f`: the start of the tick that runs, `None`
+    /// while the worker's first tick has not ended or no worker runs. A start written is a tick
+    /// that runs, the worker with it; `None` written leaves the worker as it was, its first tick
+    /// not ended. A change counts a move of the link's deadlines, as the other stamps' doors do.
+    pub fn fact_keepalive_tick_at<U>(&self, f: impl FnOnce(&mut Option<u64>) -> U) -> U {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering;
+        let word = WordCell::load(&self.stamps.keepalive_tick_at, Ordering::Acquire);
+        let before = keepalive_start(word).flatten();
+        let mut stamp = before;
+        let answer = f(&mut stamp);
+        if stamp != before {
+            let next = match stamp {
+                Some(at) => at.min(FIRST_TICK - 1),
+                None if word == NO_STAMP => NO_STAMP,
+                None => FIRST_TICK,
+            };
+            WordCell::store(&self.stamps.keepalive_tick_at, next, Ordering::Release);
+            self.rearm();
+        }
+        answer
     }
 
     /// Stamp the link's establishment at `now_ms`, and have its due read anew: every deadline
@@ -4262,8 +4320,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 due_ms: due,
                 #[cfg(wz_data_send)]
                 tx_limits: TxLimits::new(),
-                #[cfg(feature = "transport-keepalive")]
-                keepalive_armed: core::sync::atomic::AtomicBool::new(false),
                 lease_armed: core::sync::atomic::AtomicBool::new(false),
                 establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
@@ -19041,11 +19097,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.release_handshake_answer();
             // The liveness duties belong to the transport that was
             // established: the replacement link's Established entry starts
-            // its own, and none runs over the re-dial window.
-            #[cfg(feature = "transport-keepalive")]
-            self.link
-                .keepalive_armed
-                .store(false, core::sync::atomic::Ordering::SeqCst);
+            // its own, and none runs over the re-dial window. The keepalive
+            // worker stops with the clear of its word below.
             self.link
                 .lease_armed
                 .store(false, core::sync::atomic::Ordering::SeqCst);
@@ -19952,7 +20005,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     // the established stamp are done by the bodies below. The keepalive
     // worker and the lease monitor run in the drive loop that owns the clock,
     // and `start_*`/`stop_*` are what start and stop them: they arm and
-    // disarm the link's `keepalive_armed` / `lease_armed`, and
+    // disarm the link's keepalive word and `lease_armed`, and
     // `check_keepalive_deadline` (with the tokio keepalive pacer) emits and
     // `check_lease_deadline` ends the link only while those are set.
     // A build that compiles a duty body out simulates instead

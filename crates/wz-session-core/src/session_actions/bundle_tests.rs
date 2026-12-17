@@ -8749,8 +8749,9 @@ mod link_stamps {
         );
     }
 
-    /// Every stamp is the closed transport's: a reopen clears the three, and lowers the lease
-    /// duty that reads them. Turned red by a reopen that leaves one of them standing.
+    /// Every stamp is the closed transport's: a reopen clears the three, lowers the lease duty that
+    /// reads them, and stops the keepalive worker with its word. Turned red by a reopen that leaves
+    /// one of them standing.
     #[cfg(feature = "session-reconnect")]
     #[test]
     fn a_reopen_clears_every_stamp() {
@@ -8761,6 +8762,11 @@ mod link_stamps {
         actions.link.set_lease_armed(true);
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
+        #[cfg(feature = "transport-keepalive")]
+        assert!(
+            !actions.link.keepalive_armed(),
+            "the keepalive worker stops with its word's clear"
+        );
         assert_eq!(
             actions
                 .link
@@ -8867,9 +8873,9 @@ mod link_stamps {
         assert_eq!(actions.link.fact_last_inbound_at(|slot| *slot), None);
     }
 
-    /// What the lease and the keepalive count from is the later of the establishment and the
-    /// receipt or the tick, the one there is where the other is not, and no stamp where neither
-    /// is. Turned red by a comparison that reads the word of no stamp as the latest instant.
+    /// What the lease counts from is the later of the establishment and the receipt, the one there
+    /// is where the other is not, and no stamp where neither is. Turned red by a comparison that
+    /// reads the word of no stamp as the latest instant.
     #[test]
     fn the_later_of_two_stamps_is_the_one_there_is() {
         use crate::session_actions::word_stamp;
@@ -8886,17 +8892,10 @@ mod link_stamps {
             let link = &actions.link;
             link.fact_established_at(|slot| *slot = established);
             link.fact_last_inbound_at(|slot| *slot = other);
-            link.fact_keepalive_tick_at(|slot| *slot = other);
             assert_eq!(
                 word_stamp(link.heard_words().1),
                 later,
                 "{established:?} and a receipt at {other:?}"
-            );
-            #[cfg(feature = "transport-keepalive")]
-            assert_eq!(
-                word_stamp(link.line_words().2),
-                later,
-                "{established:?} and a tick at {other:?}"
             );
         }
     }
@@ -8928,6 +8927,107 @@ mod link_stamps {
             "a tick read as not yet begun does not end one that runs"
         );
         assert_eq!(actions.link.stamps().keepalive_tick_at, Some(40));
+    }
+
+    /// A stopped worker leaves no tick: the keep-alive's word holds the worker's state, so the stop
+    /// takes the tick it was in, a judge that read that tick ends nothing, and no judge after it
+    /// sends a KeepAlive. The CONTROL is the tick the worker was in. Turned red by a stop that
+    /// leaves the tick's start in the word (`LinkState::set_keepalive_armed` writing no worker
+    /// only where none ran).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_stopped_keepalive_worker_leaves_no_tick_and_sends_nothing() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_actions::stamp_word;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(check(interval), K::Emitted);
+        assert_eq!(
+            actions.link.stamps().keepalive_tick_at,
+            Some(interval),
+            "CONTROL: the worker is in the tick that began at the last"
+        );
+        actions.link.set_keepalive_armed(false);
+        assert!(!actions.link.keepalive_armed(), "the worker stopped");
+        assert_eq!(
+            actions.link.stamps().keepalive_tick_at,
+            None,
+            "with its tick"
+        );
+        assert!(
+            !actions
+                .link
+                .end_keepalive_tick(stamp_word(Some(interval)), 2 * interval),
+            "a judge that read the tick before the stop ends nothing"
+        );
+        let before = written();
+        assert_eq!(check(2 * interval), K::Inactive);
+        assert_eq!(check(10 * interval), K::Inactive);
+        assert_eq!(written(), before, "no KeepAlive after the stop");
+    }
+
+    /// Arming a worker that runs keeps the tick it is in, and arming one that did not run begins
+    /// its first tick, which ends at the establishment. Turned red by an arming that begins the
+    /// first tick over a running one (`LinkState::set_keepalive_armed` storing it whatever the
+    /// word held), whose deadline would fall back to the establishment.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn arming_a_running_keepalive_worker_keeps_its_tick() {
+        let (actions, _link, interval) = keeping_alive();
+        let deadline = || crate::drive::keepalive_wake_deadline(&*actions);
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, interval),
+            crate::lease::KeepAliveCheckOutcome::Emitted
+        );
+        assert_eq!(
+            deadline(),
+            Some(2 * interval),
+            "CONTROL: the next tick ends then"
+        );
+        actions.link.set_keepalive_armed(true);
+        assert_eq!(actions.link.stamps().keepalive_tick_at, Some(interval));
+        assert_eq!(deadline(), Some(2 * interval), "the tick it was in is kept");
+        actions.link.set_keepalive_armed(false);
+        actions.link.set_keepalive_armed(true);
+        assert_eq!(actions.link.stamps().keepalive_tick_at, None);
+        assert_eq!(
+            deadline(),
+            Some(0),
+            "a worker started again ends its first tick at once"
+        );
+    }
+
+    /// The tick's door writes a tick that runs: a start written is the worker's tick, `None`
+    /// written over a running tick is the worker's first, and `None` written where no worker runs
+    /// starts none. Turned red by a door that starts a worker for `None`, or one whose start
+    /// leaves the worker stopped.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_keepalive_tick_door_writes_a_tick_that_runs() {
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        assert!(
+            !link.keepalive_armed(),
+            "CONTROL: a new link runs no worker"
+        );
+        link.fact_keepalive_tick_at(|slot| *slot = None);
+        assert!(!link.keepalive_armed(), "none written starts none");
+        link.fact_keepalive_tick_at(|slot| *slot = Some(5));
+        assert!(
+            link.keepalive_armed(),
+            "a start written is a tick that runs"
+        );
+        assert_eq!(link.stamps().keepalive_tick_at, Some(5));
+        link.fact_keepalive_tick_at(|slot| *slot = None);
+        assert!(link.keepalive_armed(), "the worker runs on");
+        assert_eq!(link.stamps().keepalive_tick_at, None, "in its first tick");
+        link.fact_keepalive_tick_at(|slot| *slot = Some(u64::MAX));
+        assert_eq!(
+            link.stamps().keepalive_tick_at,
+            Some(u64::MAX - 2),
+            "the latest start is kept below the worker's two states"
+        );
     }
 
     /// An established bundle whose keepalive worker runs, as the machine's `Established` entry
