@@ -163,9 +163,10 @@ pub fn proto_message_json(root_message: &str, files: &[ProtoFile<'_>], root_file
 
 /// The place keys, `reason` and `message` of a refused schema, after `"ok":false`.
 ///
-/// Written once for the two documents that carry a schema's refusal
-/// (`declarations_from_proto` and `proto_message`), so a consumer that joins them
-/// by equality is joining one spelling.
+/// Written once for every document that carries a schema's refusal
+/// (`declarations_from_proto`, `declarations_from_proto_many`, `proto_message` and
+/// `proto_message_list`), so a consumer that joins them by equality is joining one
+/// spelling.
 pub fn push_diagnostic(bad: &ProtoDiagnostic, out: &mut String) {
     if let Some(file) = &bad.file {
         out.push_str(",\"file\":");
