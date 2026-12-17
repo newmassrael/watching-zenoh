@@ -203,15 +203,18 @@ fn a_put_its_door_took_before_the_close_began_is_sent() {
 /// A link whose lease ran out, its peer silent and reading nothing, is closed by the read that
 /// finds the lease's end with one attempt at what it owes and its Close, waiting for nothing, in
 /// either dialect: a peer that is gone holds no read of the session, and so none of the session's
-/// other faces, for the close's window, which a live peer's close is given. The CONTROL is the put
-/// the stream owes when the lease runs out and the face the read lost. Turned red by a close of a
-/// link lost to its lease that waits for its stream's room.
+/// other faces, for the close's window, which a live peer's close is given. The read runs on as the
+/// clock moves a tick at a time, as a read task's does, until it finds the end. The CONTROL is the
+/// put the stream owes when the lease runs out and the face the read lost. Turned red by a close of
+/// a link lost to its lease that waits for its stream's room (`SessionLinkActions::lease_lost`).
 #[test]
 fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
     /// What the read may spend on the lease's end: under the finest wait of the close's clock.
     const AT_ONCE_US: u64 = 1_000;
-    /// The most steps of the read, none of which waits, until it tells the face lost.
-    const STEPS: usize = 16;
+    /// The ticks of a lease the clock moves by.
+    const TICKS: u64 = 10;
+    /// The most steps of the read at one reading of the clock, none of which waits.
+    const STEPS: usize = 4;
     each_seed(|seed| {
         for (dialect, whatami) in CASES {
             let sim = Sim::new(seed);
@@ -223,23 +226,26 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
                 engine.owes_write(),
                 "CONTROL {dialect:?} as {whatami:?}: the stream owes the put"
             );
-            // Past two leases, where the lease's end has come under either rule
-            // (`LeaseExpiry::lost_at`): a lease after the last receipt, or, judged once a lease, the
-            // judgment a lease after the one that kept the peer heard at the open.
-            sim.advance_ms(2 * lease_ms + 1);
-            let from = sim.clock().now_us();
-            for _ in 0..STEPS {
-                if engine.faces_up() == 0 {
+            // The time the read spent at the reading where it lost the face.
+            let mut spent = None;
+            // Three leases bound the end under either rule (`LeaseExpiry::lost_at`).
+            for _ in 0..3 * TICKS {
+                sim.advance_ms(lease_ms / TICKS);
+                let from = sim.clock().now_us();
+                for _ in 0..STEPS {
+                    let _ = SessionDrive::step_once(&*engine, 0);
+                    if engine.faces_up() == 0 {
+                        spent = Some(sim.clock().now_us() - from);
+                        break;
+                    }
+                }
+                if spent.is_some() {
                     break;
                 }
-                let _ = SessionDrive::step_once(&*engine, 0);
             }
-            let spent = sim.clock().now_us() - from;
-            assert_eq!(
-                engine.faces_up(),
-                0,
-                "CONTROL {dialect:?} as {whatami:?}: the read lost the face to its lease"
-            );
+            let Some(spent) = spent else {
+                panic!("CONTROL {dialect:?} as {whatami:?}: the read lost the face to its lease");
+            };
             assert!(
                 spent < AT_ONCE_US,
                 "{dialect:?} as {whatami:?}: the read spent {spent} us closing a link whose peer \
