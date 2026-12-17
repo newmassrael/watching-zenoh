@@ -6202,6 +6202,25 @@
       "carry_forward_bullets": [
         "Steps 1 to 3 of G0-o."
       ]
+    },
+    "Round 6098": {
+      "decision_summary": "Replacement DW steps 1 and 2 of 3 (DW-A and B1): every declaration is written by one writer from its parts, and a group answer is queued as the bytes written.",
+      "changes_bullets": [
+        "DW-A: declarations written by one writer from their parts (design note and DW-B rows filed; DW-A row not-started).",
+        "B1: OwnedSend::Written holds written bytes and conduit; MulticastReply::written and judged; the lent answer writer gets a measured window.",
+        "The document row for the design moves into the register.",
+        "Deleted old bodies: MulticastReply::owned, DeclarationReply::owned."
+      ],
+      "verification_bullets": [
+        "session-core FM tests 30 passed; tokio acl,routing-namespace 3 passed; clippy session-core, capi-coop, tokio, mcu forms green; static gates, size_register, merge_keeps_parents, deterministic_test_layer ok.",
+        "Kind: structural replacement DW, steps 1 and 2 of 3; DW-A measured +80, -1,064, +88, +96."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B2 router hand-over, B3 tokio builder, B4 tools and fixtures, B5 delete declare_build."
+      ]
     }
   },
   "inventory_entries": {
