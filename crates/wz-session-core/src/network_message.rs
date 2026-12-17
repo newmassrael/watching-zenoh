@@ -2744,7 +2744,7 @@ fn read_request<'f>(
 /// later, read again where its bytes are kept now. The key was resolved as the Request was first
 /// read, so no declaration its peer made or let go of since names it another way; its chains were
 /// judged then too, by its session's rules, and are read here by the rules every session's hold
-/// ([`ChainRules::Pico`](crate::ext_admit::ChainRules)), which refuse nothing that one admitted.
+/// ([`ChainRules::PICO`](crate::ext_admit::ChainRules::PICO)), which refuse nothing that one admitted.
 /// `None` for bytes that read as no Request and for a
 /// key past the protocol's bound.
 #[cfg(all(
@@ -2764,7 +2764,7 @@ pub fn lend_kept_request<'f, R>(
     let mut request = RequestRead::default();
     let mut cursor = SceCursor::new(wire);
     request_read::read_request_view(
-        crate::ext_admit::ChainRules::Pico,
+        crate::ext_admit::ChainRules::PICO,
         &mut cursor,
         &mut request,
     )

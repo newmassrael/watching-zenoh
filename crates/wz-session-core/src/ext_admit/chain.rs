@@ -313,9 +313,21 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     #[inline(always)]
     fn refuses(&self, site: ChainSite, entry: &ExtEntryView<'a>) -> Option<ExtAdmission> {
         #[cfg(feature = "ext-body-rules")]
-        if self.rules == ChainRules::Body {
+        if self.rules.adds_body_rules() {
             let judged = super::JudgedEntry::of(entry);
             return super::judge_entry(self.rules, carrier_of(site)?, judged);
+        }
+        // A Reply's chain refused whole under its rule, as zenoh-pico's reader of a Reply refuses
+        // any entry (`ChainRules::refuses_every_entry`): its document reads past one that is not
+        // mandatory, as zenoh's reader does, and states no rule a session chooses.
+        if site.codec == "reply"
+            && self
+                .rules
+                .refuses_every_entry(ExtCarrier::Zenoh(super::ZenohBody::Reply))
+        {
+            return Some(ExtAdmission::UnknownMandatory {
+                eid: crate::ext_header::ext_eid(entry.header),
+            });
         }
         #[cfg(feature = "codec-request")]
         if crate::ext_header::ext_eid(entry.header) == super::TARGET_EID
@@ -517,23 +529,21 @@ impl ExtAdmission {
 /// scouting message reads past by), which a test holds these to.
 #[inline(always)]
 const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static AdmissionSet {
-    match (rules, scouting) {
-        (ChainRules::Pico, ScoutingExtRule::Refuse) => &AdmissionSet::DOCUMENT,
-        (ChainRules::Pico, ScoutingExtRule::ReadPast) => &AdmissionSet {
+    match (rules.adds_body_rules(), scouting) {
+        (false, ScoutingExtRule::Refuse) => &AdmissionSet::DOCUMENT,
+        (false, ScoutingExtRule::ReadPast) => &AdmissionSet {
             refuse_unknown_mandatory: false,
             refuse_reserved: false,
             refuse_unread_body: false,
             bodies: &[],
         },
-        #[cfg(feature = "ext-body-rules")]
-        (ChainRules::Body, ScoutingExtRule::Refuse) => &AdmissionSet {
+        (true, ScoutingExtRule::Refuse) => &AdmissionSet {
             refuse_unknown_mandatory: true,
             refuse_reserved: true,
             refuse_unread_body: true,
             bodies: &[],
         },
-        #[cfg(feature = "ext-body-rules")]
-        (ChainRules::Body, ScoutingExtRule::ReadPast) => &AdmissionSet {
+        (true, ScoutingExtRule::ReadPast) => &AdmissionSet {
             refuse_unknown_mandatory: false,
             refuse_reserved: true,
             refuse_unread_body: true,
@@ -560,7 +570,7 @@ fn query_refuses(
     bytes: &[u8],
 ) -> Option<ExtAdmission> {
     #[cfg(feature = "ext-body-rules")]
-    if rules == ChainRules::Body {
+    if rules.adds_body_rules() {
         let query = ExtCarrier::Zenoh(super::ZenohBody::Query);
         return super::judge_entry(rules, query, super::JudgedEntry::of(entry));
     }
@@ -702,9 +712,9 @@ mod tests {
     /// The sets of rules this build judges a chain by.
     fn every_rules() -> &'static [ChainRules] {
         &[
-            ChainRules::Pico,
+            ChainRules::PICO,
             #[cfg(feature = "ext-body-rules")]
-            ChainRules::Body,
+            ChainRules::BODY,
         ]
     }
 
@@ -715,19 +725,19 @@ mod tests {
     fn the_hook_hands_the_set_its_rules_choose() {
         let chosen = |rules, scouting| *admission_set(rules, scouting);
         assert_eq!(
-            chosen(ChainRules::Pico, ScoutingExtRule::Refuse),
+            chosen(ChainRules::PICO, ScoutingExtRule::Refuse),
             AdmissionSet::DOCUMENT
         );
         #[cfg(feature = "codec-keep-alive")]
         {
             use wz_codecs::transport_keep_alive::{ADMISSION_PICO, ADMISSION_STRICT};
             assert_eq!(
-                chosen(ChainRules::Pico, ScoutingExtRule::Refuse),
+                chosen(ChainRules::PICO, ScoutingExtRule::Refuse),
                 ADMISSION_PICO
             );
             #[cfg(feature = "ext-body-rules")]
             assert_eq!(
-                chosen(ChainRules::Body, ScoutingExtRule::Refuse),
+                chosen(ChainRules::BODY, ScoutingExtRule::Refuse),
                 ADMISSION_STRICT
             );
             #[cfg(not(feature = "ext-body-rules"))]
@@ -737,9 +747,9 @@ mod tests {
         {
             use wz_codecs::scouting_hello::{ADMISSION_READ_PAST, ADMISSION_STRICT_READ_PAST};
             let past = ScoutingExtRule::ReadPast;
-            assert_eq!(chosen(ChainRules::Pico, past), ADMISSION_READ_PAST);
+            assert_eq!(chosen(ChainRules::PICO, past), ADMISSION_READ_PAST);
             #[cfg(feature = "ext-body-rules")]
-            assert_eq!(chosen(ChainRules::Body, past), ADMISSION_STRICT_READ_PAST);
+            assert_eq!(chosen(ChainRules::BODY, past), ADMISSION_STRICT_READ_PAST);
             #[cfg(not(feature = "ext-body-rules"))]
             let _ = ADMISSION_STRICT_READ_PAST;
         }
