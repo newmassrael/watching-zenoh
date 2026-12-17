@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Required feature: a tls/ key over TLS 1.2's one suite, and a tls/ endpoint of the dtls transport opened as dtls/, as pico reads it.
+'''
+changes = '''
+- tls: a stream session's answer chosen once in one opener; a key named by its certificate's bytes; an identity made in one body; a stream's key on TLS 1.2's one suite where asked.
+- capi: the TLS 1.2 key carried as a capability; capi-pico opens tls/ with transport=dtls as dtls/; a build without tls/ leaves its endpoint text as it was.
+'''
+verification = '''
+- Size against 56ad3ec2d9: nostd, pdef, api +0; ship -276; RAM +0 in all four.
+- Kind: required feature, images with it off at 0.
+'''
+carry = '''
+- none
+'''
