@@ -213,3 +213,18 @@ verdict reads data and bss beside the text.
 
 **Commits.** This memo; the walk's two arms and the five producers with the deleted bodies, in one
 commit of the cooperative engine; the "as built" note.
+
+**Q3 as built.** `Walk` names the ABI and gains `Reply(&ReplyRef, GetCall)` and
+`Ended(&mut EndedGet)`; `call_pinned` takes its room as `Option`, and a get's arm hands its
+reply, or what the ended get held then its timeout, through the call in the walk or the row in hand
+(`EndedBy`), and ends the call by the one end of a get's calls (`get_call_ended`). The five
+producers (a peer's reply and a token answering a snapshot in `replies`, the session's own
+queryable's reply and an own token in the engine, a routed reply and a routed token in
+`router_role`) and `retire_gets_by`, the producer of the end's walk, hand `call_pinned` the
+walk. Deleted: `make_get_call`, `end_get_call`, `hand_admitted`, `GetCall::hand` and the end's
+`hand_out` closure with its match of the removal. Where the design differs:
+
+- a build without gets names the ABI by a variant no value of it is made of (`Walk::Unbuilt`, of
+  `Infallible`), so `Walk` takes one parameter list in every build;
+- the walk's size is held by asserting a get's arm is no larger than a sample's, which every build
+  with Pushes has; a build of gets without Pushes has no sample's arm to hold it to.
