@@ -717,7 +717,8 @@ pub fn run() -> i32 {
                 ));
             }
             // The channel's arena, read the same way: a line when its peak grows.
-            if let Some((peak, size)) = fixed_tls::arena_peak_growth(&mut arena_reported) {
+            if let Some((peak, size)) = crate::channel_arena::arena_peak_growth(&mut arena_reported)
+            {
                 log_args(format_args!("tls arena: peak {peak} of {size} bytes"));
             }
         }

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A sample whose byte strings may each lie in several slices ([`WalkedSample`]): one a subscriber
-//! held back in a chain of chunks, or a reply its answerer lent walked across its memory. It is
-//! read where it lies; a reader that needs each part in one slice copies it whole once
+//! held back or a cache keeps in a chain of chunks, or a reply its answerer lent walked across its
+//! memory. It is the one form a sample over its parts has, so a record is laid as one by one body
+//! (`RecordRuns::sample`) whoever reads it. It is read where it lies; a reader that needs each part in one slice copies it whole once
 //! ([`WalkedSample::copy_whole`]), into memory of its own choosing.
 
 use wz_session_core::byte_run::RunRef;
@@ -34,6 +35,7 @@ impl<'a> WalkedSample<'a> {
     /// The sample `view` reads, its attachment wherever the view held it.
     // Out of line: the machine's steps, its delivery and its hand-outs each read a lent sample
     // walked, and a copy in line at each is the same code again.
+    #[cfg(any(test, feature = "advanced-subscriber", feature = "cache-heap"))]
     #[inline(never)]
     pub(crate) fn of(view: &'a SampleRef<'a>) -> Self {
         let sample = *view;
@@ -57,7 +59,7 @@ impl<'a> WalkedSample<'a> {
     }
 
     /// The sample a recovery or history reply recovers, read as
-    /// [`super::plans::recovered_record`] reads it: a Del with no payload for a Del reply, no QoS
+    /// [`crate::advanced_subscriber::plans::recovered_record`] reads it: a Del with no payload for a Del reply, no QoS
     /// and the default reliability; `None` for an error reply, which recovers nothing.
     // Out of line: a reply walked in its turn and one kept for it are read through this one body.
     #[cfg(feature = "engine-host")]
