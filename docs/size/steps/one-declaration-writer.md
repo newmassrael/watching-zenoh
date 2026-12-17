@@ -102,6 +102,13 @@ After DW-A lands, on a branch of its own:
 - the tools (`wz-capture`, `wz-capi-dissect`, `wz-analyze`) keep the owned types and make them by
   reading the lent writer's bytes.
 
+The router keeps its owned `Declare`: it reads every declaration it receives as one, and a
+declaration it sends is made the same way, read from the bytes the one writer writes, not built by
+a second body. Its egress (numbering, the interceptors, the face's key names, the held lane, the
+shared-memory relay) takes owned messages of every kind; carrying lent or written messages through
+it is a replacement of that whole egress, not of the declarations, and is a step of its own
+(`router-egress-one-form`, not started, judged on the release library against the zenoh router).
+
 ## 6. Verification
 
 The main session's: the lanes of the merged branch (`scripts/verify-once.sh`) and the size verdict
