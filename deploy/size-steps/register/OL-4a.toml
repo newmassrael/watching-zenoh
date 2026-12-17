@@ -1,0 +1,9 @@
+title = "fields, not cells: the open's regions and places"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "session-open"
+estimate = [2000, 3000]
+after = ["OL-3d"]

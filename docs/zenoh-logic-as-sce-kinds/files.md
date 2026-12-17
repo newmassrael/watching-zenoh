@@ -628,6 +628,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/qos.rs` | S7 | |
 | `crates/wz-capi-pico/src/querier.rs` | S7 | |
 | `crates/wz-capi-pico/src/query.rs` | S7 | |
+| `crates/wz-capi-pico/src/query/door_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/query_values.rs` | S7 | |
 | `crates/wz-capi-pico/src/redeclare.rs` | S12 | |
 | `crates/wz-capi-pico/src/redial_world.rs` | excluded: test | Tests of a stream the program's stack loses in the simulated world, and the dial that follows; compiled only under `#[cfg(test)]` (`lib.rs`). |
@@ -1333,6 +1334,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extregion.rs` | S1 | |
 | `crates/wz-session-core/src/extshm.rs` | S1 | |
 | `crates/wz-session-core/src/face.rs` | S1 | |
+| `crates/wz-session-core/src/face_listener_rows.rs` | S7 | |
+| `crates/wz-session-core/src/face_listener_rows/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/face_plane.rs` | S2 | |
 | `crates/wz-session-core/src/face_read.rs` | S1 | |
 | `crates/wz-session-core/src/face_read/walk.rs` | S1 | |

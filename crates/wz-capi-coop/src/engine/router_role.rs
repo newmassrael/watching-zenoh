@@ -1491,7 +1491,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (meta, shm)
         };
         let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
-            wz_session_core::request_build::build_request_query_with_meta(rid, key, &meta).ok()
+            wz_session_core::request_build::build_request_query_with_meta(
+                rid,
+                key,
+                &meta,
+                self.query_form,
+            )
+            .ok()
         });
         let asked = self.router().zip(request).is_some_and(|(router, request)| {
             #[cfg(feature = "transport-shm")]
@@ -1572,7 +1578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(receive);
         drop(held);
         if let Some(call) = call {
-            self.make_get_call(call, &reply);
+            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
         }
         self.end_gets(ended);
     }
@@ -1633,7 +1639,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr: &keyexpr,
                 token_id,
             };
-            self.call_pinned(&mut calls, true, Walk::Token(sample, None, None), false);
+            self.call_pinned(
+                Some(&mut calls),
+                true,
+                Walk::Token(sample, None, None),
+                false,
+            );
         }
     }
 
@@ -1691,7 +1702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = held.0.hand().admit_routed_token(get, &reply);
         drop(held);
         if let Some(call) = call {
-            self.make_get_call(call, &reply);
+            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
         }
     }
 
@@ -1773,32 +1784,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Write one reply to the query the router handed that `rid` names, by `write` into a
-    /// responder built as the router's handler's was, which routes it to the face that asked.
-    /// `Err(None)` for a query the router no longer answers (its querier gone, or its time out);
-    /// `Err(Some(ReplyError::NoQuery))` for one neither handed to a callback running now nor kept.
+    /// Write one reply to the query the router handed that `rid` names, staged from `answer` as
+    /// `from` names it into a responder built as the router's handler's was, which routes it to
+    /// the face that asked. Nothing, refusing nothing, for a query the router no longer answers
+    /// (its querier gone, or its time out); [`ReplyError::NoQuery`] for one neither handed to a
+    /// callback running now nor kept.
     #[cfg(feature = "queryable")]
-    pub(super) fn reply_routed<R>(
+    pub(super) fn reply_routed(
         &self,
         rid: wz_session_core::wire_id::RequestId,
-        write: impl FnOnce(&mut dyn ReplyOut) -> R,
-    ) -> Result<R, Option<ReplyError>> {
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
+    ) -> Result<(), ReplyError> {
         let reply = self
             .router
             .get()
             .and_then(|role| role.local.answer_reply(rid));
         let Some(reply) = reply else {
-            return Err(Some(ReplyError::NoQuery));
+            return Err(ReplyError::NoQuery);
         };
-        let mut write = Some(write);
-        let mut written = None;
+        let mut staged = Ok(());
         // Out of the list's lock: the reply is routed, which takes the router's tables.
-        reply(&mut |out: &mut dyn ReplyOut| {
-            if let Some(write) = write.take() {
-                written = Some(write(out));
-            }
-        });
-        written.ok_or(None)
+        reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
+        staged
     }
 
     /// Let go of what `release` names of the query the router handed that `rid` names: its
@@ -1879,7 +1887,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let mut fan = PinnedFanOut::local(record.keyexpr);
-        self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
+        self.call_pinned(
+            Some(&mut calls),
+            true,
+            Walk::Sample(&record, &mut fan),
+            false,
+        );
     }
 
     /// The engine's router, `None` until one is made (`Self::route_faces`).

@@ -1,0 +1,10 @@
+title = "a lent query's projection and an owned one's one body"
+design = "docs/design/query-area-one-structure.md"
+section = "7.3"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [200, 400]
+deletes = ["lent_projection"]
+after = ["qa-Q5b"]

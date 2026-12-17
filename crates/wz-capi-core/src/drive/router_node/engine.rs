@@ -866,25 +866,30 @@ impl wz_capi_port::SessionApi for RouterState {
     // kept row holds the keep's value while it runs, so a release from another thread meanwhile
     // sends the final once the reply has gone out. The forwarder's hold answers under the key it
     // keeps itself, so the caller's is not read.
-    fn answer_query(
+    fn reply_query(
         &self,
         row: QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
         if RouterState::is_closed(self) {
             return Ok(());
         }
-        if wz_capi_port::answering::reply(self.answering_id(), row, |out| write(out)).is_some() {
-            return Ok(());
+        if let Some(staged) = wz_capi_port::answering::reply(self.answering_id(), row, |out| {
+            answer.write_as(from, out)
+        }) {
+            return staged;
         }
         let kept = self
             .engine
             .kept
             .get(row)
             .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(write);
-        Ok(())
+        let mut staged = Ok(());
+        kept.held
+            .reply(&mut |out| staged = answer.write_as(from, out));
+        staged
     }
 
     fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
@@ -978,8 +983,8 @@ impl wz_capi_port::SessionApi for RouterState {
     }
 
     // Every watch of the port is the record's, which watches the node once: the node tells a face
-    // from the thread that released the tables, so only the record orders what a history reads
-    // against what is told after it.
+    // from the thread that released the tables, so only the record orders the changes two threads
+    // tell.
     fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Refusal> {
         if RouterState::is_closed(self) {
             return Err(Refusal::Closed);
@@ -996,18 +1001,6 @@ impl wz_capi_port::SessionApi for RouterState {
 
     fn unwatch_faces(&self, id: u64) -> bool {
         self.engine.face_record.unwatch(id)
-    }
-
-    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        self.engine.face_record.begin_history(self, register);
-    }
-
-    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.engine.face_record.announced_face_link_at(at)
-    }
-
-    fn end_face_history(&self) {
-        self.engine.face_record.end_history();
     }
 
     fn listen_locators(&self) -> Vec<String> {

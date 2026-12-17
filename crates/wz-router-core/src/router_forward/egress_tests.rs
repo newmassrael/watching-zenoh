@@ -781,6 +781,7 @@ fn the_final_of_a_default_query_is_held_through_a_burst_and_not_dropped() {
                 qos: Some(options.effective_qos()),
                 ..Default::default()
             },
+            wz_session_core::policy::QueryForm::DEFAULT,
         )
         .expect("the Request is built");
         NetworkMessage::ResponseFinal(wz_session_core::response_final_build::build_response_final(

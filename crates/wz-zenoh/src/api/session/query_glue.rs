@@ -276,7 +276,7 @@ impl<H: EngineHolder> KeptQuery<H> {
     fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = H::upgrade(&self.engine) {
             // The keep holds its row until the drop, so the engine finds the query.
-            let _ = engine.answer_query(self.row, &self.key, answer);
+            let _ = wz_capi_port::answer_query(&*engine, self.row, &self.key, answer);
         }
     }
 }

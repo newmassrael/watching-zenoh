@@ -1,0 +1,8 @@
+title = "the faces' order: its ring flat and its marks in one word"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.1"
+status = "not-started"
+families = ["connectivity"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-conn-1216"
+deletes = ["SeatQueue", "Order::owed", "Order::telling", "Order::seats_of_heap", "Order::histories"]

@@ -14282,8 +14282,8 @@ impl<
     }
 
     /// The row at cursor `at` of the links of the faces [`face_snapshots`](Self::face_snapshots)
-    /// lists, in its order, read off the one face's session where it keeps them, with its texts
-    /// copied out; `None` past the last. The table holds its faces by id in no order, so their
+    /// lists, in its order, read off the one face's session where it keeps them, with its ends'
+    /// locators written out; `None` past the last. The table holds its faces by id in no order, so their
     /// ids are put in order for the read, a word each: no face is snapshotted to read one row.
     pub fn face_link_at(
         &self,
@@ -14300,7 +14300,7 @@ impl<
             let actions = &self.tables.faces[&id].runtime.actions;
             match actions.face_link_row_at(at, &mut names) {
                 Some(Ok(row)) => {
-                    return Some(wz_session_core::face::LinkTexts::copied(&row, &names));
+                    return Some(wz_session_core::face::LinkTexts::read(&row, &names));
                 }
                 // A face with no link `at` holds fewer: the cursor moves on by them.
                 Some(Err(links)) => at -= links,
