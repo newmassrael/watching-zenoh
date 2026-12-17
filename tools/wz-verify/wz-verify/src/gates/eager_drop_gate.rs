@@ -1163,7 +1163,10 @@ pub fn sites(c: bool, o: Option<Holder>, h: &Holder) {
     let _ = c.then_some(Borrow { h }); // none
     let _ = c.then_some(held::Pass { x: 1 }); // none
     let _ = o.or_else(|| Some(Holder(6))); // none
+    let _ = o.unwrap_or(pick(|| Holder(8))); // none
+    let _ = c.then_some(async { Holder(9) }); // none
 }
+fn pick(f: impl FnOnce() -> Holder) -> Holder { f() }
 "#,
     ),
     (
@@ -1271,9 +1274,9 @@ fn selftest_failures() -> Vec<String> {
     for extra in got.difference(&want) {
         failures.push(format!("selftest FAIL: found where nothing is: {extra:?}"));
     }
-    if found.calls != 25 {
+    if found.calls != 27 {
         failures.push(format!(
-            "selftest FAIL: {} eager call(s) counted, the fixture has 25",
+            "selftest FAIL: {} eager call(s) counted, the fixture has 27",
             found.calls
         ));
     }
