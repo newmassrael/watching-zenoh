@@ -11880,12 +11880,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (Some(Looked::At { now_us, now_ms, .. }), owed) = (looked, true) else {
             return looked.map(FaceStep::Looked);
         };
-        if owed {
-            walk.took.and(self.walk(face, slot, now_us, now_ms));
-        }
-        // A step that ended the pump or moved the link's session made the life due at once
-        // (`Self::walk`).
-        if now_us >= face.read.due.life_us() {
+        // A step that ended the pump or moved the link's session is told the life at once, in the
+        // read that made it, as zenoh-pico's read task closes the transport on the read that failed.
+        if owed && self.walk(face, slot, now_us, now_ms, &mut walk.took) {
             #[cfg(test)]
             self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
             // What the wait found was told by the first look where one was made.
@@ -12816,7 +12813,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Router lent for them, with its own bookkeeping after the first of them when it is due or
     /// owes what was asked of it from outside, so its lease is judged after what its peer sent
     /// last. A step that took nothing serves the pump, which tells its session of a link that is
-    /// gone. A pump that ended has its life looked at by the next look, at once. The link's send
+    /// gone. Whether the step ended the pump or moved the link's session, an event of the face's life
+    /// its turn tells the life in the same read (`Self::row_turn`). The link's send
     /// part is not held for the step: a send a callback of a record makes inside it, or another
     /// thread makes meanwhile, holds that part itself. Nothing is stepped while no pump is written.
     ///
@@ -12833,13 +12831,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         now_us: u64,
         now_ms: u64,
-    ) -> Took {
+        took: &mut Took,
+    ) -> bool {
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
         #[cfg(feature = "router")]
         let owed_write = face.site.facts().owes_write();
         let Some(pump) = pump_of(slot) else {
-            return Took::NONE;
+            return false;
         };
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
         #[cfg(all(test, any(feature = "listen", feature = "group")))]
@@ -12909,7 +12908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let input = match (gated, stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
             (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
-            (true, _, _) => return Took::NONE,
+            (true, _, _) => return false,
         };
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
@@ -12993,7 +12992,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         drop(held);
         let Some(walked) = walked else {
-            return Took::NONE;
+            return false;
         };
         // What the step wrote of what its links owed may have freed the room a Final left in its
         // row, or a reply the reader held, lacked, and the step's records may have left some: sent
@@ -13015,11 +13014,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
-        let took = Took::of_step(taken, || {
+        took.and(Took::of_step(taken, || {
             records_of(read)
                 .and_then(|records| records.actions.link_kind())
                 .is_some_and(|kind| !kind.is_streamed())
-        });
+        }));
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
@@ -13067,8 +13066,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = owes || debts.told();
         #[cfg(feature = "interest-answer")]
         let (owes, stopped) = (owes || answer_owed, stopped || answer_stops);
-        // A step that ended the pump or moved the link's session tells the life an event: its
-        // entry armed at once, so the turn looks at it.
+        // A step that ended the pump or moved the link's session tells the life an event, which the
+        // turn looks at after the step (`Self::row_turn`).
         let moved = face.tell_facts(read, mark, taken != 0, owes, stopped);
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
@@ -13086,11 +13085,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if ended {
             face.end.ended.store(true, Ordering::Release);
         }
-        if ended || moved {
-            self.arm_life(face, now_us);
-        }
         self.arm_pump(face, due_us);
-        took
+        ended || moved
     }
 
     /// Go on with the rest of the answer to a peer's Interest the link `slot` reads had no room
