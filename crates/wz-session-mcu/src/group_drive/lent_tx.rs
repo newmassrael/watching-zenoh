@@ -99,7 +99,13 @@ impl TransmitPlace {
     /// The place's bytes, held until the handle is dropped: `None` while another holds them.
     fn claim(&'static self) -> Option<PlacedBatch> {
         let free = wz_runtime_coop::cs::with(|_| !self.taken.replace(true));
-        free.then_some(PlacedBatch(self))
+        // A handle is made only of a claim taken: one made of a refusal and let go of would free
+        // the place under the holder that has it, and the next claim would hand it out again.
+        if free {
+            Some(PlacedBatch(self))
+        } else {
+            None
+        }
     }
 }
 
@@ -461,8 +467,9 @@ mod place_tests {
     static PLACE: TransmitPlace = TransmitPlace::new();
 
     /// A place's bytes are one datagram, held by one transmit state at a time and free again once
-    /// it lets them go. Turned red by a place that hands its bytes to two holders, or keeps them
-    /// after the holder went (`PlacedBatch`'s drop).
+    /// it lets them go; a refused claim leaves the place with its holder, so a claim after it is
+    /// refused too. Turned red by a place that hands its bytes to two holders, keeps them after the
+    /// holder went (`PlacedBatch`'s drop), or is freed by a refused claim's handle.
     #[test]
     fn a_transmit_place_holds_one_batch_until_it_is_let_go() {
         let mut held = PLACE.claim().expect("a free place");
@@ -471,6 +478,10 @@ mod place_tests {
             *first = 7;
         }
         assert!(PLACE.claim().is_none(), "held by the first");
+        assert!(
+            PLACE.claim().is_none(),
+            "still held by the first after a refusal"
+        );
         drop(held);
         let again = PLACE.claim().expect("let go");
         assert_eq!(again.as_ref().first(), Some(&7));

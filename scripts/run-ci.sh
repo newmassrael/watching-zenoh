@@ -6468,6 +6468,10 @@ layer_c0s_test_lane_discipline() {
     # are made from the same reading).
     _runci_leg miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --selftest
     _runci_leg miri_inventory --after miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --check
+    # No combinator that may drop its argument unkept (`then_some`, `unwrap_or`, ...) builds a holder,
+    # whose drop would give back what was never taken: a refused count, a place, a descriptor.
+    _runci_leg eager_drop_gate.selftest -- bash scripts/wz-verify.sh eager_drop_gate --selftest
+    _runci_leg eager_drop_gate --after eager_drop_gate.selftest -- bash scripts/wz-verify.sh eager_drop_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
     _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
