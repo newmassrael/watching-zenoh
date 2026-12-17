@@ -5907,6 +5907,22 @@ fn query_wire_branch_default_carries_the_default_timeout_ext() {
 fn expected_query_request_bytes(
     mapping_id: wz_session_core::wire_id::ExprId,
     keyexpr: Option<&str>,
+    meta: wz_session_core::metadata::QueryMetadata,
+) -> Vec<u8> {
+    expected_query_request_bytes_in(
+        wz_session_core::policy::QueryForm::of(&fixture_session_init_params().policy),
+        mapping_id,
+        keyexpr,
+        meta,
+    )
+}
+
+/// [`expected_query_request_bytes`] written in `form`, the form of the session that asks.
+#[cfg(all(test, feature = "query-get"))]
+fn expected_query_request_bytes_in(
+    form: wz_session_core::policy::QueryForm,
+    mapping_id: wz_session_core::wire_id::ExprId,
+    keyexpr: Option<&str>,
     mut meta: wz_session_core::metadata::QueryMetadata,
 ) -> Vec<u8> {
     #[cfg(feature = "query-timeout")]
@@ -5941,7 +5957,7 @@ fn expected_query_request_bytes(
         0,
         wz_session_core::wire_key::WireKey::from_parts(mapping_id, keyexpr).expect("a key"),
         &meta,
-        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
+        form,
     )
     .unwrap()
     .try_as_borrowed()
@@ -5956,40 +5972,55 @@ fn expected_query_request_bytes(
 ))]
 #[test]
 fn query_wire_branch_with_target_threads_target_through_with_meta() {
-    // QueryOptions::with_target lands on the outbound Request via
-    // the with-meta path. Pins the R240 Session-level integration
-    // between QueryOptions.target → QueryMetadata.target →
-    // RequestQueryBuilder::request_target.
-    let (session, driver) = build_session();
-    session
-        .query(
-            "home/temp",
-            QueryOptions::get()
-                .with_allowed_destination(Locality::Remote)
-                .with_target(QueryTarget::AllComplete),
-            |_| {},
-            |_| {},
-        )
-        .expect("query-get feature is ON in this test build");
-
-    // Re-encode an equivalent standalone Request with target=All (plus the
-    // default timeout the query path now resolves) and assert the wire bytes
-    // appear verbatim in the recorded frame.
-    let standalone_bytes = expected_query_request_bytes(
-        0,
-        Some("home/temp"),
-        wz_session_core::metadata::QueryMetadata {
+    // QueryOptions::with_target lands on the outbound Request via the with-meta path, where the
+    // session's `request-target` writes it: carried under `carry`, left out under `omit`.
+    use wz_session_core::policy::{QueryForm, RequestTarget};
+    for value in [RequestTarget::Omit, RequestTarget::Carry] {
+        let mut params = fixture_session_init_params();
+        if params.policy.select_request_target(value).is_err() {
+            continue;
+        }
+        let form = QueryForm::of(&params.policy);
+        let (actions, driver) = recording_actions_with_params(params);
+        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
+        let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
+        session
+            .query(
+                "home/temp",
+                QueryOptions::get()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_target(QueryTarget::AllComplete),
+                |_| {},
+                |_| {},
+            )
+            .expect("query-get feature is ON in this test build");
+        let meta = wz_session_core::metadata::QueryMetadata {
             target: Some(QueryTarget::AllComplete),
             ..Default::default()
-        },
-    );
-    let frame = driver.frame_bytes(0);
-    assert!(
-        frame
-            .windows(standalone_bytes.len())
-            .any(|w| w == standalone_bytes),
-        "Session::query wire frame must contain with-target Request bytes"
-    );
+        };
+        let written = expected_query_request_bytes_in(form, 0, Some("home/temp"), meta.clone());
+        let other = QueryForm {
+            target: match value {
+                RequestTarget::Omit => RequestTarget::Carry,
+                RequestTarget::Carry => RequestTarget::Omit,
+            },
+        };
+        let not_written = expected_query_request_bytes_in(other, 0, Some("home/temp"), meta);
+        assert_eq!(form.carries_target(), value == RequestTarget::Carry);
+        assert!(
+            written.len() != not_written.len(),
+            "{value:?}: the target is one extension"
+        );
+        let frame = driver.frame_bytes(0);
+        assert!(
+            frame.windows(written.len()).any(|w| w == written),
+            "{value:?}: the frame holds the Request its session's form writes"
+        );
+        assert!(
+            !frame.windows(not_written.len()).any(|w| w == not_written),
+            "{value:?}: and not the one the other form writes"
+        );
+    }
 }
 
 #[cfg(all(feature = "query-get", feature = "query-attachment"))]
