@@ -4905,6 +4905,8 @@ dependencies = [
  "wz-host-sync",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-core",
  "wz-session-core",

@@ -95,7 +95,8 @@ unsafe impl crate::sized_in::SizedIn for zext_group_options_t {
 pub(crate) const MIN_GROUP_BATCH: u16 = 64;
 
 /// How many group rows a layer of a config holds, and how many groups a session joins whatever its
-/// `MAX_SESSION_GROUPS`: one for each group slot of a set of links.
+/// `MAX_SESSION_GROUPS`: one for each group slot of a set of links, which the build's
+/// `MAX_SESSION_GROUPS` counts.
 pub(crate) const GROUP_ROWS: usize = (GROUP_SLOTS.end - GROUP_SLOTS.start) as usize;
 
 /// What a row states of its group beside its locator; each `None` leaves it to the session.
@@ -447,6 +448,20 @@ pub(crate) fn slot_of(listened: bool, at: usize) -> Option<LinkSlot> {
     LinkSlot::group(at.saturating_add(usize::from(listened)))
 }
 
+/// The slot of the group of the row whose id is `id` among the rows a session opened from `cfg`
+/// joins beyond `listened`, the group its listen key names: its place in the order
+/// [`admit_at_open`] admits them. `None` for an id no row has. The key's group has no row, so
+/// no id names it.
+#[cfg(feature = "named-link-sets")]
+pub(crate) fn slot_of_id(
+    cfg: &ConfigState,
+    listened: Option<&str>,
+    id: LinkName,
+) -> Option<LinkSlot> {
+    let at = composed(cfg, listened).position(|row| row.id == Some(id))?;
+    slot_of(listened.is_some(), at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,10 +781,11 @@ mod tests {
             group(&mut cfg, Some(c"another"), &past, None),
             Z_ERR_CONFIG_FAILED_INSERT
         );
-        assert_eq!(group(&mut cfg, Some(&ids[5]), &past, None), Z_OK);
+        let last = GROUP_ROWS - 1;
+        assert_eq!(group(&mut cfg, Some(&ids[last]), &past, None), Z_OK);
         assert_eq!(cfg.groups.rows().len(), GROUP_ROWS);
         assert_eq!(
-            cfg.groups.rows().get(5).map(|row| row.endpoint.as_str()),
+            cfg.groups.rows().get(last).map(|row| row.endpoint.as_str()),
             past.to_str().ok()
         );
     }

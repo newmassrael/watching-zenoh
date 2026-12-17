@@ -1279,6 +1279,14 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
             "or a field, with no `module::name` path to import"
         ),
+        # `row-name-lists` lets a row of a configuration document hold a list of names. What it
+        # gates in public is the METHOD `json5_rows::Row::names` and the variant
+        # `json5_rows::RowValue::Names`: `Row` and `RowValue` are in every build, so every path
+        # stays.
+        "row-name-lists": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
+            "or a variant, with no `module::name` path to import"
+        ),
         # `carries-link-takeover` lets a link taken off a port take the place of the ones its node
         # held. What it gates in public is the METHODS `LinkBook::take_over_links` and
         # `LinkRegistry::taking_over`, and beside them a private field: the admission's types are

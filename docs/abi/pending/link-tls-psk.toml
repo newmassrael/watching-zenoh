@@ -1,7 +1,0 @@
-summary = '''
-A capability a build may carry: link-tls-psk, a tls/ endpoint whose link is made of a pre-shared
-key (RFC 4279) its locator states as psk and psk_identity, in place of certificates. Off, as in
-every preset, the two keys are keys the link does not know.
-'''
-change = "addition"
-adds = ["link-tls-psk"]

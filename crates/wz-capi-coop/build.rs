@@ -283,10 +283,10 @@ fn main() {
         LinkSupply::OnUse => {}
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
-    // Where the faces' sets lie: lent their rows from spans of the session's arena, and what each
-    // peer writes from the session's pools, wherever the faces come and go (the region's head holds
-    // their sets' headers, the arena their rows); a region of the dial role's face alone keeps its
-    // one set's row in the region.
+    // Where the faces' places lie: lent as one run of the session's arena wherever the faces come
+    // and go, each set holding no row of its own beside its place and what each peer writes lying
+    // in the session's pools; a region of the dial role's face alone keeps its one place in the
+    // region.
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
     if matches!(policy, TablePolicy::Region) && takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");

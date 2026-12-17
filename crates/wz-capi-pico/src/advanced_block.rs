@@ -58,6 +58,41 @@ use crate::session::EngineHold;
 use crate::session_ext::NodeClockHold;
 use crate::write_filter::PicoSession;
 
+/// The `@adv` key of the publisher of id `eid` on `keyexpr` of the session `engine`, its samples
+/// sequenced by number and with no metadata, as its declaration writes it (`write_own_key`). For
+/// a test whose closed key set must hold the key.
+#[cfg(all(
+    test,
+    feature = "entity-link-table",
+    feature = "key-set-closed",
+    feature = "link-set-reads",
+    feature = "peer",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+pub(crate) fn sequenced_adv_key(
+    engine: &EngineHold,
+    keyexpr: &str,
+    eid: u32,
+) -> alloc::string::String {
+    let mut key = AdvKey::new();
+    wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
+        &mut key,
+        AdvancedContract::ZenohPico,
+        keyexpr,
+        wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
+        engine.session_zid().as_slice(),
+        Some(eid),
+        None,
+    );
+    key.finish().expect("a key a session stores").into()
+}
+
 /// The sets of links the parts the block of the advanced publisher at `place` declared stand on,
 /// read off `engine`, its session: its token's, its cache's queryable's and its heartbeat's
 /// publisher's, `None` for a part it does not hold. For a test that reads where they were declared.
@@ -67,6 +102,7 @@ use crate::write_filter::PicoSession;
 #[cfg(all(
     test,
     feature = "entity-link-table",
+    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
@@ -143,14 +179,6 @@ pub(crate) fn reads_time_grammar(policy: &wz_session_core::policy::SessionPolicy
 /// An advanced publisher's `@adv` key, written where its declaration keeps it for the call: the
 /// shared grammar's key in place.
 pub(crate) use wz_ext_pubsub::advanced_ke::AdvKey;
-
-/// The session's clocks an advanced publisher stamps from, handed to its declaration together:
-/// how the node clock that proposes each sample's time is reached, and every time the session
-/// gives, which orders it and holds the session's history clock.
-pub(crate) struct SessionClocks {
-    pub(crate) clock: NodeClockHold,
-    pub(crate) time: SessionTime,
-}
 
 /// The block beside an advanced publisher's plain publisher.
 pub(crate) struct Block {
@@ -736,12 +764,12 @@ impl Block {
         Ok(publisher)
     }
 
-    /// The block of a publisher just declared, with nothing declared beside it, on `clocks`.
-    pub(crate) fn of(clocks: SessionClocks) -> Self {
-        let SessionClocks { clock, time } = clocks;
+    /// The block of a publisher just declared on the session of `ext`, with nothing declared
+    /// beside it, stamping from the session's clocks.
+    pub(crate) fn of(ext: &crate::session_ext::PicoSessionExt) -> Self {
         Self {
-            clock,
-            time,
+            clock: ext.clock.clone(),
+            time: ext.time.clone(),
             next: None,
             ticker: None,
             cache: None,
@@ -1355,14 +1383,10 @@ mod tests {
             unsafe {
                 crate::advanced::declare_advanced_in(
                     slot,
-                    pico,
+                    handle,
                     "demo/beat/refused",
                     PublisherQos::pico_default(),
                     &options,
-                    crate::advanced_block::SessionClocks {
-                        clock: handle.ext.clock.clone(),
-                        time: handle.ext.time.clone(),
-                    },
                     #[cfg(feature = "advanced-lent-storage")]
                     None,
                 )
