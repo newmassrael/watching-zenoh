@@ -5161,6 +5161,36 @@
       "carry_forward_bullets": [
         "walk_lookup and multilink reds wait on the bisection."
       ]
+    },
+    "Round 6035": {
+      "decision_summary": "A program's read is answered off its steps' return: the read no longer walks the faces a second time after the step reported what is due.",
+      "changes_bullets": [
+        "wz-capi-coop: the read answers from the step return; the second walk goes."
+      ],
+      "verification_bullets": [
+        "Size verdict against ffd7551167: nostd -34, pdef -320, api -368, ship -584, RAM 0 in all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lane's next read step follows on this one."
+      ]
+    },
+    "Round 6036": {
+      "decision_summary": "The mbedtls channel computes each hash through one declared call beside its one caller, and the TLS sha path keeps one body.",
+      "changes_bullets": [
+        "wz-tls-mbedtls hash calls and the tls-ext branch merge."
+      ],
+      "verification_bullets": [
+        "Size verdict f22c27eece against d3b383f119: nostd 0, pdef 0, api 0, ship -5,476, RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "W1a contract swap (10fb67a678) follows on this tip."
+      ]
     }
   },
   "inventory_entries": {

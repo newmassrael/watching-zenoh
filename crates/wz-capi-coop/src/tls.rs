@@ -43,6 +43,14 @@ mod mbedtls;
 pub use mbedtls::{
     place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, HOST_ARENA,
 };
+/// The base64 decoder of the Mbed TLS the channel runs, for the edge that reads a config's
+/// base64-wrapped material: a build with this channel carries no other.
+#[cfg(feature = "tls-mbedtls")]
+pub use wz_tls_mbedtls::channel::decode_base64;
+/// The SHA-256 of the Mbed TLS the channel runs, which a session's cookie key is drawn with
+/// (`CookieKey::draw_hashed_by`): a build with this channel carries no other compression for it.
+#[cfg(feature = "tls-mbedtls")]
+pub use wz_tls_mbedtls::sha256::sha256_two;
 #[cfg(feature = "tls-rustls")]
 mod rustls;
 #[cfg(feature = "tls-rustls")]

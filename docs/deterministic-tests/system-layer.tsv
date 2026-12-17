@@ -436,6 +436,7 @@ crates/wz-integration-tests/tests/it/files/pico_pub_attachment_to_wz_sub.rs	syst
 crates/wz-integration-tests/tests/it/files/pico_put_options_and_delete_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_raweth_on_wz_capi.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_read_task_twice_and_diff.rs	system	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs	system	socket,process	one C program linked against wz's pico library and against the real libzenohpico.so, each run as a process of its own: the foreign library's return codes are the expected ones, so the two programs are the subject; binds a host socket through the shared port picker (free_port) for the session a code is read of
 crates/wz-integration-tests/tests/it/files/pico_serial_link_to_wz_acceptor.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_source_info_remaining_planes_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_source_info_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -656,10 +657,12 @@ crates/wz-integration-tests/tests/it/files/zenoh_c_local_queryable_matching_twic
 crates/wz-integration-tests/tests/it/files/zenoh_c_multicast_max_sessions_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_open_roles_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_open_zid_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/zenoh_c_option_defaults_twice_and_diff.rs	system	process	one C program linked against wz's C library and against the real libzenohc.so, each run as a process of its own, and nm run on the foreign library: the foreign library's option defaults are the expected ones, so the two programs are the subject
 crates/wz-integration-tests/tests/it/files/zenoh_c_owned_gravestone_twice_and_diff.rs	system	process	one C program linked against wz's C library and against the real libzenohc.so, each run as a process of its own: the foreign library's answers are the expected ones, so the two programs are the subject; it opens no session, and the bound on each run is a stall guard
 crates/wz-integration-tests/tests/it/files/zenoh_c_peer_multicast_on_wz_capi.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_publication_qos_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_pure_function_oracle.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/zenoh_c_return_codes_twice_and_diff.rs	system	process	one C program linked against wz's C library and against the real libzenohc.so, each run as a process of its own: the foreign library's return codes are the expected ones, so the two programs are the subject; the bound on each run is a stall guard
 crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs	system	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_session_offer_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_session_shm_provider_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
