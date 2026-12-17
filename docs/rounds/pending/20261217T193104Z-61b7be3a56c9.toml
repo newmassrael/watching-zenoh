@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step L7b of l3-W1: the read never waits on the send place; a Request refused for want of a row keeps its Final in its face's mark ring, sent after the face's owed answers.
+'''
+changes = '''
+- FaceMarks tell bit (SEND_TELL_BIT) with SeqCst fences on both sides; refused Finals move from place parts into an MPSC ring in OwesMark, reserved by CAS, published by a ready bit.
+- Deleted old bodies: keep_refused_final, RowSend::refused, RefusedFinals, REFUSED_FINALS, LINK_REFUSED_FINALS, OwesMark seen and set_final, the waiting place_turn in send_owed_at.
+'''
+verification = '''
+- owed::tests 11, queryable 1, send_lock 1, refused filter 98 and 94, group drop 1, session-core 1 passed; clippy of session-core and three coop forms rc0; static gates rc0.
+- Kind: structural replacement step (register l3-W1); RAM per row not up by note 4.3.
+'''
+carry = '''
+- loom target for the ring with the own-kernel lane; size measured with bx 626.
+'''
