@@ -30,6 +30,7 @@
   <sce:feature name="carries-close-tells-peers"/>
   <sce:feature name="carries-concurrent-reads"/>
   <sce:feature name="carries-congestion-control-check"/>
+  <sce:feature name="carries-connect-holds-endpoint"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>
   <sce:feature name="carries-dial-address-reader"/>
   <sce:feature name="carries-dial-in-flight"/>
@@ -60,6 +61,7 @@
   <sce:feature name="carries-switch-doors"/>
   <sce:feature name="carries-tls-empty-roots-refused"/>
   <sce:feature name="carries-tls-material-at-link"/>
+  <sce:feature name="carries-tls-psk-at-link"/>
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>
   <sce:feature name="carries-zenoh-session-rules"/>
@@ -247,6 +249,7 @@
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
   <sce:feature name="static-key-ids"/>
   <sce:feature name="storage-profile"/>
+  <sce:feature name="stream-socket-buffers"/>
   <sce:feature name="supervision"/>
   <sce:feature name="switchboard" requires="codec-push"/>
   <sce:feature name="tcp-mss-batch"/>
