@@ -293,8 +293,8 @@ the table, K, the policy (section 4). **Deletes**: the SEGMENTED end table and i
 (`ByteBuf::segments`, `ByteBuf::segment`, `ByteBuf::append_segments`, the ends half of
 `ByteBuf::append`), `Block::kept_parts`, `get::lend_whole`, `get::lend_copied`,
 `get::whole_parts`. A chain handed to a put is sent by `copy_into` into one block for the
-send (the session's put takes one slice); a put that writes each piece is the session's
-(section 6). Tests: each door of section 4 over one piece, an owned chain and a lent chain;
+send, in one body, `ByteBuf::joined_for_send` (the session's put takes one slice): an
+intermediate state, which step TB-PUT deletes (section 6). Tests: each door of section 4 over one piece, an owned chain and a lent chain;
 K+1 refused; both policy values.
 
 ### 5.3 TB-3: one writer
@@ -316,18 +316,19 @@ byte), and `HeldRun` goes: `HeldRun::joined`, `HeldRun::text`, `HeldRun::store_s
 
 `hand_adv_sample` lends the walked sample's parts as lent chains (`whole`: laid by
 `copy_into`); `WalkedSample::flat`, `view_over`, `copy_whole` and `lend_area`'s advanced
-use go. After TB-4.
+use go. After TB-2, the step whose chain it lends.
 
 ## 6. Not in this replacement
 
-- The session's put taking a payload of several pieces (each written into the batch, as
-  zenoh-pico's `_z_bytes_encode` writes each slice): it is the publish path's
-  (`wz-session-core`, family `publish-tx`), and until it lands a chain is sent from one block.
+- Step TB-PUT: the session's put taking a payload of several pieces, each written into the
+  batch as zenoh-pico's `_z_bytes_encode` writes each slice (scatter), the ultimate form. It is
+  the publish path's (`wz-session-core`, family `publish-tx`, owner `perf-tx`), after TB-3, and
+  deletes `ByteBuf::joined_for_send`; until it lands a chain is sent from one block.
 - `byte_run` (`wz_session_core::byte_run`, sessions area) stays the lender's run the lent chain
   reads.
 
 ## 7. Measured
 
 Each step's measured deltas are written in its register row as it lands; the replacement is
-judged when TB-4 and ADV-B have landed: the pair at most 4,500 in each case, the five bodies of
+judged when TB-4, TB-PUT and ADV-B have landed: the pair at most 4,500 in each case, the five bodies of
 section 0 gone, no old path beside the new one, no RAM added.
