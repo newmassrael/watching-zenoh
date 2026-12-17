@@ -24,9 +24,9 @@
 //!   takes the zid the peer states; the key was the proof.
 //!
 //! Mbed TLS seals records into a ring of ciphertext the channel holds and opens them from another
-//! (`wire`), both in memory its dial took for it, so a call into the library is a computation
-//! over memory that returns want-write on a full ring and want-read on an empty one and cannot
-//! wait, as the stream over it asks of a channel.
+//! (`wire`), both in memory its dial took for it, so a call into the library returns want-write
+//! on a full ring and want-read on an empty one and cannot wait. Each call of the channel moves
+//! the rings through the stream below it is handed, without waiting, around those of the library.
 //!
 //! [`StreamSocket`]: wz_runtime_coop::stream_link::StreamSocket
 //! [`StreamSocket::peer_credential_zid`]: wz_runtime_coop::stream_link::StreamSocket::peer_credential_zid
@@ -38,9 +38,9 @@ use core::net::SocketAddr;
 
 use wz_runtime_coop::locator_text::HOST_NAME_MAX;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
-use wz_runtime_coop::tls_stream::SealedChannel;
 use wz_runtime_coop::tls_stream::{self as tls, ChannelError, ChannelPolicy, DialName, Refused};
 pub use wz_runtime_coop::tls_stream::{AcceptBudget, AcceptTimer, ClockedAccept, HandshakeBudget};
+use wz_runtime_coop::tls_stream::{Io, SealedChannel, Transport, Want};
 use wz_session_core::byte_cells::ByteSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -88,7 +88,8 @@ impl ChannelError for TlsError {
 
 /// What the session's lock guards: the session, and the wire that holds the rings it seals into
 /// and opens from and where the stream's writer stands in a write the session has not finished.
-/// Memory only: no call made while it is held reaches the stream below.
+/// A call made while it is held reaches the stream below only through the rings' moves, which
+/// do not wait.
 struct Sealing {
     session: Session<'static, Wire>,
     wire: Wire,
@@ -115,13 +116,114 @@ impl Sealing {
         }
         Ok(true)
     }
+
+    /// Move what the out-ring holds onto the stream below through `io`, as far as it takes it
+    /// now: `true` once the ring is empty.
+    fn flush(&mut self, io: &dyn Transport) -> Result<bool, TlsError> {
+        let mut chunk = [0u8; PUMP_BYTES];
+        loop {
+            let held = self.wire.peek_out(&mut chunk);
+            let out = chunk.get(..held).ok_or(TlsError::State)?;
+            if out.is_empty() {
+                return Ok(true);
+            }
+            match io.send(out) {
+                Io::Done(n) => self.wire.consume_out(n),
+                Io::WouldBlock => return Ok(false),
+                Io::Failed => return Err(TlsError::Transport),
+            }
+        }
+    }
+
+    /// Bring what the stream below holds into the in-ring through `io`, as far as the ring has
+    /// room: whether anything came (bytes, or the end of the stream, seen once).
+    fn fill(&mut self, io: &dyn Transport) -> Result<bool, TlsError> {
+        let mut chunk = [0u8; PUMP_BYTES];
+        let room = self.wire.in_room().min(PUMP_BYTES);
+        let into = chunk.get_mut(..room).ok_or(TlsError::State)?;
+        if into.is_empty() {
+            return Ok(false);
+        }
+        match io.recv(into) {
+            Io::Done(0) => {
+                self.wire.end_in();
+                Ok(true)
+            }
+            Io::Done(n) => {
+                let came = into.get(..n).ok_or(TlsError::State)?;
+                self.wire.push_in(came);
+                Ok(true)
+            }
+            Io::WouldBlock => Ok(false),
+            Io::Failed => Err(TlsError::Transport),
+        }
+    }
+
+    /// One turn of the handshake, the rings moved through `io` both ways between the session's
+    /// steps. A turn that waits for the peer has sent what it owes first: the session queued its
+    /// flight in the out-ring and asks for the peer's, which waits for that flight.
+    fn handshake(&mut self, io: &dyn Transport) -> Result<Step<()>, TlsError> {
+        loop {
+            if !self.flush(io)? {
+                return Ok(Step::Wait(Want::Write));
+            }
+            match self.session.handshake(&self.wire)? {
+                Step::Done(()) => {
+                    return Ok(if self.flush(io)? {
+                        Step::Done(())
+                    } else {
+                        Step::Wait(Want::Write)
+                    });
+                }
+                // The out-ring is full: the next pass moves it on.
+                Step::Wait(Want::Write) => {}
+                Step::Wait(Want::Read) => {
+                    if !self.fill(io)? {
+                        return Ok(Step::Wait(if self.flush(io)? {
+                            Want::Read
+                        } else {
+                            Want::Write
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Seal `bytes` record by record, each sealed once the out-ring has drained onto the stream
+    /// below: how many of them are taken.
+    fn write(&mut self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, TlsError> {
+        let mut taken = 0;
+        loop {
+            if !self.flush(io)? || !self.seal(bytes, &mut taken)? {
+                return Ok(taken);
+            }
+        }
+    }
+
+    /// Open what the in-ring holds; when that is no whole record the stream below is read into it
+    /// and the session asked again.
+    fn read(&mut self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
+        loop {
+            if let Step::Done(n) = self.session.read(&self.wire, buf)? {
+                return Ok(Step::Done(n));
+            }
+            if !self.fill(io)? {
+                return Ok(Step::Wait(Want::Read));
+            }
+        }
+    }
 }
+
+/// The most bytes one move between a ring and the stream below carries, through the caller's
+/// stack.
+const PUMP_BYTES: usize = if RING_BYTES < 512 { RING_BYTES } else { 512 };
 /// The channel's state, which a stream's read and its writes both reach: a link whose read steps
 /// it on one thread while another thread sends on it (the cooperative engine's read task beside a
 /// publisher, each holding its own half of the link) reaches it from both at once, and one Mbed
 /// TLS context seals the one's records and opens the other's one call at a time. With
-/// `host-lock` a call waits for the one another thread is making, which is a computation over
-/// memory and never a wait on the stream below (`Sealing`). A build without `host-lock` runs one
+/// `host-lock` a call waits for the one another thread is making, whose calls on the stream below
+/// never wait (`Sealing`). A build without `host-lock` runs one
 /// thread, where a call made inside another is a re-entrant use, refused.
 struct SessionCell<T> {
     #[cfg(feature = "host-lock")]
@@ -175,27 +277,18 @@ pub struct MbedChannel {
 impl SealedChannel for MbedChannel {
     type Error = TlsError;
 
-    // A move is copied through the caller's stack, as far as a ring holds.
-    const PUMP_BYTES: usize = if RING_BYTES < tls::PUMP_BYTES_MAX {
-        RING_BYTES
-    } else {
-        tls::PUMP_BYTES_MAX
-    };
-
     // A turn after the session is done only moves what is left of its last flight
     // (`vendor/mbedtls/library/ssl_tls.c` @ `while (ssl->state != MBEDTLS_SSL_HANDSHAKE_OVER)`).
-    fn handshake(&self) -> Result<Step<()>, TlsError> {
-        self.state
-            .call(|state| state.session.handshake(&state.wire))
+    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, TlsError> {
+        self.state.call(|state| state.handshake(io))
     }
 
-    fn seal(&self, bytes: &[u8], taken: &mut usize) -> Result<bool, TlsError> {
-        self.state.call(|state| state.seal(bytes, taken))
+    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, TlsError> {
+        self.state.call(|state| state.write(io, bytes))
     }
 
-    fn open(&self, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
-        self.state
-            .call(|state| state.session.read(&state.wire, buf))
+    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
+        self.state.call(|state| state.read(io, buf))
     }
 
     // A part of a record the session keeps is not among the bytes it holds: it waits for the rest
@@ -209,30 +302,11 @@ impl SealedChannel for MbedChannel {
     // A record a write left half sent goes in the notice's place, and the end of the stream below
     // is what ends that write (`vendor/mbedtls/library/ssl_msg.c` @
     // `int mbedtls_ssl_send_alert_message(`).
-    fn close_notify(&self) {
-        let _ = self
-            .state
-            .with(|state| state.session.close_notify(&state.wire));
-    }
-
-    fn peek_out(&self, into: &mut [u8]) -> Result<usize, TlsError> {
-        self.state.with(|state| state.wire.peek_out(into))
-    }
-
-    fn consume_out(&self, n: usize) -> Result<(), TlsError> {
-        self.state.with(|state| state.wire.consume_out(n))
-    }
-
-    fn in_room(&self) -> Result<usize, TlsError> {
-        self.state.with(|state| state.wire.in_room())
-    }
-
-    fn push_in(&self, bytes: &[u8]) -> Result<usize, TlsError> {
-        self.state.with(|state| state.wire.push_in(bytes))
-    }
-
-    fn end_in(&self) -> Result<(), TlsError> {
-        self.state.with(|state| state.wire.end_in())
+    fn close_notify(&self, io: &dyn Transport) {
+        let _ = self.state.with(|state| {
+            state.session.close_notify(&state.wire);
+            state.flush(io)
+        });
     }
 
     fn peer_zid(&self) -> Result<Zid, TlsError> {

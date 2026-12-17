@@ -626,26 +626,6 @@ impl Drop for Cookies {
     }
 }
 
-/// What a transport call did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Io {
-    /// This many bytes were taken or read; a read of 0 is the end of the stream.
-    Done(usize),
-    /// Nothing can move now; the session reports it as wanting to read or write.
-    WouldBlock,
-    /// The transport failed. It keeps its reason; the session reports
-    /// [`TlsError::Transport`].
-    Failed,
-}
-
-/// The byte stream a session runs over.
-pub trait Transport {
-    /// Take up to `buf.len()` bytes.
-    fn send(&self, buf: &[u8]) -> Io;
-    /// Read up to `buf.len()` bytes.
-    fn recv(&self, buf: &mut [u8]) -> Io;
-}
-
 unsafe extern "C" fn send_on<T: Transport>(ctx: *mut c_void, buf: *const u8, len: usize) -> c_int {
     // SAFETY: the session sets `ctx` to a live `&T` for the duration of the call that reaches
     // here (`Session::with_io`), and `buf` is readable for `len` bytes.
@@ -689,9 +669,10 @@ fn io_result(io: Io) -> c_int {
     }
 }
 
-// Which end a session is, and what a call came to: the stream over every channel names them
-// (`wz_runtime_coop::tls_stream`), so a session's calls answer in its terms.
-pub use wz_runtime_coop::tls_stream::{Role, Step, Want};
+// Which end a session is, what a call came to, and the transport a call reaches: the stream over
+// every channel names them (`wz_runtime_coop::tls_stream`), so a session's calls answer in its
+// terms and run over the stream it hands them.
+pub use wz_runtime_coop::tls_stream::{Io, Role, Step, Transport, Want};
 
 /// A call's result: a count, a wait, or an error.
 fn step(rc: c_int) -> Result<Step<usize>, TlsError> {
