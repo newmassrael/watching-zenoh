@@ -619,6 +619,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/qos.rs` | S7 | |
 | `crates/wz-capi-pico/src/querier.rs` | S7 | |
 | `crates/wz-capi-pico/src/query.rs` | S7 | |
+| `crates/wz-capi-pico/src/query/door_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/query_values.rs` | S7 | |
 | `crates/wz-capi-pico/src/redeclare.rs` | S12 | |
 | `crates/wz-capi-pico/src/redial_world.rs` | excluded: test | Tests of a stream the program's stack loses in the simulated world, and the dial that follows; compiled only under `#[cfg(test)]` (`lib.rs`). |
