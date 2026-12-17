@@ -8,7 +8,6 @@
 //! memory back. A waker or a join handle kept past the runtime is such a holder, so what it points
 //! at stands until it lets go, wherever the memory came from.
 
-use alloc::boxed::Box;
 use core::alloc::Layout;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
@@ -22,23 +21,13 @@ use crate::atomic::{AtomicUsize, Ordering};
 /// rather than wrapped to no holder while one is still held.
 const MOST_HOLDERS: usize = isize::MAX as usize;
 
-/// `value` in memory of the heap, or `value` handed back when the heap refuses it: a `Box` whose
-/// making a full heap does not end the program.
-pub fn try_box<T>(value: T) -> Result<Box<T>, T> {
-    let layout = Layout::new::<T>();
-    if layout.size() == 0 {
-        return Ok(Box::new(value));
-    }
-    let Some(at) = wz_heap::take_block(layout, false) else {
-        return Err(value);
-    };
-    let at = at.cast::<T>();
-    // SAFETY: `at` was taken for a `T` from the global allocator, as a `Box<T>`'s memory is, and
-    // is written once here before the box owns it.
-    unsafe {
-        at.as_ptr().write(value);
-        Ok(Box::from_raw(at.as_ptr()))
-    }
+pub use wz_heap::Block;
+
+/// `value` in a block of the heap's one body (`wz_heap`), or `value` handed back when no block is
+/// given: a box whose making a full heap does not end the program, and whose block goes back to
+/// the body that lent it, the heap's or its pool's.
+pub fn try_box<T>(value: T) -> Result<Block<T>, T> {
+    Block::try_new(value)
 }
 
 /// A count of the holders of something, and what the last of them does when it lets go.
@@ -535,6 +524,7 @@ impl<T> Drop for SharedClaim<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::boxed::Box;
     use core::cell::Cell;
     use core::mem::MaybeUninit;
 

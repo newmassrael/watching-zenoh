@@ -1,0 +1,102 @@
+# A link's life told where its events happen: the read without a look
+
+Design of the read job's structural replacement for `pico-api-coop-nostd`, written for the lane that owns
+the read turn (`l3-readturn`), which takes it as the step after its section 8.4 (owner decision
+2026-12-17: one owner for the read's bodies, so two lanes never edit the same body). It is
+`docs/size/win-design/win-wire.md` WW-R1 read against the code, with the session's own turn added, and with
+no wait on WW-E: the life machine of `wz-session-core/src/link_life.rs` stays and is called from the place
+each event happens. Figures are marked as `win-wire.md` marks them: **L** read from the explain reports or
+a lane's document, **R** read from the code or from the symbol sizes of a build (an estimate before the
+explain reading), **M** a measurement the main session is asked for.
+
+## 1. The reading
+
+The api image's families by the size register's reading of 2026-12-15 (wz / zenoh-pico, bytes) **L**:
+
+| family | wz | zenoh-pico | over |
+|---|---:|---:|---:|
+| doors | 106,039 | 74,440 | 31,599 |
+| declare | 31,533 | 5,777 | 25,756 |
+| read-turn | 29,330 | 3,576 | 25,754 |
+| codec | 60,004 | 36,707 | 23,297 |
+
+By job, the read is the largest gap of the image: 31,620 B against 4,646, 26,974 over (`win-wire.md`
+section 4) **L**. Of the read, two parts have no body at all in zenoh-pico: the look at a link's life, and
+the session's own turn. zenoh-pico's read task closes the transport where a read fails, and its lease task
+expires a silent peer; nothing looks at a link that brought nothing.
+
+The bodies of those two parts, by the symbol sizes of the api image built at `2cf7227fdc` **R**:
+
+| body | bytes |
+|---|---:|
+| `Session::look` | 7,100 |
+| `SessionState::look` (the carry loop inlined in it) | 4,971 |
+| `DirectFace::begin_look`, `DirectFace::step_look` and its closures | 1,489 |
+| `Session::row_turn` | 780 |
+| `Session::session_turn` | 5,105 |
+
+`Session::pump` (4,546) and `Session::link_wait` (2,949) are the pass and its wait, which zenoh-pico has as
+well (its read task and its socket wait); they stay, and are not counted here.
+
+## 2. The contract
+
+A link's life is told an input only where the input happens, and the read looks at no life:
+
+1. **A loss at its step.** The step that reads a link's end (`Session::walk`: the pump ended, the peer's
+   Close, a receive's error) carries the loss there, under one take of the session's lock, in the same read
+   that read it, as zenoh-pico's read task closes the transport on the read that failed. Today the step arms
+   the life due at once (`arm_life(face, now_us)`) and the second look of the same turn carries it.
+2. **A due as an entry.** What the life answers as its next time (`Effects::wake_at`: the lease, the
+   keep-alive, a handshake's or a dial's bound, a redial's pace) is a timer entry of the row. The pass serves
+   the entries that came and carries `LinkInput::Tick` for each. A row whose entry did not come is not
+   looked at.
+3. **A program's ask at its call.** The open carries `LinkInput::Open` itself (today `LookOf::Open` through
+   the look). A close, or anything else the program asks of a link, is a word on the row that the next pass
+   carries, as the room word is.
+4. **The session's own work as entries and marks.** The carry sets a mark where it leaves work for the session:
+   the tokens of a lost link to retract, the gets it ended, the matching to tell, the endpoints owed a dial.
+   A port's waiting connection is the listen row's own step, and the periodic jobs are a ticker entry. The
+   pass ends with the marks and entries that came, and takes the session's lock only when one did.
+
+What a caller sees does not change: no wire byte, no C return and no callback order. The one change is that a
+pass over links that brought nothing and whose entries did not come ends without the session's lock, as
+zenoh-pico's read task touches its session only inside the handling of a message.
+
+## 3. The bodies deleted
+
+`Session::look`, `Session::face_look`, `LookOf`, `LinkTurn`, `Session::look_input`, `Session::carry_look`,
+`DirectFace::begin_look`, `DirectFace::step_look`, the first look and the look after the step in
+`Session::row_turn` (with the relaxed read of `dial_opened` that keeps the first look on during the open),
+`SessionState::look` (the carry, `SessionState::carry`, stays as the one body every event site calls),
+`Session::session_turn`, and the telling of the pass's wait (`Session::tell_found`) on every pass.
+
+## 4. The steps
+
+Each step deletes what it names, lands alone, and is measured on the api image before the next.
+
+| step | what it does | deletes | test that turns red without it |
+|---|---|---|---|
+| L0 | explain reading of the bodies of section 1 on both sides (section 6) | - | - |
+| L1 | the loss carried at the step | the look after the step and its due armed at once | a batch whose last message is the peer's Close is answered as a loss by the same read; a pass over a silent link that is up takes the session's lock zero times |
+| L2 | the life's due an entry of the row | the look at the life's due in `row_turn` and its first look | a lease that expires is carried by the pass its entry came in, and a pass before it carries nothing |
+| L3 | the open carries its own input | `LookOf`, `LinkTurn`, `face_look`, `look_input`, `begin_look`, `step_look` | the open's first dial and its refusal codes, as the existing open tests read them |
+| L4 | the session's own work split into marks and entries | `session_turn`, the per-pass `tell_found` | a lost link's tokens retracted and its gets ended in the pass that carried the loss; an accept made by the listen row's step |
+
+## 5. The estimate
+
+-6,000 to -11,000 B on the api image **R**: the deleted bodies of section 1 less the entries, marks and calls
+that replace them. It is `win-wire.md` WW-R1's -5,000 to -7,500 with the session's own turn added. It is
+read from symbol sizes, so it is an upper bound until L0's reading and each step's measurement.
+
+## 6. The measurement asked for (L0)
+
+The explain reading of `pico-api-coop-nostd` with `--bodies` **M**:
+
+- wz: `Session<.*>::(look|face_look|row_turn|row_step|walk|session_turn|serve_session|pump|link_wait)$|SessionState<.*>::look|DirectFace<.*>::(begin_look|step_look)`
+- zenoh-pico: `_zp_unicast_read_task_fn|_zp_unicast_read$|_zp_unicast_lease_task_fn|_z_unicast_process_messages|_z_unicast_recv_t_msg|_z_link_recv_t_msg|_z_socket_wait_readable`
+
+## 7. What this note does not claim
+
+It claims no figure past section 5 until L0 is read. It does not change the life machine's transitions or
+their effects (bring-up, loss, let-go), which stay bounded in the handshake and close jobs. It does not take
+the read turn's other steps (`win-wire.md` section 10 lists their owner).

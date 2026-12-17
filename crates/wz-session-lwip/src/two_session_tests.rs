@@ -322,7 +322,6 @@ impl TwoSessions {
             router_link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: SessionRole::Acceptor,
@@ -347,7 +346,6 @@ impl TwoSessions {
             client_link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: SessionRole::Initiator,

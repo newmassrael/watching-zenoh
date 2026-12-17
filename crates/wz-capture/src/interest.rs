@@ -1478,15 +1478,13 @@ mod tests {
     use crate::link::LINKTYPE_ETHERNET;
     use crate::Dissection;
 
-    use wz_session_core::declare_build;
-
     /// The two endpoints, as [`crate::agg`]'s fixtures name them: `.1` sorts
     /// below `.2`, so `.1 -> .2` is [`Direction::A`].
     const LOW: [u8; 4] = [10, 0, 0, 1];
     const HIGH: [u8; 4] = [10, 0, 0, 2];
 
-    /// Every declaration builder below is the PRODUCTION one
-    /// (`wz_session_core::declare_build`), and that is the whole point of this
+    /// Every declaration below is written by the session's one writer
+    /// (`wz_session_core::lent_control::LentDeclaration`), and that is the whole point of this
     /// helper existing rather than a hand-laid byte string beside it: a test
     /// that builds its own DECLARE proves this plane can read the test's idea
     /// of one. This workspace has paid for that seven times.
@@ -1505,16 +1503,14 @@ mod tests {
     }
 
     fn declare_sub(id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
             id,
-            0,
-            Some(keyexpr),
-        )
-        .expect("the production builder must build a subscriber")
-        .try_as_borrowed()
-        .expect("and it must re-borrow")
-        .encode_to_vec()
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer must write a subscriber")
     }
 
     fn declare_sub_aliased(
@@ -1522,52 +1518,44 @@ mod tests {
         mapping: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
     ) -> Vec<u8> {
-        declare_build::build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
             id,
-            mapping,
+            mapping_id: mapping,
             suffix,
-        )
-        .expect("the production builder must build a subscriber")
-        .try_as_borrowed()
-        .expect("and it must re-borrow")
-        .encode_to_vec()
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer must write a subscriber")
     }
 
     fn declare_qbl(id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_queryable(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::Queryable {
             id,
-            0,
-            Some(keyexpr),
-        )
-        .expect("the production builder must build a queryable")
-        .try_as_borrowed()
-        .expect("and it must re-borrow")
-        .encode_to_vec()
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+            complete: false,
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer must write a queryable")
     }
 
     fn declare_token(id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_token(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::Token {
             id,
-            0,
-            Some(keyexpr),
-        )
-        .expect("the production builder must build a token")
-        .try_as_borrowed()
-        .expect("and it must re-borrow")
-        .encode_to_vec()
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer must write a token")
     }
 
     fn undeclare_sub(id: u64) -> Vec<u8> {
-        declare_build::build_undeclare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            id,
-        )
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec()
+        wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber { id, key: None }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .to_vec()
+            .expect("a retraction is written")
     }
 
     /// Gated on the union of its CONSUMERS' cfgs rather than silenced with
@@ -1575,15 +1563,13 @@ mod tests {
     /// which needs a matcher to assert coverage.
     #[cfg(feature = "filter-wildcards")]
     fn declare_kexpr(id: wz_session_core::wire_id::ExprId, suffix: &str) -> Vec<u8> {
-        declare_build::build_declare_kexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            id,
+        wz_session_core::lent_control::LentDeclaration::Keyexpr {
+            mapping_id: core::num::NonZero::new(id).expect("a declared id"),
             suffix,
-        )
-        .expect("the production builder must build a kexpr binding")
-        .try_as_borrowed()
-        .expect("and it must re-borrow")
-        .encode_to_vec()
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer must write a kexpr binding")
     }
 
     /// R311y869 — THE DEFECT, end to end. A subscriber declaring the ordinary
@@ -2118,28 +2104,18 @@ mod tests {
 
     /// Round 2022 (item 272) — a `DeclareSubscriber` that CITES an interest id.
     ///
-    /// `build_declare_subscriber` writes the unsolicited shape — `interest_id:
-    /// None`, no I flag — because that is what this workspace emits. A
-    /// declaration ANSWERING a question is what a router sends, so the flag and
-    /// the field are set here rather than by widening a production builder for
-    /// a shape production does not write.
-    ///
-    /// `0x20` is the envelope's I bit, read back by the generated decoder at
-    /// `out/wz-codecs/declare.rs:128`. Named from the decoder rather than from
-    /// the spec, so this fixture and the parser it drives cannot disagree about
-    /// which bit it is.
+    /// A subscriber written in the envelope of the interest it cites, the I flag
+    /// and the id the writer derives from the interest it is handed.
     fn declare_sub_solicited(id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
-        let mut declare = declare_build::build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
             id,
-            0,
-            Some(keyexpr),
-        )
-        .expect("the production builder must build a subscriber");
-        declare.header |= 0x20;
-        declare.interest_id = Some(interest_id).into();
-        let borrowed = declare.try_as_borrowed().expect("and it must re-borrow");
-        borrowed.encode_to_vec()
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .in_interest(Some(interest_id))
+        .to_vec()
+        .expect("the one writer must write a subscriber")
     }
 
     fn interest_final(id: u64) -> Vec<u8> {
@@ -2150,25 +2126,21 @@ mod tests {
     }
 
     fn sub_reply(interest_id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_subscriber_reply(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
+            subscriber_id: 0,
             keyexpr,
-        )
-        .expect("the production reply builder")
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec()
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer's reply declaration")
     }
 
     fn final_reply(interest_id: u64) -> Vec<u8> {
-        declare_build::build_declare_final_reply(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            interest_id,
-        )
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec()
+        wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .to_vec()
+            .expect("a final is written")
     }
 
     /// R311y870 — THE PAIR, and the assertion that the correlation crosses the
@@ -2513,16 +2485,15 @@ mod tests {
     }
 
     fn qbl_reply(interest_id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_queryable_reply(
-            wz_session_core::policy::DeclareQosExt::Stamped,
+        wz_session_core::lent_control::LentDeclaration::QueryableReply {
             interest_id,
+            queryable_id: 0,
             keyexpr,
-            wz_session_core::queryable_info::QueryableInfo::DEFAULT,
-        )
-        .expect("the production reply builder")
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec()
+            complete: false,
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer's reply declaration")
     }
 
     /// A `Current` interest for subscribers with `R` CLEAR.
@@ -2759,15 +2730,13 @@ mod tests {
         );
         let mut receiver_mapped = sender_mapped.clone();
         receiver_mapped[2] &= !0x40;
-        let bound_by_the_receiver = declare_build::build_declare_kexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            7,
-            "demo",
-        )
-        .expect("the production builder must build a kexpr binding")
-        .try_as_borrowed()
-        .expect("and it must re-borrow")
-        .encode_to_vec();
+        let bound_by_the_receiver = wz_session_core::lent_control::LentDeclaration::Keyexpr {
+            mapping_id: core::num::NonZero::new(7).expect("a declared id"),
+            suffix: "demo",
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer must write a kexpr binding");
 
         for (ask, want_key, want_unresolved) in [
             (&receiver_mapped, Some("demo/tail"), None),
@@ -2836,17 +2805,15 @@ mod tests {
             // Alias 9, never bound by a `DeclKexpr`, cited as an answer the
             // way `declare_sub_solicited` cites one.
             (false, {
-                let mut declare = declare_build::build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    0,
-                    9,
-                    Some("tail"),
-                )
-                .expect("the production builder must build a subscriber");
-                declare.header |= 0x20;
-                declare.interest_id = Some(15).into();
-                let view = declare.try_as_borrowed().expect("re-borrow");
-                view.encode_to_vec()
+                wz_session_core::lent_control::LentDeclaration::Subscriber {
+                    id: 0,
+                    mapping_id: 9,
+                    suffix: Some("tail"),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .in_interest(Some(15))
+                .to_vec()
+                .expect("the one writer must write a subscriber")
             }),
         ]);
         let census = interests(&d);
@@ -2895,16 +2862,14 @@ mod no_wildcard_tests {
     /// without saying so.
     #[test]
     fn a_wildcard_this_build_cannot_evaluate_is_undecidable_rather_than_silent() {
-        let declare = wz_session_core::declare_build::build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            1,
-            0,
-            Some("robot/**"),
-        )
-        .expect("the production builder")
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec();
+        let declare = wz_session_core::lent_control::LentDeclaration::Subscriber {
+            id: 1,
+            mapping_id: 0,
+            suffix: Some("robot/**"),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer's declaration");
         let mut d = Dissection::new();
         let unit = frame_carrying(&declare);
         d.push_packet(
@@ -2963,15 +2928,14 @@ mod no_wildcard_tests {
         .try_as_borrowed()
         .expect("re-borrow")
         .encode_to_vec();
-        let reply = wz_session_core::declare_build::build_declare_subscriber_reply(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            21,
-            "demo/a",
-        )
-        .expect("the production reply builder")
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec();
+        let reply = wz_session_core::lent_control::LentDeclaration::SubscriberReply {
+            interest_id: 21,
+            subscriber_id: 0,
+            keyexpr: "demo/a",
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer's reply declaration");
         let mut d = Dissection::new();
         let unit = frame_carrying(&interest);
         d.push_packet(

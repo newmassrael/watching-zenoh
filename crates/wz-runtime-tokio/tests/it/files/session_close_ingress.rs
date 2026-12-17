@@ -220,7 +220,7 @@ impl BoxedLinkDriver for CertifiedDriver {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
     fn link_subject(&self) -> Option<&LinkSubject> {
         Some(&self.subject)
     }

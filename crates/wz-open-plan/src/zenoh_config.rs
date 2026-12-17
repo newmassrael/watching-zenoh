@@ -7209,7 +7209,21 @@ fn acl_rules_of(
         for (key, field) in fields {
             match key.as_str() {
                 "id" => id = Some(want_text(field, path, SHAPE)?),
-                "key_exprs" => rule.key_exprs = string_list_of(field, path, SHAPE)?,
+                "key_exprs" => {
+                    // Upstream's rule holds `OwnedKeyExpr`s, so a member not in canon form
+                    // refuses the document, and every rule is matched on keys in canon form.
+                    let keys = string_list_of(field, path, SHAPE)?;
+                    if keys
+                        .iter()
+                        .any(|text| wz_session_core::keyexpr_canon::validate_keyexpr(text).is_err())
+                    {
+                        return Err(ConfigIngestError::WrongType {
+                            path,
+                            expected: SHAPE,
+                        });
+                    }
+                    rule.key_exprs = keys;
+                }
                 "messages" => {
                     rule.messages = enum_list_of(field, path, SHAPE, ACL_MESSAGE_LITERALS)?
                 }
@@ -7645,7 +7659,21 @@ fn low_pass_filters_of(
                 "messages" => {
                     conf.messages = enum_list_of(field, path, SHAPE, DATA_MESSAGE_LITERALS)?
                 }
-                "key_exprs" => conf.key_exprs = string_list_of(field, path, SHAPE)?,
+                "key_exprs" => {
+                    // Upstream's filter holds `OwnedKeyExpr`s, so a member not in canon form
+                    // refuses the document, and every rule is matched on keys in canon form.
+                    let keys = string_list_of(field, path, SHAPE)?;
+                    if keys
+                        .iter()
+                        .any(|text| wz_session_core::keyexpr_canon::validate_keyexpr(text).is_err())
+                    {
+                        return Err(ConfigIngestError::WrongType {
+                            path,
+                            expected: SHAPE,
+                        });
+                    }
+                    conf.key_exprs = keys;
+                }
                 "size_limit" => {
                     // `Number`, never `String`: a QUOTED size is a type error
                     // rather than a range error, the same judgement the weights
@@ -8077,7 +8105,18 @@ fn qos_network_items_of(
                     }
                     conf.messages = kinds;
                 }
-                "key_exprs" => conf.key_exprs = Some(non_empty(field)?),
+                "key_exprs" => {
+                    // Upstream's item holds `OwnedKeyExpr`s, so a member not in canon form
+                    // refuses the document, and every item is matched on keys in canon form.
+                    let keys = non_empty(field)?;
+                    if keys
+                        .iter()
+                        .any(|text| wz_session_core::keyexpr_canon::validate_keyexpr(text).is_err())
+                    {
+                        return Err(bad());
+                    }
+                    conf.key_exprs = Some(keys);
+                }
                 "flows" => {
                     let flows = enum_list_of(field, path, SHAPE, INTERCEPTOR_FLOW_LITERALS)?;
                     if flows.is_empty() {
@@ -11997,6 +12036,11 @@ mod tests {
                 r#"{ low_pass_filter: [ { messages: ["put"], key_exprs: ["x"],
                      size_limit: 1, flows: ["sideways"] } ] }"#,
             ),
+            (
+                "a key expression not in canon form, which OwnedKeyExpr refuses",
+                r#"{ low_pass_filter: [ { messages: ["put"], key_exprs: ["demo/**/*"],
+                     size_limit: 1 } ] }"#,
+            ),
         ] {
             assert!(
                 ZenohNodeConfig::from_json5(doc).is_err(),
@@ -12075,6 +12119,11 @@ mod tests {
             (
                 "a missing overwrite",
                 r#"{ qos: { network: [ { messages: ["put"] } ] } }"#,
+            ),
+            (
+                "a key expression not in canon form, which OwnedKeyExpr refuses",
+                r#"{ qos: { network: [ { messages: ["put"], overwrite: {},
+                     key_exprs: ["**/*"] } ] } }"#,
             ),
             (
                 "a field upstream's deny_unknown_fields refuses",
@@ -12311,6 +12360,11 @@ mod tests {
                 "a permission outside allow|deny",
                 r#"{ access_control: { rules: [ { id: "r", key_exprs: ["x"],
                      messages: ["put"], permission: "maybe" } ] } }"#,
+            ),
+            (
+                "a key expression not in canon form, which OwnedKeyExpr refuses",
+                r#"{ access_control: { rules: [ { id: "r", key_exprs: ["demo/$*"],
+                     messages: ["put"], permission: "deny" } ] } }"#,
             ),
             (
                 "a message kind outside the NINE an AclMessage carries",

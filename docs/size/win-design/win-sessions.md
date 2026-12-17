@@ -152,13 +152,17 @@ cell gains two 4-byte seats (8 B): at least 8 B less a cell. Once a plane: `Orde
 `u64` stamp and gains the ring's pointer and three 32-bit counts, its heap flag beside its other
 flags: 32 to 40 B (+8). So no build grows: one cell, the least a build holds, is 0 B, and each
 cell more is 8 B less or better. On a 64-bit host `Order` is 48 B (+16) and a face cell at least
-8 B less, so a host build of one face is +8 B and of two or more is no more. The ship image (an
-x64 host) reads that +8 B; the replacement ends at or under 0 there by either way: the host build
-holds two cells or more (its dial role's face and one taken beside it, or a joined link's), or the
-order's flags (`owed`, `telling`, `seats_of_heap`) fold into the top bits of the ring's 32-bit
-counts, which never reach them (`MOST_SEATS` is 2^31), and the ring's fields lie flat in the order:
-`Order` is then 40 B, its stamp's bytes and no more.
+8 B less, so a host build of one face would be +8 B; the ship image (an x64 host) reads that.
 
+**Step 3 of 3 of the CONN replacement (WS-1o): the order's marks in one word.** The ring's
+fields lie flat in `Order` (no `SeatQueue` of its own, whose pointer and three counts padded to
+a word more), and its three flags (`owed`, `telling`, the heap's cells) share one 32-bit word
+with the count of histories read (`Marks`: the flags in the top bits, the count, at most 2^29 - 1
+and held there as the word's count was at its most, below them). `Order` is then the pointer, four
+32-bit words and its two 64-bit counts: 40 B on either width (the test
+`an_order_takes_its_counts_and_no_padding`). Against the stamps' `Order` (32 B): +8 B once a
+plane, and each cell 8 B less or better, so a build of one cell is 0 B and of more cells less, on a
+32-bit target and on a 64-bit host alike: the replacement grows no build's RAM.
 **Why at most zenoh-pico's.** zenoh-pico's watchers are a list the transport calls at the change
 plus a door each to declare, undeclare and drop them. After WS-1 a program's listeners are one list
 too, the rows the plane tells, and the doors write into it; the hub that watched the plane as one of

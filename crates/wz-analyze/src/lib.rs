@@ -7538,21 +7538,19 @@ mod tests {
     /// for. Before this round the analyzer decoded the declaration and had no
     /// output that mentioned it at all.
     ///
-    /// EVERY declaration here is built by the PRODUCTION builder
-    /// (`wz_session_core::declare_build`), so this asserts the plane reads what
+    /// EVERY declaration here is written by the session's one writer
+    /// (`wz_session_core::lent_control::LentDeclaration`), so this asserts the plane reads what
     /// wz emits rather than what a fixture author believed the layout to be.
     #[test]
     fn a_declared_subscriber_and_the_traffic_nobody_asked_for_both_reach_the_cli() {
-        let declare = wz_session_core::declare_build::build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            1,
-            0,
-            Some("demo/**"),
-        )
-        .expect("the production builder")
-        .try_as_borrowed()
-        .expect("re-borrow")
-        .encode_to_vec();
+        let declare = wz_session_core::lent_control::LentDeclaration::Subscriber {
+            id: 1,
+            mapping_id: 0,
+            suffix: Some("demo/**"),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .to_vec()
+        .expect("the one writer's declaration");
         let put = |key: &str, payload: &[u8]| {
             wz_codecs::lent::Push {
                 header: wz_codecs::lent::Push::default().header
@@ -7685,26 +7683,22 @@ mod tests {
         };
         let reply = |id: u64, ke: &str| {
             frame_carrying(
-                &wz_session_core::declare_build::build_declare_subscriber_reply(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    ke,
-                )
-                .expect("the production reply builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+                &wz_session_core::lent_control::LentDeclaration::SubscriberReply {
+                    interest_id: id,
+                    subscriber_id: 0,
+                    keyexpr: ke,
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .to_vec()
+                .expect("the one writer's reply declaration"),
             )
         };
         let closed = |id: u64| {
             frame_carrying(
-                &wz_session_core::declare_build::build_declare_final_reply(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                )
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+                &wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: id }
+                    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                    .to_vec()
+                    .expect("a final is written"),
             )
         };
         let packets = [

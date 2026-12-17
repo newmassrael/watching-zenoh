@@ -33,7 +33,7 @@ holds it:
 
 | run | where it asks | `needed_by` |
 |---|---|---|
-| the size verdict's images | `scripts/size-verdict.sh` hands its image program `pinned_cc.py`'s text and the pin, so a base older than the pin is built with it too | `import capability_cost_gate` |
+| the size verdict's images of the cost gate (nostd, pdef, api) | `scripts/lib/size_image.py`, the program of the products `size-nostd`, `size-pdef` and `size-api`, which the verdict's commit drives, so a base older than the pin is built with it too; the actions declare the tool `cc` | `size_image.py build nostd`, `... pdef`, `... api` |
 | the size ledger's explanation | `scripts/size-explain.sh --here` | `size-explain.sh` |
 | the zenoh-pico comparison and the measurements (perf, parity, opprofile, opcount, fan-in, the arms of a landing's pair) | `scripts/pico-compare.sh`, every mode but `selftest` and `subprofile-calls` | `pico-compare.sh` |
 | the AP matrix | `scripts/host-bench/ap_matrix.py build` and `run` | `ap_matrix.py` |
@@ -59,6 +59,6 @@ The cost gate's lane and the size ledger's check and landing grade rows (`deploy
 yet. They go on with the compiler of the machine or image that runs them, which each row states, until
 the hosted job (or the build image, docs/build-image.md) holds the same entry.
 
-A size verdict judges its base under the base tree's bx declaration. Until the base holds this
-declaration, bx does not place the base's build where the compiler is, and a machine without it
-refuses that build by name.
+A size verdict builds its base and its head as products of the commit it runs from (bx.toml
+`[actions.size-*]`), so both are placed and built under that commit's declaration and pin, whatever
+the base's own declaration says. The release DLL is linked by its own toolchain and asks for none.
