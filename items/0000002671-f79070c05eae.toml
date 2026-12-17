@@ -1,9 +1,20 @@
 seq = 2671
 id = "f79070c05eae"
-order = 2674
 
 [submit]
 commit = "57b4715bf58cb2dd28b3484ffb1aea25817d37df"
 base = "826488835aff066325925b62e95d39750892cb21"
 machine = "mf977c53d872e"
 at = 1797526107
+
+[return]
+reason = "derive-failed"
+detail = "the derive actions wz-config-write abi-file file-round size-view: abi-file failed (exit 1)"
+report = "m4ebcafa55b94:0000002671-f79070c05eae/attempt-5.log"
+at = 1797540685
+
+[[return.actions]]
+name = "abi-file"
+state = "fail"
+exit = 1
+tail = ["test-sets: C1cn: 51 census job(s) on hosted-ubuntu22, the heaviest planned at 1046 s of 1050 s (911 units)", "abi-file: pending record(s): tb1-reader-codes tb2a-payload-pieces", "wz-jobs: 3 worker(s), bound by memory; cpus 32, cpu.max none, BX_GRANT_CORES 28, memory 1972 MB by the tool's budget  512 MB a worker = 3", 'capi_abi_baseline_gate: NOT WRITTEN 84 addition(s), and no pending record declares change = "addition"; first: host-dtls--aarch64-linux-gnu.json: macro ZEXT_ERR_DID_NOT_READ added', "abi_register: REFUSED capi_abi_baseline_gate.py --write exited 1: the baselines are not written, so nothing is filed; every file is as it was", "action `abi-file` exited with exit status: 1; nothing was applied"]
