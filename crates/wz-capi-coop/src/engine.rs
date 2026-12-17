@@ -17035,7 +17035,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a write once the group is joined, and, for a session that is not a client, a link that came
     /// up once, so a peer takes a write after its last link is lost. A declaration is not a write:
     /// the session's tables keep it, and the link that comes up is told it as a link that comes up
-    /// again is. `false` in any other session. A put with no transport is the engine's to answer,
+    /// again is, unless a client's link was lost ([`Self::declaration_unlinked`]). `false` in any
+    /// other session. A put with no transport is the engine's to answer,
     /// whoever drives the session (`Answer::Unlinked`).
     pub fn write_unlinked(&self) -> bool {
         if !self.program_drive.drives.load(Ordering::Relaxed) || self.has_transport() {
@@ -17043,6 +17044,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.count_unsent_write();
         true
+    }
+
+    /// Whether a declaration made now cannot be told to the session's links: a client whose link
+    /// came up once and was lost holds no transport, and its `send-without-link` policy refuses
+    /// such a send, as zenoh-pico's client refuses every declaration it cannot send once its
+    /// transport is cleared (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`). A session whose link never came up keeps the
+    /// declaration and tells it to the link that comes up. Not counted among the writes not sent.
+    pub fn declaration_unlinked(&self) -> bool {
+        self.live()
+            .is_some_and(|core| core.0.engine.link_came_up && refuses_unlinked(&core.0))
     }
 
     /// Count a write the session sent nowhere for want of a transport, where the program drives

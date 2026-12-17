@@ -11,16 +11,22 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
+use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t, z_owned_keyexpr_t};
 use crate::app_transport::{
     zext_link_result_t, ZEXT_LINK_CLOSED, ZEXT_LINK_FAILED, ZEXT_LINK_OK, ZEXT_LINK_WOULD_BLOCK,
 };
+use crate::keyexpr::{z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move};
 use crate::pubsub::{
     z_declare_publisher, z_delete, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
     z_publisher_put,
 };
+use crate::querier::{
+    z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_get,
+    z_querier_get_options_default, z_querier_get_options_t, z_querier_loan, z_querier_move,
+};
 use crate::result::{
-    ZResult, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_ERR_GENERIC, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, session_handle};
 use crate::sim_world::{Fault, Node, Taken, World};
@@ -74,6 +80,8 @@ enum Write {
     Delete,
     PublisherPut,
     Get,
+    /// A get of a querier the client declared while its link was up.
+    QuerierGet,
     /// The flush of a batch window holding a put.
     BatchFlush,
     /// The start of a batch window.
@@ -159,14 +167,63 @@ unsafe fn put(zs: *const z_loaned_session_t) -> ZResult {
     z_put(zs, &key(), z_bytes_move(&mut bytes), core::ptr::null())
 }
 
-/// Make `write` on `zs`, whose publisher is `publisher`, a get's closure's drop counted in
-/// `dropped`.
+/// A get's closure, which hears no reply, its drop counted in `dropped`.
+unsafe fn reply_closure(dropped: &AtomicUsize) -> z_owned_closure_reply_t {
+    let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+    assert_eq!(
+        z_closure_reply(
+            &mut closure,
+            Some(no_reply),
+            Some(count_drop),
+            core::ptr::from_ref(dropped).cast_mut().cast(),
+        ),
+        Z_OK
+    );
+    closure
+}
+
+/// The entities a write of the table is made through: the client's publisher, and its querier
+/// where the write is a querier's get (null otherwise).
+struct Writers {
+    publisher: z_owned_publisher_t,
+    querier: z_owned_querier_t,
+}
+
+impl Writers {
+    /// The publisher of [`KEY`] on `zs`, and its querier where `write` is a querier's get.
+    unsafe fn declare(zs: *const z_loaned_session_t, write: Write) -> Self {
+        let mut writers = Self {
+            publisher: core::mem::zeroed(),
+            querier: core::mem::zeroed(),
+        };
+        assert_eq!(
+            z_declare_publisher(zs, &mut writers.publisher, &key(), core::ptr::null()),
+            Z_OK
+        );
+        if write == Write::QuerierGet {
+            assert_eq!(
+                z_declare_querier(zs, &mut writers.querier, &key(), core::ptr::null_mut()),
+                Z_OK
+            );
+        }
+        writers
+    }
+
+    /// Let go of both, a null querier included.
+    unsafe fn let_go(mut self) {
+        z_publisher_drop(z_publisher_move(&mut self.publisher));
+        z_querier_drop(z_querier_move(&mut self.querier));
+    }
+}
+
+/// Make `write` on `zs` through `writers`, a get's closure's drop counted in `dropped`.
 unsafe fn make(
     write: Write,
     zs: *const z_loaned_session_t,
-    publisher: &z_owned_publisher_t,
+    writers: &Writers,
     dropped: &AtomicUsize,
 ) -> ZResult {
+    let publisher = &writers.publisher;
     match write {
         Write::Put => put(zs),
         Write::Delete => z_delete(zs, &key(), core::ptr::null()),
@@ -179,21 +236,23 @@ unsafe fn make(
             )
         }
         Write::Get => {
-            let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
-            assert_eq!(
-                z_closure_reply(
-                    &mut closure,
-                    Some(no_reply),
-                    Some(count_drop),
-                    core::ptr::from_ref(dropped).cast_mut().cast(),
-                ),
-                Z_OK
-            );
+            let mut closure = reply_closure(dropped);
             let mut options: z_get_options_t = core::mem::zeroed();
             z_get_options_default(&mut options);
             z_get(
                 zs,
                 &key(),
+                c"".as_ptr(),
+                z_closure_reply_move(&mut closure),
+                &mut options,
+            )
+        }
+        Write::QuerierGet => {
+            let mut closure = reply_closure(dropped);
+            let mut options: z_querier_get_options_t = core::mem::zeroed();
+            z_querier_get_options_default(&mut options);
+            z_querier_get(
+                z_querier_loan(&writers.querier),
                 c"".as_ptr(),
                 z_closure_reply_move(&mut closure),
                 &mut options,
@@ -233,11 +292,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
         assert!(!accept, "a build without config-policy states no policy");
         let client = world.dialling();
         let zs = z_session_loan(client.place());
-        let mut publisher: z_owned_publisher_t = core::mem::zeroed();
-        assert_eq!(
-            z_declare_publisher(zs, &mut publisher, &key(), core::ptr::null()),
-            Z_OK
-        );
+        let writers = Writers::declare(zs, write);
         world.turns_to_rest();
         if write.on_a_window() {
             assert_eq!(zp_batch_start(zs), Z_OK);
@@ -253,14 +308,14 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
             Some(Failure::Failed) => world.answer_next_send(&client, ZEXT_LINK_FAILED, Taken::All),
             Some(Failure::Unnamed) => world.answer_next_send(&client, UNNAMED, Taken::All),
         }
-        let code = make(write, zs, &publisher, &AtomicUsize::new(0));
+        let code = make(write, zs, &writers, &AtomicUsize::new(0));
         if write == Write::BatchFlush {
             let _ = zp_batch_stop(zs);
         }
         if failure.is_none() {
             world.turns_to_rest();
         }
-        z_publisher_drop(z_publisher_move(&mut publisher));
+        writers.let_go();
         z_subscriber_drop(z_subscriber_move(&mut subscriber));
         world.end([client, listening]);
         (code, heard.load(Ordering::SeqCst))
@@ -355,11 +410,12 @@ enum Standing {
 }
 
 /// Every write a session that stands so is asked.
-const STANDING_WRITES: [Write; 7] = [
+const STANDING_WRITES: [Write; 8] = [
     Write::Put,
     Write::Delete,
     Write::PublisherPut,
     Write::Get,
+    Write::QuerierGet,
     Write::BatchStart,
     Write::BatchFlush,
     Write::BatchStop,
@@ -372,7 +428,9 @@ const STANDING_WRITES: [Write; 7] = [
 /// `_z_transport_clear(&zs->_tp);`): a put, a delete or a publisher's put the failed send
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), a get
 /// `Z_OK`, asking nobody (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), and a batch door the
+/// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), a querier's get
+/// `Z_OK` too, held back by its filter or asking nobody, its closure dropped in the call
+/// (`vendor/zenoh-pico/src/api/api.c` @ `} else if (closure.drop != NULL) {`), and a batch door the
 /// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`). A publisher's put is the failed send
 /// where its router opened its write filter before the loss, which leaves the filter as it
@@ -388,7 +446,7 @@ fn ruled(standing: Standing, write: Write, accept: bool) -> ZResult {
         Standing::Unlinked => match write {
             Write::Put | Write::Delete | Write::PublisherPut if accept => Z_OK,
             Write::Put | Write::Delete | Write::PublisherPut => Z_ERR_TRANSPORT_TX_FAILED,
-            Write::Get => Z_OK,
+            Write::Get | Write::QuerierGet => Z_OK,
             Write::BatchStart | Write::BatchFlush | Write::BatchStop => {
                 Z_ERR_TRANSPORT_NOT_AVAILABLE
             }
@@ -431,11 +489,7 @@ fn answered_standing(
         assert!(!accept, "a build without config-policy states no policy");
         let mut client = world.dialling();
         let zs = z_session_loan(client.place());
-        let mut publisher: z_owned_publisher_t = core::mem::zeroed();
-        assert_eq!(
-            z_declare_publisher(zs, &mut publisher, &key(), core::ptr::null()),
-            Z_OK
-        );
+        let writers = Writers::declare(zs, write);
         world.turns_to_rest();
         if write.on_a_window() {
             assert_eq!(zp_batch_start(zs), Z_OK);
@@ -449,9 +503,9 @@ fn answered_standing(
             }
             Standing::Closed => assert_eq!(world.close(&mut client), Z_OK),
         }
-        let code = make(write, zs, &publisher, &dropped);
+        let code = make(write, zs, &writers, &dropped);
         let dropped_at_return = dropped.load(Ordering::SeqCst);
-        z_publisher_drop(z_publisher_move(&mut publisher));
+        writers.let_go();
         if let Some(subscriber) = subscriber.as_mut() {
             z_subscriber_drop(z_subscriber_move(subscriber));
         }
@@ -461,8 +515,8 @@ fn answered_standing(
 }
 
 /// Every write of a client whose session holds no transport, its link lost and its dial again
-/// refused, or whose session was closed, answers what the table of `ruled` holds, and a get's
-/// closure is dropped once before the get returns. Turned red by a put on a session with no
+/// refused, or whose session was closed, answers what the table of `ruled` holds, and the closure
+/// of a get or of a querier's get is dropped once before the get returns. Turned red by a put on a session with no
 /// transport answered as one on a transport that is not there (`write_unlinked` read only for a
 /// session the application drives, or answered `_Z_ERR_TRANSPORT_NOT_AVAILABLE` at the door),
 /// a get with no one to ask answered as refused, a write on a closed session answered by its
@@ -479,7 +533,7 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
         .filter_map(|(standing, write)| {
             let (code, dropped) = answered_standing(standing, write, true, false);
             let want = ruled(standing, write, false);
-            let want_dropped = usize::from(write == Write::Get);
+            let want_dropped = usize::from(matches!(write, Write::Get | Write::QuerierGet));
             (code != want || dropped != want_dropped).then(|| {
                 format!(
                     "{write:?} {standing:?}: {code} (want {want}), closure dropped {dropped} \
@@ -546,4 +600,349 @@ fn under_accept_a_write_on_a_session_with_no_link_answers_sent() {
         2 * STANDING_WRITES.len(),
         differ.join("\n")
     );
+}
+
+/// A declaration the client's program makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Declaration {
+    /// `z_declare_keyexpr` of a key the session has not declared.
+    Keyexpr,
+    /// `z_declare_keyexpr` of a key the session declared whole while its link was up.
+    KeyexprAgain,
+    Publisher,
+    /// A publisher on a key the session declared whole while its link was up.
+    PublisherOnDeclared,
+    Querier,
+    /// A querier on a key the session declared whole while its link was up.
+    QuerierOnDeclared,
+    Subscriber,
+    /// A subscriber on a key the session declared whole while its link was up.
+    SubscriberOnDeclared,
+    #[cfg(feature = "queryable")]
+    Queryable,
+    #[cfg(feature = "liveliness")]
+    Token,
+    #[cfg(feature = "liveliness")]
+    LivelinessSubscriber,
+    /// A liveliness subscriber on a key the session declared whole while its link was up.
+    #[cfg(feature = "liveliness")]
+    LivelinessSubscriberOnDeclared,
+}
+
+impl Declaration {
+    /// Whether the declaration names the key the session declared, not a view of its text.
+    fn on_declared(self) -> bool {
+        match self {
+            Self::KeyexprAgain
+            | Self::PublisherOnDeclared
+            | Self::QuerierOnDeclared
+            | Self::SubscriberOnDeclared => true,
+            #[cfg(feature = "liveliness")]
+            Self::LivelinessSubscriberOnDeclared => true,
+            _ => false,
+        }
+    }
+}
+
+/// Every declaration of the table the build carries.
+fn declarations() -> Vec<Declaration> {
+    #[allow(unused_mut)]
+    let mut all = vec![
+        Declaration::Keyexpr,
+        Declaration::KeyexprAgain,
+        Declaration::Publisher,
+        Declaration::PublisherOnDeclared,
+        Declaration::Querier,
+        Declaration::QuerierOnDeclared,
+        Declaration::Subscriber,
+        Declaration::SubscriberOnDeclared,
+    ];
+    #[cfg(feature = "queryable")]
+    all.push(Declaration::Queryable);
+    #[cfg(feature = "liveliness")]
+    all.extend([
+        Declaration::Token,
+        Declaration::LivelinessSubscriber,
+        Declaration::LivelinessSubscriberOnDeclared,
+    ]);
+    all
+}
+
+/// Where the client's session stands when the program declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Linked {
+    /// Its link up.
+    Up,
+    /// Its one link lost and let go of, and every dial again refused.
+    Lost,
+    /// Driven by the application, whose steps have not brought its link up yet.
+    NeverUp,
+}
+
+/// What zenoh-pico's client answers `declaration` once its link is lost and its transport
+/// cleared, or wz's rule where pico has no such session: every declaration that sends fails
+/// its first send (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), a key not declared whole being declared first
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _z_send_declare(zn, &n_msg);`), so each
+/// answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`; a key declared whole again sends nothing and is
+/// `Z_OK` (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_z_declared_keyexpr_is_fully_optimized(keyexpr, _Z_RC_IN_VAL(zs))`); a publisher or a querier
+/// on such a key fails its filter's Interest, the generic error
+/// (`vendor/zenoh-pico/src/net/filtering.c` @ `_Z_ERROR_RETURN(_Z_ERR_GENERIC);`); a subscriber
+/// on it fails its own declaration (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `z_result_t res = _z_send_declare(_Z_RC_IN_VAL(zn), &n_msg);`); a liveliness subscriber on it
+/// fails its Interest, the failed send (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `res = _Z_ERR_TRANSPORT_TX_FAILED;`). Under `send-without-link = accept`, as zenoh keeps a
+/// declaration for the link that comes up, and with the link up, each is `Z_OK`; so is each on a
+/// session the application drives before its link first comes up, which pico's open, returning
+/// only with a link up, has no such session of: wz keeps the declaration and tells it to the link
+/// that comes up.
+fn ruled_declaration(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
+    if accept || linked != Linked::Lost {
+        return Z_OK;
+    }
+    match declaration {
+        Declaration::KeyexprAgain => Z_OK,
+        Declaration::PublisherOnDeclared | Declaration::QuerierOnDeclared => Z_ERR_GENERIC,
+        #[cfg(feature = "liveliness")]
+        Declaration::LivelinessSubscriberOnDeclared => Z_ERR_TRANSPORT_TX_FAILED,
+        _ => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+    }
+}
+
+/// A sample closure that hears nothing.
+unsafe fn sample_closure() -> z_owned_closure_sample_t {
+    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+    assert_eq!(
+        z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+        Z_OK
+    );
+    closure
+}
+
+/// Make `declaration` on `zs` on the key `on`, what it answered, and the entity it declared let
+/// go of (a refused one is left null).
+unsafe fn declare(
+    declaration: Declaration,
+    zs: *const z_loaned_session_t,
+    on: *const z_loaned_keyexpr_t,
+) -> ZResult {
+    match declaration {
+        Declaration::Keyexpr | Declaration::KeyexprAgain => {
+            let mut declared: z_owned_keyexpr_t = core::mem::zeroed();
+            let code = z_declare_keyexpr(zs, &mut declared, on);
+            z_keyexpr_drop(z_keyexpr_move(&mut declared));
+            code
+        }
+        Declaration::Publisher | Declaration::PublisherOnDeclared => {
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            let code = z_declare_publisher(zs, &mut publisher, on, core::ptr::null());
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            code
+        }
+        Declaration::Querier | Declaration::QuerierOnDeclared => {
+            let mut querier: z_owned_querier_t = core::mem::zeroed();
+            let code = z_declare_querier(zs, &mut querier, on, core::ptr::null_mut());
+            z_querier_drop(z_querier_move(&mut querier));
+            code
+        }
+        Declaration::Subscriber | Declaration::SubscriberOnDeclared => {
+            let mut closure = sample_closure();
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let code = z_declare_subscriber(
+                zs,
+                &mut subscriber,
+                on,
+                z_closure_sample_move(&mut closure),
+                core::ptr::null(),
+            );
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            code
+        }
+        #[cfg(feature = "queryable")]
+        Declaration::Queryable => {
+            use crate::query::{
+                z_closure_query, z_closure_query_move, z_declare_queryable,
+                z_owned_closure_query_t, z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+            };
+            let mut answer: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut answer, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            let code = z_declare_queryable(
+                zs,
+                &mut queryable,
+                on,
+                z_closure_query_move(&mut answer),
+                core::ptr::null(),
+            );
+            z_queryable_drop(z_queryable_move(&mut queryable));
+            code
+        }
+        #[cfg(feature = "liveliness")]
+        Declaration::Token => {
+            use crate::liveliness::{
+                z_liveliness_declare_token, z_liveliness_token_drop, z_liveliness_token_move,
+                z_owned_liveliness_token_t,
+            };
+            let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
+            let code = z_liveliness_declare_token(zs, &mut token, on, core::ptr::null());
+            z_liveliness_token_drop(z_liveliness_token_move(&mut token));
+            code
+        }
+        #[cfg(feature = "liveliness")]
+        Declaration::LivelinessSubscriber | Declaration::LivelinessSubscriberOnDeclared => {
+            let mut closure = sample_closure();
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let code = crate::liveliness::z_liveliness_declare_subscriber(
+                zs,
+                &mut subscriber,
+                on,
+                z_closure_sample_move(&mut closure),
+                core::ptr::null_mut(),
+            );
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            code
+        }
+    }
+}
+
+/// What `declaration` answers on a client of a new world that stands as `linked`, which declared
+/// [`KEY`] whole as it opened, under `send-without-link = accept` where `accept`.
+fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
+    let world = World::new();
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go of before the world ends.
+    unsafe {
+        let listening = world.listening();
+        #[cfg(feature = "config-policy")]
+        if accept {
+            world.configure_next_open(|config| {
+                let told = crate::config_policy::zext_config_set_policy(
+                    config,
+                    c"send-without-link".as_ptr(),
+                    c"accept".as_ptr(),
+                );
+                assert_eq!(told, Z_OK, "a test build's domain holds accept");
+            });
+        }
+        #[cfg(not(feature = "config-policy"))]
+        assert!(!accept, "a build without config-policy states no policy");
+        let client = match linked {
+            Linked::NeverUp => world.driven(),
+            Linked::Up | Linked::Lost => world.dialling(),
+        };
+        let zs = z_session_loan(client.place());
+        let view = key();
+        let mut whole: z_owned_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_declare_keyexpr(zs, &mut whole, &view), Z_OK);
+        if linked != Linked::NeverUp {
+            world.turns_to_rest();
+        }
+        if linked == Linked::Lost {
+            world.refuse_dials();
+            world.fault(&client, Fault::Closed);
+            world.turns_until("the loss", || faces_up(&client) == 0);
+        }
+        let on: *const z_loaned_keyexpr_t = if declaration.on_declared() {
+            z_keyexpr_loan(&whole)
+        } else {
+            &view
+        };
+        let code = declare(declaration, zs, on);
+        z_keyexpr_drop(z_keyexpr_move(&mut whole));
+        world.end([client, listening]);
+        code
+    }
+}
+
+/// Every declaration of the table on a client whose link was lost, its dial again refused,
+/// answers what zenoh-pico's client answers it once its transport is cleared, the table of
+/// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
+/// session the application drives before its link first comes up, `Z_OK` as wz keeps it. Turned
+/// red by a declaration the session keeps whatever its link (`Session::declaration_unlinked` not
+/// read by `declaration_prologue`), one refused before any link came up (`link_came_up` not
+/// read), or a refusal answered by one code for every kind (`Told::unsent`).
+#[test]
+fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {
+    let differ: Vec<String> = [Linked::Up, Linked::Lost, Linked::NeverUp]
+        .into_iter()
+        .flat_map(|linked| {
+            declarations()
+                .into_iter()
+                .map(move |declaration| (linked, declaration))
+        })
+        .filter_map(|(linked, declaration)| {
+            let code = declared(linked, declaration, false);
+            let want = ruled_declaration(linked, declaration, false);
+            (code != want).then(|| format!("{declaration:?} {linked:?}: {code} (want {want})"))
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} of {} declarations did not answer as ruled:\n{}",
+        differ.len(),
+        3 * declarations().len(),
+        differ.join("\n")
+    );
+}
+
+/// Under `send-without-link = accept` every declaration of the table on a client whose link was
+/// lost is `Z_OK`, kept for the link that comes up. Turned red by a declaration refused for want
+/// of a transport whatever the session's policy states.
+#[cfg(feature = "config-policy")]
+#[test]
+fn under_accept_a_declaration_after_the_link_is_lost_is_kept() {
+    let differ: Vec<String> = declarations()
+        .into_iter()
+        .filter_map(|declaration| {
+            let code = declared(Linked::Lost, declaration, true);
+            (code != Z_OK).then(|| format!("{declaration:?}: {code}"))
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} of {} declarations under accept were refused:\n{}",
+        differ.len(),
+        declarations().len(),
+        differ.join("\n")
+    );
+}
+
+/// A querier's get on a session the application drives, made before its link first comes up,
+/// asks nobody: `Z_OK`, its closure dropped once before the call returns, and counted among the
+/// writes not sent, as a session's get is. The CONTROL is the querier's declaration, `Z_OK`.
+/// Turned red by a querier's get that does not read `write_unlinked`, or a filter of a querier
+/// declared before any link that holds its get back uncounted.
+#[test]
+fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
+    let world = World::new();
+    let dropped = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go of before the world ends, and `dropped` outlives both
+    // sessions.
+    unsafe {
+        let listening = world.listening();
+        let driven = world.driven();
+        let zs = z_session_loan(driven.place());
+        assert_eq!(
+            faces_up(&driven),
+            0,
+            "the open returned before the link was up"
+        );
+        let writers = Writers::declare(zs, Write::QuerierGet);
+        let code = make(Write::QuerierGet, zs, &writers, &dropped);
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "dropped as the call returned"
+        );
+        let handle = session_handle(zs).expect("the driven session's handle");
+        assert_eq!(engine_held(handle).take_writes_not_sent(), 1);
+        writers.let_go();
+        world.end([driven, listening]);
+    }
 }

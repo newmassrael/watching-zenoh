@@ -628,6 +628,13 @@ impl DeclaredKeyexpr {
             })
     }
 
+    /// Whether the key's declaration on `shared` covers all of it, as zenoh-pico's
+    /// `_z_declared_keyexpr_is_fully_optimized` reads a key: a declaration made of it shares that
+    /// declaration and sends nothing.
+    pub(crate) fn declared_whole_on(&self, shared: &Engine) -> bool {
+        self.declared_on(shared) && self.covers == self.literal().len()
+    }
+
     /// This key's declaration on `engine` as a declaring request names the caller's
     /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
     /// covers; `None` as [`Self::declared_for`] answers none. The key holds it through the call,
@@ -1164,6 +1171,7 @@ pub(crate) unsafe fn declare_keyexpr_on(
         zs,
         keyexpr,
         crate::session::OnClosed::Declare,
+        crate::session::Told::Key,
         // A key is no entity, so no set is read off a row.
         #[cfg(feature = "entity-link-table")]
         (
