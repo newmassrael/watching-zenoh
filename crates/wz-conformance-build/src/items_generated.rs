@@ -1382,6 +1382,10 @@ pub const CARRIED: &[(&str, &str)] = &[
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",
     ),
+    (
+        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
+        "congestion-control-check",
+    ),
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
 ];
 
