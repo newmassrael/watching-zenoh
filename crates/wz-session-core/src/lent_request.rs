@@ -179,6 +179,7 @@ impl<'a> RequestWriter<'a> {
             out.vle(value);
         }
         // The timestamp stack is the last envelope extension, as the owned builder places it.
+        #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
             out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
             zbuf(out, stack);
