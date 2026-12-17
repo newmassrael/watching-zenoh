@@ -141,62 +141,102 @@ bodies are PF-1's and not this lane's. Steps PF-1 and PF-3 are other lanes' rows
 names the bodies they delete. It does not count their bytes a second time, and neither lane's
 note counts this lane's steps.
 
-## 6. PF-2's form decision, prepared
+## 6. PF-2: one body, the storage a policy
 
-PF-2 as section 3 writes it (B5, one assemble) leaves one storage for a session whose faces come and
-go: `OnUse`. That drops the form that listens with no heap, the at-open (D12) form of `listen` and
-`group`. It is a form decision and the owner's to make, so PF-2 waits for it. This section is what
-the decision moves, read at `0e010a5642`.
+The ruling (c9, 2026-12-17) is neither of the two ways first put to it. Dropping the at-open form
+of `listen` and `group` would lose the peer that listens with no heap, which the rulings of
+2026-12-01 (no std, no heap) and 2026-11-27 (the host-peer profiles stay at-open) keep. Measuring
+only the on-use twin would delete no body. So the face table, its open and its assemble keep one
+body, the on-use one, and the region becomes a storage policy given to that body: a pool of fixed
+blocks cut at the open from the static region or the caller's memory. A take the on-use body makes
+is answered by the pool in place of the heap. A pool with no block left is refused as the region's
+lend is refused today. This carries on the 2026-10-21 decision of one path with a storage policy
+(the owner's ruling on the storage policies). No document of that name is on main at
+`0e010a5642`, so this note cites the ruling and not a file.
 
-**The switch.** `crates/wz-capi-coop/build.rs` `table_policy` names `OnUse` where `listen` or
-`group` is set, as it does for `tables-on-use`. From then `wz_face_spans`, which is set only for
-the region policy with faces beside the dial role's, is never set. Its sites go whole, and so do
-the items that read `not(wz_on_use)` beside `listen` or `group`. D12 stays the form of a session
-that only dials.
+**The one place the allocator is chosen.** The on-use tables take every block through one pair of
+functions, `wz_heap::take_block` and `give_block`. The session core re-exports them in
+`wz_session_core::on_use`, for a column's rows, a key, and a place a session takes for itself.
+`wz_heap::GlobalHeap` is already the runtime services' `wz_runtime_core::Allocator` over that
+pair. The policy becomes the allocator the on-use storage is given:
 
-**The cfg map** (sites, by file):
+- `OnUse`'s tables take their blocks from an allocator handle. The heap's handle is
+  `GlobalHeap`. It has no size, so a heap build's tables and code are what they are today: 0 B
+  in the default build.
+- The pool's handle names the session's `BlockPool`.
+- One cfg in `crates/wz-capi-coop/build.rs` names the handle, the pool's in place of
+  `wz_face_spans`.
+- The `wz_on_use` and `not(wz_on_use)` arms leave the table code. What is left of the
+  difference is the handle's type.
 
-| cfg | sites | files |
-|---|---:|---|
-| `wz_face_spans` | 82 | `engine/registry.rs` 30, `engine/registry/sets.rs` 22, `engine/registry/placed.rs` 15, `arena.rs` 8, `engine/registry/described.rs` 8, `engine/open/region.rs` 5, `tests/arena.rs` 5, `engine.rs` 4, `lib.rs` 3, `engine/direct.rs` 2, `engine/query.rs` 2, `build.rs` 2, `engine/decl_watch.rs` 1, `engine/transport.rs` 1, `tests/face_routers.rs` 1 |
-| `not(wz_on_use)` with `listen` or `group` | 33 | `tests/arena.rs` 10, `arena.rs` 6, `engine.rs` 6, `engine/direct.rs` 5, `engine/replay.rs` 4, `engine/open.rs` 1, and the rest |
+**The pool.** It is cut at the open from the plan's counts, the same counts the region lays out
+today: each table's column as one block of its count's rows, and each face's set as the blocks
+its tables take at the face's attach. Its bytes are the region's bytes, so the RAM does not grow.
+Two rules keep it exact:
 
-**The bodies that go, whole:** `open::region::lend_session`'s parts for faces beside the dial
-role's (its sets, `write_face_table`), `SetSource::reserved`, `build`, `places_at`,
-`span_start`, `pool_counts` and `peered`, and `SetSource`'s span fields; `Registry::reserved`,
-`face_places`, `peer_looks`, the span form of `remove_face`; `described::set_peer_bytes` and
-`ROW_LINES`; the plan's `lay_face_rows`, `lay_port_rows`, `lay_group_rows`, `group_rx_from` and
-`group_rows`, and the hold rows (`face_row`, `port_rows`, `group_row`); the direct faces'
-`FaceSlots` and `UnmadeFaceSlots` over `LentOnceRows`, `with_dial_row`, `DIRECT_FACE_BYTES` and
-`make_every_face`; the `Lent` forms of `FaceTable::take` and `release`, `RawRows`' lent ids
-(`bind_place`, `detach`) and `ChainSlots::take`, where no reader is left; the leaked planes
-(`decl_watch::leaked`, `query::leaked_plane`, `leaked_holds`) that only this form reads.
+- In the pool's form a table of pages (`PagedRows`) takes its count's rows at its first row,
+  as a `FirstUse` column does, so no page pattern rounds a table past its count.
+- A given-back block goes back to its class, so a face that goes frees its set's blocks for the
+  next face, as the region's pools do today.
 
-**Each image.** Measured: the bodies the list names, read off the libraries of section 1. Not
-measured: what the on-use open adds to a session that listens. The on-use client read +3,702 over
-its D12 twin at its first reading and +4,600 at `9026cc8cb8` (`scripts/lib/capability_cost_gate.py`,
-the two cases' notes), so the peer pays at least that. A face's set is built at its attach
-(`FaceTables::rowless_in`, `count_rows`); its cost is not measured.
+**The steps.** The four images (`pico-client-coop-nostd`, `pico-client-coop-nostd-on-use`,
+`pico-peer-coop`, `pico-api-coop-nostd`) are judged at each step.
 
-| image | bodies that go, measured | estimate, net |
-|---|---:|---:|
-| `pico-peer-coop` | 4,523 in 10 bodies of the list; P5's 8,759 in all | -2,000 to -5,000 |
-| `pico-api-coop-nostd` | 5,885 in 11 bodies of the list | -1,300 to -5,500 |
-| `pico-client-coop-nostd`, `pico-client-coop-nostd-on-use` | none (they dial only) | 0 |
-| `capic-*`, the zenoh-family images (`runtime-plan` with `listen`) | not in the reading | read first, by the main session |
+| step | what lands | bodies that go to 0 | estimate, B |
+|---|---|---|---:|
+| (1) | `BlockPool` and the allocator handle on the on-use tables, the heap's handle in every image | none | 0 to +200 in every image (the handle is the heap's, its type has no size; the inlining of the generic tables may move) |
+| (2) | the peer's at-open form moved to the pool; the at-open listening bodies deleted | the list below | `pico-peer-coop` -1,500 to -4,500, `pico-api-coop-nostd` -1,000 to -5,000, the clients 0 |
+| (3) | the client's at-open form moved to the same pool; the region's code arm at 0 | `open::region::lend_session` whole (1,308 in the client), `StateRegion::place`, `RegistryRegion::bind`, the region's `SetSource` | `pico-client-coop-nostd` -1,300 to +3,300, read first |
 
-The low ends are the high ends less the on-use client's +4,600 again, for a peer's sets.
+Step (2) lands only when it is at 0 or below net of step (1)'s growth, so (1) and (2) may land as
+one item.
 
-**The tests that move to the on-use form.** They do not change. They build the other storage, so
-they run again in its lane:
+The range of step (3) is wide because the on-use client has read larger than its at-open twin:
++3,702 at its first reading and +4,600 at `9026cc8cb8` (`scripts/lib/capability_cost_gate.py`,
+the two cases' notes). Part of that is the heap's entry and the bodies that take each table at
+its first row, and the pool form keeps the latter. Step (3) is read on its own and lands only at 0
+or below. Where it does not, its residue is named as the on-use bodies that are larger than the
+region's placement.
 
-- `wz-capi-c`: 768 tests in 114 files (`peer` names `listen` and `udp-listen`);
-- `wz-zenoh`'s cooperative engine (`src/api/session/coop_engine`): 60 tests in 16 files;
-- `wz-tls-mbedtls`: its 9 integration targets, 44 tests (its dev-dependency names `listen` and
-  `runtime-plan`), `arena_exhaustion` among them.
+**The bodies step (2) deletes**, read at `0e010a5642`:
 
-**The tests that go or are rewritten in `wz-capi-coop`:** `engine/registry.rs` `mod tests` and
-`test_faces`; `registry/placed.rs` `a_head_whose_faces_come_and_go_keeps_no_place_of_a_face`;
-`engine/direct.rs` `keep_final_tests`; `engine/replay.rs`'s three group-and-link tests; and
-`tests/arena.rs`'s region tests of `listen`, `udp-listen` and `group`. Their on-use twins
-(`tests/on_use_listen.rs`, R1b's) stand.
+- `open::region::lend_session`'s parts for faces beside the dial role's: its sets and
+  `write_face_table`;
+- `SetSource::reserved`, `build`, `places_at`, `span_start`, `pool_counts` and `peered`, and
+  `SetSource`'s span fields;
+- `Registry::reserved`, `face_places` and `peer_looks`, and the span form of `remove_face`;
+- `described::set_peer_bytes` and `ROW_LINES`;
+- the plan's `lay_face_rows`, `lay_port_rows`, `lay_group_rows`, `group_rx_from` and
+  `group_rows`, and the hold rows;
+- the direct faces' `FaceSlots` and `UnmadeFaceSlots` over `LentOnceRows`, `with_dial_row`,
+  `DIRECT_FACE_BYTES` and `make_every_face`;
+- the `Lent` forms of `FaceTable::take` and `release`, `RawRows`' lent ids (`bind_place`,
+  `detach`) and `ChainSlots::take`;
+- the leaked planes that only this form reads (`decl_watch::leaked`, `query::leaked_plane`,
+  `leaked_holds`).
+
+The cfg sites that go: `wz_face_spans` 82 in 15 files, and `not(wz_on_use)` with `listen` or
+`group` 33.
+
+Measured in section 1's libraries:
+
+- the bodies of the list: 4,523 B in 10 bodies of `pico-peer-coop` (P5's 8,759 in all), and
+  5,885 B in 11 bodies of `pico-api-coop-nostd`;
+- the pool and the on-use open's bodies are not measured yet. Step (1)'s reading is their first.
+
+**The tests.** None moves to another storage: the region's tests become the pool's, run in the
+same builds.
+
+- The region tests of `wz-capi-coop` are rewritten over the pool, each of them read again
+  against the bytes it asserted: `tests/arena.rs`'s tests of `listen`, `udp-listen` and
+  `group`; `engine/registry.rs` `mod tests` and `test_faces`; `registry/placed.rs`'s
+  `a_head_whose_faces_come_and_go_keeps_no_place_of_a_face`; `engine/direct.rs`
+  `keep_final_tests`; and `engine/replay.rs`'s three group-and-link tests.
+- `wz-capi-c` (768 tests in 114 files), `wz-zenoh`'s cooperative engine (60 in 16) and
+  `wz-tls-mbedtls` (44 in 9 targets) keep their storage, the plan's at the open, now as the pool.
+  Each of them is in the lane of step (2).
+- New, in step (1):
+  - a pool refuses past its classes as the region refuses;
+  - a block given back is taken again by the next face;
+  - the heap's handle has no size;
+  - a pool's bytes equal the plan's region bytes for the same config.
