@@ -1830,12 +1830,9 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// asks the groups beside it: `None` for a row that names none, and for a write filter that asks
 /// neither the links nor the groups. A row is read as the faces are told it, by the tables' one
 /// reader of a declaration (`SessionTables::declared_as`); only a write filter's ask of the groups
-/// is read here, which no face is told. Read by the groups' tells and an Interest's answer.
-#[cfg(any(
-    feature = "group",
-    feature = "interest-answer",
-    all(test, not(wz_on_use))
-))]
+/// is read here, which no face is told. Read by the groups' tells; an Interest's answer reads the
+/// tables' walk itself (`SessionTables::next_declared`).
+#[cfg(any(feature = "group", all(test, not(wz_on_use))))]
 pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
     tables: &'t super::CoopTables<Abi>,
     declared: DeclaredRow,
