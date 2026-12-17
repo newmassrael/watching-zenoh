@@ -324,6 +324,54 @@ mod listen {
         });
     }
 
+    /// A read of a listener of one thread steps the face of a client that is up with no look at the
+    /// face's life while the step tells the life nothing and its entry has not come, and looks at it
+    /// once its entry is armed. The read's pass reads the clock once, with nothing of the life read.
+    /// CONTROL: a read that stepped the client's face with no look comes within a few reads of the
+    /// link coming up. Turned red by a turn that looks at every face it steps
+    /// (`Session::row_turn`'s `looks`), or that does not look at a face whose entry came.
+    #[test]
+    fn a_read_of_one_thread_looks_at_a_face_only_where_its_life_is_due() {
+        use std::sync::atomic::Ordering;
+        /// The reads the listener is given to come to one that looks at no face.
+        const READS: usize = 50;
+        let (listener, endpoint) = listening(0xa1, |_| {});
+        let _client = client(&endpoint, 0xc1);
+        eventually("the listener to hold the client's face", || {
+            faces_up(&listener) == 1
+        });
+        let (quiet, looked) = listener.call(|engine| {
+            let counts = |engine: &Engine| {
+                (
+                    engine.takes.face_turns.load(Ordering::SeqCst),
+                    engine.takes.quiet_steps.load(Ordering::SeqCst),
+                )
+            };
+            let mut quiet = false;
+            for _ in 0..READS {
+                let (turns, steps) = counts(engine);
+                let _ = wz_capi_port::SessionDrive::read(engine, false);
+                let (turned, stepped) = counts(engine);
+                if turned == turns && stepped > steps {
+                    quiet = true;
+                    break;
+                }
+            }
+            engine.arm_lives_past_the_dial_role();
+            let (turns, _) = counts(engine);
+            let _ = wz_capi_port::SessionDrive::read(engine, false);
+            (quiet, counts(engine).0 - turns)
+        });
+        assert!(
+            quiet,
+            "CONTROL: a read stepped the client's face with no look within {READS} reads"
+        );
+        assert_eq!(
+            looked, 1,
+            "the read after the entry was armed looked at the client's face"
+        );
+    }
+
     /// A put of a listener of one thread that dials nothing reaches each of the two clients it
     /// took. Without `face-send-places`, as the zenoh-pico preset's peer, the faces share the
     /// session's lock as their one send place and the put is one leg that reaches both, as
