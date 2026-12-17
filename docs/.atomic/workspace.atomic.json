@@ -6022,6 +6022,60 @@
       "carry_forward_bullets": [
         "The liveliness lost-link test red at seed 0x5eed0001 predates this branch and is owned by the reds lane."
       ]
+    },
+    "Round 6088": {
+      "decision_summary": "A required-connect open stays short until each endpoint beside it came up once: a face that came up twice no longer stands in for an endpoint never reached.",
+      "changes_bullets": [
+        "faces_added Besides::Dialled.up becomes row bits RowsUp ([u8; MAX_STATIC_CONNECT.div_ceil(8)], 1 byte by default, was u16).",
+        "came_up(row) sets one bit (rows out of range ignored); short_of(dials) counts rows 0..dials that are not settled and not up.",
+        "The open answers OpenError::PartialConnectivity through open_besides as before."
+      ],
+      "verification_bullets": [
+        "faces_added::tests (listen) 3 ok with an_open_is_short_until_each_endpoint_besides_came_up_once; tests::dial_set (listen) 9 ok; check wz-capi-pico rc0; deterministic_test_layer rc0.",
+        "Kind: defect fix; RAM 1 byte less per open."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy wz-capi-coop waits on the R1a lint red, owned by link-slots."
+      ]
+    },
+    "Round 6089": {
+      "decision_summary": "Repay two main reds: the DTLS socket names its carried flag as a type, and an engine made in place elides its lifetime.",
+      "changes_bullets": [
+        "wz-tls-mbedtls DtlsSocket and DtlsPort carry type Carried = S::Carried; the test Mem socket carries erased_socket::Present (WW-L made CARRIED an associated type; datagram.rs sits behind dtls).",
+        "wz-session-core new_session_engine_in elides its one lifetime (R1a left it named)."
+      ],
+      "verification_bullets": [
+        "bx check -p wz-capi-pico --features link-dtls rc0; wz-tls-mbedtls dtls,fragment-pacing,host-lock,vendored datagram::tests:: ran 8 passed.",
+        "clippy wz-capi-coop and wz-tls-mbedtls -D warnings rc0; static gates and deterministic_test_layer rc0.",
+        "Kind: defect fix; images that leave DTLS off do not move."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6090": {
+      "decision_summary": "Stale handle detection, session core step: slot generations count in 32 bits, a slot at its last generation is spent, and freed slots are taken oldest first; engine rows retire at their last generation.",
+      "changes_bullets": [
+        "slot_map Meta.generation u32; next and pins share one u16 link so Meta stays 8 B (const assert); Core.last makes the free list FIFO (+2 B per table); LAST_GENERATION spends a slot.",
+        "engine rows: a close at the last generation retires the row; claim takes the vacant row of lowest generation; a heap table grows past a retired row.",
+        "Deleted old bodies: the two LIFO pushes in free and adopt, the next and pins fields."
+      ],
+      "verification_bullets": [
+        "wz-session-core slot_map::tests:: 86 passed; wz-capi-coop engine::reach::tests:: 18 passed; clippy wz-session-core rc0; static gates and deterministic_test_layer rc0.",
+        "Kind: required release feature (stale handle detection) and defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step E: entity block {row ptr, table|gen32|idx16}, stale handles answer -110 and -73."
+      ]
     }
   },
   "inventory_entries": {
