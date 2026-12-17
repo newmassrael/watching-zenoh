@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Main's reds are paid as defect fixes: the websocket openers keep one DEFAULT constant instead of a derived Default the dialer no longer has, the form coverage and package arm tables name the arms main added, and the upstream program census drops a local reason whose test now runs.
+'''
+changes = '''
+wz-runtime-posix websocket openers, the form coverage, package and upstream program gates and their tables, and the session-core policy default and lease stamp tests.
+'''
+verification = '''
+Defect fix: clippy of wz-runtime-posix with ws, form_coverage_gate check and selftest, pico_windows_package selftest, pico_upstream_programs selftest 417 of 417, wz_config selftest 1002 of 1002, the three no-policy tests ran 3 and passed; the sixteen static gates pass.
+'''
+carry = '''
+The session-mcu fragment pacing tests, the codec-request dead field and the quic get through a router are paid by the next item of the same lane.
+'''
