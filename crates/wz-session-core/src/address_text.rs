@@ -153,8 +153,9 @@ pub fn read_socket_addr_v4(text: &[u8]) -> Option<SocketAddrV4> {
 /// `[address%scope]:port` read as `SocketAddrV6`'s `FromStr` reads it: an IPv6 address in
 /// brackets (as [`read_ipv6_addr`] reads one), a scope after `%` inside them ([`scope_of`]),
 /// then `:` and a port as the IPv4 reader reads one. `None` for anything else. A scope that
-/// names one of the host's interfaces is read into its index, as the resolver zenoh-pico hands an
-/// address to reads it, where `core::net` reads digits alone.
+/// names one of the host's interfaces on a link-local address is read into its index, as the
+/// resolver zenoh-pico hands an address to reads it ([`scope_of`]), where `core::net` reads digits
+/// alone.
 ///
 /// Written here for the reason [`read_socket_addr_v4`] is: `core::net`'s reader of this text brings
 /// its reader of every family and radix (some 3 KB of an image's text).
@@ -167,20 +168,31 @@ pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
     }
 }
 
-/// The scope written after an IPv6 address's `%`: its number in decimal digits (leading zeros
-/// taken, none above `u32::MAX`), or else the name of one of the host's interfaces, read into the
-/// interface's index by the host C library where the build links it (`host-address-text`:
-/// `if_nametoindex`), as the resolver zenoh-pico hands the host to reads a scope (`getaddrinfo`).
-/// A build without the library has no table of the host's interfaces to ask, and refuses a name.
-/// Digits past a `u32` are no scope and no name.
-fn scope_of(text: &[u8]) -> Option<u32> {
-    match Text(text).decimal() {
-        Some(number) => u32::try_from(number).ok(),
-        #[cfg(feature = "host-address-text")]
-        None => host::interface_index(text),
-        #[cfg(not(feature = "host-address-text"))]
-        None => None,
+/// The scope written after `address`'s `%`, in a build without the host C library: its number in
+/// decimal digits (leading zeros taken, none above `u32::MAX`). It has no table of the host's
+/// interfaces to ask, and refuses a name.
+#[cfg(not(feature = "host-address-text"))]
+fn scope_of(_address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
+    u32::try_from(Text(text).decimal()?).ok()
+}
+
+/// The scope written after `address`'s `%`, read as the resolver zenoh-pico hands the host to
+/// reads it (`getaddrinfo`): on a link-local unicast address (`fe80::/10`) and a multicast one of
+/// interface- or link-local scope, first the name of one of the host's interfaces, read into its
+/// index by the host C library (`if_nametoindex`); then, on any address, its number in decimal
+/// digits, none above `u32::MAX`. A name on an address of a wider scope is no scope: the
+/// resolver reads the whole text as a host's name then, which no host has.
+#[cfg(feature = "host-address-text")]
+fn scope_of(address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
+    let [first, second, ..] = address.octets();
+    let link_local = (first == 0xfe && second & 0xc0 == 0x80)
+        || (first == 0xff && matches!(second & 0x0f, 1 | 2));
+    if link_local {
+        if let Some(index) = host::interface_index(text) {
+            return Some(index);
+        }
     }
+    u32::try_from(Text(text).decimal()?).ok()
 }
 
 /// The whole of `text` as an IPv4 address, read by the core's own reader (`ipv4_address`).
@@ -885,10 +897,12 @@ mod tests {
 
     /// A scope by name is read into the index of the host's interface of that name where the build
     /// reads the host's table of them (`host-address-text`, here Linux's loopback, whose index the
-    /// kernel lists under `/sys/class/net`), on a group's address as on a peer's; a name no
-    /// interface has, one with a NUL, one past any C text of an address, and one after an IPv4
-    /// address are refused in every build, and every name in a build without the table. Turned red
-    /// by a name read without the table, or by one the table does not hold read as a scope.
+    /// kernel lists under `/sys/class/net`), on a link-local address and a multicast one of
+    /// interface- or link-local scope, the rows glibc's `getaddrinfo` reads for zenoh-pico; a name
+    /// on an address of a wider scope, a name no interface has, one with a NUL, one past any C
+    /// text of an address, and one after an IPv4 address are refused in every build, and every name
+    /// in a build without the table. Turned red by a name read without the table, by one the table
+    /// does not hold read as a scope, or by a name read on a site-local or global address.
     #[test]
     fn a_scope_by_name_is_its_interfaces_index_where_the_build_reads_the_table() {
         let loopback: Option<u32> = if cfg!(all(feature = "host-address-text", target_os = "linux"))
@@ -904,8 +918,20 @@ mod tests {
                 Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
             ),
             (
+                "[febf::1%lo]:7447",
+                Ipv6Addr::new(0xfebf, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
                 "[ff02::1%lo]:7446",
                 Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
+                "[ff01::1%lo]:7446",
+                Ipv6Addr::new(0xff01, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
+                "[ff32::1%lo]:7446",
+                Ipv6Addr::new(0xff32, 0, 0, 0, 0, 0, 0, 1),
             ),
         ] {
             let read = loopback.map(|scope| {
@@ -923,6 +949,10 @@ mod tests {
             "[fe80::1%lo\0]:7447",
             long.as_str(),
             "[192.0.2.1%lo]:7447",
+            "[2001:db8::1%lo]:7447",
+            "[fec0::1%lo]:7447",
+            "[ff05::1%lo]:7446",
+            "[::ffff:192.0.2.1%lo]:7447",
         ] {
             assert_eq!(read_socket_addr(text.as_bytes()), None, "{text:?}");
         }
