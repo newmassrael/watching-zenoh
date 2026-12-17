@@ -8227,6 +8227,40 @@
       "carry_forward_bullets": [
         "TB-PUT-a3 (SampleRef), a4 and b; ship measured."
       ]
+    },
+    "Round 6217": {
+      "decision_summary": "A link names a declaration by its id only once its frame told its peer, re-merged with main after the one declaration writer.",
+      "changes_bullets": [
+        "session_actions: the one writer's bodies wrapped by told_if_sent; a link holds each declaration it told until its retraction."
+      ],
+      "verification_bullets": [
+        "the told tests of session-core and runtime-tokio passed (each 1); clippy rc0 in four forms; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6218": {
+      "decision_summary": "Repay the C1ax red at its seam: tests lay a Request out by hand in every build, a field only request-query reads is in that build alone, and the egress-gate tests that need no query run without it.",
+      "changes_bullets": [
+        "request_build::laid_out::literal shared by the session-core tests, checked against the builder where request-query is on and read as a crossed Query body where it is off.",
+        "LentRequest.frame behind rx-shared-bytes with request-query; only the egress-gate tests that send a query ask for request-query and storage-profile.",
+        "The promised-room egress test writes its long value only where transport-fragmentation cuts it; elsewhere it asserts the one-frame promise and the owned path's refusal."
+      ],
+      "verification_bullets": [
+        "clippy --all-targets rc0 in five forms; C1ax namespace 31, walk 53, laid_out 5, egress-gate lane form 12 and with queries 14 passed; static gates rc0.",
+        "Kind: defect fix (attributed to 2e1587ec44)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "whether a lane leg runs the egress chain tests with transport-fragmentation."
+      ]
     }
   },
   "inventory_entries": {
