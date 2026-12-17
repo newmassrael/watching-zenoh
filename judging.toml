@@ -1,7 +1,0 @@
-value = "7e60be7154fb460bd561e981f8e5cb3f0b328c2b"
-at = 1797538042
-
-[[prefixes]]
-items = [2662, 2663, 2664, 2665, 2667, 2668, 2669, 2670, 2671, 2672, 2673]
-verdict = "derive-failed"
-said = "with the items' side of deploy/size-steps/pending/l3-W1-L3.toml (docs/rfc/0024, 4.5b): the derive actions wz-config-write abi-file file-round size-file size-view regen-codegen crossimpl-links: abi-file failed (exit 1); size-view failed (exi..."
