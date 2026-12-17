@@ -349,6 +349,20 @@ impl DeclaredRow {
         Some(Self { table, row })
     }
 
+    /// The row a declaration's word names ([`SessionTables::entity_word`]) at the low half of
+    /// the generation it holds, which a handle names, and that whole generation; `None` for a
+    /// word of no table or of an index of zero. Whether the row stands at that generation is the
+    /// tables' to say ([`SessionTables::row_of_entity_word`]).
+    pub fn in_word(word: u64) -> Option<(Self, u32)> {
+        let table = DeclaredTable::of_code(word >> ENTITY_WORD_TABLE_SHIFT)?;
+        let generation = (word >> ENTITY_WORD_GENERATION_SHIFT) as u32;
+        // A handle names the low half of the generation above its index.
+        let bits = (u32::from(generation as u16) << 16) | u32::from(word as u16);
+        let row = core::num::NonZeroU32::new(bits)?;
+        Handle::<()>::from_bits(row)?;
+        Some((Self { table, row }, generation))
+    }
+
     /// The handle of the row, when it is a row of the table whose kind is `K`: `None` for a row
     /// of another table, whatever its handle's bits. Whether the row still stands is the table's
     /// to say, by the handle's generation.
@@ -358,6 +372,22 @@ impl DeclaredRow {
         }
         Handle::from_bits(self.row)
     }
+}
+
+/// Where an entity's word ([`SessionTables::entity_word`]) holds its table's code: above its
+/// generation, and under the two top bits a port tags the words of its own rows with.
+pub const ENTITY_WORD_TABLE_SHIFT: u32 = 48;
+/// Where an entity's word holds the whole generation of its row: above its 16-bit index.
+const ENTITY_WORD_GENERATION_SHIFT: u32 = 16;
+const _: () = assert!(ENTITY_WORD_TABLE_SHIFT + u8::BITS <= 62);
+
+/// Why an entity's word names no row standing ([`SessionTables::row_of_entity_word`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleWord {
+    /// The word is one of a session that held the place before this one, which has closed.
+    EarlierSession,
+    /// The word names no row of this session: its row went, or no row writes such a word.
+    Unknown,
 }
 
 /// A face of the session, as its engine names it: the link a get was asked on.
@@ -4039,6 +4069,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     keys: P::Keys,
     /// The entity ids handed out.
     next_entity: EntityIds,
+    /// The generation the one table of entities was seeded at ([`Self::seed_generations`]): a
+    /// word of an entity under it names a row of a session before this one.
+    generation_floor: u32,
     /// The next key expression id to try: 0 is tried as 1, so tables of all zero bytes mint 1
     /// first.
     next_expr: ExprId,
@@ -4763,6 +4796,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told: Default::default(),
             keys,
             next_entity: EntityIds::default(),
+            generation_floor: 0,
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
@@ -8175,6 +8209,64 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Number the rows of the one table of entities from `floor` on: what a session opened where
+    /// another closed is seeded at ([`Self::next_generation_floor`] of that one), so a word of
+    /// an entity of the one before ([`Self::entity_word`]) names none of this one's rows and is
+    /// told apart as one of an earlier session. Refused, `false`, once the table added a slot.
+    pub fn seed_generations(&mut self, floor: u32) -> bool {
+        let seeded = self.subscribers.seed_generations(floor);
+        if seeded {
+            self.generation_floor = floor;
+        }
+        seeded
+    }
+
+    /// The floor the next session opened where this one is seeds its tables at
+    /// ([`Self::seed_generations`]): past every generation a row of the one table of entities
+    /// was taken at. `None` once the generations are spent, and the place may serve no session
+    /// more.
+    pub fn next_generation_floor(&self) -> Option<u32> {
+        self.subscribers.generation_high().checked_add(1)
+    }
+
+    /// The word an object outside the session names the declaration `row` by: its table's code,
+    /// the whole generation its row was taken at and its place ([`ENTITY_WORD_TABLE_SHIFT`]).
+    /// Never zero. `None` for a row that no longer stands.
+    pub fn entity_word(&self, row: DeclaredRow) -> Option<u64> {
+        let handle = Handle::<()>::from_bits(row.row)?;
+        let place = handle.place();
+        let generation = self.slots_of(row.table).live_generation(place)?;
+        // The place is under `MAX_SLOTS`, so its index fits 16 bits.
+        let index = u64::try_from(place).ok()?.checked_add(1)?;
+        Some(
+            (u64::from(row.table as u8) << ENTITY_WORD_TABLE_SHIFT)
+                | (u64::from(generation) << ENTITY_WORD_GENERATION_SHIFT)
+                | index,
+        )
+    }
+
+    /// The row a declaration's word names ([`Self::entity_word`]) while it stands, at the whole
+    /// generation the word holds. A word of the one table of entities that names no row standing
+    /// is one of a session before this one ([`StaleWord::EarlierSession`]) when its generation is
+    /// under the floor that table was seeded at; any other is one of no row
+    /// ([`StaleWord::Unknown`]).
+    pub fn row_of_entity_word(&self, word: u64) -> Result<DeclaredRow, StaleWord> {
+        let (row, generation) = DeclaredRow::in_word(word).ok_or(StaleWord::Unknown)?;
+        let place = Handle::<()>::from_bits(row.row).map(Handle::place);
+        if place.and_then(|place| self.slots_of(row.table).live_generation(place))
+            == Some(generation)
+        {
+            return Ok(row);
+        }
+        Err(
+            if row.table.listener().is_some() && generation < self.generation_floor {
+                StaleWord::EarlierSession
+            } else {
+                StaleWord::Unknown
+            },
+        )
+    }
+
     /// The key expressions' table itself, apart from its rows: its bound and whether it took the
     /// memory of its rows. Its rows are read through [`Self::keyexprs`].
     pub fn keyexprs_table(&self) -> &Keyexprs<P> {
@@ -8467,7 +8559,8 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
-// zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
+// zero is no budget): the ids are counts of ids handed out, the generation floor of zero is the
+// first, a zero expression id is minted as 1,
 // the declarations' rules of zero are two `false`s, upstream's (`KeyexprRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every

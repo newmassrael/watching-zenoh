@@ -287,6 +287,13 @@ impl Slots<'_> {
         }
         Handle::<()>::at(place, slot.named()).map(Handle::to_bits)
     }
+
+    /// The whole generation of the live row in the slot at `place`, of which a handle names the
+    /// low half; `None` for a slot that holds none.
+    pub fn live_generation(self, place: usize) -> Option<u32> {
+        let slot = self.meta.get(place)?;
+        (slot.state == State::Live).then_some(slot.generation)
+    }
 }
 
 /// A row pinned by a call of what it owns: handed back to [`SlotsMut::unpin`] when the call has
@@ -446,6 +453,10 @@ struct Core {
     /// The most slots that may hold a row at once, its bits inverted: zero is no bound but the
     /// columns' own room, so a table of all zero bytes is bound by the rows it was placed.
     unlimit: u16,
+    /// The generation a slot is added at, and the highest any slot reached since
+    /// ([`SlotMap::seed_generations`]): a table seeded at the floor its session's place left
+    /// numbers every row past those of the sessions before it there.
+    high: u32,
 }
 
 // SAFETY: a core of zero bytes has no free slot, holds none and is bound only by its columns.
@@ -459,6 +470,7 @@ impl Core {
             last: NIL,
             held: 0,
             unlimit: 0,
+            high: 0,
         };
         core.limit_to(rows);
         core
@@ -499,11 +511,12 @@ impl Core {
     }
 
     /// Put the slot at `at`, just added after every slot there was, on the free list, at the
-    /// generation it was added at.
+    /// table's high generation.
     fn adopt(&mut self, meta: &mut [Meta], at: usize) {
         let Some(slot) = meta.get_mut(at) else {
             return;
         };
+        slot.generation = self.high;
         slot.state = State::Free;
         self.link_free(meta, at);
     }
@@ -549,6 +562,7 @@ impl Core {
         }
         self.held = self.held.saturating_sub(1);
         slot.generation = slot.generation.saturating_add(1);
+        self.high = self.high.max(slot.generation);
         if slot.generation == LAST_GENERATION {
             slot.state = State::Spent;
             return;
@@ -2397,6 +2411,23 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// insert until enough leave.
     pub fn limit_to(&mut self, rows: usize) {
         self.core.limit_to(rows.min(Self::bound()));
+    }
+
+    /// Add every slot from here on at `floor` or past it, and so take each row at a generation no
+    /// row of a table seeded below `floor` was taken at. Refused, `false`, once a slot of the
+    /// table was added free or holds a row: such a slot was added under the floor.
+    pub fn seed_generations(&mut self, floor: u32) -> bool {
+        if self.core.free != NIL || self.core.held != 0 {
+            return false;
+        }
+        self.core.high = self.core.high.max(floor);
+        true
+    }
+
+    /// The highest generation a slot of the table was added at or reached: the floor a table
+    /// seeded after it ([`Self::seed_generations`]) starts past.
+    pub fn generation_high(&self) -> u32 {
+        self.core.high
     }
 
     /// The most rows the table holds at once.
