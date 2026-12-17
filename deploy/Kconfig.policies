@@ -3638,6 +3638,48 @@ config WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON
 	  Whether `on` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_ROUTER_DECLARED_KEY
+	prompt "router-declared-key"
+	default WZ_POLICY_ROUTER_DECLARED_KEY_AS_GIVEN
+	help
+	  The text under which a node that routes for others holds a declaration it
+	  received on a key not in canon form, and passes it on to its other links.
+	  `as-given` is zenoh's router: the declaration is held under the text as it
+	  came and passed on under it, so a peer is told what the declarer wrote.
+	  `canon` holds and passes on the key's canon form, so one set of keys is told
+	  under one text and a peer that reads keys in canon form alone reads it. Under
+	  either value a key in canon form is passed on as it came, a text with no canon
+	  form is held nowhere and passed on to nobody, and the inclusion of a held key is
+	  read on its canon form.
+	  Upstream: A router holds a declaration under the resource it builds of the
+	  key's chunks as they came, and passes it on under that resource's key
+	  (`zenoh/src/net/routing/dispatcher/resource.rs` @
+	  `let new = Arc::new(Resource::new(&from, chunk, None));`).
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_AS_GIVEN
+	bool "as-given"
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_CANON
+	bool "canon"
+
+endchoice
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_ALLOWS_AS_GIVEN
+	bool "router-declared-key allows as-given" if !WZ_POLICY_ROUTER_DECLARED_KEY_AS_GIVEN
+	default y
+	help
+	  Whether `as-given` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_ALLOWS_CANON
+	bool "router-declared-key allows canon" if !WZ_POLICY_ROUTER_DECLARED_KEY_CANON
+	default y
+	help
+	  Whether `canon` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_REDECLARED_KEY_ANNOUNCE
 	prompt "redeclared-key-announce"
 	default WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN

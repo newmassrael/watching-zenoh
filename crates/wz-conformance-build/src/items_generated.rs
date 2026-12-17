@@ -1248,6 +1248,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "router-declared-key",
+        "WZ_POLICY_ROUTER_DECLARED_KEY",
+        &["as-given", "canon"],
+        "as-given",
+    ),
+    (
         "redeclared-key-announce",
         "WZ_POLICY_REDECLARED_KEY_ANNOUNCE",
         &["once", "again"],

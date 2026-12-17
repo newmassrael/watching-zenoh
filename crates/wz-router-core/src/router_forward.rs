@@ -385,7 +385,7 @@ use wz_session_core::linkstate_oam::{
 use wz_session_core::network_message::NetworkMessage;
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::owned_send::OwnedSend;
-use wz_session_core::policy::DeclareQosExt;
+use wz_session_core::policy::{DeclareQosExt, RouterDeclaredKey};
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 #[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
@@ -2527,6 +2527,17 @@ fn push_in_canon_form(push: RoutedPush<'_, '_>, text: &str) -> Option<(String, P
         .and_then(|relay| relay.to_push())
         .ok()?;
     Some((form, held))
+}
+
+/// The text a declaration received on `text` is held and passed on under, as the
+/// `router-declared-key` policy says: `text` itself where it is in canon form or the value is
+/// `as-given`, its canon form under `canon`; `None` where it has no canon form, under either.
+fn held_declared_key(form: RouterDeclaredKey, text: String) -> Option<String> {
+    match form {
+        RouterDeclaredKey::Canon => into_canon_form(text),
+        RouterDeclaredKey::AsGiven if is_canon(&text, KeyexprDialect::Pico) => Some(text),
+        RouterDeclaredKey::AsGiven => into_canon_form(text.clone()).map(|_| text),
+    }
 }
 
 /// The key a Put is routed by: its text, and, for a Put that named one of the aliases of the face
@@ -8709,7 +8720,7 @@ impl<
                     InboundFace::SourceOnly | InboundFace::Gone => return None,
                 };
                 keyexpr_of(s.key_spaces())
-                    .and_then(into_canon_form)
+                    .and_then(|text| held_declared_key(self.policy.router_declared_key(), text))
                     .map(Declared::Face)
             }
         }
@@ -8828,7 +8839,10 @@ impl<
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return None,
             };
-            let keyexpr = into_canon_form(keyexpr_of(s.key_spaces())?)?;
+            let keyexpr = held_declared_key(
+                self.policy.router_declared_key(),
+                keyexpr_of(s.key_spaces())?,
+            )?;
             (s.peer_zid, s.link, keyexpr)
         };
         // R2893 — the source is resolved without the graph, and the relay psid
@@ -18901,36 +18915,95 @@ mod tests {
         }
     }
 
-    /// A subscriber declared on a key not in canon form is held as its canon form, and a face
-    /// that asked is told that form; one with no canon form is held nowhere and told to nobody.
-    /// Turned red by `resolve_declared` holding the text as it came.
+    /// A subscriber declared on a key not in canon form is held and passed on under the text the
+    /// `router-declared-key` policy names: as it came under `as-given`, zenoh's router, and as its
+    /// canon form under `canon`; a face that asked is told that text. One with no canon form is
+    /// held nowhere and told to nobody under either value. Turned red by `resolve_declared`
+    /// holding one text whatever the value.
     #[test]
-    fn a_subscriber_declared_on_a_key_not_in_canon_form_is_held_as_its_form() {
+    fn a_subscriber_declared_on_a_key_not_in_canon_form_is_passed_on_as_the_policy_says() {
+        for (value, told) in [
+            (RouterDeclaredKey::AsGiven, "demo/$*/**/**"),
+            (RouterDeclaredKey::Canon, "demo/*/**"),
+        ] {
+            let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            );
+            assert_eq!(
+                policy.router_declared_key(),
+                RouterDeclaredKey::AsGiven,
+                "zenoh's router passes a declaration on as it came"
+            );
+            policy
+                .select_router_declared_key(value)
+                .expect("a policy decided at the open takes either value");
+            let fwd = RouterForwarder::for_node(
+                WhatAmI::Router,
+                zid(0x01),
+                wz_node_time::node_clock::TimestampingEnabled::default(),
+                &policy,
+                &wz_session_core::limits::RuntimeLimits::BUILD,
+            );
+            let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+            let (peer, sink_p) = face(zid(0xCC), WIRE_PEER);
+            fwd.register(FaceId(0), &client);
+            fwd.register(FaceId(2), &peer);
+            forward_one(
+                &fwd,
+                FaceId(2),
+                interest_with_mode(5, "demo/**", false, true, true, false, false),
+            );
+            sink_p.reset();
+            forward_one(&fwd, FaceId(0), declare_sub("demo/$*/**/**"));
+            assert_eq!(
+                declare_frame_count(&sink_p),
+                1,
+                "{value:?}: the asker is told"
+            );
+            let DeclareOwnedVariant::CodecZenohDeclSubscriber(sub) =
+                forwarded_declare(&sink_p.frame_bytes(0)).body
+            else {
+                panic!("a subscriber is told");
+            };
+            assert_eq!(
+                resolve_wireexpr(&sub.keyexpr.body, &hashbrown::HashMap::new()).as_deref(),
+                Some(told),
+                "{value:?}"
+            );
+            sink_p.reset();
+            forward_one(&fwd, FaceId(0), declare_sub("demo//x"));
+            assert_eq!(
+                declare_frame_count(&sink_p),
+                0,
+                "{value:?}: no form, told to nobody"
+            );
+        }
+    }
+
+    /// A complete queryable held as it came, on a key not in canon form, is complete for a query
+    /// its canon form includes: a best-matching query on `demo/*` asks it alone, as it asks one
+    /// declared on `demo/*`. Red on the client route reading inclusion on the held text, which
+    /// the matcher answers apart from its canon form for a lone `$*` chunk.
+    #[test]
+    fn a_complete_queryable_held_as_it_came_is_complete_for_what_its_canon_form_includes() {
         let fwd = RouterForwarder::new(zid(0x01));
-        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
-        let (peer, sink_p) = face(zid(0xCC), WIRE_PEER);
-        fwd.register(FaceId(0), &client);
-        fwd.register(FaceId(2), &peer);
-        forward_one(
-            &fwd,
-            FaceId(2),
-            interest_with_mode(5, "demo/**", false, true, true, false, false),
-        );
-        sink_p.reset();
-        forward_one(&fwd, FaceId(0), declare_sub("demo/$*/**/**"));
-        assert_eq!(declare_frame_count(&sink_p), 1, "the asker is told");
-        let DeclareOwnedVariant::CodecZenohDeclSubscriber(sub) =
-            forwarded_declare(&sink_p.frame_bytes(0)).body
-        else {
-            panic!("a subscriber is told");
-        };
+        let (narrow, sink_n) = face(zid(0xAA), WIRE_CLIENT);
+        let (wide, sink_w) = face(zid(0xBB), WIRE_CLIENT);
+        let (querier, _sq) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &narrow);
+        fwd.register(FaceId(1), &wide);
+        fwd.register(FaceId(2), &querier);
+        client_qabl(&fwd, 0, 7, "demo/$*", true);
+        client_qabl(&fwd, 1, 8, "demo/**", false);
+        sink_n.reset();
+        sink_w.reset();
+        forward_one(&fwd, FaceId(2), request_best(42, "demo/*"));
+        assert_eq!(sink_n.frame_count(), 1, "the complete queryable is asked");
         assert_eq!(
-            resolve_wireexpr(&sub.keyexpr.body, &hashbrown::HashMap::new()).as_deref(),
-            Some("demo/*/**")
+            sink_w.frame_count(),
+            0,
+            "the wide one is not, the complete one including the whole query"
         );
-        sink_p.reset();
-        forward_one(&fwd, FaceId(0), declare_sub("demo//x"));
-        assert_eq!(declare_frame_count(&sink_p), 0, "no form, told to nobody");
     }
 
     /// R2388 (open-debt item 671) — a face that comes up LATE is told what this

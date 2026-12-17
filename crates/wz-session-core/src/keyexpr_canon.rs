@@ -302,11 +302,11 @@ fn includes_by_form(superset: &str, subset: &str) -> bool {
     }
 }
 
-/// The text a router holds a key it received under: `text` itself where it is in canon form, its
-/// canon form otherwise, written over it, and `None` where it has none (an empty chunk), as zenoh
-/// routes such a key nowhere. The matcher's relations are read on keys in canon form
-/// ([`keyexpr_includes_as_canon`]), so a key is held in one form from where it is received, and
-/// passed on in it.
+/// The canon form of `text`, a key a router received: `text` itself where it is in canon form,
+/// its canon form otherwise, written over it, and `None` where it has none (an empty chunk), as
+/// zenoh routes such a key nowhere. A router routes a message by this form; a declaration is held
+/// under it or under its text as it came, as the router's policy says, and the inclusion of either
+/// is read on the canon form ([`keyexpr_includes_as_canon`]).
 #[cfg(feature = "alloc")]
 pub fn into_canon_form(text: alloc::string::String) -> Option<alloc::string::String> {
     if is_canon(&text, KeyexprDialect::Pico) {

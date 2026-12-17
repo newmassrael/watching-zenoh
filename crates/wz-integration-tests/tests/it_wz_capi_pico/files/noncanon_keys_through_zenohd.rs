@@ -791,9 +791,11 @@ fn a_router_answers_what_each_pico_library_sends_of_a_key_not_in_canon_form() {
             "{name}: wz's put and get answer Z_EINVAL: {sent:?}"
         );
     }
-    // Apart: a zenoh router passes a subscriber on to another router under the text it was
-    // declared with, where a wz router passes on its canon form
-    // (`a_subscriber_declared_on_a_key_not_in_canon_form_is_held_as_its_form` in wz-router-core).
+    // The same: a zenoh router passes a subscriber on to another router under the text it was
+    // declared with, as a wz router does under its `router-declared-key` default, `as-given`;
+    // under `canon` a wz router passes on its canon form
+    // (`a_subscriber_declared_on_a_key_not_in_canon_form_is_passed_on_as_the_policy_says` in
+    // wz-router-core).
     for library in ["wz", "zenoh-pico"] {
         assert!(
             row_of(library, "s11")
