@@ -19,6 +19,7 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::net::{IpAddr, SocketAddr};
 use core::ops::Deref;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_runtime_coop::tls_stream::ChannelError;
 use wz_runtime_coop::udp_link::{DatagramLink, DatagramSocket, Received, SERVICE_WAIT_MS};
@@ -600,6 +601,21 @@ pub struct PortMemory<S: DatagramSocket, C, const PEERS: usize> {
     below: PortBelow<S, C>,
     psk: Psk,
     peers: Peers<S, C, PEERS>,
+    /// Whose turn it is to reach the record lent: a lend's, held while its reader reads, which
+    /// may send through the port and so takes the sessions' turn (`Below::turns`) on its own.
+    lends: Turns,
+    /// The record a lend opened and its reader has not taken, kept at the head
+    /// (`DtlsPort::lend_recv`).
+    lent: RefCell<Lent>,
+    /// How many bytes the record lent holds, 0 when none is: read without a lend's turn by a wait
+    /// that asks whether the port holds a record.
+    lent_len: AtomicUsize,
+}
+
+/// A record a port opened and lent, and the peer whose session it is of.
+struct Lent {
+    bytes: [u8; DTLS_PAYLOAD_MAX],
+    from: SocketAddr,
 }
 
 impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> PortMemory<S, C, PEERS> {
@@ -611,12 +627,19 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> PortMemory<S, C, PEE
             below: Below::new(socket, any, clock),
             psk,
             peers: RefCell::new(core::array::from_fn(|_| None)),
+            lends: Turns::new(),
+            lent: RefCell::new(Lent {
+                bytes: [0; DTLS_PAYLOAD_MAX],
+                from: any,
+            }),
+            lent_len: AtomicUsize::new(0),
         }
     }
 }
 
 // SAFETY: the memory's cells are reached by the port it is lent to alone, each on a turn
-// (`Turns`), which one thread holds at a time with `host-lock`; it has no reach of them of its
+// (`Turns`), which one thread holds at a time with `host-lock`: the sessions' on the sessions'
+// turn, the record lent on a lend's; its length is an atomic. It has no reach of them of its
 // own. The socket below and the clock are reached from any thread as `S` and `C` are, each
 // `Sync`, a socket's failure crosses as its error does, and a session is `Send` in this build.
 #[cfg(feature = "host-lock")]
@@ -788,6 +811,26 @@ where
     C: ClockSource,
     M: Deref<Target = PortMemory<S, C, PEERS>>,
 {
+    /// The next record of application data of any peer, opened into `buf`: one a session holds
+    /// already, then the socket's datagrams in turn, each handed to its peer's session, whose
+    /// handshakes are stepped first. `None` once the socket holds none. Called on a turn, as
+    /// every helper here that reaches a session is: the one read of the port, which a copying
+    /// read and a lend both make.
+    fn next_record(&self, buf: &mut [u8]) -> Result<Option<Received>, DtlsError<S::Error>> {
+        self.step_due();
+        if let Some(got) = self.open_held(buf)? {
+            return Ok(Some(got));
+        }
+        while let Some(from) = self.memory.below.fetch_any().map_err(DtlsError::Socket)? {
+            let got = self.take(from, buf);
+            self.memory.below.drop_inbound();
+            if got.is_some() {
+                return Ok(got);
+            }
+        }
+        Ok(None)
+    }
+
     /// Step the handshake of every peer whose retransmission timer fell due, with no datagram of
     /// its own: the session sends its flight again or, once the library's last delay has passed
     /// too, fails the handshake (`vendor/mbedtls/library/ssl_msg.c` @ `"handshake timeout"`), and
@@ -924,21 +967,45 @@ where
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
         let _turn = self.memory.below.turns.take();
-        self.step_due();
-        if let Some(got) = self.open_held(buf)? {
-            return Ok(Some(got));
+        self.next_record(buf)
+    }
+
+    const LENT_CAPACITY: Option<usize> = Some(DTLS_PAYLOAD_MAX);
+
+    // The next record of application data is opened into the port's own room for one and lent
+    // from there, and stays there until its reader takes it; a record cut to that room, longer
+    // than a frame of this link's MTU, is dropped. `f` reads holding no session's turn, so it may
+    // send through the port.
+    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+        let _lend = self.memory.lends.take();
+        if self.memory.lent_len.load(Ordering::Acquire) == 0 {
+            let mut lent = self.memory.lent.borrow_mut();
+            let _turn = self.memory.below.turns.take();
+            let got = loop {
+                match self.next_record(&mut lent.bytes)? {
+                    None => return Ok(false),
+                    Some(got) if got.cut => {}
+                    Some(got) => break got,
+                }
+            };
+            lent.from = got.from;
+            self.memory.lent_len.store(got.len, Ordering::Release);
         }
-        while let Some(from) = self.memory.below.fetch_any().map_err(DtlsError::Socket)? {
-            let got = self.take(from, buf);
-            self.memory.below.drop_inbound();
-            if got.is_some() {
-                return Ok(got);
-            }
+        let taken = {
+            let lent = self.memory.lent.borrow();
+            let len = self.memory.lent_len.load(Ordering::Acquire);
+            f(lent.bytes.get(..len).unwrap_or_default(), lent.from)
+        };
+        if taken {
+            self.memory.lent_len.store(0, Ordering::Release);
         }
-        Ok(None)
+        Ok(true)
     }
 
     fn holds_datagram(&self) -> bool {
+        if self.memory.lent_len.load(Ordering::Acquire) != 0 {
+            return true;
+        }
         let held = {
             let _turn = self.memory.below.turns.take();
             self.memory.below.holds()
@@ -1535,6 +1602,69 @@ mod tests {
         let elsewhere = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_009);
         assert_eq!(port.send_to(elsewhere, b"x"), Err(DtlsError::Unbound));
         assert_eq!(<Port as DatagramSocket>::LINK.kind, LinkKind::Dtls);
+    }
+
+    /// A port lends each record of application data it opened, a handshake's never, and keeps it at
+    /// the head, unchanged, until its reader takes it, then lends the next; its reader may answer
+    /// through the port while it reads, and a record lent and not taken keeps the port's waits
+    /// short. Turned red by a lend that takes what its reader kept (`DtlsPort::lend_recv`), one
+    /// that lends a handshake's record, or one that holds the sessions' turn while its reader reads,
+    /// which the answer would wait on for ever with `host-lock`.
+    #[test]
+    fn a_port_lends_each_opened_record_until_its_reader_takes_it() {
+        let _library = library();
+        let (client, port, _to_client, _to_server) = meet();
+        assert_eq!(
+            port.lend_recv(&mut |_, _| panic!("a handshake's records are lent nothing")),
+            Ok(false)
+        );
+        assert_eq!(
+            <Port as DatagramSocket>::LENT_CAPACITY,
+            Some(DTLS_PAYLOAD_MAX)
+        );
+        client.send_to(SERVER, b"one").unwrap();
+        client.send_to(SERVER, b"two").unwrap();
+        let mut lent = Vec::new();
+        for take in [false, false, true, true] {
+            assert_eq!(
+                port.lend_recv(&mut |bytes, from| {
+                    lent.push((bytes.to_vec(), from));
+                    if take {
+                        port.send_to(from, b"back")
+                            .expect("an answer while it reads");
+                    }
+                    take
+                }),
+                Ok(true)
+            );
+            if !take {
+                assert!(port.holds_datagram(), "a record kept is held");
+            }
+        }
+        let expected: [(&[u8], SocketAddr); 4] = [
+            (b"one", CLIENT),
+            (b"one", CLIENT),
+            (b"one", CLIENT),
+            (b"two", CLIENT),
+        ];
+        assert_eq!(
+            lent.iter()
+                .map(|(bytes, from)| (bytes.as_slice(), *from))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            port.lend_recv(&mut |_, _| panic!("nothing is left")),
+            Ok(false)
+        );
+        let mut buf = [0u8; 16];
+        for _ in 0..2 {
+            assert_eq!(
+                client.try_recv(&mut buf),
+                Ok(Some(Received::whole(4, SERVER)))
+            );
+            assert_eq!(&buf[..4], b"back");
+        }
     }
 
     /// A dial of `client` begun against `port` until the port holds its session and has sent its

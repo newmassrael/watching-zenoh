@@ -9,6 +9,10 @@
 //! holds one type for every protocol and the session host runs it unchanged; its buffers are
 //! claimed from the image's byte tables, as a `udp/` link's are.
 //!
+//! A peer a listener admitted on the port the opener listens with ([`DtlsOpen::listen`]) is the
+//! same link over its lane of that port ([`DtlsStack::dtls_link_in`]), so the slot holds one
+//! socket type for both ([`DtlsSocketOf`]).
+//!
 //! The link is made at once, before its handshake is done: the session opening over it waits in
 //! its link's opening until the socket says it is sealed, and gives it up at that opening's bound
 //! (`DatagramSocket::sealed`, `session_drive`), as the heap profile's `dtls/` links are.
@@ -23,12 +27,19 @@ use crate::dtls_open::DtlsOpen;
 use crate::ip_stack::{opens_ipv6, IpStack, SlotBody};
 use crate::session_drive::{Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{DialPeer, StreamDial};
+use crate::udp_lanes::LaneSocket;
 use crate::udp_link::DatagramSocket;
 
+/// The sealed socket of a `dtls/` link of the slot profile: a dial's session of its own
+/// ([`DtlsOpen::dial`]), or its peer's lane of the port `O` listens with
+/// ([`DtlsOpen::listen`], read by a listener's lanes, `crate::udp_lanes::SharedPort`), over one
+/// socket below, so the two fail alike.
+pub type DtlsSocketOf<O> = LaneSocket<<O as DtlsOpen>::Port, <O as DtlsOpen>::Session>;
+
 /// The link of a [`DtlsStack`] over the datagram sockets `U`, the streams `D` dials, the secure
-/// channels `L` dials and the sealed sockets `O` begins, a value in a session slot.
+/// channels `L` dials and the sealed sockets of `O`, a value in a session slot.
 pub type DtlsDriverOf<U, D, L, O> =
-    SlotBody<U, <D as StreamDial>::Stream, <L as StreamDial>::Stream, <O as DtlsOpen>::Session>;
+    SlotBody<U, <D as StreamDial>::Stream, <L as StreamDial>::Stream, DtlsSocketOf<O>>;
 
 /// An [`IpStack`] whose `dtls/` links run over the sessions `O` begins: made by
 /// [`IpStack::with_dtls`]. Every other locator is the stack's own.
@@ -59,6 +70,10 @@ where
     L: StreamDial,
     L::Stream: 'static,
     O: DtlsOpen,
+    O::Session: DatagramSocket<
+        Error = <O::Port as DatagramSocket>::Error,
+        Net = <O::Port as DatagramSocket>::Net,
+    >,
 {
     /// The stack the `dtls/` links stand beside.
     pub fn ip(&self) -> &IpStack<U, D, L, H> {
@@ -92,7 +107,24 @@ where
         out: &mut MaybeUninit<DtlsDriverOf<U, D, L, O>>,
     ) -> Result<(), LinkOpenError> {
         let session = self.opener.dial(at, peer)?;
-        self.ip.datagram_link_in_place(session, at, out)
+        self.ip
+            .datagram_link_in_place(DtlsSocketOf::<O>::Own(session), at, out)
+    }
+
+    /// The link of the peer at `peer` that a listener admitted on the port this stack's opener
+    /// listens with, reading through `socket`, its lane of that port (`LaneOf::beside`), written
+    /// into `out` as [`Self::bind_initiator_in_for`] writes a dial's. The port lends a lane only
+    /// what its peer's session opened once it was sealed, so the link is open from the start; a
+    /// table with no buffer free is [`LinkOpenError::Exhausted`].
+    ///
+    /// [`LaneOf::beside`]: crate::udp_lanes::LaneOf::beside
+    pub fn dtls_link_in(
+        &self,
+        socket: DtlsSocketOf<O>,
+        peer: SocketAddr,
+        out: &mut MaybeUninit<DtlsDriverOf<U, D, L, O>>,
+    ) -> Result<(), LinkOpenError> {
+        self.ip.datagram_link_in_place(socket, peer, out)
     }
 }
 
@@ -104,6 +136,10 @@ where
     L: StreamDial,
     L::Stream: 'static,
     O: DtlsOpen,
+    O::Session: DatagramSocket<
+        Error = <O::Port as DatagramSocket>::Error,
+        Net = <O::Port as DatagramSocket>::Net,
+    >,
 {
     const IPV6: bool = opens_ipv6::<U, D, L>() || <O::Session as DatagramSocket>::IPV6;
 
@@ -144,6 +180,10 @@ where
     L: StreamDial + 'static,
     L::Stream: 'static,
     O: DtlsOpen + 'static,
+    O::Session: DatagramSocket<
+        Error = <O::Port as DatagramSocket>::Error,
+        Net = <O::Port as DatagramSocket>::Net,
+    >,
     H: 'static,
 {
     type Driver = DtlsDriverOf<U, D, L, O>;
