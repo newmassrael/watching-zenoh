@@ -8552,6 +8552,23 @@
       "carry_forward_bullets": [
         "The DLL measure once size-ship reads its pinned compiler."
       ]
+    },
+    "Round 6236": {
+      "decision_summary": "Defect fix: the --all-features forms of capi-coop, session-core and runtime-tokio build and pass clippy and their tests again.",
+      "changes_bullets": [
+        "capi-coop tests read the zid config_zid now returns; session-core names its PushRead fields per form; tokio's pool test meets PushOutcome::Lost.",
+        "lent_push reads a RunRef where a0361e7512 changed the type."
+      ],
+      "verification_bullets": [
+        "clippy --all-features --all-targets rc0 for capi-coop and session-core; tokio multicast test ran 10 ok; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
