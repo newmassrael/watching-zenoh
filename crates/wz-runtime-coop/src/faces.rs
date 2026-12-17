@@ -12276,7 +12276,7 @@ mod tests {
             .expect("a port");
         match faces.idle_wait(&(), 10_000, [], None) {
             IdleWait::Input { on, us, .. } => {
-                assert_eq!(on, [LinkWait::input(WaitOn::Socket(7))]);
+                assert_eq!(on, [LinkWait::port(WaitOn::Socket(7), 0, false)]);
                 assert_eq!(us, 10_000);
                 faces.waited(IdleWait::on(on, us));
             }
