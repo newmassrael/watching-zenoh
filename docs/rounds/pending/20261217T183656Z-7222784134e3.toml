@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A UDP dial that names an interface binds its socket out of that interface, as zenoh-pico does, so a group dialled as unicast fails as an unanswered dial, not as a refused locator.
+'''
+changes = '''
+- Dial readers accept #iface= on udp/; DatagramSocket::bind_on_interface (default None) and dial_socket; the POSIX socket binds the interface's first address and sets the multicast interface.
+- Deleted old bodies: the two inline dial-socket binds in ip_stack.
+'''
+verification = '''
+- coop 4, posix 2, pico lib 1 and pico integration 1 (netns, both legs answer -120) passed; clippy and checks rc0; static gates and feature_gate_diagnostic rc0.
+- Kind: defect fix (preset parity).
+'''
+carry = '''
+- stacks without interface binding (Windows, Zephyr, lwIP) still refuse where pico dials; the zenoh preset's udp iface.
+'''
