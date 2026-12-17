@@ -72,6 +72,7 @@ impl Written {
                 ..self.outbound
             },
             count: self.count,
+            told: false,
             body: &body,
         })
     }
