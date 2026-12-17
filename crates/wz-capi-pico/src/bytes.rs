@@ -795,17 +795,6 @@ impl ByteBuf {
         }
     }
 
-    /// The bytes of a payload in one piece, as every payload a session delivers is and every one
-    /// a door sends or keeps to send is made ([`crate::pubsub::MovedBytes::joined_for_send`]); a
-    /// chain, which none of them is, reads as none, which a debug build stops on.
-    pub(crate) fn one_piece(&self) -> &[u8] {
-        debug_assert!(
-            self.flat().is_some(),
-            "a payload kept for a send is one piece"
-        );
-        self.flat().unwrap_or_default()
-    }
-
     /// The bytes of a payload of one piece or none, for a test that reads one.
     #[cfg(test)]
     pub(crate) fn as_slice(&self) -> &[u8] {
@@ -1134,6 +1123,80 @@ impl core::ops::Deref for Joined<'_> {
             Self::Lies(bytes) => bytes,
             Self::Copied(buf) => buf.one(),
         }
+    }
+}
+
+/// A payload in one piece by how it was made, which every reader that takes one slice reads: a
+/// payload a door sends or keeps to send ([`Self::of`]) and a payload lent over bytes that lie in
+/// one run, a received query's. A chain cannot stand in one, so no reader of one asks whether it
+/// is one; the loan a C program reads goes through [`Self::as_buf`].
+#[repr(transparent)]
+#[derive(Default)]
+pub(crate) struct Flat(ByteBuf);
+
+impl Flat {
+    /// A payload over `bytes`, lent ([`ByteBuf::lent`]).
+    ///
+    /// # Safety
+    /// As [`ByteBuf::lent`]'s.
+    #[cfg(feature = "queryable")]
+    pub(crate) unsafe fn lent(bytes: &[u8]) -> Self {
+        // SAFETY: the caller's.
+        Self(unsafe { ByteBuf::lent(bytes) })
+    }
+
+    /// `buf` in one piece: itself where it is one, else its bytes joined into a block of their own
+    /// and `buf` let go of. Refused for want of room for the join, `buf` let go of all the same.
+    #[inline(never)]
+    pub(crate) fn of(buf: ByteBuf) -> Result<Self, NoRoom> {
+        match buf.flat() {
+            Some(_) => Ok(Self(buf)),
+            None => Self::copy_of(&buf),
+        }
+    }
+
+    /// `buf`'s bytes joined into a block of their own, `buf` left as it is.
+    pub(crate) fn copy_of(buf: &ByteBuf) -> Result<Self, NoRoom> {
+        buf.copied().map(Self)
+    }
+
+    /// `buf` read as one piece where it is one: none for a chain.
+    pub(crate) fn of_ref(buf: &ByteBuf) -> Option<&Self> {
+        buf.flat()?;
+        // SAFETY: `Self` is a `ByteBuf` alone (`repr(transparent)`), and `buf` is one piece.
+        Some(unsafe { &*core::ptr::from_ref(buf).cast::<Self>() })
+    }
+
+    /// Each of `parts` copied one after another into one block of its own
+    /// ([`ByteBuf::copy_of_parts`]).
+    #[cfg(feature = "segment-sender")]
+    pub(crate) fn copy_of_parts(parts: &[&[u8]]) -> Result<Self, NoRoom> {
+        ByteBuf::copy_of_parts(parts).map(Self)
+    }
+
+    /// A holder of its own ([`ByteBuf::try_clone`]): one piece, a lent one's a copy.
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
+        self.0.try_clone().map(Self)
+    }
+
+    /// The payload, for a loan a C program reads and a reader of any payload.
+    #[cfg(any(test, feature = "queryable"))]
+    pub(crate) fn as_buf(&self) -> &ByteBuf {
+        &self.0
+    }
+}
+
+impl core::ops::Deref for Flat {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.0.one()
+    }
+}
+
+impl core::fmt::Debug for Flat {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -3380,6 +3443,33 @@ mod block_tests {
                 z_bytes_drop(z_bytes_move(&mut owned));
             }
         }
+    }
+
+    /// A payload in one piece by its type is the payload itself where it is one, its block shared
+    /// and no byte copied, and a chain's bytes joined into a block of their own; a chain is read
+    /// as none of it. Turned red by a one-piece payload made of a chain's first piece, or by a
+    /// copy of a payload already in one piece.
+    #[test]
+    fn a_payload_is_made_one_piece_by_a_join_only_where_it_is_a_chain() {
+        let one = ByteBuf::copy_of(b"one").expect("room");
+        let at = one.piece(0).expect("one piece").as_ptr();
+        let flat = Flat::of(one).expect("no join");
+        assert_eq!((&*flat, flat.as_ptr()), (&b"one"[..], at), "not copied");
+        assert!(Flat::of_ref(flat.as_buf()).is_some());
+
+        let mut chain = ByteBuf::copy_of(b"ab").expect("room");
+        chain
+            .append(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        assert!(Flat::of_ref(&chain).is_none(), "a chain is no one piece");
+        let copy = Flat::copy_of(&chain).expect("room for the join");
+        assert_eq!((copy.as_buf().pieces(), &*copy), (1, &b"abcd"[..]));
+        assert_eq!(chain.pieces(), 2, "the copied chain is left as it is");
+        let joined = Flat::of(chain).expect("room for the join");
+        assert_eq!((joined.as_buf().pieces(), &*joined), (1, &b"abcd"[..]));
+        assert!(Flat::of(ByteBuf::new())
+            .expect("nothing to join")
+            .is_empty());
     }
 
     /// A slice made of a chain holds its bytes joined in a block of its own, and a payload made

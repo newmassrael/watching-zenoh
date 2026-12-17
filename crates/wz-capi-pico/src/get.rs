@@ -1033,8 +1033,8 @@ fn appends_anyke(written: bool, accept_replies: z_reply_keyexpr_t) -> bool {
 /// it, read there by the adoption and lent from there as the get's query ([`Self::ask`]), so what
 /// the options moved in is moved once.
 pub(crate) struct GetMoved {
-    payload: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
-    attachment: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
+    payload: Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>,
+    attachment: Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>,
     encoding: Option<crate::encoding::OwnedEncoding>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
     /// The token the program handed the get, which the door takes before it asks.
@@ -1151,11 +1151,10 @@ impl GetMoved {
                 schema: None,
             },
         };
-        let lent =
-            |slot: &'a Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>| match slot {
-                Ok(Some(bytes)) => bytes.one_piece(),
-                _ => &[],
-            };
+        let lent = |slot: &'a Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>| match slot {
+            Ok(Some(bytes)) => &**bytes,
+            _ => &[],
+        };
         QueryAsk {
             allowed_destination: qos.destination,
             // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
@@ -2812,22 +2811,22 @@ mod tests {
         };
         let params_in = b"a=1".as_slice();
         let held = GetMoved {
-            payload: Ok(Some(
-                crate::bytes::ByteBuf::copy_of(b"value").expect("room for the value"),
-            )),
-            attachment: Ok(Some(
-                crate::bytes::ByteBuf::copy_of(b"attached").expect("room"),
-            )),
+            payload: crate::bytes::ByteBuf::copy_of(b"value")
+                .and_then(crate::bytes::Flat::of)
+                .map(Some),
+            attachment: crate::bytes::ByteBuf::copy_of(b"attached")
+                .and_then(crate::bytes::Flat::of)
+                .map(Some),
             encoding: Some(crate::encoding::hold(encoding).expect("room for the encoding")),
             ..GetMoved::none()
         };
         let parts = held.ask(params_in, GetShape::defaults(), None).parts;
         let (carried, payload) = parts.value.expect("a get states its value");
-        let bytes_of =
-            |slot: &Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>| match slot {
-                Ok(Some(bytes)) => bytes.as_slice().as_ptr(),
-                _ => core::ptr::null(),
-            };
+        let bytes_of = |slot: &Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>| match slot
+        {
+            Ok(Some(bytes)) => bytes.as_ptr(),
+            _ => core::ptr::null(),
+        };
         assert_eq!(payload, b"value");
         assert_eq!(
             payload.as_ptr(),
@@ -3592,13 +3591,13 @@ mod tests {
                     .as_ref()
                     .ok()
                     .and_then(Option::as_ref)
-                    .map(|b| b.as_slice().to_vec()),
+                    .map(|b| b.to_vec()),
                 moved
                     .attachment
                     .as_ref()
                     .ok()
                     .and_then(Option::as_ref)
-                    .map(|b| b.as_slice().to_vec()),
+                    .map(|b| b.to_vec()),
                 moved.encoding.is_some(),
             )
         };

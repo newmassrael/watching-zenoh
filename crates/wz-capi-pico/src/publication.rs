@@ -71,7 +71,7 @@ use crate::door_links::DoorRetry;
 ))]
 use crate::link_slots::zext_link_set_t;
 #[cfg(feature = "publication-options")]
-use crate::pubsub::MovedBytes;
+use crate::pubsub::{MovedBytes, SentBytes};
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1282,7 +1282,7 @@ pub(crate) struct WriteStatements {
     stated: Result<Stated, ZResult>,
     /// The attachment the program moved in, spent whenever its struct was read.
     #[cfg(feature = "publication-options")]
-    attachment: Option<MovedBytes>,
+    attachment: Option<SentBytes>,
     /// The program's report.
     #[cfg(feature = "publication-options")]
     report: Option<Out<zext_send_report_t>>,
@@ -1610,7 +1610,7 @@ impl WriteStatements {
                 }
             }
             if let Some(attachment) = &self.attachment {
-                opts.set_attachment(attachment.one_piece());
+                opts.set_attachment(attachment);
             }
             #[cfg(feature = "publication-fallback")]
             {
