@@ -5611,6 +5611,21 @@
       "carry_forward_bullets": [
         "Steps 2 and 3 of the design land as their own items."
       ]
+    },
+    "Round 6065": {
+      "decision_summary": "Repay the main red in wz-capi-c clippy --all-targets: a let binding of a unit value in a publisher test.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/publisher.rs: the test calls count.retain(row).expect(..) without binding its unit value."
+      ],
+      "verification_bullets": [
+        "bx cargo clippy -p wz-capi-c --all-targets -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
