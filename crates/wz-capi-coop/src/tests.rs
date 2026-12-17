@@ -57,9 +57,10 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{
-    KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
+    KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::session_zid::WireZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
@@ -2332,8 +2333,8 @@ fn config(router: &Router) -> CoopConfig {
 }
 
 /// The four-byte zid of `byte` a test's config states.
-fn config_zid(byte: u8) -> Option<SessionZid> {
-    Some(SessionZid::from([byte; 4]))
+fn config_zid(byte: u8) -> Option<WireZid> {
+    WireZid::new(&[byte; 4])
 }
 
 /// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept
@@ -6990,39 +6991,6 @@ fn a_cookie_key_on_the_channels_sha256_macs_as_one_on_sha2s() {
     }
 }
 
-/// Bytes the open makes a zid of (drawn or derived) are refused when they are no zid: all zero
-/// bytes, none, and seventeen are refused, and one and sixteen, trailing zeros trimmed, are the
-/// zid the session announces.
-#[test]
-fn made_bytes_of_zero_or_seventeen_are_refused_as_a_zid() {
-    use crate::engine::wire_zid;
-    use crate::OpenError;
-    use wz_session_core::session_init_params::ZidError;
-
-    assert_eq!(
-        wire_zid(&[0, 0, 0, 0]),
-        Err(OpenError::InvalidZid(ZidError::AllZero { len: 4 }))
-    );
-    assert_eq!(
-        wire_zid(&[]),
-        Err(OpenError::InvalidZid(ZidError::LengthOutOfRange { len: 0 }))
-    );
-    assert_eq!(
-        wire_zid(&[0x11; 17]),
-        Err(OpenError::InvalidZid(ZidError::LengthOutOfRange {
-            len: 17
-        }))
-    );
-    assert_eq!(
-        wire_zid(&[0x11, 0, 0]).map(|zid| zid.to_vec()),
-        Ok(std::vec![0x11])
-    );
-    assert_eq!(
-        wire_zid(&[0x22; 16]).map(|zid| zid.to_vec()),
-        Ok(std::vec![0x22; 16])
-    );
-}
-
 /// The open's refusals of memory are the arena's, each the value its step answered: `asked` bytes
 /// past none left and the heap's refusal of `bytes`; and the `?` that returns one makes it the
 /// open's refusal of its arena, whatever the arena's refusal is. Turned red by a maker that builds
@@ -7063,30 +7031,14 @@ fn the_open_reads_its_limits_where_the_config_holds_them() {
     assert!(core::ptr::eq(resolve_limits(&config), &config.limits));
 }
 
-/// A zid's wire form ends at its last non-zero byte, whatever comes before it, and a zid whose
-/// last byte is not zero is its own wire form.
-#[test]
-fn the_wire_form_of_a_zid_ends_at_its_last_non_zero_byte() {
-    use crate::engine::wire_form;
-
-    assert_eq!(wire_form(SessionZid::from([0x11, 0, 0, 0])), [0x11]);
-    assert_eq!(
-        wire_form(SessionZid::from([0, 0x22, 0, 0x33, 0])),
-        [0, 0x22, 0, 0x33]
-    );
-    assert_eq!(wire_form(SessionZid::from([0x44; 16])), [0x44; 16]);
-}
-
 /// A drawn zid is the source's sixteen bytes up to the last non-zero one, and sixteen zero bytes
-/// are the refusal of a source that gave none; bytes past sixteen are refused by their length as
-/// given, trailing zeros and all. Turned red by a wire form taken before the length is judged, or
-/// by a draw of zero bytes refused as anything but the entropy refusal.
+/// are the refusal of a source that gave none. Turned red by a draw of zero bytes refused as
+/// anything but the entropy refusal.
 #[test]
 fn a_drawn_zid_is_trimmed_and_a_draw_of_zero_bytes_is_the_entropy_refusal() {
-    use crate::engine::{fresh_zid, wire_zid};
+    use crate::engine::fresh_zid;
     use crate::OpenError;
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
-    use wz_session_core::session_init_params::ZidError;
 
     struct Gives([u8; 16]);
     impl EntropySource for Gives {
@@ -7112,14 +7064,6 @@ fn a_drawn_zid_is_trimmed_and_a_draw_of_zero_bytes_is_the_entropy_refusal() {
     assert_eq!(
         fresh_zid(&mut Gives([0; 16])),
         Err(OpenError::EntropyUnavailable)
-    );
-    let mut long = [0u8; 17];
-    long[0] = 0x44;
-    assert_eq!(
-        wire_zid(&long),
-        Err(OpenError::InvalidZid(ZidError::LengthOutOfRange {
-            len: 17
-        }))
     );
 }
 

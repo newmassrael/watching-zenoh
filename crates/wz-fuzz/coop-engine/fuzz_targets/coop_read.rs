@@ -46,8 +46,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, SnResolution};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
+use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::session_zid::WireZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
@@ -167,7 +168,7 @@ fn config() -> CoopConfig {
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
-        zid: Some(SessionZid::from([0xb1; 4])),
+        zid: Some(WireZid::from_array([0xb1; 4])),
         owned_address: None,
         batch_size: BATCH,
         lease_ms: 10_000,

@@ -32,7 +32,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
 #[cfg(feature = "push")]
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::session_init_params::SessionZid;
+use wz_session_core::session_zid::WireZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -3057,16 +3057,20 @@ fn a_lone_stream_link_is_waited_on_with_its_port_as_a_listener_is() {
     });
 }
 
-/// The zid a config states is the one the open session announces, its trailing zero bytes left
-/// off as zenoh writes an id.
+/// The zid a config states, in its wire form, is the one the open session announces, a zero
+/// byte before its last one kept. Turned red by an open that writes the configured zid in a form
+/// of its own.
 #[test]
-fn a_session_announces_the_zid_its_config_states_without_its_trailing_zeros() {
+fn a_session_announces_the_zid_its_config_states_as_it_is() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (node, _) = world_listening(&sim, |config| {
-            config.zid = Some(SessionZid::from([0x5a, 0x5b, 0, 0]));
+            config.zid = Some(WireZid::from_array([0x5a, 0, 0x5b]));
         });
-        assert_eq!(wz_capi_port::SessionApi::session_zid(&*node), [0x5a, 0x5b]);
+        assert_eq!(
+            wz_capi_port::SessionApi::session_zid(&*node),
+            [0x5a, 0, 0x5b]
+        );
     });
 }
 
