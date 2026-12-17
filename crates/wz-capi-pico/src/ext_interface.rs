@@ -435,19 +435,28 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
 pub unsafe extern "C" fn zext_interface_tell_subscriber_first(
     subscriber: *const crate::pubsub::z_loaned_subscriber_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    guarded(|| unsafe { crate::entity_handle::tell_entity(subscriber.cast(), told_ahead) })
+    guarded(|| {
+        // SAFETY: the caller's.
+        let Some(handle) = (unsafe { crate::entity_handle::entity_of(subscriber.cast()) }) else {
+            return Z_ERR_NULL;
+        };
+        told_code(wz_capi_port::SessionApi::tell_entity_ahead(
+            &**handle.engine(),
+            handle.row(),
+        ))
+    })
 }
 
-/// What [`zext_interface_tell_subscriber_first`] asks of the engine
-/// (`crate::entity_handle::tell_entity`, the body the redeclare doors share): the entity told
-/// ahead, no link counted, so a telling answers `Z_OK`.
+/// What [`zext_interface_tell_subscriber_first`] answers for what the engine did.
 #[cfg(feature = "replay-cache")]
-fn told_ahead(
-    engine: &crate::session::EngineHold,
-    row: wz_capi_port::EntityRow,
-) -> Result<usize, wz_capi_port::RedeclareRefusal> {
-    wz_capi_port::SessionApi::tell_entity_ahead(&**engine, row).map(|()| 0)
+fn told_code(told: Result<(), wz_capi_port::RedeclareRefusal>) -> ZResult {
+    use wz_capi_port::RedeclareRefusal;
+    match told {
+        Ok(()) => Z_OK,
+        Err(RedeclareRefusal::Closed) => crate::result::Z_ERR_SESSION_CLOSED,
+        Err(RedeclareRefusal::Unsupported) => crate::result::ZEXT_ERR_UNSUPPORTED,
+        Err(RedeclareRefusal::Undeclared) => crate::result::Z_ERR_ENTITY_UNKNOWN,
+    }
 }
 
 /// Run `run(context)` once the answer to `query` is over: its callbacks have returned, the program
@@ -645,7 +654,6 @@ mod tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_subscriber_told_first_answers_what_the_engine_did() {
-        use crate::entity_handle::told_code;
         use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED};
         use wz_capi_port::RedeclareRefusal;
         // SAFETY: null is the case the door handles itself.
@@ -653,7 +661,7 @@ mod tests {
             unsafe { zext_interface_tell_subscriber_first(core::ptr::null()) },
             Z_ERR_NULL
         );
-        assert_eq!(told_code(Ok(0)), Z_OK);
+        assert_eq!(told_code(Ok(())), Z_OK);
         assert_eq!(
             told_code(Err(RedeclareRefusal::Closed)),
             Z_ERR_SESSION_CLOSED

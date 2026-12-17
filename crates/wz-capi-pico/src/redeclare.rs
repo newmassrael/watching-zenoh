@@ -20,15 +20,37 @@
 //! up and that the entity's links admit is told that entity's declaration again, under its id, for
 //! a program that holds that a peer lost one entity rather than all of them.
 
-use crate::entity_handle::{tell_entity, told_code};
-use crate::result::{ZResult, Z_ERR_NULL};
-use crate::session::{session_handle, z_loaned_session_t, EngineHold};
-use wz_capi_port::{EntityRow, RedeclareRefusal};
+use crate::result::{
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+};
+use crate::session::{session_handle, z_loaned_session_t};
 
-/// What the three entity doors ask of the engine (`crate::entity_handle::tell_entity`, one body
-/// for the three kinds and the door that tells one ahead): the entity told again.
-fn told_again(engine: &EngineHold, row: EntityRow) -> Result<usize, RedeclareRefusal> {
-    wz_capi_port::SessionApi::redeclare_entity(&**engine, row)
+/// The result code of a redeclare: the count of links whose peer is told again, or why none.
+pub(crate) fn result_of(told: Result<usize, wz_capi_port::RedeclareRefusal>) -> ZResult {
+    match told {
+        Ok(links) => ZResult::try_from(links).unwrap_or(ZResult::MAX),
+        Err(wz_capi_port::RedeclareRefusal::Closed) => Z_ERR_SESSION_CLOSED,
+        Err(wz_capi_port::RedeclareRefusal::Unsupported) => ZEXT_ERR_UNSUPPORTED,
+        Err(wz_capi_port::RedeclareRefusal::Undeclared) => Z_ERR_ENTITY_UNKNOWN,
+    }
+}
+
+/// Tell the peers the declaration of the entity whose block `loaned` is again: one body for the
+/// three kinds, each block holding the entity's handle (`crate::entity_handle::EntityHandle`).
+/// `Z_ERR_NULL` for a null block, or one whose entity was undeclared through its handle.
+///
+/// # Safety
+/// `loaned` is null or a live loaned subscriber, queryable or liveliness token of this library.
+#[inline(never)]
+unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
+    // SAFETY: the caller's.
+    let Some(handle) = (unsafe { crate::entity_handle::entity_of(loaned) }) else {
+        return Z_ERR_NULL;
+    };
+    result_of(wz_capi_port::SessionApi::redeclare_entity(
+        &**handle.engine(),
+        handle.row(),
+    ))
 }
 
 /// Tell the peer of every link of the subscriber's session that is up, and that the subscriber's
@@ -43,7 +65,7 @@ pub unsafe extern "C" fn zext_subscriber_redeclare(
     subscriber: *const crate::pubsub::z_loaned_subscriber_t,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { tell_entity(subscriber.cast(), told_again) })
+    crate::ffi::guarded(|| unsafe { redeclare_entity(subscriber.cast()) })
 }
 
 /// [`zext_subscriber_redeclare`] for a queryable.
@@ -56,7 +78,7 @@ pub unsafe extern "C" fn zext_queryable_redeclare(
     queryable: *const crate::query::z_loaned_queryable_t,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { tell_entity(queryable.cast(), told_again) })
+    crate::ffi::guarded(|| unsafe { redeclare_entity(queryable.cast()) })
 }
 
 /// [`zext_subscriber_redeclare`] for a liveliness token.
@@ -69,7 +91,7 @@ pub unsafe extern "C" fn zext_liveliness_token_redeclare(
     token: *const crate::liveliness::z_loaned_liveliness_token_t,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { tell_entity(token.cast(), told_again) })
+    crate::ffi::guarded(|| unsafe { redeclare_entity(token.cast()) })
 }
 
 /// Tell the peer of every link of `session` that is up everything the session holds again.
@@ -85,7 +107,7 @@ pub unsafe extern "C" fn zext_session_redeclare(session: *const z_loaned_session
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        told_code(wz_capi_port::SessionApi::redeclare(
+        result_of(wz_capi_port::SessionApi::redeclare(
             crate::session::engine_ref(handle),
         ))
     })
@@ -108,19 +130,19 @@ mod tests {
     /// Each answer of an engine has its own code, and a count of links is the count.
     #[test]
     fn each_answer_of_the_engine_has_its_code() {
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED};
-        assert_eq!(told_code(Ok(0)), 0);
-        assert_eq!(told_code(Ok(3)), 3);
+        use wz_capi_port::RedeclareRefusal;
+        assert_eq!(result_of(Ok(0)), 0);
+        assert_eq!(result_of(Ok(3)), 3);
         assert_eq!(
-            told_code(Err(RedeclareRefusal::Closed)),
+            result_of(Err(RedeclareRefusal::Closed)),
             Z_ERR_SESSION_CLOSED
         );
         assert_eq!(
-            told_code(Err(RedeclareRefusal::Unsupported)),
+            result_of(Err(RedeclareRefusal::Unsupported)),
             ZEXT_ERR_UNSUPPORTED
         );
         assert_eq!(
-            told_code(Err(RedeclareRefusal::Undeclared)),
+            result_of(Err(RedeclareRefusal::Undeclared)),
             Z_ERR_ENTITY_UNKNOWN
         );
     }
