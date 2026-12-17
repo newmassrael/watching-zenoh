@@ -97,11 +97,12 @@ fn main() {
     // QUIC's packet protection (feature `quic`): the C side's calls and the cipher mode of a
     // header mask, which only an image with a QUIC link pays for.
     let quic = env::var_os("CARGO_FEATURE_QUIC").is_some();
-    // Pre-shared keys over TLS 1.2 (feature `psk`): the protocol version, its key exchange and the
-    // one suite, which only an image whose links take a pre-shared key pays for.
+    // Pre-shared keys over TLS 1.3 (feature `psk`): the mode of a key with the ephemeral exchange
+    // beside it, which only an image whose links take a pre-shared key pays for.
     let psk = env::var_os("CARGO_FEATURE_PSK").is_some();
-    // Datagram sessions (feature `dtls`, which takes `psk`): DTLS 1.2, its cookies and its replay
-    // window, which only an image with a `dtls/` link pays for.
+    // Datagram sessions (feature `dtls`, which takes `psk`): DTLS 1.2 with TLS 1.2's key exchange
+    // of a key and its suite, its cookies and its replay window, which only an image with a
+    // `dtls/` link pays for.
     let dtls = env::var_os("CARGO_FEATURE_DTLS").is_some();
 
     let mut cmake_config = cmake::Config::new(&mbedtls);

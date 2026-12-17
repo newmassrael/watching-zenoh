@@ -833,7 +833,8 @@ impl<'id, T: Handed> Session<'id, T> {
     }
 
     /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
-    /// TLS 1.2 and the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. The open copies the key and
+    /// TLS 1.3's external key with the ephemeral exchange beside it (`psk_dhe_ke`) and the suite
+    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. The open copies the key and
     /// its identity, so the session borrows neither. A client names the key by its identity and
     /// a server requires that identity; a peer of another key or identity fails the handshake.
     /// The peer has no zid of a key ([`Session::peer_zid`] is

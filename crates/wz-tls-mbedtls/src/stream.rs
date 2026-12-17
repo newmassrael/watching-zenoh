@@ -19,8 +19,8 @@
 //!   ([`ChainTrust`]), as a zenoh router's and a zenoh-pico `tls/` link's does. The peer's zid
 //!   is not derived from its key (a router's is its own), so the stream offers no credential zid
 //!   and the session takes the zid the peer states; the chain was the proof.
-//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key (RFC 4279) over
-//!   TLS 1.2 and present no certificate, so the stream offers no credential zid and the session
+//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key over TLS 1.3 with
+//!   the ephemeral exchange beside it and present no certificate, so the stream offers no credential zid and the session
 //!   takes the zid the peer states; the key was the proof.
 //!
 //! Mbed TLS sends and reads its records through the stream below each call of the channel hands

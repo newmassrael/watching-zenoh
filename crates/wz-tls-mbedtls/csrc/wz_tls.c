@@ -638,13 +638,10 @@ static int result(struct wz_tls_session *s, int rc)
 	}
 }
 
-#if defined(WZ_TLS_PSK)
-/* The one suite a session of a pre-shared key offers and takes. */
+#if defined(WZ_TLS_DTLS)
+/* The one suite a datagram session of a pre-shared key offers and takes. */
 static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 
-#endif
-
-#if defined(WZ_TLS_DTLS)
 struct wz_tls_cookies {
 	mbedtls_ssl_cookie_ctx ctx;
 };
@@ -825,25 +822,54 @@ static int conf_certificate(struct wz_tls_session *s, const struct wz_tls_openin
 					 (mbedtls_pk_context *)&how->own->pk);
 }
 
-#if defined(WZ_TLS_PSK)
-/* The configuration of a session that proves a pre-shared key, TLS 1.2 (DTLS 1.2 over datagrams)
- * and one suite alone. The key is the proof: no certificate is asked for or read. A server that
- * has the key configured requires the identity a client names to be its own
- * (`vendor/mbedtls/library/ssl_tls12_server.c` @ `static int ssl_parse_client_psk_identity(`). */
-static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
+#if defined(WZ_TLS_DTLS)
+/* A datagram session of a pre-shared key: DTLS 1.2 and its one suite, as the library carries no
+ * DTLS 1.3 (`config/wz_tls_mbedtls_config.h`). A server that has the key configured requires the
+ * identity a client names to be its own (`vendor/mbedtls/library/ssl_tls12_server.c` @
+ * `static int ssl_parse_client_psk_identity(`), and holds every client hello to its cookie. */
+static void conf_datagram_psk(struct wz_tls_session *s, const struct wz_tls_opening *how,
+			      int endpoint)
 {
 	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
 	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
 	mbedtls_ssl_conf_ciphersuites(&s->conf, psk_suites);
-	mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
-#if defined(WZ_TLS_DTLS)
-	if (how->transport == WZ_TLS_DATAGRAMS && endpoint == MBEDTLS_SSL_IS_SERVER) {
+	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
 		mbedtls_ssl_conf_dtls_cookies(&s->conf, mbedtls_ssl_cookie_write,
 					      mbedtls_ssl_cookie_check,
 					      (mbedtls_ssl_cookie_ctx *)&how->server->cookies->ctx);
 	}
+}
+#endif
+
+#if defined(WZ_TLS_PSK)
+/* A stream session of a pre-shared key: TLS 1.3 with the ephemeral exchange beside the key
+ * (`psk_dhe_ke`) as its one mode, so a client offers no other and a server takes no other: a
+ * hello of the key alone finds no mode and is refused before its binder is read, and no session
+ * of a key falls back to a certificate's. A server that has the key configured requires the
+ * identity a client names to be its own (`vendor/mbedtls/library/ssl_tls13_server.c` @
+ * `static int ssl_tls13_offered_psks_check_identity_match(`). */
+static void conf_stream_psk(struct wz_tls_session *s)
+{
+	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	mbedtls_ssl_conf_tls13_key_exchange_modes(&s->conf,
+						  MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
+}
+
+/* The configuration of a session that proves a pre-shared key: the key is the proof, so no
+ * certificate is asked for or read. */
+static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
+{
+	mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
+#if defined(WZ_TLS_DTLS)
+	if (how->transport == WZ_TLS_DATAGRAMS) {
+		conf_datagram_psk(s, how, endpoint);
+	} else {
+		conf_stream_psk(s);
+	}
 #else
 	(void)endpoint;
+	conf_stream_psk(s);
 #endif
 	return mbedtls_ssl_conf_psk(&s->conf, how->psk->key, how->psk->key_len,
 				    how->psk->identity, how->psk->identity_len);

@@ -675,7 +675,8 @@ mod quic {
     }
 }
 
-/// Sessions of a pre-shared key (`psk`): TLS 1.2 and the one suite, the key the proof.
+/// Sessions of a pre-shared key (`psk`): TLS 1.3 with the ephemeral exchange beside the key, the
+/// key the proof.
 #[cfg(feature = "psk")]
 mod psk {
     use super::*;

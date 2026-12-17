@@ -1181,9 +1181,9 @@ tls-mbedtls = [
     "wz-tls-mbedtls/rsa",
     "wz-open-plan?/transport-link-tls",
 ]
-# A `tls/` link whose two ends prove one pre-shared key in place of certificates (RFC 4279): the
+# A `tls/` link whose two ends prove one pre-shared key in place of certificates: the
 # material's `psk` (`wz-platform`'s `tls-psk`) made into Mbed TLS's session of such a key
-# (`wz-tls-mbedtls`'s `psk`: TLS 1.2, the one suite TLS_PSK_WITH_AES_128_GCM_SHA256), for the dial
+# (`wz-tls-mbedtls`'s `psk`: TLS 1.3 with the ephemeral exchange beside the key), for the dial
 # and the listen (`tls::HostChannel::psk`). Over Mbed TLS alone, as rustls has no such key
 # exchange. Off, material that names such a key is no material of this crate's.
 link-tls-psk = ["tls-mbedtls", "wz-tls-mbedtls/psk", "wz-platform/tls-psk"]

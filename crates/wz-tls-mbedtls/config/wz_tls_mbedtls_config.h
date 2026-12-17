@@ -19,17 +19,28 @@
 /* TLS 1.3 requires it; the pin reads the peer's certificate after the handshake. */
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
-/* The one suite the channel offers and takes. */
-#if !defined(WZ_TLS_PSK)
+/* The one suite a session of TLS 1.3 offers and takes, of a certificate or of a key. */
+#if !defined(WZ_TLS_DTLS)
 #define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256
 #endif
 
-/* Pre-shared keys (`psk` feature of the crate, which defines WZ_TLS_PSK): RFC 4279's key exchange
- * is TLS 1.2's, so that version is built beside 1.3, with the one suite a session of a pre-shared
- * key offers and takes (TLS_PSK_WITH_AES_128_GCM_SHA256, RFC 5487). Each session states its own
- * version and suite (`csrc/wz_tls.c`): a certificate session stays TLS 1.3 alone, and a
- * pre-shared key session TLS 1.2 alone. */
+/* Pre-shared keys (`psk` feature of the crate, which defines WZ_TLS_PSK): TLS 1.3's external
+ * pre-shared key (RFC 8446 section 2.2) with the ephemeral exchange beside it (`psk_dhe_ke`,
+ * section 4.2.9), on the suite above, so a key that leaks later opens no session recorded
+ * before. The key alone (`psk_ke`) has no such secrecy and is not built; neither is any other
+ * version for a stream session of a key (`csrc/wz_tls.c`). */
 #if defined(WZ_TLS_PSK)
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
+#endif
+
+/* Datagram sessions (`dtls` feature of the crate, which defines WZ_TLS_DTLS beside WZ_TLS_PSK):
+ * DTLS 1.2 (RFC 6347), as the library carries no DTLS 1.3 (`vendor/mbedtls/library/ssl_tls.c` @
+ * `"DTLS 1.3 is not yet supported."`). So TLS 1.2 is built here and for these sessions alone:
+ * RFC 4279's key exchange of a pre-shared key and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256
+ * (RFC 5487), with the cookie exchange a server holds every client hello to (section 4.2.1,
+ * `MBEDTLS_SSL_DTLS_HELLO_VERIFY` and the cookies of `MBEDTLS_SSL_COOKIE_C`) and the window
+ * that discards a record received twice (section 4.1.2.6). */
+#if defined(WZ_TLS_DTLS)
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
 /* The master secret bound to the whole handshake (RFC 7627), as the library's default does. */
@@ -45,13 +56,6 @@
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
 #define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256, \
 	MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256
-#endif
-
-/* Datagram sessions (`dtls` feature of the crate, which defines WZ_TLS_DTLS beside WZ_TLS_PSK):
- * DTLS 1.2 (RFC 6347), the datagram form of the TLS 1.2 above, with the cookie exchange a server
- * holds every client hello to (section 4.2.1, `MBEDTLS_SSL_DTLS_HELLO_VERIFY` and the cookies of
- * `MBEDTLS_SSL_COOKIE_C`) and the window that discards a record received twice (section 4.1.2.6). */
-#if defined(WZ_TLS_DTLS)
 #define MBEDTLS_SSL_PROTO_DTLS
 #define MBEDTLS_SSL_DTLS_HELLO_VERIFY
 #define MBEDTLS_SSL_COOKIE_C
