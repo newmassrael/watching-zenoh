@@ -224,6 +224,8 @@ pub use crate::runtime_impl::OsEntropy;
 /// The type of [`TxQueueConf::allocation`], so a caller that fills the queue's configuration
 /// names it where it names the configuration.
 pub use wz_session_core::link::QueueAllocation;
+/// The namespace a session is made in ([`new_session_actions_made_in`]).
+pub use wz_session_core::session_actions::MadeIn;
 /// The type of [`TxQueueConf::held_drop`], named where the configuration is.
 pub use wz_session_core::session_init_params::HeldDrop;
 /// The type of [`SessionInitParams::key_gate`], named where the bundle is.
@@ -447,13 +449,25 @@ pub fn new_session_actions<T: TimeSource>(
     params: SessionInitParams,
     clock: T,
 ) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
+    new_session_actions_made_in(driver, params, clock, MadeIn::default())
+}
+
+/// [`new_session_actions`] of a session made in `made_in`: the keys it originates are written
+/// under its namespace and what it receives is read out of it from its first byte, as upstream's
+/// session takes its namespace from its config at open. `MadeIn::default()` makes it in none.
+pub fn new_session_actions_made_in<T: TimeSource>(
+    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    params: SessionInitParams,
+    clock: T,
+    made_in: MadeIn,
+) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
     wz_session_core::fragment_pacing::admit(&params.policy, &params.limits)?;
     wz_session_core::link::LinkEndsText::ends_held_whole(&*driver)?;
-    // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic` now
-    // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),
-    // so neither the `Arc<dyn _>` driver arg nor the declared return type can
-    // back-infer `R` the way the former `Arc<Self>` return did.
-    let actions = SessionLinkActions::<TokioRuntime, T>::new_generic(driver, params, clock)?;
+    // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic_made_in` returns the
+    // non-injective `R::ActionsHandle<T>` (this profile's `Arc`), so neither the `Arc<dyn _>`
+    // driver arg nor the declared return type can back-infer `R`.
+    let actions =
+        SessionLinkActions::<TokioRuntime, T>::new_generic_made_in(driver, params, clock, made_in)?;
     // Declare this profile's reassembly budget to the TX side, so an
     // oversize send is refused where the caller can see it instead of being
     // fragmented into a chain this host's own dispatcher would drop
@@ -618,19 +632,17 @@ pub use wz_session_core::push_build::{
     build_push_del_literal_with_meta, build_push_literal_with_meta,
 };
 
-// build_declare_* / build_undeclare_* / build_declare_final moved to
-// wz-session-core::declare_build (shared DECLARE builders for the tokio
-// AP + lwIP MCU profiles). Re-exported so the action methods + the
-// crate::session_glue::* paths keep the bare names.
+// The engine's own declaration builders (`crate::owned_declare`), re-exported so the action
+// methods and the crate::session_glue::* paths keep the bare names.
 #[cfg(feature = "codec-declare")]
-pub use wz_session_core::declare_build::{
+pub use crate::owned_declare::{
     build_declare_kexpr, build_declare_queryable, build_declare_queryable_nonlocal,
     build_declare_subscriber, build_declare_subscriber_nonlocal, build_declare_token,
     build_declare_token_nonlocal, build_undeclare_kexpr, build_undeclare_queryable,
     build_undeclare_subscriber, build_undeclare_token,
 };
 // R2702 — `build_declare_final` carries its OWN gate upstream of here
-// (`declare_build.rs` @ `#[cfg(feature = "declare-final")]`) and was being
+// (`owned_declare.rs` @ `#[cfg(feature = "declare-final")]`) and was being
 // re-exported under `codec-declare` alone. That held only because every build
 // reaching this line happened to enable both: `declare-final` rides
 // `routing-peer`, and until this round `access-acl` did too. Decomposing that
@@ -638,7 +650,7 @@ pub use wz_session_core::declare_build::{
 // first time, and the import stopped resolving — the gap was always here, and
 // the feature combination that shows it is new.
 #[cfg(all(feature = "codec-declare", feature = "declare-final"))]
-pub use wz_session_core::declare_build::build_declare_final;
+pub use crate::owned_declare::build_declare_final;
 
 // build_interest_* moved to wz-session-core::interest_build (shared
 // INTEREST builders for the tokio AP + lwIP MCU profiles; the private
@@ -8482,6 +8494,107 @@ mod reconnect_tx_tests {
         actions.enter_established();
     }
 
+    /// The id `actions` names `key`, declared under `id`, by: 0 where it goes whole.
+    fn named_id(
+        actions: &super::SessionLinkActions,
+        key: &str,
+        id: wz_session_core::wire_id::ExprId,
+    ) -> wz_session_core::wire_id::ExprId {
+        actions.named_by(key, id).expect("a key").wire().id()
+    }
+
+    /// From the loss of the link to the end of the replay on the next one, a key goes whole and not
+    /// by a declaration the new peer may not have been told: before the replay begins, while one
+    /// owes a declaration, and for a declaration made meanwhile; each by its id once the replay
+    /// ended. CONTROL: the first peer was sent it by its id. Turned red by a table of the
+    /// session's declarations read for what the link's peer was told (`LinkKeyexprs::told`).
+    #[test]
+    fn a_key_goes_whole_until_the_replay_told_the_new_peer_its_declaration() {
+        for paced in [false, true] {
+            let (actions, driver) = crate::test_fixtures::recording_actions();
+            paced_fixture_declarations(&actions, &driver, 1);
+            assert_eq!(named_id(&actions, "home/base/x", 7), 7, "CONTROL");
+            actions.reset_for_reopen();
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                0,
+                "paced {paced}: the link is gone"
+            );
+            actions.enter_established();
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                0,
+                "paced {paced}: no replay told the new peer"
+            );
+            if paced {
+                actions.begin_paced_replay();
+                assert_eq!(named_id(&actions, "home/base/x", 7), 0, "begun");
+                assert_eq!(actions.replay_turn(1).expect("turn").emitted, 1);
+                actions
+                    .send_declare_keyexpr(8, "home/new")
+                    .expect("a declaration made during the replay");
+                assert_eq!(named_id(&actions, "home/new", 8), 0, "owed");
+                while actions.paced_replay_running() {
+                    actions.replay_turn(1).expect("turn");
+                }
+                assert_eq!(named_id(&actions, "home/new", 8), 8, "told in its turn");
+            } else {
+                assert_eq!(actions.replay_declarations().expect("replay"), 3);
+            }
+            assert_eq!(
+                named_id(&actions, "home/base/x", 7),
+                7,
+                "paced {paced}: the replay ended"
+            );
+        }
+    }
+
+    /// A replay that ends with no turn sent names keys by their declarations again: one whose last
+    /// owed entry is retracted, and one of a session that had declared nothing. Turned red by a
+    /// replay's end told only by the turn that sends its last entry.
+    #[test]
+    fn a_replay_that_ends_unsent_names_keys_by_their_declarations_again() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        paced_fixture_declarations(&actions, &driver, 1);
+        reopened(&actions);
+        actions.begin_paced_replay();
+        assert_eq!(actions.replay_turn(2).expect("turn").emitted, 2);
+        assert!(actions.paced_replay_running(), "CONTROL: one entry is owed");
+        assert_eq!(named_id(&actions, "home/base/x", 7), 0, "CONTROL");
+        let _ = actions.send_undeclare_subscriber(11);
+        assert!(!actions.paced_replay_running(), "nothing is owed");
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7);
+
+        for paced in [false, true] {
+            let (actions, _driver) = crate::test_fixtures::recording_actions();
+            reopened(&actions);
+            if paced {
+                actions.begin_paced_replay();
+            } else {
+                assert_eq!(actions.replay_declarations().expect("replay"), 0);
+            }
+            actions.send_declare_keyexpr(7, "home").expect("declared");
+            assert_eq!(named_id(&actions, "home/temp", 7), 7, "paced {paced}");
+        }
+    }
+
+    /// An unpaced replay its link refused is no replay under way, so a declaration after it is sent
+    /// as it is made, and its keys go whole, as its peer was not told all of them. Turned red by a
+    /// refused replay left running with nothing to turn it (`replay_declarations`).
+    #[test]
+    fn an_unpaced_replay_that_was_refused_is_left_to_the_next_link() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        paced_fixture_declarations(&actions, &driver, 1);
+        reopened(&actions);
+        actions.link.tx.transport_available.close();
+        assert!(actions.replay_declarations().is_err(), "CONTROL: refused");
+        assert!(!actions.paced_replay_running());
+        assert_eq!(named_id(&actions, "home/base/x", 7), 0);
+        reopened(&actions);
+        assert_eq!(actions.replay_declarations().expect("replay"), 3);
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7);
+    }
+
     /// With the policy off nothing is paced, and a paced replay that sends everything in one turn
     /// is that same replay: the bytes of the frames are the unpaced replay's, in its order.
     #[test]
@@ -8977,7 +9090,6 @@ mod reconnect_tx_tests {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
-        actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
         actions.link.set_keepalive_armed(true);
         actions

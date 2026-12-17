@@ -34,6 +34,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::session_zid::WireZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 use wz_tls_mbedtls::channel::{Identity, Trust};
@@ -68,7 +69,7 @@ fn base_config() -> CoopConfig {
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
-        zid: Some(SessionZid::from([0xb1; 4])),
+        zid: Some(WireZid::from_array([0xb1; 4])),
         owned_address: None,
         batch_size: 1024,
         lease_ms: 10_000,
@@ -210,7 +211,7 @@ fn listening(dial: TlsDial<PosixTcpDial>, zid: SessionZid) -> (Stepped, String) 
         dial,
         CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: Some(zid),
+            zid: Some(zid.into()),
             listen: vec!["tls/127.0.0.1:0".to_owned()],
             ..base_config()
         },
@@ -231,7 +232,7 @@ fn client(
         dial,
         CoopConfig {
             endpoints: vec![endpoint.to_owned()],
-            zid: Some(zid),
+            zid: Some(zid.into()),
             open_timeout_ms,
             ..base_config()
         },

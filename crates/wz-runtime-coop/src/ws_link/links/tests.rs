@@ -15,7 +15,9 @@ use wz_session_core::ws_link::{
 
 use super::*;
 use crate::ip_stack::OwnedHeapLink;
-use crate::session_drive::{Dialled, LinkProto, NoWaits, SessionDatagramLink};
+use crate::session_drive::{
+    Dialled, HeapBody, LinkProto, NoWaits, OpenedLink, SessionDatagramLink,
+};
 use crate::stream_link::StreamEnds;
 
 /// One TCP connection of the test: the bytes the link reads, the bytes it wrote, whether the
@@ -139,21 +141,30 @@ impl WsSource for Open {
 struct NoLinks;
 
 impl SessionLinks for NoLinks {
+    type Body = HeapBody;
     type Pump = OwnedHeapLink;
-    type Dial = Dialled<OwnedHeapLink>;
+    type Dial = Dialled<HeapBody>;
     type Group = crate::group_transport::NoGroup;
-    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+    type Listener = crate::session_drive::NoListener<HeapBody>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
         NoWaits
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_acceptor_in(
+        &self,
+        _port: u16,
+        _: &mut dyn BodyPlace<HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        _to: Locator,
+        _: &mut dyn BodyPlace<HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::AddressInUse)
     }
 }
@@ -165,21 +176,30 @@ crate::ip_link::places_behind_tables!(NoLinks, crate::erased_socket::OneStream<S
 struct CelledLinks;
 
 impl SessionLinks for CelledLinks {
+    type Body = HeapBody;
     type Pump = OwnedHeapLink;
-    type Dial = Dialled<OwnedHeapLink>;
+    type Dial = Dialled<HeapBody>;
     type Group = crate::group_transport::NoGroup;
-    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+    type Listener = crate::session_drive::NoListener<HeapBody>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
         NoWaits
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_acceptor_in(
+        &self,
+        _port: u16,
+        _: &mut dyn BodyPlace<HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        _to: Locator,
+        _: &mut dyn BodyPlace<HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 

@@ -244,45 +244,45 @@ pub const REASSEMBLY_SLOT_TABLES: ::sce_rust_runtime::DocumentTables<'static> = 
     };
     DocumentTables {
         states: &[
-            // 0: Empty
+            // Empty
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Receiving
+            // Receiving
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Complete
+            // Complete
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: TimedOut
+            // TimedOut
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
-            // 4: Aborted
+            // Aborted
             StateRow::new(None, StateKind::Atomic, StateId(4), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Empty, transition 0
+            // Empty, transition at 127:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, true),
-            // 1: Empty, transition 1
+            // Empty, transition at 130:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(2)), false, true),
-            // 2: Receiving, transition 0
+            // Receiving, transition at 142:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(1)), false, true),
-            // 3: Receiving, transition 1
+            // Receiving, transition at 145:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, true),
-            // 4: Receiving, transition 2
+            // Receiving, transition at 148:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
-            // 5: Receiving, transition 3
+            // Receiving, transition at 151:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
-            // 6: Receiving, transition 4
+            // Receiving, transition at 154:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
-            // 7: Receiving, transition 5
+            // Receiving, transition at 157:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, true),
-            // 8: Receiving, transition 6
+            // Receiving, transition at 160:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, true),
-            // 9: Complete, transition 0
+            // Complete, transition at 168:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, true),
-            // 10: TimedOut, transition 0
+            // TimedOut, transition at 175:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(0)), false, true),
-            // 11: Aborted, transition 0
+            // Aborted, transition at 183:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(0)), false, true),
-            // 12: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -291,15 +291,15 @@ pub const REASSEMBLY_SLOT_TABLES: ::sce_rust_runtime::DocumentTables<'static> = 
         null_event: ::sce_rust_runtime::EventId(8),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(6), EntryRow::at(8), EntryRow::at(8), EntryRow::at(8), EntryRow::at(8)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Empty, transition at 127:5 */ EntryRow::at(0), /* Empty, transition at 130:5 */ EntryRow::at(2), /* Receiving, transition at 142:5 */ EntryRow::at(0), /* Receiving, transition at 145:5 */ EntryRow::at(2), /* Receiving, transition at 148:5 */ EntryRow::at(4), /* Receiving, transition at 151:5 */ EntryRow::at(4), /* Receiving, transition at 154:5 */ EntryRow::at(4), /* Receiving, transition at 157:5 */ EntryRow::at(4), /* Receiving, transition at 160:5 */ EntryRow::at(6), /* Complete, transition at 168:5 */ EntryRow::at(8), /* TimedOut, transition at 175:5 */ EntryRow::at(8), /* Aborted, transition at 183:5 */ EntryRow::at(8), /* the document's initial transition */ EntryRow::at(8)],
+        entry_paths: &[/* entering Receiving */ EntryStep::count(1), /* Receiving */ EntryStep::new(StateId(1), false), /* entering Complete */ EntryStep::count(1), /* Complete */ EntryStep::new(StateId(2), false), /* entering Aborted */ EntryStep::count(1), /* Aborted */ EntryStep::new(StateId(4), false), /* entering TimedOut */ EntryStep::count(1), /* TimedOut */ EntryStep::new(StateId(3), false), /* entering Empty */ EntryStep::count(1), /* Empty */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 2, 9, 10, 11, 12],
-            cells: &[CandidateCell::new(EventId(2), 0), CandidateCell::new(EventId(3), 2), CandidateCell::new(EventId(0), 4), CandidateCell::new(EventId(1), 6), CandidateCell::new(EventId(2), 8), CandidateCell::new(EventId(3), 10), CandidateCell::new(EventId(4), 12), CandidateCell::new(EventId(5), 14), CandidateCell::new(EventId(6), 16), CandidateCell::new(EventId(7), 18), CandidateCell::new(EventId(7), 20), CandidateCell::new(EventId(7), 22)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(11))],
+            first_cell: &[/* Empty */ 0, /* Receiving */ 2, /* Complete */ 9, /* TimedOut */ 10, /* Aborted */ 11, /* end */ 12],
+            cells: &[/* Empty on fragment.last */ CandidateCell::new(EventId(2), 0), /* Empty on fragment.more */ CandidateCell::new(EventId(3), 2), /* Receiving on codec.error */ CandidateCell::new(EventId(0), 4), /* Receiving on fragment.drop */ CandidateCell::new(EventId(1), 6), /* Receiving on fragment.last */ CandidateCell::new(EventId(2), 8), /* Receiving on fragment.more */ CandidateCell::new(EventId(3), 10), /* Receiving on fragment.ooo */ CandidateCell::new(EventId(4), 12), /* Receiving on reassembly.timeout */ CandidateCell::new(EventId(5), 14), /* Receiving on slot.evict */ CandidateCell::new(EventId(6), 16), /* Complete on slot.release */ CandidateCell::new(EventId(7), 18), /* TimedOut on slot.release */ CandidateCell::new(EventId(7), 20), /* Aborted on slot.release */ CandidateCell::new(EventId(7), 22)],
+            candidates: &[/* Empty, transition at 130:5 */ Candidate::count(1), /* Empty, transition at 130:5 */ Candidate::new(TransitionId(1)), /* Empty, transition at 127:5 */ Candidate::count(1), /* Empty, transition at 127:5 */ Candidate::new(TransitionId(0)), /* Receiving, transition at 157:5 */ Candidate::count(1), /* Receiving, transition at 157:5 */ Candidate::new(TransitionId(7)), /* Receiving, transition at 151:5 */ Candidate::count(1), /* Receiving, transition at 151:5 */ Candidate::new(TransitionId(5)), /* Receiving, transition at 145:5 */ Candidate::count(1), /* Receiving, transition at 145:5 */ Candidate::new(TransitionId(3)), /* Receiving, transition at 142:5 */ Candidate::count(1), /* Receiving, transition at 142:5 */ Candidate::new(TransitionId(2)), /* Receiving, transition at 148:5 */ Candidate::count(1), /* Receiving, transition at 148:5 */ Candidate::new(TransitionId(4)), /* Receiving, transition at 160:5 */ Candidate::count(1), /* Receiving, transition at 160:5 */ Candidate::new(TransitionId(8)), /* Receiving, transition at 154:5 */ Candidate::count(1), /* Receiving, transition at 154:5 */ Candidate::new(TransitionId(6)), /* Complete, transition at 168:5 */ Candidate::count(1), /* Complete, transition at 168:5 */ Candidate::new(TransitionId(9)), /* TimedOut, transition at 175:5 */ Candidate::count(1), /* TimedOut, transition at 175:5 */ Candidate::new(TransitionId(10)), /* Aborted, transition at 183:5 */ Candidate::count(1), /* Aborted, transition at 183:5 */ Candidate::new(TransitionId(11))],
         }),
     }
 };
@@ -673,14 +673,16 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => ReassemblySlotState::Empty,
-            1 => ReassemblySlotState::Receiving,
-            2 => ReassemblySlotState::Complete,
-            3 => ReassemblySlotState::TimedOut,
-            4 => ReassemblySlotState::Aborted,
+        match id {
+            ReassemblySlotState::ID_Empty => ReassemblySlotState::Empty,
+            ReassemblySlotState::ID_Receiving => ReassemblySlotState::Receiving,
+            ReassemblySlotState::ID_Complete => ReassemblySlotState::Complete,
+            ReassemblySlotState::ID_TimedOut => ReassemblySlotState::TimedOut,
+            ReassemblySlotState::ID_Aborted => ReassemblySlotState::Aborted,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -692,16 +694,16 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => ReassemblySlotEvent::CodecError,
-            1 => ReassemblySlotEvent::FragmentDrop,
-            2 => ReassemblySlotEvent::FragmentLast,
-            3 => ReassemblySlotEvent::FragmentMore,
-            4 => ReassemblySlotEvent::FragmentOoo,
-            5 => ReassemblySlotEvent::ReassemblyTimeout,
-            6 => ReassemblySlotEvent::SlotEvict,
-            7 => ReassemblySlotEvent::SlotRelease,
-            8 => ReassemblySlotEvent::Null,
+        match id {
+            ReassemblySlotEvent::ID_CodecError => ReassemblySlotEvent::CodecError,
+            ReassemblySlotEvent::ID_FragmentDrop => ReassemblySlotEvent::FragmentDrop,
+            ReassemblySlotEvent::ID_FragmentLast => ReassemblySlotEvent::FragmentLast,
+            ReassemblySlotEvent::ID_FragmentMore => ReassemblySlotEvent::FragmentMore,
+            ReassemblySlotEvent::ID_FragmentOoo => ReassemblySlotEvent::FragmentOoo,
+            ReassemblySlotEvent::ID_ReassemblyTimeout => ReassemblySlotEvent::ReassemblyTimeout,
+            ReassemblySlotEvent::ID_SlotEvict => ReassemblySlotEvent::SlotEvict,
+            ReassemblySlotEvent::ID_SlotRelease => ReassemblySlotEvent::SlotRelease,
+            ReassemblySlotEvent::ID_Null => ReassemblySlotEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1298,7 +1300,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_12();
+        self.sce_effect_19f1abd58fa6e76d();
         Ok(())
     }
 
@@ -1356,12 +1358,12 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
             ReassemblySlotState::Empty => match event {
                 ReassemblySlotEvent::FragmentLast => {
                     self.run.observe(ReassemblySlotState::Empty, 1);
-                    self.sce_effect_0();
+                    self.sce_effect_9cbd5607edb42ac1();
                     return;
                 }
                 ReassemblySlotEvent::FragmentMore => {
                     self.run.observe(ReassemblySlotState::Empty, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_44ea17d64781a38f();
                     return;
                 }
                 _ => {}
@@ -1369,37 +1371,37 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
             ReassemblySlotState::Receiving => match event {
                 ReassemblySlotEvent::CodecError => {
                     self.run.observe(ReassemblySlotState::Receiving, 5);
-                    self.sce_effect_2();
+                    self.sce_effect_7af9ddf559bff351();
                     return;
                 }
                 ReassemblySlotEvent::FragmentDrop => {
                     self.run.observe(ReassemblySlotState::Receiving, 3);
-                    self.sce_effect_3();
+                    self.sce_effect_b1a4adad6de2d8cd();
                     return;
                 }
                 ReassemblySlotEvent::FragmentLast => {
                     self.run.observe(ReassemblySlotState::Receiving, 1);
-                    self.sce_effect_4();
+                    self.sce_effect_65a8701107df766d();
                     return;
                 }
                 ReassemblySlotEvent::FragmentMore => {
                     self.run.observe(ReassemblySlotState::Receiving, 0);
-                    self.sce_effect_5();
+                    self.sce_effect_3fcf72a0239bbf51();
                     return;
                 }
                 ReassemblySlotEvent::FragmentOoo => {
                     self.run.observe(ReassemblySlotState::Receiving, 2);
-                    self.sce_effect_6();
+                    self.sce_effect_110131978fafe6b5();
                     return;
                 }
                 ReassemblySlotEvent::ReassemblyTimeout => {
                     self.run.observe(ReassemblySlotState::Receiving, 6);
-                    self.sce_effect_7();
+                    self.sce_effect_581e177eb843f653();
                     return;
                 }
                 ReassemblySlotEvent::SlotEvict => {
                     self.run.observe(ReassemblySlotState::Receiving, 4);
-                    self.sce_effect_8();
+                    self.sce_effect_17770d48585220f5();
                     return;
                 }
                 _ => {}
@@ -1407,7 +1409,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
             ReassemblySlotState::Complete => match event {
                 ReassemblySlotEvent::SlotRelease => {
                     self.run.observe(ReassemblySlotState::Complete, 0);
-                    self.sce_effect_9();
+                    self.sce_effect_82001eb80f25419c();
                     return;
                 }
                 _ => {}
@@ -1415,7 +1417,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
             ReassemblySlotState::TimedOut => match event {
                 ReassemblySlotEvent::SlotRelease => {
                     self.run.observe(ReassemblySlotState::TimedOut, 0);
-                    self.sce_effect_10();
+                    self.sce_effect_caf83ab6ad072486();
                     return;
                 }
                 _ => {}
@@ -1423,7 +1425,7 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
             ReassemblySlotState::Aborted => match event {
                 ReassemblySlotEvent::SlotRelease => {
                     self.run.observe(ReassemblySlotState::Aborted, 0);
-                    self.sce_effect_11();
+                    self.sce_effect_eb26039f79b5fd76();
                     return;
                 }
                 _ => {}
@@ -1445,67 +1447,80 @@ impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.policy.sce_content_1();
-        self.run.enter(ReassemblySlotState::Complete);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.policy.sce_content_0();
-        self.run.enter(ReassemblySlotState::Receiving);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.policy.sce_content_7();
-        self.run.enter(ReassemblySlotState::Aborted);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.policy.sce_content_5();
-        self.run.enter(ReassemblySlotState::Aborted);
-    }
-
-    fn sce_effect_4(&mut self) {
-        self.policy.sce_content_3();
-        self.run.enter(ReassemblySlotState::Complete);
-    }
-
-    fn sce_effect_5(&mut self) {
-        self.policy.sce_content_2();
-        self.run.enter(ReassemblySlotState::Receiving);
-    }
-
-    fn sce_effect_6(&mut self) {
+    // exits [], runs [Receiving, transition at 148:5], enters [], is in Aborted
+    fn sce_effect_110131978fafe6b5(&mut self) {
         self.policy.sce_content_4();
         self.run.enter(ReassemblySlotState::Aborted);
     }
 
-    fn sce_effect_7(&mut self) {
-        self.policy.sce_content_8();
-        self.run.enter(ReassemblySlotState::TimedOut);
-    }
-
-    fn sce_effect_8(&mut self) {
+    // exits [], runs [Receiving, transition at 154:5], enters [], is in Aborted
+    fn sce_effect_17770d48585220f5(&mut self) {
         self.policy.sce_content_6();
         self.run.enter(ReassemblySlotState::Aborted);
     }
 
-    fn sce_effect_9(&mut self) {
+    // exits [], runs [], enters [], is in Empty
+    fn sce_effect_19f1abd58fa6e76d(&mut self) {
+        self.run.enter(ReassemblySlotState::Empty);
+    }
+
+    // exits [], runs [Receiving, transition at 142:5], enters [], is in Receiving
+    fn sce_effect_3fcf72a0239bbf51(&mut self) {
+        self.policy.sce_content_2();
+        self.run.enter(ReassemblySlotState::Receiving);
+    }
+
+    // exits [], runs [Empty, transition at 127:5], enters [], is in Receiving
+    fn sce_effect_44ea17d64781a38f(&mut self) {
+        self.policy.sce_content_0();
+        self.run.enter(ReassemblySlotState::Receiving);
+    }
+
+    // exits [], runs [Receiving, transition at 160:5], enters [], is in TimedOut
+    fn sce_effect_581e177eb843f653(&mut self) {
+        self.policy.sce_content_8();
+        self.run.enter(ReassemblySlotState::TimedOut);
+    }
+
+    // exits [], runs [Receiving, transition at 145:5], enters [], is in Complete
+    fn sce_effect_65a8701107df766d(&mut self) {
+        self.policy.sce_content_3();
+        self.run.enter(ReassemblySlotState::Complete);
+    }
+
+    // exits [], runs [Receiving, transition at 157:5], enters [], is in Aborted
+    fn sce_effect_7af9ddf559bff351(&mut self) {
+        self.policy.sce_content_7();
+        self.run.enter(ReassemblySlotState::Aborted);
+    }
+
+    // exits [], runs [Complete, transition at 168:5], enters [], is in Empty
+    fn sce_effect_82001eb80f25419c(&mut self) {
         self.policy.sce_content_9();
         self.run.enter(ReassemblySlotState::Empty);
     }
 
-    fn sce_effect_10(&mut self) {
+    // exits [], runs [Empty, transition at 130:5], enters [], is in Complete
+    fn sce_effect_9cbd5607edb42ac1(&mut self) {
+        self.policy.sce_content_1();
+        self.run.enter(ReassemblySlotState::Complete);
+    }
+
+    // exits [], runs [Receiving, transition at 151:5], enters [], is in Aborted
+    fn sce_effect_b1a4adad6de2d8cd(&mut self) {
+        self.policy.sce_content_5();
+        self.run.enter(ReassemblySlotState::Aborted);
+    }
+
+    // exits [], runs [TimedOut, transition at 175:5], enters [], is in Empty
+    fn sce_effect_caf83ab6ad072486(&mut self) {
         self.policy.sce_content_10();
         self.run.enter(ReassemblySlotState::Empty);
     }
 
-    fn sce_effect_11(&mut self) {
+    // exits [], runs [Aborted, transition at 183:5], enters [], is in Empty
+    fn sce_effect_eb26039f79b5fd76(&mut self) {
         self.policy.sce_content_11();
-        self.run.enter(ReassemblySlotState::Empty);
-    }
-
-    fn sce_effect_12(&mut self) {
         self.run.enter(ReassemblySlotState::Empty);
     }
 }

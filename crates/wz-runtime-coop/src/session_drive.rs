@@ -572,8 +572,9 @@ pub struct LinkWait {
     pub port: u8,
     /// The row of the face whose input the entry waits on, one past it (`Self::of_face`), and `0`
     /// for an entry of no face's input: a wait that finds it ready names the face to step, with no
-    /// list of the faces kept beside the wait. Held in the same room as `port`.
-    pub face: u8,
+    /// list of the faces kept beside the wait. Held in the same room as `port`, and wide enough
+    /// for every row of a session's faces (`FACE_ROWS`).
+    pub face: u16,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -614,22 +615,22 @@ impl LinkWait {
 
     /// The wait of the port in row `row` on `on`, for its input, or for its input or room as
     /// `room` says. A row past what the entry holds names no port, which no session's rows reach
-    /// (`TAGGED_ROWS`).
+    /// (`PORT_ROWS`).
     pub const fn port(on: WaitOn, row: usize, room: bool) -> Self {
         Self {
             on,
             input: true,
             room,
-            port: tag(row),
+            port: port_tag(row),
             face: 0,
         }
     }
 
     /// This entry, named as the input of the face in row `row`. A row past what the entry holds
-    /// names no face (`TAGGED_ROWS`): a wait that finds it ready is read as no face's.
+    /// names no face (`FACE_ROWS`), which no session's faces reach.
     pub const fn of_face(self, row: usize) -> Self {
         Self {
-            face: tag(row),
+            face: face_tag(row),
             ..self
         }
     }
@@ -646,16 +647,32 @@ impl LinkWait {
     }
 }
 
-/// The most rows of ports, and of faces, an entry names (`LinkWait::port`, `LinkWait::of_face`):
-/// one fewer than its tag holds, the tag's `0` naming no row.
+/// The most rows of ports an entry names (`LinkWait::port`): one fewer than its tag holds, the
+/// tag's `0` naming no row.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub const TAGGED_ROWS: usize = u8::MAX as usize;
+pub const PORT_ROWS: usize = u8::MAX as usize;
 
-/// The tag of row `row` in an entry, one past it, `0` past `TAGGED_ROWS`.
+/// The most rows of faces an entry names (`LinkWait::of_face`), as `PORT_ROWS` is of ports. A
+/// session whose faces fit names each face's row in its entry, so a wait's found entries are the
+/// rows to step, as zenoh-pico's wait marks each peer it found ready on the peer itself.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-const fn tag(row: usize) -> u8 {
-    if row < TAGGED_ROWS {
+pub const FACE_ROWS: usize = u16::MAX as usize;
+
+/// The tag of port row `row` in an entry, one past it, `0` past `PORT_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn port_tag(row: usize) -> u8 {
+    if row < PORT_ROWS {
         (row as u8).saturating_add(1)
+    } else {
+        0
+    }
+}
+
+/// The tag of face row `row` in an entry, one past it, `0` past `FACE_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn face_tag(row: usize) -> u16 {
+    if row < FACE_ROWS {
+        (row as u16).saturating_add(1)
     } else {
         0
     }
@@ -2289,6 +2306,340 @@ pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTas
     fn share(self) -> crate::link_cells::CellRef<Self::Link, N>;
 }
 
+/// Where an open writes the link it makes ([`SessionLinks::open_initiator_in`]): asked for by the
+/// open once it has its link to write, after it let go of what it held while it made it (a dial's
+/// own cell), and written whole there before the open answers that it wrote it. A place the
+/// holder keeps (a row's) answers itself; a holder that keeps each link in a cell of its own
+/// claims the cell when it is asked ([`CellPlace`]), so an open that writes nothing claims none.
+#[cfg(not(feature = "session-slot"))]
+pub trait BodyPlace<B> {
+    /// The place to write the link in: refused as the holder has none, which the open answers
+    /// with, letting go of what it made the link of.
+    fn place(&mut self) -> Result<&mut MaybeUninit<B>, LinkOpenError>;
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<B> BodyPlace<B> for MaybeUninit<B> {
+    fn place(&mut self) -> Result<&mut MaybeUninit<B>, LinkOpenError> {
+        Ok(self)
+    }
+}
+
+/// The place of a link a holder keeps in a cell of `cells`: the cell claimed when the open asks
+/// for it ([`BodyPlace::place`]), given back when it is let go of unwritten.
+#[cfg(not(feature = "session-slot"))]
+pub struct CellPlace<'c, K, N: crate::link_cells::CountKind> {
+    cells: &'c N::Cells,
+    claim: Option<crate::link_cells::CellClaim<K, N>>,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<'c, K, N: crate::link_cells::CountKind> CellPlace<'c, K, N> {
+    /// A place in a cell of `cells`, none claimed yet.
+    pub fn of(cells: &'c N::Cells) -> Self {
+        Self { cells, claim: None }
+    }
+
+    /// The cell, its value written: `None` when the open never asked for it.
+    ///
+    /// # Safety
+    /// The open the place was handed to wrote a whole `K` in it (it answered that it did).
+    pub unsafe fn written(self) -> Option<crate::link_cells::CellRc<K, N>> {
+        // SAFETY: the caller's contract: the claim's place holds a whole `K`.
+        self.claim.map(|claim| unsafe { claim.written() })
+    }
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<K, N: crate::link_cells::CountKind> BodyPlace<K> for CellPlace<'_, K, N> {
+    fn place(&mut self) -> Result<&mut MaybeUninit<K>, LinkOpenError> {
+        let claim = match self.claim.take() {
+            Some(claim) => claim,
+            None => crate::link_cells::CellRc::<K, N>::try_claim_of(self.cells)?,
+        };
+        Ok(self.claim.insert(claim).place())
+    }
+}
+
+/// What an open that may write nothing yet hands back ([`LinkBody::held`]): the link it wrote,
+/// `None` where it wrote nothing, beside a value of the open's own.
+#[cfg(not(feature = "session-slot"))]
+pub type HeldOpen<P, N, T> = (Option<OpenedLink<P, N>>, T);
+
+/// The value a link of a stack is in the place its holder hands the stack's opens
+/// ([`SessionLinks::Body`]), and how a holder that keeps each link in a cell of its own (an owned
+/// session, a test) places it there and reads it: the pump of the link and the cell's owner as
+/// its sink ([`OpenedLink`]).
+#[cfg(not(feature = "session-slot"))]
+pub trait LinkBody<N: crate::link_cells::CountKind = crate::link_cells::OneTask>:
+    Sized + 'static
+{
+    /// What the drive loop pumps for the link held in a cell, and how its readers share it.
+    type Pump: SharedPump<N>;
+
+    /// The link `open` writes in the place it is handed, a cell of `cells` claimed when the open
+    /// asks for it ([`CellPlace`]): refused as the open refuses, a cell it claimed given back.
+    fn made(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(), LinkOpenError>,
+    ) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
+
+    /// [`Self::made`] for an open that may write nothing yet (a dial under way, a port with no
+    /// connection waiting): `open` answers whether it wrote its place, beside a value of its own
+    /// handed back with the link, `None` when it wrote nothing.
+    fn held<T>(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<HeldOpen<Self::Pump, N, T>, LinkOpenError>;
+}
+
+/// A link of one type is its own body: held in a cell of that type, which its sink owns, and
+/// read through a reference on it that counts nothing ([`crate::ip_link::OwnedLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<E, N> LinkBody<N> for E
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: crate::link_cells::CountKind,
+{
+    type Pump = crate::ip_link::OwnedLink<E, N>;
+
+    fn made(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(), LinkOpenError>,
+    ) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+        let (made, ()) = Self::held(cells, |place| open(place).map(|()| (true, ())))?;
+        // An open that answers `Ok` wrote its place, so it asked for it.
+        made.ok_or(LinkOpenError::Exhausted)
+    }
+
+    fn held<T>(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<HeldOpen<Self::Pump, N, T>, LinkOpenError> {
+        let mut place = CellPlace::<E, N>::of(cells);
+        let (written, value) = open(&mut place)?;
+        if !written {
+            return Ok((None, value));
+        }
+        // SAFETY: the open answered that it wrote a whole link in its place.
+        let whole = unsafe { place.written() };
+        Ok((whole.map(crate::ip_link::owned_opened), value))
+    }
+}
+
+/// The body of a link a stack made in a cell of its own: the two handles on it as the stack
+/// opened it ([`OpenedLink`]), held whole. Held in a cell of the holder's it would be a cell of a
+/// cell, so a holder that keeps links in cells takes the owner it holds as the link's.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct OpenedBody<
+    P: SharedPump<N>,
+    N: crate::link_cells::CountKind = crate::link_cells::OneTask,
+>(OpenedLink<P, N>);
+
+/// The body of a link of a stack whose links are of more than one type: the owner of the cell
+/// the stack placed the link in, read behind the tables of its traits
+/// ([`crate::ip_link::OwnedOpenLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type HeapBody<N = crate::link_cells::OneTask> =
+    OpenedBody<crate::ip_link::OwnedLink<dyn SessionDatagramLink, N>, N>;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedBody<P, N> {
+    /// Write in `place` `opened`, a link a cell of the stack's holds already.
+    pub fn write_opened(
+        place: &mut dyn BodyPlace<Self>,
+        opened: OpenedLink<P, N>,
+    ) -> Result<(), LinkOpenError> {
+        place.place()?.write(Self(opened));
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<N: crate::link_cells::CountKind> HeapBody<N> {
+    /// Write in `place` the link `make` writes in a cell of `cells`: refused
+    /// [`LinkOpenError::Unsupported`] when `fits` says the rows of the build do not name both its
+    /// ends, and as the claim of the cell or the place is.
+    pub fn place<V>(
+        place: &mut dyn BodyPlace<Self>,
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut MaybeUninit<V>) -> &mut V,
+    ) -> Result<(), LinkOpenError>
+    where
+        V: SessionDatagramLink + BoxedLinkDriver + 'static,
+    {
+        if !fits {
+            return Err(LinkOpenError::Unsupported);
+        }
+        let at = place.place()?;
+        let whole = crate::link_cells::CellRc::<V, N>::try_claim_of(cells)?
+            .made(make)
+            .ok_or(LinkOpenError::Exhausted)?;
+        at.write(Self(crate::ip_link::owned_open_opened(whole)));
+        Ok(())
+    }
+
+    /// Write `link` in `place`, in a cell of the kind's own ([`Self::place`]).
+    pub fn write<V>(place: &mut dyn BodyPlace<Self>, link: V) -> Result<(), LinkOpenError>
+    where
+        V: SessionDatagramLink + BoxedLinkDriver + 'static,
+    {
+        Self::place(place, &N::Cells::default(), true, |at| at.write(link))
+    }
+}
+
+/// Where a holder keeps the link an open of its own makes (a face's dial): the open is handed a
+/// place of the holder's, and what the holder is handed back owns the link written there
+/// ([`Self::Made`]), so the link goes when that goes.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait MadeHold<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// What owns a link written in the holder's place.
+    type Made;
+
+    /// Hand `open` the holder's place, which answers whether it wrote it, beside a value of its
+    /// own: the owner of the link written, `None` where it wrote nothing. `cells` are those a
+    /// holder that keeps each link in a cell of its own claims the cell of
+    /// ([`LinkBody::held`]); refused as the open is, or as the holder has no place.
+    fn open<T>(
+        &mut self,
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError>;
+}
+
+/// The holder that keeps each link in a cell of its own ([`LinkBody::held`]): a link written
+/// is owned by its two handles ([`OpenedLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct InCell;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InCell {
+    type Made = OpenedLink<B::Pump, N>;
+
+    fn open<T>(
+        &mut self,
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError> {
+        B::held(cells, open)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P, N> LinkBody<N> for OpenedBody<P, N>
+where
+    P: SharedPump<N> + 'static,
+    N: crate::link_cells::CountKind,
+{
+    type Pump = P;
+
+    fn made(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(), LinkOpenError>,
+    ) -> Result<OpenedLink<P, N>, LinkOpenError> {
+        let (made, ()) = Self::held(cells, |place| open(place).map(|()| (true, ())))?;
+        made.ok_or(LinkOpenError::Exhausted)
+    }
+
+    fn held<T>(
+        _: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<HeldOpen<P, N, T>, LinkOpenError> {
+        let mut place = MaybeUninit::uninit();
+        let (written, value) = open(&mut place)?;
+        // SAFETY: `true` is the place written whole.
+        Ok((written.then(|| unsafe { place.assume_init() }.0), value))
+    }
+}
+
+/// How a dial begins ([`SessionLinks::begin_initiator_in`]): its link made at once, written in the
+/// place the dial was handed, or the dial left under way, written in the place a later ask hands
+/// it ([`PendingDial::poll_in`]).
+#[cfg(not(feature = "session-slot"))]
+pub enum DialBegun<D> {
+    /// The link was made in the call, and is written in the place it was handed.
+    Made,
+    /// The dial is under way; its place holds nothing.
+    Pending(D),
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<D> DialBegun<D> {
+    /// The same beginning, a dial under way held as `side` makes it.
+    pub fn map<E>(self, side: impl FnOnce(D) -> E) -> DialBegun<E> {
+        match self {
+            Self::Made => DialBegun::Made,
+            Self::Pending(dial) => DialBegun::Pending(side(dial)),
+        }
+    }
+}
+
+/// A dial a holder that keeps each link in a cell of its own began
+/// ([`SessionLinks::begin_initiator`]): the
+/// link it made at once, or the dial under way.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub enum HeldDial<D, B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// The link made at once, until it is asked for.
+    Made(OpenedLink<B::Pump, N>),
+    /// The dial under way.
+    Pending(D),
+    /// The link made at once was handed out.
+    Answered,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<D, B, N> HeldDial<D, B, N>
+where
+    D: PendingDial<B, N>,
+    B: LinkBody<N>,
+    N: crate::link_cells::CountKind,
+{
+    /// The dial `begin` begins in the place it is handed, a cell of `cells` claimed when it asks
+    /// for it ([`LinkBody::held`]): refused as `begin` refuses, a cell it claimed given back.
+    pub fn begin(
+        cells: &N::Cells,
+        begin: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<DialBegun<D>, LinkOpenError>,
+    ) -> Result<Self, LinkOpenError> {
+        let (made, begun) = B::held(cells, |place| {
+            let begun = begin(place)?;
+            Ok((matches!(begun, DialBegun::Made), begun))
+        })?;
+        Ok(Self::of(begun, made))
+    }
+
+    /// The dial `begun` began, the link it made at once being `made`, held in a cell of the
+    /// holder's.
+    pub fn of(begun: DialBegun<D>, made: Option<OpenedLink<B::Pump, N>>) -> Self {
+        match (begun, made) {
+            (DialBegun::Pending(dial), _) => Self::Pending(dial),
+            (DialBegun::Made, Some(made)) => Self::Made(made),
+            (DialBegun::Made, None) => Self::Answered,
+        }
+    }
+
+    /// The link made at once, the first time it is asked, or the answer of the dial under way, its
+    /// link held in a cell of the dial's ([`PendingDial::poll`]); `None` while it is being made
+    /// and after it answered.
+    pub fn poll(&mut self) -> Option<Result<OpenedLink<B::Pump, N>, LinkOpenError>> {
+        if let Self::Pending(dial) = self {
+            return dial.poll();
+        }
+        match core::mem::replace(self, Self::Answered) {
+            Self::Made(made) => Some(Ok(made)),
+            _ => None,
+        }
+    }
+
+    /// The dial under way, `None` for one whose link was made at once.
+    pub fn pending(&self) -> Option<&D> {
+        match self {
+            Self::Pending(dial) => Some(dial),
+            _ => None,
+        }
+    }
+}
+
 /// The storage of the rows of a session's links over a program's transport and the count of the
 /// memory it lies in, as the session lends them to its stack ([`SessionLinks::lend_program_queues`]):
 /// what the stack keeps of them keeps the memory.
@@ -2310,15 +2661,20 @@ pub type LentRows = wz_session_core::app_link_table::KeptQueues<crate::kept::Kep
 /// stack serves the sessions whose lock kind counts them so (`LockKind::LinkCount`).
 #[cfg(not(feature = "session-slot"))]
 pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// The value a link of this stack is, written whole in the place its holder hands every open
+    /// ([`Self::open_initiator_in`]): the link itself for a stack whose links are of one type, the
+    /// owner of a cell of the heap for a stack whose links are of more than one ([`HeapBody`]).
+    /// The holder keeps the place and drops the value in it.
+    type Body: LinkBody<N, Pump = Self::Pump>;
+
     /// What the drive loop pumps for a link this stack opened, and how whatever reads the link
     /// shares it ([`SharedPump`]).
     type Pump: SharedPump<N>;
 
-    /// A dial this stack began ([`Self::begin_initiator`]), held by value where the session holds
-    /// its face: one type for each stack, so a dial is neither boxed nor called through a table of
-    /// its own. A link made at once is one ([`From`]), which is what [`Dialled`] is for a stack
-    /// whose dials do not wait.
-    type Dial: PendingDial<Self::Pump, N> + From<OpenedLink<Self::Pump, N>> + 'static;
+    /// A dial this stack began and left under way ([`Self::begin_initiator_in`]), held by value
+    /// where the session holds its face: one type for each stack, so a dial is neither boxed nor
+    /// called through a table of its own. [`Dialled`] for a stack whose dials do not wait.
+    type Dial: PendingDial<Self::Body, N> + 'static;
 
     /// The transport of a group this stack joins ([`Self::open_group`]): one type for every group
     /// it joins, which the group's session holds by value and calls with no table between.
@@ -2333,7 +2689,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// The port this stack listens on ([`Self::open_listener`]): one type for every port it
     /// opens, which the listening face holds by value. [`NoListener`] for a stack that listens on
     /// nothing.
-    type Listener: LinkListener<Self::Pump, N> + 'static;
+    type Listener: LinkListener<Self::Body, N> + 'static;
 
     /// Whether the stack opens links to an IPv6 end. `false` for a stack built without IPv6:
     /// what reads an endpoint for it refuses a bracketed address as one it never dials and reads
@@ -2401,14 +2757,58 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn waits(&self) -> Self::Waits;
 
-    /// A UDP link that accepts: bound on `port`, with no peer until the first
-    /// `InitSyn` it takes names one.
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
+    /// A UDP link that accepts, written in `place`: bound on `port`, with no peer until the
+    /// first `InitSyn` it takes names one. `place` is written exactly when the answer is `Ok`.
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError>;
 
-    /// A link that dials `to`: on a port the stack picks, with every send going
-    /// to the end it names. A protocol the stack has no link for is
-    /// [`LinkOpenError::Unsupported`].
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
+    /// A link that dials `to`, written in `place`: on a port the stack picks, with every send
+    /// going to the end it names. A protocol the stack has no link for is
+    /// [`LinkOpenError::Unsupported`]. `place` is written exactly when the answer is `Ok`.
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError>;
+
+    /// The cells a holder that keeps each link in a cell of its own places them in
+    /// ([`LinkBody::made`]): the ones the session lent the stack ([`Self::lend_cells`]), which
+    /// its ports take theirs of too, and the heap's where it lent none. The default is the kind's
+    /// own, as for a stack that keeps none it was lent.
+    fn link_cells(&self) -> N::Cells {
+        N::Cells::default()
+    }
+
+    /// [`Self::open_acceptor_in`] for a holder that keeps the link in a cell of its own, one of
+    /// [`Self::link_cells`]: [`LinkOpenError::Exhausted`] past them, the stack not asked.
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+        Self::Body::made(&self.link_cells(), |place| {
+            self.open_acceptor_in(port, place)
+        })
+    }
+
+    /// [`Self::open_initiator_in`] for a holder that keeps the link in a cell of its own, one of
+    /// [`Self::link_cells`]: [`LinkOpenError::Exhausted`] past them, the stack not asked.
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+        Self::Body::made(&self.link_cells(), |place| {
+            self.open_initiator_in(to, place)
+        })
+    }
+
+    /// [`Self::begin_initiator_in`] for a holder that keeps the link in a cell of its own, one of
+    /// [`Self::link_cells`], claimed as the stack asks for it and given back when the dial is left
+    /// under way.
+    fn begin_initiator(
+        &self,
+        to: Locator,
+    ) -> Result<HeldDial<Self::Dial, Self::Body, N>, LinkOpenError> {
+        HeldDial::begin(&self.link_cells(), |place| {
+            self.begin_initiator_in(to, place)
+        })
+    }
 
     /// The most rows the session takes of the stack: the `links` links it may hold at once and the
     /// `ports` it opens (each endpoint it listens on, each group it joins), told at the open before
@@ -2470,7 +2870,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Self::LINK_CELL_BYTES
     }
 
-    /// Where every link the stack opens from now on is placed, for the session the links serve
+    /// Where every link a holder of these links places in a cell of its own from now on is placed
+    /// ([`Self::link_cells`]), and every port the stack opens that takes a cell, for the session the
+    /// links serve
     /// ([`CountKind::Cells`](crate::link_cells::CountKind::Cells)): in a cell of a table the
     /// session lent, where a link that finds none free is [`LinkOpenError::Exhausted`] and none is
     /// placed on the heap; on the heap where it lent none, or where the kind's cells are the
@@ -2584,16 +2986,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = waker;
     }
 
-    /// [`Self::open_initiator`], begun without waiting for the link's connection to be made: the
-    /// dial is asked again ([`PendingDial::poll`]) until its link is made or refused, so a dial that
-    /// is slow to be answered or refused (a stream's connect) does not hold whoever holds the
-    /// session meanwhile. The default makes the link here, as [`Self::open_initiator`] does, which
-    /// is the answer of a stack whose dials do not wait.
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.open_initiator(to).map(Into::into)
+    /// [`Self::open_initiator_in`], begun without waiting for the link's connection to be made: a
+    /// link made at once is written in `place` ([`DialBegun::Made`]), and a dial left under way
+    /// ([`DialBegun::Pending`]) is asked again ([`PendingDial::poll_in`]) until its link is made
+    /// or refused, so a dial that is slow to be answered or refused (a stream's connect) does not
+    /// hold whoever holds the session meanwhile. The default makes the link here, as
+    /// [`Self::open_initiator_in`] does, which is the answer of a stack whose dials do not wait.
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.open_initiator_in(to, place).map(|()| DialBegun::Made)
     }
 
-    /// [`Self::begin_initiator`] of `to` as one address of `peer`, the endpoint a dial of the
+    /// [`Self::begin_initiator_in`] of `to` as one address of `peer`, the endpoint a dial of the
     /// session reaches (`crate::dial`): what every dial of an endpoint begins its link with. A
     /// stack whose links name no peer of their own (a datagram, a plain stream) opens at the
     /// address alone, the provided form; a stack that carries a secure channel hands `peer` to it,
@@ -2605,14 +3012,15 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         // A stack that does not hand the endpoint on sizes no stream by it.
         #[cfg(feature = "stream-socket-buffers")]
         crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
         if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
             return Err(LinkOpenError::Unsupported);
         }
-        self.begin_initiator(to)
+        self.begin_initiator_in(to, place)
     }
 
     /// A listener on `at`, which yields one link for each connection a peer opens to it. A stack
@@ -2670,9 +3078,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         earlier: &Self::Dial,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         let _ = earlier;
-        self.begin_initiator_for(to, peer)
+        self.begin_initiator_for(to, peer, place)
     }
 
     /// The dial of `peer`'s endpoint (`crate::dial`) over the stack a link stated to ride
@@ -2688,12 +3097,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<crate::dial::Begun<Self::Dial>, wz_session_core::transport_refusal::Refusal>
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<
+        crate::dial::Begun<DialBegun<Self::Dial>>,
+        wz_session_core::transport_refusal::Refusal,
+    >
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(peer, self)
+        crate::dial::begin::<N, Self>(peer, self, place)
     }
 
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
@@ -2740,20 +3153,35 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 ///
 /// Absent under `session-slot`, with [`OpenedLink`] (see there).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub trait LinkListener<
-    P: SharedPump<N>,
-    N: crate::link_cells::CountKind = crate::link_cells::OneTask,
->
+pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
 {
     /// The locator the listener is bound to, with the port the stack chose when the one asked
     /// for was 0.
     fn local(&self) -> Locator;
 
-    /// The link of the connection waiting on the port, taken without blocking: `Ok(None)` when
-    /// none waits. [`LinkOpenError::Exhausted`] when the stack had no socket or buffer for it
-    /// (the connection is closed or stays queued, as the stack's listener says, and a later call
-    /// tries again); [`LinkOpenError::Unsupported`] when the listener is broken for good.
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError>;
+    /// The link of the connection waiting on the port, taken without blocking and written in
+    /// `place`: `Ok(true)` with the place written, `Ok(false)` when none waits.
+    /// [`LinkOpenError::Exhausted`] when the stack had no socket or buffer for it (the
+    /// connection is closed or stays queued, as the stack's listener says, and a later call tries
+    /// again); [`LinkOpenError::Unsupported`] when the listener is broken for good. `place` is
+    /// written exactly when the answer is `Ok(true)`.
+    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Result<bool, LinkOpenError>;
+
+    /// The cells a link the port takes is placed in by a holder that keeps it in a cell of its
+    /// own ([`Self::accept`]): those the session lent the stack that opened the port, the heap
+    /// while it lent none. A port that wraps another's hands that one's.
+    fn link_cells(&self) -> N::Cells {
+        N::Cells::default()
+    }
+
+    /// [`Self::accept_in`] for a holder that keeps the link in a cell of [`Self::link_cells`]
+    /// ([`LinkBody::held`]): [`LinkOpenError::Exhausted`] past them, the port not asked.
+    fn accept(&self) -> Result<Option<OpenedLink<B::Pump, N>>, LinkOpenError> {
+        B::held(&self.link_cells(), |place| {
+            self.accept_in(place).map(|written| (written, ()))
+        })
+        .map(|(made, ())| made)
+    }
 
     /// What a thread other than the one that accepts waits on for a connection
     /// ([`LinkWaits::wait`]); `None` when the stack gives none, and then the node looks for one
@@ -2847,18 +3275,18 @@ pub enum PortOpen {
 /// port. It names the stack's pump, so a listener that holds it beside another (`EitherLinks`')
 /// answers for one pump alone.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct NoListener<P, N = crate::link_cells::OneTask>(
+pub struct NoListener<B, N = crate::link_cells::OneTask>(
     core::convert::Infallible,
-    core::marker::PhantomData<fn() -> (P, N)>,
+    core::marker::PhantomData<fn() -> (B, N)>,
 );
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> LinkListener<P, N> for NoListener<P, N> {
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> LinkListener<B, N> for NoListener<B, N> {
     fn local(&self) -> Locator {
         match self.0 {}
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+    fn accept_in(&self, _: &mut dyn BodyPlace<B>) -> Result<bool, LinkOpenError> {
         match self.0 {}
     }
 }
@@ -2874,12 +3302,12 @@ pub enum ListenerBeside<A, B> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P, N, A, B> LinkListener<P, N> for ListenerBeside<A, B>
+impl<L, N, A, B> LinkListener<L, N> for ListenerBeside<A, B>
 where
-    P: SharedPump<N>,
+    L: LinkBody<N>,
     N: crate::link_cells::CountKind,
-    A: LinkListener<P, N>,
-    B: LinkListener<P, N>,
+    A: LinkListener<L, N>,
+    B: LinkListener<L, N>,
 {
     fn local(&self) -> Locator {
         match self {
@@ -2888,10 +3316,17 @@ where
         }
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<L>) -> Result<bool, LinkOpenError> {
         match self {
-            Self::Stack(port) => port.accept(),
-            Self::Own(port) => port.accept(),
+            Self::Stack(port) => port.accept_in(place),
+            Self::Own(port) => port.accept_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Stack(port) => port.link_cells(),
+            Self::Own(port) => port.link_cells(),
         }
     }
 
@@ -2954,15 +3389,19 @@ where
 /// whose listeners are a program's (`crate::app_link`), or of one that wraps another and adds a
 /// protocol of its own, whose set of links is open. Each call is the boxed listener's own.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + ?Sized>
-    LinkListener<P, N> for Box<T>
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?Sized>
+    LinkListener<B, N> for Box<T>
 {
     fn local(&self) -> Locator {
         (**self).local()
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
-        (**self).accept()
+    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Result<bool, LinkOpenError> {
+        (**self).accept_in(place)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        (**self).link_cells()
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -2999,17 +3438,36 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
     }
 }
 
-/// A dial begun and not yet answered ([`SessionLinks::begin_initiator`]), asked without waiting
+/// A dial begun and not yet answered ([`SessionLinks::begin_initiator_in`]), asked without waiting
 /// whether its link has been made.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub trait PendingDial<
-    P: SharedPump<N>,
-    N: crate::link_cells::CountKind = crate::link_cells::OneTask,
->
+pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
 {
-    /// The link, once its connection is made; the refusal, once the other end or the stack has
-    /// refused it; `None` while it is still being made, and after it has answered.
-    fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+    /// The link written in `place` once its connection is made, `Some(Ok(()))`; the refusal,
+    /// once the other end or the stack has refused it; `None` while it is still being made, and
+    /// after it has answered. `place` is written exactly when the answer is `Some(Ok(()))`.
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<B>) -> Option<Result<(), LinkOpenError>>;
+
+    /// The cells the dial's link is placed in by a holder that keeps it in a cell of its own
+    /// ([`Self::poll`]): those the session lent the stack that began it, the heap while it lent
+    /// none. A dial that wraps another's hands that one's.
+    fn link_cells(&self) -> N::Cells {
+        N::Cells::default()
+    }
+
+    /// [`Self::poll_in`] for a holder that keeps the link in a cell of [`Self::link_cells`]
+    /// ([`LinkBody::held`]): [`LinkOpenError::Exhausted`] when none is left, the dial not asked.
+    fn poll(&mut self) -> Option<Result<OpenedLink<B::Pump, N>, LinkOpenError>> {
+        let cells = self.link_cells();
+        let answer = B::held(&cells, |place| match self.poll_in(place) {
+            None => Ok((false, ())),
+            Some(answer) => answer.map(|()| (true, ())),
+        });
+        match answer {
+            Ok((made, ())) => made.map(Ok),
+            Err(why) => Some(Err(why)),
+        }
+    }
 
     /// Whether the dial's answer is handed in between the session's steps, on the thread that
     /// steps it (a program's transport bound to its drive thread): the step after the answer is
@@ -3035,32 +3493,18 @@ pub trait PendingDial<
     const NAMES_ANSWER: bool = false;
 }
 
-/// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
-/// answers [`SessionLinks::begin_initiator`] with.
+/// The dial of a stack whose dials do not wait: every link it begins is made in the call
+/// ([`DialBegun::Made`]), so no dial of it is ever left under way, and none is made.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct Dialled<P: SharedPump<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>(
-    Option<OpenedLink<P, N>>,
+pub struct Dialled<B, N = crate::link_cells::OneTask>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> (B, N)>,
 );
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> Dialled<P, N> {
-    /// The dial whose link is `opened`.
-    pub fn new(opened: OpenedLink<P, N>) -> Self {
-        Self(Some(opened))
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> PendingDial<P, N> for Dialled<P, N> {
-    fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>> {
-        self.0.take().map(Ok)
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> From<OpenedLink<P, N>> for Dialled<P, N> {
-    fn from(opened: OpenedLink<P, N>) -> Self {
-        Self::new(opened)
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> PendingDial<B, N> for Dialled<B, N> {
+    fn poll_in(&mut self, _: &mut dyn BodyPlace<B>) -> Option<Result<(), LinkOpenError>> {
+        match self.0 {}
     }
 }
 
@@ -6327,7 +6771,7 @@ mod wake_budget_tests {
         let (_hold, pump, _now_ms) =
             pump_over(Rc::new(Recording::default()), SessionRole::Initiator);
         assert!(
-            pump.session.engine.get_current_state() == S::SentInitSyn,
+            pump.record.session.engine.get_current_state() == S::SentInitSyn,
             "CONTROL"
         );
 
@@ -6335,15 +6779,15 @@ mod wake_budget_tests {
         link.sealed.set(Some(Ok(false)));
         let (_hold, mut pump, now_ms) = pump_over(link.clone(), SessionRole::Initiator);
         let mut sink = |_event: IterationEvent<'_, '_>| {};
-        assert!(pump.session.engine.get_current_state() == S::LinkOpening);
+        assert!(pump.record.session.engine.get_current_state() == S::LinkOpening);
         assert!(pump.service_due(now_ms, &mut sink).is_none());
         assert!(
-            pump.session.engine.get_current_state() == S::LinkOpening,
+            pump.record.session.engine.get_current_state() == S::LinkOpening,
             "a step while the link is being made"
         );
         link.sealed.set(Some(Ok(true)));
         assert!(pump.service_due(now_ms, &mut sink).is_none());
-        assert!(pump.session.engine.get_current_state() == S::SentInitSyn);
+        assert!(pump.record.session.engine.get_current_state() == S::SentInitSyn);
     }
 
     /// An initiator whose link failed to be made ends, and one whose link is never made is given
@@ -6373,10 +6817,10 @@ mod wake_budget_tests {
         .deadline_ms;
         hand_time(&mut pump, now_ms);
         hand_time(&mut pump, now_ms + window);
-        assert!(pump.session.engine.get_current_state() == S::LinkOpening);
+        assert!(pump.record.session.engine.get_current_state() == S::LinkOpening);
         hand_time(&mut pump, now_ms + 1 + window);
         assert!(
-            pump.session.engine.get_current_state() != S::LinkOpening,
+            pump.record.session.engine.get_current_state() != S::LinkOpening,
             "given up at the deadline"
         );
     }

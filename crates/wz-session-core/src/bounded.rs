@@ -486,6 +486,68 @@ unsafe impl<T: ZeroEmpty> ZeroEmpty for core::cell::UnsafeCell<T> {}
 /// contract, which a field whose empty state is not zero does not compile under.
 pub const fn left_empty<T: ZeroEmpty>(_field: *const T) {}
 
+/// Hold `_field`'s type to [`ZeroEmpty`]: what [`zero_empty!`] asks of each field it names.
+#[doc(hidden)]
+pub const fn zero_empty_field<T: ZeroEmpty>(_field: &T) {}
+
+/// State that a struct is [`ZeroEmpty`] by its fields: the one checked way to implement the
+/// trait. The struct's pattern names every field with no `..`, so a field added and not named
+/// does not compile, and each field's type must be `ZeroEmpty` itself, so a field whose empty
+/// value is not zero bytes (a `NonZero` integer, a `NonNull`, a reference) does not compile
+/// either. A field that only some builds hold carries its `cfg` here as in the struct.
+///
+/// ```
+/// struct Counts {
+///     seen: u32,
+///     open: bool,
+/// }
+/// wz_session_core::zero_empty!(Counts { seen, open });
+///
+/// struct Rows([u16; 4]);
+/// wz_session_core::zero_empty!(Rows(rows));
+/// ```
+///
+/// A field whose empty value is not zero is refused:
+///
+/// ```compile_fail
+/// struct Counted {
+///     next: core::num::NonZeroU32,
+/// }
+/// wz_session_core::zero_empty!(Counted { next });
+/// ```
+///
+/// and so is a field left out:
+///
+/// ```compile_fail
+/// struct Counts {
+///     seen: u32,
+///     open: bool,
+/// }
+/// wz_session_core::zero_empty!(Counts { seen });
+/// ```
+#[macro_export]
+macro_rules! zero_empty {
+    ($ty:ident { $($(#[$meta:meta])* $field:ident),* $(,)? }) => {
+        // SAFETY: the pattern below names every field of the struct and each field's type is
+        // `ZeroEmpty`, so all zero bytes are a valid value of each that holds nothing to give
+        // back; the struct is its fields and its padding.
+        unsafe impl $crate::bounded::ZeroEmpty for $ty {}
+        const _: fn(&$ty) = |value| {
+            let $ty { $($(#[$meta])* $field,)* } = value;
+            $($(#[$meta])* $crate::bounded::zero_empty_field($field);)*
+        };
+    };
+    ($ty:ident ( $($field:ident),* $(,)? )) => {
+        // SAFETY: as for a struct of named fields: the pattern names every field and each is
+        // `ZeroEmpty`.
+        unsafe impl $crate::bounded::ZeroEmpty for $ty {}
+        const _: fn(&$ty) = |value| {
+            let $ty($($field),*) = value;
+            $($crate::bounded::zero_empty_field($field);)*
+        };
+    };
+}
+
 /// A value or none, whose all zero bytes are none whatever the value's type: a flag and a place
 /// for the value. An `Option<T>` is `None` at zero bytes only where `T` has a niche the language
 /// guarantees (a reference, `NonNull`, a `NonZero` integer), so a field of a region that may hold

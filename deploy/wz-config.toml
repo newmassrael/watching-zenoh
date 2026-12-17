@@ -2211,29 +2211,52 @@ abis = ["core", "pico"]
 implies = ["link-tls"]
 help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
-# A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates,
-# stated on the endpoint alone; a wz extension, off by default.
+# A `tls/` endpoint whose link is made of a pre-shared key in place of certificates,
+# stated on the endpoint alone; a wz extension, off by default. It asks the operating system for
+# nothing of its own: the key is the endpoint's bytes, not a file
+# (`crates/wz-capi-coop/src/tls/mbedtls.rs` @ `fn psk(key: &[u8], identity: &[u8])`), and a key
+# has no validity a clock is read for. The file system and the wall clock are `tls-mbedtls`'s, which
+# it implies, for the certificate material that channel reads where a config names it.
 [[capability]]
 id = "link-tls-psk"
 kconfig = "WZ_CAP_LINK_TLS_PSK"
 default = "off"
-os_needs = ["filesystem", "wall-clock"]
+os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["tls-mbedtls"]
-help = "A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
+help = "A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
+
+# A tls/ endpoint's pre-shared key on TLS 1.2 and its one suite in place of TLS 1.3's, for a peer
+# that speaks no other; a wz extension, off by default. It asks the operating system for nothing
+# of its own: the key is read as `link-tls-psk` reads it, and only the protocol it is spoken on
+# differs.
+[[capability]]
+id = "link-tls-psk-legacy-suite"
+kconfig = "WZ_CAP_LINK_TLS_PSK_LEGACY_SUITE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-tls-psk"]
+help = "A tls/ endpoint of a pre-shared key (link-tls-psk) spoken on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), in place of TLS 1.3 with the ephemeral exchange beside the key, for a peer that speaks no other: no forward secrecy, and neither end meets an end of a build without it. The keys are read as link-tls-psk reads them."
 
 # A `dtls/` endpoint: the session's batches as the datagrams of a DTLS session over UDP, sealed
-# with the endpoint's pre-shared key; a wz extension, off by default.
+# with the endpoint's pre-shared key; a wz extension, off by default. Of its own it asks for the
+# UDP sockets it binds alone: its key is the endpoint's, as `link-tls-psk`'s, and its handshake's
+# timer and its cookies' lifetime are read on the engine's clock
+# (`crates/wz-tls-mbedtls/src/datagram.rs` @ `impl<S: DatagramSocket, C: ClockSource, const HELD: usize> Datagrams for Below<S, C, HELD>`),
+# not the wall clock. The file system and the wall clock a build with it may ask for are
+# `tls-mbedtls`'s, which it implies.
 [[capability]]
 id = "link-dtls"
 kconfig = "WZ_CAP_LINK_DTLS"
 default = "off"
-os_needs = ["sockets-udp", "filesystem", "wall-clock"]
+os_needs = ["sockets-udp"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls-psk", "udp-listen"]
-help = "A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open."
+help = "A dtls/ endpoint, or a tls/ endpoint whose transport key is dtls (tls, the default, being its stream), to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open."
 
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
@@ -5829,6 +5852,34 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Twenty blocks of the default's 4,112 bytes (PICO_FRAG_MAX_BYTES's 4,096 and the head) are about 80 KiB, which with the two smaller pools makes the 128 KiB the default held for its payloads before the pools of blocks, a whole message for each of HELD_SAMPLES's eighteen samples and two more."
 
 [[limit]]
+id = "PAYLOAD_CHAIN_PIECES"
+kconfig = "WZ_LIMIT_PAYLOAD_CHAIN_PIECES"
+kind = "parameter"
+range = [1, 4096]
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The pieces a payload of a program of the pico C ABI is made of at most, as
+zenoh-pico's payload is a vector of slices: a writer's append moves the pieces
+of the payload it is given in, and a write after an append opens a piece of its
+own. The table of a payload of more than one piece takes a block of the payload
+pools. An append or a write that would make one more is refused with
+_Z_ERR_SYSTEM_OUT_OF_MEMORY, the payload left as it was.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a payload's slices in a vector on its heap, which grows with no constant."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the slices of a payload, and zenoh-pico grows its vector of them on the heap. Sixteen pieces hold the longest chain zenoh-pico's own tests of the writer build, ten payloads appended, with room to spare, and a table of sixteen takes one block of the middle pool."
+
+[[limit]]
 id = "HELD_ENCODINGS"
 kconfig = "WZ_LIMIT_HELD_ENCODINGS"
 kind = "bound"
@@ -5861,37 +5912,6 @@ reason = "zenoh-pico keeps the schema of each encoding a program owns on its hea
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the encodings a program holds, and zenoh-pico copies each schema onto the heap with no constant (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); sixteen is half of the thirty-two payloads a host program holds at once, an encoding beside every other payload it builds."
-
-[[limit]]
-id = "HELD_WRITERS"
-kconfig = "WZ_LIMIT_HELD_WRITERS"
-kind = "bound"
-process_open_count = true
-driven = "local"
-default = 16
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The bytes writers and serializers (z_owned_bytes_writer_t,
-ze_owned_serializer_t) a program of the pico C ABI holds at once: the most
-slots of the pool of writers the library reserves at its first open, the
-count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
-where it states none. A writer takes one from z_bytes_writer_empty or
-ze_serializer_empty until it is finished into a payload or dropped; the
-bytes it writes lie in the payload blocks. One more is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps a writer in its program's own struct and what it wrote on the heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the writers a program holds, and zenoh-pico keeps each in the program's own struct (`vendor/zenoh-pico/src/api/serialization.c` @ `serializer->_val._writer = _z_bytes_writer_empty();`), unbounded; sixteen is half of the thirty-two payloads a host program holds at once, as HELD_ENCODINGS's, a writer building any of them."
 
 [[limit]]
 id = "MAX_ENCODING_SCHEMA_BYTES"
@@ -12231,6 +12251,36 @@ The library is built with one value, which no session or document chooses.
 zenoh-pico = "discard"
 zenoh-c = "deliver"
 zenoh = "deliver"
+
+[[policy]]
+id = "held-payload-pieces"
+kind = "choice"
+kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"
+choices = ["whole", "fragments"]
+default = "whole"
+upstream = "Keeps no payload in several pieces of a store of its own: a payload a program is handed lies in the one slice it was decoded into (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: what a program reads of a payload changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+How a payload the session lends out of several chunks of its own store (a
+reply its own cache answers a get of the session with) is handed to the
+program. `whole` lays it into one block held for the call, so it is one
+piece and the contiguous view answers for it, as zenoh-pico's payload is one
+slice. `fragments` lends it where it lies, a chain of its pieces read by the
+slice iterator and the reader, with no copy, and the contiguous view refuses
+it. An attachment and an encoding's schema lent in several pieces are laid
+whole under either value. The library is built with one value, which no
+session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico decodes a payload into one slice of the buffer it read (`vendor/zenoh-pico/src/protocol/codec.c` @
+# `_z_bytes_alias_arc_slice(bs, arcs);`), and keeps no store that lends one in several.
+zenoh-pico = "whole"
 
 [[policy]]
 id = "keyexpr-canonical-only"

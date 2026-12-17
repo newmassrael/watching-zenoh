@@ -375,7 +375,19 @@ impl FdWake {
     fn open() -> Option<Self> {
         // SAFETY: value arguments; the call makes a descriptor or fails.
         let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        (fd >= 0).then_some(Self { read: fd, write: fd })
+        Self::of_event(fd)
+    }
+
+    /// The wake of the eventfd `fd`, or none where the call that made it failed (`fd` below
+    /// zero). A wake is made only of a descriptor that was made: one made of a failure and let go of
+    /// would close a descriptor no one owns, and leave `errno` naming that close and not the failure.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn of_event(fd: c_int) -> Option<Self> {
+        if fd < 0 {
+            None
+        } else {
+            Some(Self { read: fd, write: fd })
+        }
     }
 
     /// A pipe, both ends non-blocking and closed on exec, where the host has no eventfd.
@@ -1400,6 +1412,20 @@ mod tests {
             plain.bind_to_device("wz-no-such-if0"),
             Err(PosixNetError::BindDevice(libc::ENODEV))
         );
+    }
+
+    /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names what
+    /// the failed call set. Turned red by a wake made of the failure and let go of, whose close of a
+    /// descriptor below zero sets `EBADF`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wake_whose_eventfd_failed_closes_nothing() {
+        // SAFETY: the calling thread's own `errno`, written once here.
+        unsafe { *libc::__errno_location() = libc::EMFILE };
+        assert!(FdWake::of_event(-1).is_none());
+        assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
+        let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
+        assert!(made.read >= 0 && made.read == made.write);
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no

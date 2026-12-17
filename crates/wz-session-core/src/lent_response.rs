@@ -395,13 +395,13 @@ impl<'a> ResponseWriter<'a> {
             body: if name.sender_mapping {
                 local = WireexprLocalParts {
                     id: name.id,
-                    suffix: suffix.into(),
+                    suffix: suffix.as_ref().map(Bounded::lent).into(),
                 };
                 WireexprPartsBody::WireexprLocal(local)
             } else {
                 nonlocal = WireexprNonlocalParts {
                     id: name.id,
-                    suffix: suffix.into(),
+                    suffix: suffix.as_ref().map(Bounded::lent).into(),
                 };
                 WireexprPartsBody::WireexprNonlocal(nonlocal)
             },

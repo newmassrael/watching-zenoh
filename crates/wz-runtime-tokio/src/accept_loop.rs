@@ -104,7 +104,7 @@ use crate::retry_period::RetryPolicy;
 use crate::runtime_impl::TokioTime;
 use crate::session_glue::{
     drive_session_dyn, drive_session_dyn_send, DriveClosures, DriverOutcome, HostSink, HostStage,
-    IterationEvent, RecordIntake, SendHostStage, SessionInitParams, SessionLinkActions,
+    IterationEvent, MadeIn, RecordIntake, SendHostStage, SessionInitParams, SessionLinkActions,
     SessionTimeouts,
 };
 use wz_session_core::driver_loop::Admission;
@@ -1016,8 +1016,8 @@ pub trait FaceForwarder {
         None
     }
 
-    /// The prefix this node's keys carry on the wire (`namespace`), which the loop installs on
-    /// every session it opens before the first wire byte, as it does the authentication. `None`,
+    /// The prefix this node's keys carry on the wire (`namespace`), which every session the loop
+    /// opens is made in and keeps for its life. `None`,
     /// the default, is a node whose keys are the wire's. Each participant's namespace is its own:
     /// the two ends of a link need not hold the same one. Its keys are the node's, drawn of the
     /// node's source, which each session's ingress hashes the ids its peer chooses under.
@@ -1331,8 +1331,7 @@ struct FaceTemplate {
     /// beside the partition.
     #[cfg(feature = "session-extauth")]
     auth: Option<SessionAuth>,
-    /// The node's namespace ([`FaceForwarder::session_namespace`]), installed on each session
-    /// beside the partition.
+    /// The node's namespace ([`FaceForwarder::session_namespace`]), which each session is made in.
     #[cfg(feature = "routing-namespace")]
     namespace: Option<wz_session_core::namespace::Namespace>,
     /// The node's admission of a second link to a node it holds
@@ -1346,8 +1345,9 @@ pub use wz_router_core::session_auth::AuthRole;
 pub use wz_router_core::session_auth::SessionAuth;
 
 impl FaceTemplate {
-    /// The template and the staging that installs the partition and the node's authentication
-    /// on a session before its first wire byte, split for one open call. `role` is the side the
+    /// The template, the namespace the session is made in and the staging that installs the
+    /// partition and the node's authentication on a session before its first wire byte, split
+    /// for one open call. `role` is the side the
     /// session is opened from. `expected_zid` is the node a dial is made for
     /// ([`MeshDialTarget::expected_zid`]); an accepted session names none.
     fn into_parts(
@@ -1356,34 +1356,37 @@ impl FaceTemplate {
         expected_zid: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
     ) -> (
         SessionInitParams,
+        MadeIn,
         impl FnOnce(&Arc<SessionLinkActions>) -> Result<(), OpenError>,
     ) {
         let partition = self.partition;
         #[cfg(feature = "session-extauth")]
         let auth = self.auth;
         #[cfg(feature = "routing-namespace")]
-        let namespace = self.namespace;
+        let made_in = MadeIn::new(self.namespace);
+        #[cfg(not(feature = "routing-namespace"))]
+        let made_in = MadeIn::default();
         let admission = self.admission;
-        (self.params, move |actions: &Arc<SessionLinkActions>| {
-            if let Some(zid) = expected_zid {
-                actions.expect_peer_zid(zid);
-            }
-            actions.set_south_partition((*partition).clone());
-            // The link's place in the node's admission is taken before the first wire byte, so
-            // the handshake can ask for it at the InitAck and the OpenSyn.
-            if let Some(admission) = &admission {
-                actions.install_link_admission(Arc::clone(admission), role == AuthRole::Dial);
-            }
-            #[cfg(feature = "routing-namespace")]
-            if let Some(namespace) = &namespace {
-                actions.set_namespace(namespace.clone());
-            }
-            #[cfg(feature = "session-extauth")]
-            if let Some(dispatch) = auth.as_ref().and_then(|build| build(role)) {
-                actions.install_auth_dispatch(dispatch);
-            }
-            Ok(())
-        })
+        (
+            self.params,
+            made_in,
+            move |actions: &Arc<SessionLinkActions>| {
+                if let Some(zid) = expected_zid {
+                    actions.expect_peer_zid(zid);
+                }
+                actions.set_south_partition((*partition).clone());
+                // The link's place in the node's admission is taken before the first wire byte, so
+                // the handshake can ask for it at the InitAck and the OpenSyn.
+                if let Some(admission) = &admission {
+                    actions.install_link_admission(Arc::clone(admission), role == AuthRole::Dial);
+                }
+                #[cfg(feature = "session-extauth")]
+                if let Some(dispatch) = auth.as_ref().and_then(|build| build(role)) {
+                    actions.install_auth_dispatch(dispatch);
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -1406,7 +1409,7 @@ async fn open_face(
     tick_interval_ms: u64,
     bounds: AcceptBounds,
 ) -> Result<OpenedSession, OpenError> {
-    let (params, stage) = template.into_parts(AuthRole::Accept, None);
+    let (params, made_in, stage) = template.into_parts(AuthRole::Accept, None);
     let started = clock.now_monotonic_ms();
     match handshake_within(accepted, &bounds, &clock).await {
         // R2095 — the loop's WHOLE capability offer rides the accept open, the
@@ -1420,6 +1423,7 @@ async fn open_face(
                 link,
                 params,
                 offer,
+                made_in,
                 stage,
                 clock,
                 None,
@@ -1490,7 +1494,7 @@ async fn dial_face(
     tick_interval_ms: u64,
 ) -> OpenResult {
     let peer = target.peer_tag();
-    let (params, stage) = template.into_parts(AuthRole::Dial, target.expected_zid);
+    let (params, made_in, stage) = template.into_parts(AuthRole::Dial, target.expected_zid);
     // R2944 — the link's QoS metadata is its endpoint's, read before the dial.
     let offer = match crate::session_open::offer_for_endpoint(offer, &target.locator) {
         Ok(offer) => offer,
@@ -1511,6 +1515,7 @@ async fn dial_face(
                     link,
                     params,
                     offer,
+                    made_in,
                     stage,
                     clock,
                     None,
@@ -1574,7 +1579,7 @@ async fn open_face_multilink(
     tick_interval_ms: u64,
     bounds: AcceptBounds,
 ) -> Result<OpenedSession, OpenError> {
-    let (params, stage) = template.into_parts(AuthRole::Accept, None);
+    let (params, made_in, stage) = template.into_parts(AuthRole::Accept, None);
     let started = clock.now_monotonic_ms();
     // The deferred transport handshake runs here in the per-link handshake (never the
     // arm that accepts), same as the single-link [`open_face`] — a failed
@@ -1586,6 +1591,7 @@ async fn open_face_multilink(
                 link,
                 params,
                 offer,
+                made_in,
                 band,
                 stage,
                 clock,
@@ -1660,7 +1666,7 @@ async fn dial_face_multilink(
     tick_interval_ms: u64,
 ) -> OpenResult {
     let peer = target.peer_tag();
-    let (params, stage) = template.into_parts(AuthRole::Dial, target.expected_zid);
+    let (params, made_in, stage) = template.into_parts(AuthRole::Dial, target.expected_zid);
     // R2944 — the link's QoS metadata is its endpoint's, read before the dial;
     // `band` stands in only where the endpoint declares none.
     let offer = match crate::session_open::offer_for_endpoint(offer, &target.locator) {
@@ -1680,6 +1686,7 @@ async fn dial_face_multilink(
                     link,
                     params,
                     offer,
+                    made_in,
                     band,
                     stage,
                     clock,

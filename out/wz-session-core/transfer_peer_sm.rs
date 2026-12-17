@@ -280,99 +280,99 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Offering
+            // Offering
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Waiting
+            // Waiting
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Deferred
+            // Deferred
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Accepted
+            // Accepted
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
-            // 4: Releasing
+            // Releasing
             StateRow::new(None, StateKind::Atomic, StateId(4), None),
-            // 5: Released
+            // Released
             StateRow::new(None, StateKind::Final, StateId(5), None),
-            // 6: Sent
+            // Sent
             StateRow::new(None, StateKind::Final, StateId(6), None),
-            // 7: Unconfirmed
+            // Unconfirmed
             StateRow::new(None, StateKind::Final, StateId(7), None),
-            // 8: Refused
+            // Refused
             StateRow::new(None, StateKind::Final, StateId(8), None),
-            // 9: Unanswered
+            // Unanswered
             StateRow::new(None, StateKind::Final, StateId(9), None),
-            // 10: Aborted
+            // Aborted
             StateRow::new(None, StateKind::Final, StateId(10), None),
-            // 11: Gone
+            // Gone
             StateRow::new(None, StateKind::Final, StateId(11), None),
-            // 12: Cancelled
+            // Cancelled
             StateRow::new(None, StateKind::Final, StateId(12), None),
-            // 13: Stalled
+            // Stalled
             StateRow::new(None, StateKind::Final, StateId(13), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Offering, transition 0
+            // Offering, transition at 93:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(3)), false, false),
-            // 1: Offering, transition 1
+            // Offering, transition at 94:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 2: Offering, transition 2
+            // Offering, transition at 96:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(0)), false, false),
-            // 3: Offering, transition 3
+            // Offering, transition at 97:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(9)), false, false),
-            // 4: Offering, transition 4
+            // Offering, transition at 98:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(8)), false, false),
-            // 5: Offering, transition 5
+            // Offering, transition at 99:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(10)), false, false),
-            // 6: Offering, transition 6
+            // Offering, transition at 100:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(11)), false, false),
-            // 7: Offering, transition 7
+            // Offering, transition at 101:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(12)), false, true),
-            // 8: Offering, transition 8
+            // Offering, transition at 104:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(13)), false, true),
-            // 9: Waiting, transition 0
+            // Waiting, transition at 114:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 10: Waiting, transition 1
+            // Waiting, transition at 115:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 11: Waiting, transition 2
+            // Waiting, transition at 116:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(11)), false, false),
-            // 12: Waiting, transition 3
+            // Waiting, transition at 117:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(12)), false, false),
-            // 13: Deferred, transition 0
+            // Deferred, transition at 121:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // 14: Deferred, transition 1
+            // Deferred, transition at 122:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, false),
-            // 15: Deferred, transition 2
+            // Deferred, transition at 123:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(12)), false, false),
-            // 16: Accepted, transition 0
+            // Accepted, transition at 127:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // 17: Accepted, transition 1
+            // Accepted, transition at 128:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, false),
-            // 18: Accepted, transition 2
+            // Accepted, transition at 129:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(10)), false, false),
-            // 19: Accepted, transition 3
+            // Accepted, transition at 130:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(11)), false, false),
-            // 20: Accepted, transition 4
+            // Accepted, transition at 131:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(12)), false, true),
-            // 21: Accepted, transition 5
+            // Accepted, transition at 134:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(13)), false, true),
-            // 22: Releasing, transition 0
+            // Releasing, transition at 143:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(5)), false, false),
-            // 23: Releasing, transition 1
+            // Releasing, transition at 145:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(4)), false, false),
-            // 24: Releasing, transition 2
+            // Releasing, transition at 146:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
-            // 25: Releasing, transition 3
+            // Releasing, transition at 147:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(8)), false, false),
-            // 26: Releasing, transition 4
+            // Releasing, transition at 148:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(10)), false, false),
-            // 27: Releasing, transition 5
+            // Releasing, transition at 149:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(11)), false, false),
-            // 28: Releasing, transition 6
+            // Releasing, transition at 150:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(12)), false, true),
-            // 29: Releasing, transition 7
+            // Releasing, transition at 153:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(13)), false, true),
-            // 30: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -381,15 +381,15 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(17),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(6), EntryRow::at(8), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(16), EntryRow::at(4), EntryRow::at(18), EntryRow::at(12), EntryRow::at(14), EntryRow::at(4), EntryRow::at(12), EntryRow::at(14), EntryRow::at(20), EntryRow::at(22), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(16), EntryRow::at(24), EntryRow::at(20), EntryRow::at(26), EntryRow::at(8), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(16), EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(1), EntryStep::new(StateId(9), false), EntryStep::count(1), EntryStep::new(StateId(8), false), EntryStep::count(1), EntryStep::new(StateId(10), false), EntryStep::count(1), EntryStep::new(StateId(11), false), EntryStep::count(1), EntryStep::new(StateId(12), false), EntryStep::count(1), EntryStep::new(StateId(13), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(7), false)],
+        entry_rows: &[/* Offering, transition at 93:5 */ EntryRow::at(0), /* Offering, transition at 94:5 */ EntryRow::at(2), /* Offering, transition at 96:5 */ EntryRow::at(4), /* Offering, transition at 97:5 */ EntryRow::at(6), /* Offering, transition at 98:5 */ EntryRow::at(8), /* Offering, transition at 99:5 */ EntryRow::at(10), /* Offering, transition at 100:5 */ EntryRow::at(12), /* Offering, transition at 101:5 */ EntryRow::at(14), /* Offering, transition at 104:5 */ EntryRow::at(16), /* Waiting, transition at 114:5 */ EntryRow::at(4), /* Waiting, transition at 115:5 */ EntryRow::at(18), /* Waiting, transition at 116:5 */ EntryRow::at(12), /* Waiting, transition at 117:5 */ EntryRow::at(14), /* Deferred, transition at 121:5 */ EntryRow::at(4), /* Deferred, transition at 122:5 */ EntryRow::at(12), /* Deferred, transition at 123:5 */ EntryRow::at(14), /* Accepted, transition at 127:5 */ EntryRow::at(20), /* Accepted, transition at 128:5 */ EntryRow::at(22), /* Accepted, transition at 129:5 */ EntryRow::at(10), /* Accepted, transition at 130:5 */ EntryRow::at(12), /* Accepted, transition at 131:5 */ EntryRow::at(14), /* Accepted, transition at 134:5 */ EntryRow::at(16), /* Releasing, transition at 143:5 */ EntryRow::at(24), /* Releasing, transition at 145:5 */ EntryRow::at(20), /* Releasing, transition at 146:5 */ EntryRow::at(26), /* Releasing, transition at 147:5 */ EntryRow::at(8), /* Releasing, transition at 148:5 */ EntryRow::at(10), /* Releasing, transition at 149:5 */ EntryRow::at(12), /* Releasing, transition at 150:5 */ EntryRow::at(14), /* Releasing, transition at 153:5 */ EntryRow::at(16), /* the document's initial transition */ EntryRow::at(4)],
+        entry_paths: &[/* entering Accepted */ EntryStep::count(1), /* Accepted */ EntryStep::new(StateId(3), false), /* entering Waiting */ EntryStep::count(1), /* Waiting */ EntryStep::new(StateId(1), false), /* entering Offering */ EntryStep::count(1), /* Offering */ EntryStep::new(StateId(0), false), /* entering Unanswered */ EntryStep::count(1), /* Unanswered */ EntryStep::new(StateId(9), false), /* entering Refused */ EntryStep::count(1), /* Refused */ EntryStep::new(StateId(8), false), /* entering Aborted */ EntryStep::count(1), /* Aborted */ EntryStep::new(StateId(10), false), /* entering Gone */ EntryStep::count(1), /* Gone */ EntryStep::new(StateId(11), false), /* entering Cancelled */ EntryStep::count(1), /* Cancelled */ EntryStep::new(StateId(12), false), /* entering Stalled */ EntryStep::count(1), /* Stalled */ EntryStep::new(StateId(13), false), /* entering Deferred */ EntryStep::count(1), /* Deferred */ EntryStep::new(StateId(2), false), /* entering Releasing */ EntryStep::count(1), /* Releasing */ EntryStep::new(StateId(4), false), /* entering Sent */ EntryStep::count(1), /* Sent */ EntryStep::new(StateId(6), false), /* entering Released */ EntryStep::count(1), /* Released */ EntryStep::new(StateId(5), false), /* entering Unconfirmed */ EntryStep::count(1), /* Unconfirmed */ EntryStep::new(StateId(7), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 9, 13, 16, 22, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(1), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(3), 6), CandidateCell::new(EventId(7), 8), CandidateCell::new(EventId(8), 10), CandidateCell::new(EventId(9), 12), CandidateCell::new(EventId(10), 14), CandidateCell::new(EventId(11), 16), CandidateCell::new(EventId(7), 18), CandidateCell::new(EventId(9), 20), CandidateCell::new(EventId(14), 22), CandidateCell::new(EventId(15), 24), CandidateCell::new(EventId(7), 26), CandidateCell::new(EventId(9), 28), CandidateCell::new(EventId(16), 30), CandidateCell::new(EventId(7), 32), CandidateCell::new(EventId(8), 34), CandidateCell::new(EventId(9), 36), CandidateCell::new(EventId(11), 38), CandidateCell::new(EventId(12), 40), CandidateCell::new(EventId(13), 42), CandidateCell::new(EventId(4), 44), CandidateCell::new(EventId(5), 46), CandidateCell::new(EventId(6), 48), CandidateCell::new(EventId(7), 50), CandidateCell::new(EventId(8), 52), CandidateCell::new(EventId(9), 54), CandidateCell::new(EventId(10), 56), CandidateCell::new(EventId(11), 58)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(28)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(27)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(29))],
+            first_cell: &[/* Offering */ 0, /* Waiting */ 9, /* Deferred */ 13, /* Accepted */ 16, /* Releasing */ 22, /* Released */ 30, /* Sent */ 30, /* Unconfirmed */ 30, /* Refused */ 30, /* Unanswered */ 30, /* Aborted */ 30, /* Gone */ 30, /* Cancelled */ 30, /* Stalled */ 30, /* end */ 30],
+            cells: &[/* Offering on answer.accepted */ CandidateCell::new(EventId(0), 0), /* Offering on answer.busy */ CandidateCell::new(EventId(1), 2), /* Offering on answer.late */ CandidateCell::new(EventId(2), 4), /* Offering on answer.never */ CandidateCell::new(EventId(3), 6), /* Offering on message.cancelled */ CandidateCell::new(EventId(7), 8), /* Offering on peer.aborted */ CandidateCell::new(EventId(8), 10), /* Offering on peer.gone */ CandidateCell::new(EventId(9), 12), /* Offering on peer.refused */ CandidateCell::new(EventId(10), 14), /* Offering on peer.stalled */ CandidateCell::new(EventId(11), 16), /* Waiting on message.cancelled */ CandidateCell::new(EventId(7), 18), /* Waiting on peer.gone */ CandidateCell::new(EventId(9), 20), /* Waiting on retry.due */ CandidateCell::new(EventId(14), 22), /* Waiting on transfer.moving */ CandidateCell::new(EventId(15), 24), /* Deferred on message.cancelled */ CandidateCell::new(EventId(7), 26), /* Deferred on peer.gone */ CandidateCell::new(EventId(9), 28), /* Deferred on transfer.next */ CandidateCell::new(EventId(16), 30), /* Accepted on message.cancelled */ CandidateCell::new(EventId(7), 32), /* Accepted on peer.aborted */ CandidateCell::new(EventId(8), 34), /* Accepted on peer.gone */ CandidateCell::new(EventId(9), 36), /* Accepted on peer.stalled */ CandidateCell::new(EventId(11), 38), /* Accepted on release.due */ CandidateCell::new(EventId(12), 40), /* Accepted on release.none */ CandidateCell::new(EventId(13), 42), /* Releasing on end.confirmed */ CandidateCell::new(EventId(4), 44), /* Releasing on end.late */ CandidateCell::new(EventId(5), 46), /* Releasing on end.never */ CandidateCell::new(EventId(6), 48), /* Releasing on message.cancelled */ CandidateCell::new(EventId(7), 50), /* Releasing on peer.aborted */ CandidateCell::new(EventId(8), 52), /* Releasing on peer.gone */ CandidateCell::new(EventId(9), 54), /* Releasing on peer.refused */ CandidateCell::new(EventId(10), 56), /* Releasing on peer.stalled */ CandidateCell::new(EventId(11), 58)],
+            candidates: &[/* Offering, transition at 93:5 */ Candidate::count(1), /* Offering, transition at 93:5 */ Candidate::new(TransitionId(0)), /* Offering, transition at 94:5 */ Candidate::count(1), /* Offering, transition at 94:5 */ Candidate::new(TransitionId(1)), /* Offering, transition at 96:5 */ Candidate::count(1), /* Offering, transition at 96:5 */ Candidate::new(TransitionId(2)), /* Offering, transition at 97:5 */ Candidate::count(1), /* Offering, transition at 97:5 */ Candidate::new(TransitionId(3)), /* Offering, transition at 101:5 */ Candidate::count(1), /* Offering, transition at 101:5 */ Candidate::new(TransitionId(7)), /* Offering, transition at 99:5 */ Candidate::count(1), /* Offering, transition at 99:5 */ Candidate::new(TransitionId(5)), /* Offering, transition at 100:5 */ Candidate::count(1), /* Offering, transition at 100:5 */ Candidate::new(TransitionId(6)), /* Offering, transition at 98:5 */ Candidate::count(1), /* Offering, transition at 98:5 */ Candidate::new(TransitionId(4)), /* Offering, transition at 104:5 */ Candidate::count(1), /* Offering, transition at 104:5 */ Candidate::new(TransitionId(8)), /* Waiting, transition at 117:5 */ Candidate::count(1), /* Waiting, transition at 117:5 */ Candidate::new(TransitionId(12)), /* Waiting, transition at 116:5 */ Candidate::count(1), /* Waiting, transition at 116:5 */ Candidate::new(TransitionId(11)), /* Waiting, transition at 114:5 */ Candidate::count(1), /* Waiting, transition at 114:5 */ Candidate::new(TransitionId(9)), /* Waiting, transition at 115:5 */ Candidate::count(1), /* Waiting, transition at 115:5 */ Candidate::new(TransitionId(10)), /* Deferred, transition at 123:5 */ Candidate::count(1), /* Deferred, transition at 123:5 */ Candidate::new(TransitionId(15)), /* Deferred, transition at 122:5 */ Candidate::count(1), /* Deferred, transition at 122:5 */ Candidate::new(TransitionId(14)), /* Deferred, transition at 121:5 */ Candidate::count(1), /* Deferred, transition at 121:5 */ Candidate::new(TransitionId(13)), /* Accepted, transition at 131:5 */ Candidate::count(1), /* Accepted, transition at 131:5 */ Candidate::new(TransitionId(20)), /* Accepted, transition at 129:5 */ Candidate::count(1), /* Accepted, transition at 129:5 */ Candidate::new(TransitionId(18)), /* Accepted, transition at 130:5 */ Candidate::count(1), /* Accepted, transition at 130:5 */ Candidate::new(TransitionId(19)), /* Accepted, transition at 134:5 */ Candidate::count(1), /* Accepted, transition at 134:5 */ Candidate::new(TransitionId(21)), /* Accepted, transition at 127:5 */ Candidate::count(1), /* Accepted, transition at 127:5 */ Candidate::new(TransitionId(16)), /* Accepted, transition at 128:5 */ Candidate::count(1), /* Accepted, transition at 128:5 */ Candidate::new(TransitionId(17)), /* Releasing, transition at 143:5 */ Candidate::count(1), /* Releasing, transition at 143:5 */ Candidate::new(TransitionId(22)), /* Releasing, transition at 145:5 */ Candidate::count(1), /* Releasing, transition at 145:5 */ Candidate::new(TransitionId(23)), /* Releasing, transition at 146:5 */ Candidate::count(1), /* Releasing, transition at 146:5 */ Candidate::new(TransitionId(24)), /* Releasing, transition at 150:5 */ Candidate::count(1), /* Releasing, transition at 150:5 */ Candidate::new(TransitionId(28)), /* Releasing, transition at 148:5 */ Candidate::count(1), /* Releasing, transition at 148:5 */ Candidate::new(TransitionId(26)), /* Releasing, transition at 149:5 */ Candidate::count(1), /* Releasing, transition at 149:5 */ Candidate::new(TransitionId(27)), /* Releasing, transition at 147:5 */ Candidate::count(1), /* Releasing, transition at 147:5 */ Candidate::new(TransitionId(25)), /* Releasing, transition at 153:5 */ Candidate::count(1), /* Releasing, transition at 153:5 */ Candidate::new(TransitionId(29))],
         }),
     }
 };
@@ -785,23 +785,25 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => TransferPeerState::Offering,
-            1 => TransferPeerState::Waiting,
-            2 => TransferPeerState::Deferred,
-            3 => TransferPeerState::Accepted,
-            4 => TransferPeerState::Releasing,
-            5 => TransferPeerState::Released,
-            6 => TransferPeerState::Sent,
-            7 => TransferPeerState::Unconfirmed,
-            8 => TransferPeerState::Refused,
-            9 => TransferPeerState::Unanswered,
-            10 => TransferPeerState::Aborted,
-            11 => TransferPeerState::Gone,
-            12 => TransferPeerState::Cancelled,
-            13 => TransferPeerState::Stalled,
+        match id {
+            TransferPeerState::ID_Offering => TransferPeerState::Offering,
+            TransferPeerState::ID_Waiting => TransferPeerState::Waiting,
+            TransferPeerState::ID_Deferred => TransferPeerState::Deferred,
+            TransferPeerState::ID_Accepted => TransferPeerState::Accepted,
+            TransferPeerState::ID_Releasing => TransferPeerState::Releasing,
+            TransferPeerState::ID_Released => TransferPeerState::Released,
+            TransferPeerState::ID_Sent => TransferPeerState::Sent,
+            TransferPeerState::ID_Unconfirmed => TransferPeerState::Unconfirmed,
+            TransferPeerState::ID_Refused => TransferPeerState::Refused,
+            TransferPeerState::ID_Unanswered => TransferPeerState::Unanswered,
+            TransferPeerState::ID_Aborted => TransferPeerState::Aborted,
+            TransferPeerState::ID_Gone => TransferPeerState::Gone,
+            TransferPeerState::ID_Cancelled => TransferPeerState::Cancelled,
+            TransferPeerState::ID_Stalled => TransferPeerState::Stalled,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -813,25 +815,25 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => TransferPeerEvent::AnswerAccepted,
-            1 => TransferPeerEvent::AnswerBusy,
-            2 => TransferPeerEvent::AnswerLate,
-            3 => TransferPeerEvent::AnswerNever,
-            4 => TransferPeerEvent::EndConfirmed,
-            5 => TransferPeerEvent::EndLate,
-            6 => TransferPeerEvent::EndNever,
-            7 => TransferPeerEvent::MessageCancelled,
-            8 => TransferPeerEvent::PeerAborted,
-            9 => TransferPeerEvent::PeerGone,
-            10 => TransferPeerEvent::PeerRefused,
-            11 => TransferPeerEvent::PeerStalled,
-            12 => TransferPeerEvent::ReleaseDue,
-            13 => TransferPeerEvent::ReleaseNone,
-            14 => TransferPeerEvent::RetryDue,
-            15 => TransferPeerEvent::TransferMoving,
-            16 => TransferPeerEvent::TransferNext,
-            17 => TransferPeerEvent::Null,
+        match id {
+            TransferPeerEvent::ID_AnswerAccepted => TransferPeerEvent::AnswerAccepted,
+            TransferPeerEvent::ID_AnswerBusy => TransferPeerEvent::AnswerBusy,
+            TransferPeerEvent::ID_AnswerLate => TransferPeerEvent::AnswerLate,
+            TransferPeerEvent::ID_AnswerNever => TransferPeerEvent::AnswerNever,
+            TransferPeerEvent::ID_EndConfirmed => TransferPeerEvent::EndConfirmed,
+            TransferPeerEvent::ID_EndLate => TransferPeerEvent::EndLate,
+            TransferPeerEvent::ID_EndNever => TransferPeerEvent::EndNever,
+            TransferPeerEvent::ID_MessageCancelled => TransferPeerEvent::MessageCancelled,
+            TransferPeerEvent::ID_PeerAborted => TransferPeerEvent::PeerAborted,
+            TransferPeerEvent::ID_PeerGone => TransferPeerEvent::PeerGone,
+            TransferPeerEvent::ID_PeerRefused => TransferPeerEvent::PeerRefused,
+            TransferPeerEvent::ID_PeerStalled => TransferPeerEvent::PeerStalled,
+            TransferPeerEvent::ID_ReleaseDue => TransferPeerEvent::ReleaseDue,
+            TransferPeerEvent::ID_ReleaseNone => TransferPeerEvent::ReleaseNone,
+            TransferPeerEvent::ID_RetryDue => TransferPeerEvent::RetryDue,
+            TransferPeerEvent::ID_TransferMoving => TransferPeerEvent::TransferMoving,
+            TransferPeerEvent::ID_TransferNext => TransferPeerEvent::TransferNext,
+            TransferPeerEvent::ID_Null => TransferPeerEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1375,7 +1377,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_2();
+        self.sce_effect_bfa563919aa2b409();
         Ok(())
     }
 
@@ -1433,47 +1435,47 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Offering => match event {
                 TransferPeerEvent::AnswerAccepted => {
                     self.run.observe(TransferPeerState::Offering, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_227318bdc02fdf52();
                     return;
                 }
                 TransferPeerEvent::AnswerBusy => {
                     self.run.observe(TransferPeerState::Offering, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_15b233b8f9dd8176();
                     return;
                 }
                 TransferPeerEvent::AnswerLate => {
                     self.run.observe(TransferPeerState::Offering, 2);
-                    self.sce_effect_2();
+                    self.sce_effect_bfa563919aa2b409();
                     return;
                 }
                 TransferPeerEvent::AnswerNever => {
                     self.run.observe(TransferPeerState::Offering, 3);
-                    self.sce_effect_3();
+                    self.sce_effect_bdc853f9db76b926();
                     return;
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Offering, 7);
-                    self.sce_effect_4();
+                    self.sce_effect_30e8f3e47a334f61();
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
                     self.run.observe(TransferPeerState::Offering, 5);
-                    self.sce_effect_5();
+                    self.sce_effect_073d37555b90a10a();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
                     self.run.observe(TransferPeerState::Offering, 6);
-                    self.sce_effect_6();
+                    self.sce_effect_89f0d4ef17f856b5();
                     return;
                 }
                 TransferPeerEvent::PeerRefused => {
                     self.run.observe(TransferPeerState::Offering, 4);
-                    self.sce_effect_7();
+                    self.sce_effect_1b30f35b005c028e();
                     return;
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Offering, 8);
-                    self.sce_effect_8();
+                    self.sce_effect_ea701459e2307839();
                     return;
                 }
                 _ => {}
@@ -1481,22 +1483,22 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Waiting => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Waiting, 3);
-                    self.sce_effect_9();
+                    self.sce_effect_9e03fde6c2f36a74();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
                     self.run.observe(TransferPeerState::Waiting, 2);
-                    self.sce_effect_6();
+                    self.sce_effect_89f0d4ef17f856b5();
                     return;
                 }
                 TransferPeerEvent::RetryDue => {
                     self.run.observe(TransferPeerState::Waiting, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_bfa563919aa2b409();
                     return;
                 }
                 TransferPeerEvent::TransferMoving => {
                     self.run.observe(TransferPeerState::Waiting, 1);
-                    self.sce_effect_10();
+                    self.sce_effect_c1d1768c5412431f();
                     return;
                 }
                 _ => {}
@@ -1504,17 +1506,17 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Deferred => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Deferred, 2);
-                    self.sce_effect_9();
+                    self.sce_effect_9e03fde6c2f36a74();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
                     self.run.observe(TransferPeerState::Deferred, 1);
-                    self.sce_effect_6();
+                    self.sce_effect_89f0d4ef17f856b5();
                     return;
                 }
                 TransferPeerEvent::TransferNext => {
                     self.run.observe(TransferPeerState::Deferred, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_bfa563919aa2b409();
                     return;
                 }
                 _ => {}
@@ -1522,32 +1524,32 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Accepted => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Accepted, 4);
-                    self.sce_effect_11();
+                    self.sce_effect_4a614b79ebfca0f2();
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
                     self.run.observe(TransferPeerState::Accepted, 2);
-                    self.sce_effect_5();
+                    self.sce_effect_073d37555b90a10a();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
                     self.run.observe(TransferPeerState::Accepted, 3);
-                    self.sce_effect_6();
+                    self.sce_effect_89f0d4ef17f856b5();
                     return;
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Accepted, 5);
-                    self.sce_effect_12();
+                    self.sce_effect_beca2c65e0cbca7c();
                     return;
                 }
                 TransferPeerEvent::ReleaseDue => {
                     self.run.observe(TransferPeerState::Accepted, 0);
-                    self.sce_effect_13();
+                    self.sce_effect_e3a29a1a45f46ae9();
                     return;
                 }
                 TransferPeerEvent::ReleaseNone => {
                     self.run.observe(TransferPeerState::Accepted, 1);
-                    self.sce_effect_14();
+                    self.sce_effect_fdb7e82ebb25aac7();
                     return;
                 }
                 _ => {}
@@ -1555,42 +1557,42 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Releasing => match event {
                 TransferPeerEvent::EndConfirmed => {
                     self.run.observe(TransferPeerState::Releasing, 0);
-                    self.sce_effect_15();
+                    self.sce_effect_78a936391a813b18();
                     return;
                 }
                 TransferPeerEvent::EndLate => {
                     self.run.observe(TransferPeerState::Releasing, 1);
-                    self.sce_effect_13();
+                    self.sce_effect_e3a29a1a45f46ae9();
                     return;
                 }
                 TransferPeerEvent::EndNever => {
                     self.run.observe(TransferPeerState::Releasing, 2);
-                    self.sce_effect_16();
+                    self.sce_effect_f2696b3ac924e8bd();
                     return;
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Releasing, 6);
-                    self.sce_effect_17();
+                    self.sce_effect_4b1430de5f00ce8d();
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
                     self.run.observe(TransferPeerState::Releasing, 4);
-                    self.sce_effect_5();
+                    self.sce_effect_073d37555b90a10a();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
                     self.run.observe(TransferPeerState::Releasing, 5);
-                    self.sce_effect_6();
+                    self.sce_effect_89f0d4ef17f856b5();
                     return;
                 }
                 TransferPeerEvent::PeerRefused => {
                     self.run.observe(TransferPeerState::Releasing, 3);
-                    self.sce_effect_7();
+                    self.sce_effect_1b30f35b005c028e();
                     return;
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Releasing, 7);
-                    self.sce_effect_18();
+                    self.sce_effect_2cb6d3eb1c577937();
                     return;
                 }
                 _ => {}
@@ -1612,129 +1614,148 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.run.enter(TransferPeerState::Accepted);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(TransferPeerState::Waiting);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(TransferPeerState::Offering);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.run.enter(TransferPeerState::Unanswered);
-        self.run.end_in(TransferPeerState::Unanswered);
-        self.run.exit();
-    }
-
-    fn sce_effect_4(&mut self) {
-        self.policy.sce_content_7();
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
-    }
-
-    fn sce_effect_5(&mut self) {
+    // exits [], runs [], enters [], is in Aborted, ends, exits []
+    fn sce_effect_073d37555b90a10a(&mut self) {
         self.run.enter(TransferPeerState::Aborted);
         self.run.end_in(TransferPeerState::Aborted);
         self.run.exit();
     }
 
-    fn sce_effect_6(&mut self) {
-        self.run.enter(TransferPeerState::Gone);
-        self.run.end_in(TransferPeerState::Gone);
-        self.run.exit();
+    // exits [], runs [], enters [Waiting (enter true, initial false, invokes false)], is in Waiting
+    fn sce_effect_15b233b8f9dd8176(&mut self) {
+        self.sce_entries_c2803fda9be3a5c9();
+        self.run.enter(TransferPeerState::Waiting);
     }
 
-    fn sce_effect_7(&mut self) {
+    // exits [], runs [], enters [], is in Refused, ends, exits []
+    fn sce_effect_1b30f35b005c028e(&mut self) {
         self.run.enter(TransferPeerState::Refused);
         self.run.end_in(TransferPeerState::Refused);
         self.run.exit();
     }
 
-    fn sce_effect_8(&mut self) {
-        self.policy.sce_content_8();
-        self.run.enter(TransferPeerState::Stalled);
-        self.run.end_in(TransferPeerState::Stalled);
-        self.run.exit();
+    // exits [], runs [], enters [], is in Accepted
+    fn sce_effect_227318bdc02fdf52(&mut self) {
+        self.run.enter(TransferPeerState::Accepted);
     }
 
-    fn sce_effect_9(&mut self) {
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
-    }
-
-    fn sce_effect_10(&mut self) {
-        self.run.enter(TransferPeerState::Deferred);
-    }
-
-    fn sce_effect_11(&mut self) {
-        self.policy.sce_content_20();
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
-    }
-
-    fn sce_effect_12(&mut self) {
-        self.policy.sce_content_21();
-        self.run.enter(TransferPeerState::Stalled);
-        self.run.end_in(TransferPeerState::Stalled);
-        self.run.exit();
-    }
-
-    fn sce_effect_13(&mut self) {
-        self.sce_entries_2();
-        self.run.enter(TransferPeerState::Releasing);
-    }
-
-    fn sce_effect_14(&mut self) {
-        self.run.enter(TransferPeerState::Sent);
-        self.run.end_in(TransferPeerState::Sent);
-        self.run.exit();
-    }
-
-    fn sce_effect_15(&mut self) {
-        self.run.enter(TransferPeerState::Released);
-        self.run.end_in(TransferPeerState::Released);
-        self.run.exit();
-    }
-
-    fn sce_effect_16(&mut self) {
-        self.run.enter(TransferPeerState::Unconfirmed);
-        self.run.end_in(TransferPeerState::Unconfirmed);
-        self.run.exit();
-    }
-
-    fn sce_effect_17(&mut self) {
-        self.policy.sce_content_28();
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
-    }
-
-    fn sce_effect_18(&mut self) {
+    // exits [], runs [Releasing, transition at 153:5], enters [], is in Stalled, ends, exits []
+    fn sce_effect_2cb6d3eb1c577937(&mut self) {
         self.policy.sce_content_29();
         self.run.enter(TransferPeerState::Stalled);
         self.run.end_in(TransferPeerState::Stalled);
         self.run.exit();
     }
 
-    fn sce_entries_0(&mut self) {
+    // exits [], runs [Offering, transition at 101:5], enters [], is in Cancelled, ends, exits []
+    fn sce_effect_30e8f3e47a334f61(&mut self) {
+        self.policy.sce_content_7();
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
+    // exits [], runs [Accepted, transition at 131:5], enters [], is in Cancelled, ends, exits []
+    fn sce_effect_4a614b79ebfca0f2(&mut self) {
+        self.policy.sce_content_20();
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
+    // exits [], runs [Releasing, transition at 150:5], enters [], is in Cancelled, ends, exits []
+    fn sce_effect_4b1430de5f00ce8d(&mut self) {
+        self.policy.sce_content_28();
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [], is in Released, ends, exits []
+    fn sce_effect_78a936391a813b18(&mut self) {
+        self.run.enter(TransferPeerState::Released);
+        self.run.end_in(TransferPeerState::Released);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [], is in Gone, ends, exits []
+    fn sce_effect_89f0d4ef17f856b5(&mut self) {
+        self.run.enter(TransferPeerState::Gone);
+        self.run.end_in(TransferPeerState::Gone);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [], is in Cancelled, ends, exits []
+    fn sce_effect_9e03fde6c2f36a74(&mut self) {
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [], is in Unanswered, ends, exits []
+    fn sce_effect_bdc853f9db76b926(&mut self) {
+        self.run.enter(TransferPeerState::Unanswered);
+        self.run.end_in(TransferPeerState::Unanswered);
+        self.run.exit();
+    }
+
+    // exits [], runs [Accepted, transition at 134:5], enters [], is in Stalled, ends, exits []
+    fn sce_effect_beca2c65e0cbca7c(&mut self) {
+        self.policy.sce_content_21();
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [Offering (enter true, initial false, invokes false)], is in Offering
+    fn sce_effect_bfa563919aa2b409(&mut self) {
+        self.sce_entries_da31b80b03b771aa();
+        self.run.enter(TransferPeerState::Offering);
+    }
+
+    // exits [], runs [], enters [], is in Deferred
+    fn sce_effect_c1d1768c5412431f(&mut self) {
+        self.run.enter(TransferPeerState::Deferred);
+    }
+
+    // exits [], runs [], enters [Releasing (enter true, initial false, invokes false)], is in Releasing
+    fn sce_effect_e3a29a1a45f46ae9(&mut self) {
+        self.sce_entries_4d88bdadab551c44();
+        self.run.enter(TransferPeerState::Releasing);
+    }
+
+    // exits [], runs [Offering, transition at 104:5], enters [], is in Stalled, ends, exits []
+    fn sce_effect_ea701459e2307839(&mut self) {
+        self.policy.sce_content_8();
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [], is in Unconfirmed, ends, exits []
+    fn sce_effect_f2696b3ac924e8bd(&mut self) {
+        self.run.enter(TransferPeerState::Unconfirmed);
+        self.run.end_in(TransferPeerState::Unconfirmed);
+        self.run.exit();
+    }
+
+    // exits [], runs [], enters [], is in Sent, ends, exits []
+    fn sce_effect_fdb7e82ebb25aac7(&mut self) {
+        self.run.enter(TransferPeerState::Sent);
+        self.run.end_in(TransferPeerState::Sent);
+        self.run.exit();
+    }
+
+    fn sce_entries_4d88bdadab551c44(&mut self) {
+        self.policy.sce_enter_4();
+    }
+
+    fn sce_entries_c2803fda9be3a5c9(&mut self) {
         self.policy.sce_enter_1();
     }
 
-    fn sce_entries_1(&mut self) {
+    fn sce_entries_da31b80b03b771aa(&mut self) {
         self.policy.sce_enter_0();
-    }
-
-    fn sce_entries_2(&mut self) {
-        self.policy.sce_enter_4();
     }
 }
 

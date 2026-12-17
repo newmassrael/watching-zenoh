@@ -5341,9 +5341,12 @@ layer_c0_test_discipline() {
     # runs in no lane; its judgement of the receipts, by section and by the tools that built them, is
     # held here by its selftest, and so are the program that builds an image in the product action's
     # copy and the one that links its release DLL by this tree's packager and prints it as a receipt.
+    # The reading of every landing (Layer C1ls builds the images): its log's lines, the comparison
+    # of a landing with its first parent, the walk of main and the record, on synthetic input.
     _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     _runci_leg size_image.selftest -- python3 scripts/lib/size_image.py --selftest
     _runci_leg ship_image.selftest -- python3 scripts/lib/ship_image.py --selftest
+    _runci_leg landing_size.selftest -- python3 scripts/lib/landing_size.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -6464,6 +6467,14 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
+    # The modules of unsafe code the interpreter reads none of may only fall (Layer Vmiri's units
+    # are made from the same reading).
+    _runci_leg miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --selftest
+    _runci_leg miri_inventory --after miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --check
+    # No combinator that may drop its argument unkept (`then_some`, `unwrap_or`, ...) builds a holder,
+    # whose drop would give back what was never taken: a refused count, a place, a descriptor.
+    _runci_leg eager_drop_gate.selftest -- bash scripts/wz-verify.sh eager_drop_gate --selftest
+    _runci_leg eager_drop_gate --after eager_drop_gate.selftest -- bash scripts/wz-verify.sh eager_drop_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
     _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
@@ -13886,6 +13897,24 @@ layer_c1tw_twin_jobs() {
     _runci_legs_close
 }
 
+# ─── Layer C1ls — the four images a landing is judged by, read at every landing ──────
+#
+# The images a landing is judged by (`nostd`, `pdef`, `api` and the release DLL `ship`), built in
+# this tree by the program each one's size product is built with (`size_image.image_argv`) and
+# printed into the log, each as a summary line and its whole receipt (`landing_size.py read`). The
+# lane judges no size: the postsubmit tier reads its log at each landing of main and at the landing's
+# first parent, and keeps the move of each image's flash and RAM beside the tip's record
+# (`scripts/postsubmit.sh`, keep_sizes; docs/design/size-per-landing.md). A landing that moves
+# nothing an image is built from shares its parent's digest and reading, and builds nothing. An image
+# that does not build is red; the DLL is said unmeasured where the toolchain lacks its target.
+layer_c1ls_landing_sizes() {
+    _runci_legs_open C1ls || return 1
+    # The cases' features and the DLL's profile are resolved by the pinned Kconfig interpreter.
+    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    _runci_leg landing_size_read --after kconfig -- python3 scripts/lib/landing_size.py read
+    _runci_legs_close
+}
+
 # ─── Layer C1uw — the frames of the release library, read from its debug file ──────
 #
 # The C library's release form loads no unwind table: its link routes them into a section that is
@@ -16252,11 +16281,19 @@ layer_c1bf_cargo_clippy_all_features() {
             [[ -n "$crate" ]] || continue
             read -r -a args <<<"$args_line"
             started=$SECONDS
-            # The plan line carries the targets before the features: `--all-targets`, or the
-            # selectors the set declares (`clippy-targets`).
-            if ! (cd crates && env "${zephyr_values[@]}" cargo clippy -p "$crate" "${args[@]}" \
-                --quiet -- -D warnings); then
-                failed_sets+=("$crate ($label)")
+            if [[ "$label" == consumer-* ]]; then
+                # A shape a consumer builds the crate in is built and linked as it builds it: its
+                # profile and features, alone. A clippy links nothing.
+                if ! (cd crates && cargo build -p "$crate" "${args[@]}" --quiet); then
+                    failed_sets+=("$crate ($label)")
+                fi
+            else
+                # The plan line carries the targets before the features: `--all-targets`, or the
+                # selectors the set declares (`clippy-targets`).
+                if ! (cd crates && env "${zephyr_values[@]}" cargo clippy -p "$crate" "${args[@]}" \
+                    --quiet -- -D warnings); then
+                    failed_sets+=("$crate ($label)")
+                fi
             fi
             echo "  C1bf cost: $crate $label $((SECONDS - started))"
             ran=$((ran + 1))
@@ -16266,7 +16303,7 @@ layer_c1bf_cargo_clippy_all_features() {
             return 1
         fi
         if [[ ${#failed_sets[@]} -gt 0 ]]; then
-            echo "  C1bf FAIL: ${#failed_sets[@]} of $ran configuration(s) do not pass clippy -D warnings:"
+            echo "  C1bf FAIL: ${#failed_sets[@]} of $ran configuration(s) do not pass clippy -D warnings or do not build:"
             printf '    - %s\n' "${failed_sets[@]}"
             return 1
         fi
@@ -31060,8 +31097,9 @@ layer_fzl_fuzz_lint() {
 #          library built as the release is, under ThreadSanitizer; any report fails, and so does a part
 #          that ran nothing.
 #   Vasan  the same under AddressSanitizer.
-#   Vmiri  the units whose unsafe code lends places of an arena, and the host lock made in its
-#          place, under the Miri interpreter; any undefined behaviour it finds fails.
+#   Vmiri  the tests of every module of the libraries whose own code is unsafe, as
+#          scripts/lib/miri_inventory.py makes them units, and the units written beside them, under
+#          the Miri interpreter; any undefined behaviour it finds fails.
 #
 # Opt-in, as Layers S and Cmut are: each builds its crates again under its own flags and runs for
 # tens of minutes, so a full sweep skips them unless asked (`--layer <id>` or
@@ -31130,6 +31168,20 @@ layer_vmiri_interpreter() {
         _runci_skip not-asked "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
+    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
+    # tests, whose crate and build scripts/verify.sh holds to the lane's.
+    local part="${WZ_VMIRI_PART:-}"
+    case "$part" in
+    "") ;;
+    ?*.?*)
+        bash scripts/verify.sh miri "${part%%.*}/${part#*.}"
+        return
+        ;;
+    *)
+        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts miri lists them)" >&2
+        return 1
+        ;;
+    esac
     _runci_legs_open Vmiri || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri
@@ -31253,6 +31305,7 @@ run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1ef layer_c1ef_each_feature || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
+run_layer C1ls layer_c1ls_landing_sizes || overall=1
 run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1

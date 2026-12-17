@@ -1071,7 +1071,7 @@ fn the_names_this_witness_reports_are_the_declared_vocabulary() {
 /// # The item
 ///
 /// Every fixture the interest plane has ever been driven by is built by
-/// `interest_build` / `declare_build` — this tree's own encoders. That is the
+/// `interest_build` / `lent_control` — this tree's own encoders. That is the
 /// right discipline for "does the plane read what wz SENDS", and it is not the
 /// question a foreign capture asks. R311y870 filed it and named the shape of
 /// the gap exactly: the interop lanes exist, and not one of them reads a

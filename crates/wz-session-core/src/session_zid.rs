@@ -133,6 +133,92 @@ impl core::ops::Deref for SessionZid {
     }
 }
 
+/// A zid in the form an INIT carries it: a [`SessionZid`] whose last byte is not zero, as zenoh
+/// writes an id up to its last non-zero byte. Made once where the id is made, trimmed
+/// ([`Self::trimmed`]) or taken as it is ([`Self::new`]), so the session announces it with no
+/// trim of its own and the id it says on the wire is the one it was handed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WireZid(SessionZid);
+
+impl WireZid {
+    /// `src` up to its last non-zero byte, refused as [`SessionZid::new`] refuses the bytes as
+    /// given: when they are not one to [`ZID_MAX`] long, or are all zero.
+    // Out of line: a drawn id, a derived one and one a config's text names are each trimmed by
+    // this one body.
+    #[inline(never)]
+    pub fn trimmed(src: &[u8]) -> Result<Self, ZidError> {
+        let len = src.len();
+        if len > ZID_MAX {
+            return Err(ZidError::LengthOutOfRange { len });
+        }
+        // Bytes with no non-zero one are kept whole, so they are refused with their own length.
+        let kept = src
+            .iter()
+            .rposition(|byte| *byte != 0)
+            .and_then(|last| src.get(..=last))
+            .unwrap_or(src);
+        SessionZid::new(kept).map(Self)
+    }
+
+    /// `src` when it is a zid in its wire form: one to [`ZID_MAX`] bytes, the last not zero.
+    /// `None` otherwise, a zid with trailing zero bytes among them.
+    pub fn new(src: &[u8]) -> Option<Self> {
+        if src.last() == Some(&0) {
+            return None;
+        }
+        SessionZid::new(src).ok().map(Self)
+    }
+
+    /// The wire form of an array whose last byte is checked when the build is made: an array of
+    /// no bytes, or whose last byte is zero, does not compile where the build evaluates it.
+    pub const fn from_array<const N: usize>(src: [u8; N]) -> Self {
+        assert!(
+            matches!(src.as_slice().last(), Some(last) if *last != 0),
+            "a zid's wire form ends at a non-zero byte"
+        );
+        Self(SessionZid::from_array(src))
+    }
+
+    /// The zid.
+    pub fn zid(self) -> SessionZid {
+        self.0
+    }
+}
+
+impl core::ops::Deref for WireZid {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+/// A zid's wire form: its bytes up to the last non-zero one. A zid is one to [`ZID_MAX`] bytes
+/// with a non-zero one, so the trim always keeps a zid.
+impl From<SessionZid> for WireZid {
+    fn from(zid: SessionZid) -> Self {
+        Self::trimmed(&zid).unwrap_or(Self(zid))
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for WireZid {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.0 == *other
+    }
+}
+
+impl From<WireZid> for SessionZid {
+    fn from(wire: WireZid) -> Self {
+        wire.0
+    }
+}
+
+impl core::fmt::Debug for WireZid {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("WireZid").field(&self.0.as_slice()).finish()
+    }
+}
+
 impl AsRef<[u8]> for SessionZid {
     fn as_ref(&self) -> &[u8] {
         self.as_slice()
@@ -186,7 +272,46 @@ impl PartialEq<alloc::vec::Vec<u8>> for SessionZid {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionZid, ZidError, ZID_MAX};
+    use super::{SessionZid, WireZid, ZidError, ZID_MAX};
+
+    /// A trimmed zid ends at its last non-zero byte, whatever comes before it, and bytes that are
+    /// no zid are refused by their length as given or as all zero. Turned red by a trim taken
+    /// before the length is judged, or by one that cuts a zero byte before the last non-zero one.
+    #[test]
+    fn a_trimmed_zid_ends_at_its_last_non_zero_byte() {
+        assert_eq!(&*WireZid::trimmed(&[0x11, 0, 0, 0]).unwrap(), &[0x11]);
+        assert_eq!(
+            &*WireZid::trimmed(&[0, 0x22, 0, 0x33, 0]).unwrap(),
+            &[0, 0x22, 0, 0x33]
+        );
+        assert_eq!(
+            &*WireZid::trimmed(&[0x44; ZID_MAX]).unwrap(),
+            &[0x44; ZID_MAX]
+        );
+        assert_eq!(WireZid::trimmed(&[0; 4]), Err(ZidError::AllZero { len: 4 }));
+        assert_eq!(
+            WireZid::trimmed(&[]),
+            Err(ZidError::LengthOutOfRange { len: 0 })
+        );
+        let mut long = [0u8; ZID_MAX + 1];
+        long[0] = 0x55;
+        assert_eq!(
+            WireZid::trimmed(&long),
+            Err(ZidError::LengthOutOfRange { len: 17 })
+        );
+    }
+
+    /// A zid taken as it is is in its wire form or refused: one whose last byte is zero is not
+    /// the form an INIT carries. Turned red by a wire form that keeps a trailing zero byte.
+    #[test]
+    fn a_zid_with_a_trailing_zero_is_not_in_its_wire_form() {
+        assert_eq!(WireZid::new(&[0x5a, 0x5b, 0, 0]), None);
+        assert_eq!(WireZid::new(&[0; 2]), None);
+        assert_eq!(WireZid::new(&[]), None);
+        let wire = WireZid::new(&[0, 0x5a]).expect("its last byte is not zero");
+        assert_eq!(wire.zid(), SessionZid::from([0, 0x5a]));
+        assert_eq!(WireZid::from_array([0, 0x5a]), wire);
+    }
 
     #[test]
     fn one_to_sixteen_bytes_are_a_zid_and_zero_or_seventeen_are_refused() {

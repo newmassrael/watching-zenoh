@@ -577,6 +577,17 @@ impl<P: PolicyValue, const HELD: usize> Bound<P, HELD> {
             value: [P::DEFAULT; HELD],
         }
     }
+
+    /// `value`, the `index`th of the policy's values, where the build's domain holds it, and the
+    /// build's default where it does not: a value the build decides while it is compiled, as a
+    /// table's rules before any open states the session's, never one a stage selects.
+    pub(crate) const fn or_build_default(value: P, index: usize) -> Self {
+        if P::DOMAIN.contains_index(index) {
+            Self::inside(value)
+        } else {
+            Self::build_default()
+        }
+    }
 }
 
 impl<P: PolicyValue, const HELD: usize> Default for Bound<P, HELD> {

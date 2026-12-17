@@ -102,6 +102,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
     ("link-tls-psk", &["core", "pico"]),
+    ("link-tls-psk-legacy-suite", &["core", "pico"]),
     ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
@@ -332,8 +333,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS",
         20,
     ),
+    ("PAYLOAD_CHAIN_PIECES", "WZ_LIMIT_PAYLOAD_CHAIN_PIECES", 16),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
-    ("HELD_WRITERS", "WZ_LIMIT_HELD_WRITERS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",
         "WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES",
@@ -1260,6 +1261,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
         &["deliver", "discard"],
         "discard",
+    ),
+    (
+        "held-payload-pieces",
+        "WZ_POLICY_HELD_PAYLOAD_PIECES",
+        &["whole", "fragments"],
+        "whole",
     ),
     (
         "keyexpr-canonical-only",

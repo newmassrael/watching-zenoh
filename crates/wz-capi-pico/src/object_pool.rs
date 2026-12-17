@@ -120,7 +120,8 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 /// The entity counts (`gets` and `liveliness_gets`) are per session; the rest are for all sessions
 /// together, but for `publishers`, `subscribers`, `queryables`, `liveliness_tokens`,
 /// `liveliness_subscribers`, `queriers`, `keyexprs`, `matching_listeners`, `decl_watches`,
-/// `transport_events_listeners`, `link_events_listeners` and `bytes`, which are of no effect.
+/// `transport_events_listeners`, `link_events_listeners`, `bytes` and `writers`, which are of no
+/// effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
 /// the object, none where none does. Every field is a `usize`, so the struct has no padding and a
 /// count lies whole before `struct_size` or past it.
@@ -219,9 +220,10 @@ pub struct zext_object_pool_counts_t {
     /// Blocks of the largest pool of payload blocks, each holding the largest message a session of
     /// the build delivers and its 16-byte head.
     pub large_payload_blocks: usize,
-    /// Bytes writers and serializers (`z_bytes_writer_empty`, `ze_serializer_empty`), each from
-    /// its empty to its finish into a payload or its drop; the bytes it writes lie in the payload
-    /// blocks.
+    /// Accepted with any value and of no effect: a bytes writer or a serializer takes no slot of
+    /// the pools, being the words of the program's own `z_owned_bytes_writer_t` or
+    /// `ze_owned_serializer_t`, the bytes it writes in the payload blocks. Kept so that a program's
+    /// struct keeps its layout and a program that states it is not refused.
     pub writers: usize,
     /// Cancellation tokens (`z_cancellation_token_new`), for all sessions together, each from its
     /// new to the drop of its last handle and of the last get it was handed to; zero for none. A
@@ -283,7 +285,6 @@ impl zext_object_pool_counts_t {
             queries: self.queries,
             configs: self.configs,
             hellos: self.hellos,
-            writers: self.writers,
             payload_blocks: [
                 self.small_payload_blocks,
                 self.medium_payload_blocks,
@@ -682,7 +683,6 @@ mod tests {
                 queries: 9,
                 configs: 11,
                 hellos: 12,
-                writers: 26,
                 payload_blocks: [23, 24, 25],
                 encodings: 16,
                 gets: 17,
@@ -696,9 +696,9 @@ mod tests {
 
     /// The counts of payloads, publishers, subscribers, queryables, liveliness tokens, liveliness
     /// subscribers, queriers, declared key expressions, matching listeners, declaration watches and
-    /// transport and link events listeners are accepted whatever they are and change nothing the
-    /// counts make: none of those takes a slot. The CONTROL is the count of encodings, which does.
-    /// Turned red by a `counts` that reads any of the twelve into a count.
+    /// transport and link events listeners, writers and serializers are accepted whatever they are
+    /// and change nothing the counts make: none of those takes a slot. The CONTROL is the count of
+    /// encodings, which does. Turned red by a `counts` that reads any of the thirteen into a count.
     #[test]
     fn the_counts_of_objects_that_take_no_slot_change_nothing() {
         let none = zext_object_pool_counts_t {
@@ -714,6 +714,7 @@ mod tests {
             decl_watches: 0,
             transport_events_listeners: 0,
             link_events_listeners: 0,
+            writers: 0,
             ..every_count(size_of::<zext_object_pool_counts_t>())
         };
         let most = zext_object_pool_counts_t {
@@ -729,6 +730,7 @@ mod tests {
             decl_watches: usize::MAX,
             transport_events_listeners: usize::MAX,
             link_events_listeners: usize::MAX,
+            writers: usize::MAX,
             ..none
         };
         assert_eq!(most.counts(), none.counts());
@@ -1085,8 +1087,8 @@ mod tests {
         );
         assert_eq!(
             pool(ZEXT_OBJECT_POOL_KIND_WRITER),
-            Ok(Kind::Writer as usize),
-            "a writer's state lies in a pool of its own"
+            Err(KindNotReported::NotKept),
+            "a writer lies in the program's own struct"
         );
         assert!(blocks.iter().all(|&number| pool(number).is_ok()));
         assert!(matches!(

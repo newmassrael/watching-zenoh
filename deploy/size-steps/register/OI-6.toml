@@ -1,0 +1,10 @@
+title = "the door's open one call"
+design = "docs/size/steps/open-close-one-image.md"
+section = "6"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate; the client's and the peer's are section 6's.
+estimate = [400, 600]
+deletes = ["session::open_request", "session::open_session_handle", "session::declaration_prologue", "session::place_requested"]

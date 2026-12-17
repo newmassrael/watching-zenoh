@@ -41,12 +41,22 @@ named (`--ignored` for tests no default sweep runs). A target a unit names by `-
 run a test of its own (`--held`): a unit's count is the sum of its targets', which one target alone
 can fill.
 
+## The interpreter's units
+
+The interpreter's lane runs the units written here and those `miri_inventory.py` makes of the tree:
+the tests of every module of a library whose own code is unsafe, in as few builds of each crate as
+hold them. A written unit is a form the inventory does not make (a build script's environment, a
+module of the host's calls whose calls the interpreter has, a few tests named of many), and the
+inventory leaves to it the tests it runs. Every filter of a unit of that lane is held to a test that
+passed under it (`--filtered`): a filter of tests the build left out reads nothing.
+
 ## Modes
 
     --selftest           every reading and refusal driven through a fixture
     --units LANE         one line a unit, `<unit>|<crate>|<cargo arguments>|<test arguments>`, resolved
     --crates LANE        the crates the lane's units test, one a line (no resolution)
-    --parts LANE         the parts the gate judges the lane in, one a line (no resolution): each unit
+    --parts LANE         the parts the gate judges the lane in, one a line (no resolution; the
+                         interpreter's lane reads the tree's sources for its made units): each unit
                          as `<unit>.<crate>` and, for a sanitizer's lane, its legs `programs` and
                          `upstream`, whose names no unit has (`runci_plan.VERIFY_PARTED`)
     --library-features   the C library's capabilities without its engine, comma separated: the list
@@ -57,6 +67,8 @@ can fill.
     --upstream           the arguments of scripts/lib/pico_upstream_programs.py the sanitizer lanes run
                          zenoh-pico's own tests with against the library, one a line
     --held LOG TARGET... whether each test target named passed a test in a captured run
+    --filtered LOG FILTER...
+                         whether each libtest filter named passed a test in a captured run
     --executables FILE   the test executables cargo's JSON report of a build names, one a line
 
 LANE is one of `coverage`, `tsan`, `asan` and `miri`.
@@ -171,8 +183,9 @@ UNITS: tuple[Unit, ...] = (
     Unit("kit-client", "wz-session-core", "kit:client-fixed-get", lanes=SAFETY),
     Unit("kit-pico", "wz-runtime-coop", "kit:pico-abi", lanes=SAFETY),
     Unit("kit-pico", "wz-session-core", "kit:pico-abi", lanes=SAFETY),
-    # The interpreter's units: the modules whose unsafe code lends places of an arena, and the
-    # host lock made in its place. Their other tests open sockets, which it does not have.
+    # The interpreter's written units: forms miri_inventory.py does not make (a few tests named of
+    # a module whose other tests open sockets, which it does not have; a build script's
+    # environment; a module of the host's calls the interpreter has). It makes the rest.
     Unit("arena-cells", "wz-session-core", "args",
          ("--features", "codec-push,codec-request,codec-response,codec-response-final"), lanes=MIRI,
          filters=("key_arena::", "bounded::", "lent_control::", "lent_push::", "lent_request::",
@@ -266,13 +279,28 @@ class Refused(Exception):
     """A set that cannot be resolved, said in a sentence."""
 
 
-def units_of(lane: str, units: tuple[Unit, ...] = UNITS) -> list[Unit]:
+def lane_units(lane: str) -> tuple[Unit, ...]:
+    """The units written here and, for the interpreter's lane, those `miri_inventory.py` makes of
+    the tree: the tests of every module of unsafe code no written unit runs."""
+    if lane != "miri":
+        return UNITS
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import miri_inventory
+
+    try:
+        made = miri_inventory.made_units(ROOT)
+    except (ValueError, miri_inventory.TomlError) as error:
+        raise Refused(f"the interpreter's units were not made: {error}") from error
+    return UNITS + tuple(Unit(m.unit, m.crate, "args", m.args, lanes=MIRI, filters=m.filters) for m in made)
+
+
+def units_of(lane: str, units: tuple[Unit, ...] | None = None) -> list[Unit]:
     if lane not in LANES:
         raise Refused(f"no lane {lane!r}: the lanes are {', '.join(LANES)}")
-    return [u for u in units if lane in u.lanes]
+    return [u for u in (lane_units(lane) if units is None else units) if lane in u.lanes]
 
 
-def crates_of(lane: str, units: tuple[Unit, ...] = UNITS) -> list[str]:
+def crates_of(lane: str, units: tuple[Unit, ...] | None = None) -> list[str]:
     """The crates the lane's units test, in the order first named."""
     out: list[str] = []
     for unit in units_of(lane, units):
@@ -281,7 +309,7 @@ def crates_of(lane: str, units: tuple[Unit, ...] = UNITS) -> list[str]:
     return out
 
 
-def parts_of(lane: str, units: tuple[Unit, ...] = UNITS) -> list[str]:
+def parts_of(lane: str, units: tuple[Unit, ...] | None = None) -> list[str]:
     """The parts the lane is judged in (`--parts`), its units in their order first. Refused where two
     would share a name: `scripts/verify.sh` runs a unit by its name and its crate, so one verdict
     would stand for both."""
@@ -338,6 +366,14 @@ def passed_by_target(text: str) -> dict[str, int]:
             out[current] += int(result.group(1))
             current = None
     return out
+
+
+def filtered_findings(text: str, filters: list[str]) -> list[str]:
+    """Each libtest filter of a captured run that no test passed under: a filter of a module whose
+    tests the build left out, or the interpreter ignores, reads nothing, and its unit would pass on
+    the others' tests."""
+    passed = re.findall(r"^test (\S+) \.\.\. ok$", text, re.M)
+    return [f"the filter {f} ran no test that passed" for f in filters if not any(f in name for name in passed)]
 
 
 def held_findings(text: str, targets: list[str]) -> list[str]:
@@ -501,6 +537,9 @@ def selftest() -> int:
     assert all(u.lanes and u.lanes <= set(LANES) for u in UNITS), "a unit names no lane or an unknown one"
     assert all(u.source in ("args", "library") or u.source[len("kit:"):] in KITS for u in UNITS)
     assert all(u.filters for u in UNITS if "miri" in u.lanes), "an interpreter unit without filters"
+    # Red if a written unit of the interpreter's lane is resolved: miri_inventory.py reads its
+    # arguments as written to know which tests it runs.
+    assert all(u.source == "args" for u in UNITS if "miri" in u.lanes), "an interpreter unit not of args"
     assert crates_of("coverage") == ["wz-capi-pico", "wz-capi-coop", "wz-runtime-coop",
                                      "wz-session-core", "wz-session-mcu"], crates_of("coverage")
     try:
@@ -633,6 +672,13 @@ def selftest() -> int:
     assert passed_by_target(run) == {"wz_capi_pico": 4, "allocation_faults": 9, "no_heap_after_open": 0}, \
         passed_by_target(run)
     assert held_findings(run, ["allocation_faults"]) == []
+    # A filter is held to a test that passed under it: one the run ignored, or whose tests failed,
+    # is said.
+    ran = "test a::tests::one ... ok\ntest b::tests::two ... ignored\ntest c::tests::three ... FAILED\n"
+    assert filtered_findings(ran, ["a::tests::", "a::"]) == []
+    assert filtered_findings(ran, ["b::tests::", "c::", "d::"]) == [
+        "the filter b::tests:: ran no test that passed", "the filter c:: ran no test that passed",
+        "the filter d:: ran no test that passed"], filtered_findings(ran, ["b::tests::", "c::", "d::"])
     assert held_findings(run, ["no_heap_after_open", "open_heap"]) == [
         "the test target no_heap_after_open passed no test", "the test target open_heap did not run"]
     cases += 1
@@ -695,6 +741,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--programs", action="store_true")
     mode.add_argument("--upstream", action="store_true")
     mode.add_argument("--held", nargs="+", metavar="LOG_THEN_TARGET")
+    mode.add_argument("--filtered", nargs="+", metavar="LOG_THEN_FILTER")
     mode.add_argument("--executables", type=Path, metavar="FILE")
     args = ap.parse_args(argv)
     if args.selftest:
@@ -722,6 +769,13 @@ def main(argv: list[str] | None = None) -> int:
                 raise Refused("--held takes a captured run and at least one test target")
             missing = held_findings(Path(args.held[0]).read_text(encoding="utf-8", errors="replace"),
                                     args.held[1:])
+            if missing:
+                raise Refused("; ".join(missing))
+        elif args.filtered is not None:
+            if len(args.filtered) < 2:
+                raise Refused("--filtered takes a captured run and at least one filter")
+            missing = filtered_findings(Path(args.filtered[0]).read_text(encoding="utf-8", errors="replace"),
+                                        args.filtered[1:])
             if missing:
                 raise Refused("; ".join(missing))
         else:

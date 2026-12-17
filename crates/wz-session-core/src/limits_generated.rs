@@ -4895,8 +4895,8 @@ const CAPACITY_LIMIT_IDS: [&str; 58] = [
     "HELD_SMALL_PAYLOAD_BLOCKS",
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
+    "PAYLOAD_CHAIN_PIECES",
     "HELD_ENCODINGS",
-    "HELD_WRITERS",
     "MAX_ENCODING_SCHEMA_BYTES",
     "CONFIG_ENTRIES",
     "MAX_SCOUT_HELLOS",
@@ -4950,7 +4950,7 @@ const BUILD_CONSTANT_LIMIT_IDS: [&str; 2] = ["HELD_COMMITTED_SLOTS", "LINK_CLOSE
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
 /// the most the process reserves, and the first open's config the count it does reserve.
-pub static PROCESS_OPEN_COUNTS: [&str; 9] = [
+pub static PROCESS_OPEN_COUNTS: [&str; 8] = [
     "HELD_SAMPLES",
     "HELD_REPLIES",
     "HELD_QUERIES",
@@ -4959,5 +4959,4 @@ pub static PROCESS_OPEN_COUNTS: [&str; 9] = [
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "HELD_ENCODINGS",
-    "HELD_WRITERS",
 ];

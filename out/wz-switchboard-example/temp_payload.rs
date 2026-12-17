@@ -312,7 +312,7 @@ pub trait TempPayloadForm: ::sce_forge_runtime::__private::Form {
     /// The `celsius_centi` field.
     fn celsius_centi(&self) -> u16;
     /// The `sensor_id` field.
-    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64>;
+    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 64>;
     /// The `raw` field.
     fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64>;
 
@@ -331,7 +331,7 @@ impl<T: TempPayloadForm + ?Sized> TempPayloadForm for &T {
     fn celsius_centi(&self) -> u16 {
         (**self).celsius_centi()
     }
-    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64> {
+    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 64> {
         (**self).sensor_id()
     }
     fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64> {
@@ -357,7 +357,7 @@ pub trait TempPayloadSource {
     /// The `celsius_centi` field.
     fn celsius_centi(&self) -> u16;
     /// The `sensor_id` field.
-    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64>;
+    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameTextRun<'_>, 64>;
     /// The `raw` field.
     fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'_>, 64>;
 }
@@ -374,7 +374,7 @@ pub struct TempPayloadParts<'a> {
     /// The `celsius_centi` field.
     pub celsius_centi: u16,
     /// The `sensor_id` field.
-    pub sensor_id: ::sce_forge_runtime::codec::Text<'a, 64>,
+    pub sensor_id: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameTextRun<'a>, 64>,
     /// The `raw` field.
     pub raw: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 64>,
 }
@@ -385,7 +385,7 @@ impl<'a> TempPayloadForm for TempPayloadParts<'a> {
     fn celsius_centi(&self) -> u16 {
         self.celsius_centi
     }
-    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64> {
+    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 64> {
         self.sensor_id
     }
     fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64> {
@@ -432,7 +432,7 @@ impl<'a> TempPayloadParts<'a> {
     /// constructor of it would check.
     pub const VACANT: Self = Self {
         celsius_centi: 0,
-        sensor_id: <::sce_forge_runtime::codec::Text<'a, 64>>::empty(),
+        sensor_id: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameTextRun<'a>, 64>>::empty(),
         raw: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 64>>::empty(),
     };
 }
@@ -443,7 +443,7 @@ impl<S: TempPayloadWrite> TempPayloadForm for TempPayloadOwned<S> {
     fn celsius_centi(&self) -> u16 {
         self.celsius_centi
     }
-    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64> {
+    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::TextRun, 64> {
         self.sensor_id.as_text()
     }
     fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64> {
@@ -454,8 +454,9 @@ impl<S: TempPayloadWrite> TempPayloadForm for TempPayloadOwned<S> {
         TempPayloadWire::write_printed(self, w)
     }
     fn lowered<R>(&self, then: impl FnOnce(&TempPayloadParts<'_>) -> R) -> R {
+        let _r_sensor_id = self.sensor_id.as_text();
         let _r_raw = self.raw.as_bytes();
-        then(&TempPayloadParts { celsius_centi: self.celsius_centi, sensor_id: self.sensor_id.as_text(), raw: ::sce_forge_runtime::codec::Bounded::lent(&_r_raw), })
+        then(&TempPayloadParts { celsius_centi: self.celsius_centi, sensor_id: ::sce_forge_runtime::codec::Bounded::lent(&_r_sensor_id), raw: ::sce_forge_runtime::codec::Bounded::lent(&_r_raw), })
     }
 }
 
@@ -496,7 +497,7 @@ impl TempPayloadWire {
         w.write_u8((src.celsius_centi() >> 8 & 0xFF) as u8)?;
         w.write_u8((src.celsius_centi() & 0xFF) as u8)?;
         w.write_vle_u64(_d_sensor_id_len)?;
-        w.write_bytes(src.sensor_id().into_inner().as_bytes())?;
+        src.sensor_id().write_to(w)?;
         w.write_vle_u64(_d_raw_len)?;
         src.raw().write_to(w)?;
         Ok(())
@@ -519,7 +520,7 @@ impl TempPayloadWire {
         let _d_raw_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_raw_len_0);
         _n += 2;
         _n += ::sce_forge_runtime::codec::vle_width(_d_sensor_id_len, 64);
-        _n += src.sensor_id().into_inner().len();
+        _n += src.sensor_id().len();
         _n += ::sce_forge_runtime::codec::vle_width(_d_raw_len, 64);
         _n += src.raw().len();
         _n

@@ -26,7 +26,7 @@ use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
-use wz_session_core::session_actions::{LinkState, SessionCore, SessionLinkActions};
+use wz_session_core::session_actions::{LinkState, MadeIn, SessionCore, SessionLinkActions};
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
@@ -43,7 +43,7 @@ use wz_session_core::transport_mode::SessionOffer;
 use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
-use crate::dial::Begun;
+use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
@@ -58,7 +58,7 @@ use crate::reassembly_rx::{
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_record_with_router, DynLink, LinkReadiness, LinkRecord, OpenedLink, PumpFields,
+    place_record_with_router, DynLink, LinkReadiness, LinkRecord, MadeHold, OpenedLink, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
@@ -258,8 +258,16 @@ impl TransportRouter for () {
 #[cfg(feature = "group")]
 pub type GroupOf<T> = <T as TransportFaces>::Group;
 
-/// A dial under way over the network of `T`.
-type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+/// A dial begun over the network of `T`: its link made at once, owned as the face's record owns
+/// it, or the dial under way.
+type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, MadeOf<T>, CountOf<T>>;
+
+/// What owns a link a face's dial over the network of `T` made, as the face's record holds it
+/// (`FaceRecord::Made`).
+pub type MadeOf<T> = <<T as TransportFaces>::Face as FaceRecord<CountOf<T>>>::Made;
+
+/// The value a link over the network of `T` is in the place its holder hands its opens.
+pub type BodyOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Body;
 
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
@@ -388,12 +396,15 @@ pub struct TransportState<T: TransportFaces> {
 }
 
 /// What the making of a link's session is handed beside the link ([`TransportState::place_wire`]):
-/// the parameters the session opens it with, and what it borrows of the session's driver (the set
-/// whose runtime the session runs on, its source of entropy, its clock and the deadlines of its
-/// handshake).
+/// the parameters the session opens it with, the namespace it is made in, and what it borrows of
+/// the session's driver (the set whose runtime the session runs on, its source of entropy, its
+/// clock and the deadlines of its handshake).
 pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
     /// The parameters the link's session is opened with.
     pub params: SessionInitParams,
+    /// The namespace the link's session is made in, which it keeps for its life
+    /// (`wz_session_core::session_actions::HalvesMaking::made_in`).
+    pub made_in: MadeIn,
     /// The set whose runtime the link's session runs on.
     pub local: &'a CoopLocalSet<C>,
     /// The session's one source of entropy, which every link's handshake draws from.
@@ -473,8 +484,8 @@ struct PlacedActions<T: TransportFaces> {
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
-/// opened with `params` on `clock`, and beside them the two halves they hold, the link's due kept
-/// in its owner's row where `due` lends one.
+/// opened with `params` on `clock` in the namespace `made_in`, and beside them the two halves they
+/// hold, the link's due kept in its owner's row where `due` lends one.
 ///
 /// # Safety
 /// `at` is the place of a whole [`RowSession`], aligned and holding nothing, which stays where
@@ -487,7 +498,7 @@ struct PlacedActions<T: TransportFaces> {
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    params: SessionInitParams,
+    (params, made_in): (SessionInitParams, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -508,7 +519,8 @@ unsafe fn write_actions<T: TransportFaces>(
                 let halves = match due {
                     Some(due) => halves.lend_due(due),
                     None => halves,
-                };
+                }
+                .made_in(made_in);
                 halves.write(link, kernel);
                 Ok::<_, core::convert::Infallible>((
                     PlacedRef::of_place(NonNull::new_unchecked(link)),
@@ -665,21 +677,26 @@ impl<T: TransportFaces> TransportState<T> {
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<DialOf<T>>, Refusal> {
+    pub fn begin_dial<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
+        &self,
+        peer: DialPeer<'_>,
+        hold: &mut H,
+    ) -> Result<BegunOf<T>, Refusal> {
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]
         {
             self.links
-                .begin_dial_on(peer, self.carrier_of(peer.endpoint()))
+                .begin_dial_on(peer, self.carrier_of(peer.endpoint()), hold)
         }
         #[cfg(not(feature = "link-settings"))]
         {
-            self.links.begin_dial(peer)
+            self.links.begin_dial(peer, hold)
         }
     }
 
-    /// The actions of a link the session makes over `sink`, opened with `params` on `clock`, the
+    /// The actions of a link the session makes over `sink`, opened with `params` in the namespace
+    /// `made_in` on `clock`, the
     /// two halves they hold (its own state and the session's kernel) and the gate every send of
     /// them resolves the link through, and what keeps the link while its session runs.
     ///
@@ -700,7 +717,7 @@ impl<T: TransportFaces> TransportState<T> {
     fn place_actions(
         &self,
         sink: OwnerOf<T>,
-        params: SessionInitParams,
+        (params, made_in): (SessionInitParams, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -728,7 +745,7 @@ impl<T: TransportFaces> TransportState<T> {
         // handle is a reference to their field, which the owner keeps where it lies, and drops,
         // only once every handle on the actions is let go of.
         let handle = unsafe {
-            write_actions::<T>(at, place, params, clock, due);
+            write_actions::<T>(at, place, (params, made_in), clock, due);
             CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at).cell.actions
             )))
@@ -1137,6 +1154,7 @@ impl<T: TransportFaces> TransportState<T> {
         let (sink, pump) = unsafe { opened.into_parts() };
         let WireMaking {
             params,
+            made_in,
             local: _,
             entropy,
             clock,
@@ -1199,8 +1217,13 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
-        let PlacedActions { held, actions } =
-            self.place_actions(sink, params, clock.clone(), (role, dial_role), row);
+        let PlacedActions { held, actions } = self.place_actions(
+            sink,
+            (params, made_in),
+            clock.clone(),
+            (role, dial_role),
+            row,
+        );
         // The rule a second link to the node, gone the other way, is judged by, where the endpoint
         // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]

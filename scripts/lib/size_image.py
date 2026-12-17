@@ -277,6 +277,18 @@ def ship_argv(driver: Path, *words: str) -> list[str]:
     return ["python3", "-c", SHIP_RUNNER, (driver / "scripts/lib/ship_image.py").read_text(encoding="utf-8"), *words]
 
 
+def image_argv(image: str, driver: Path, *ship_words: str) -> list[str]:
+    """The command that builds `image` in the tree it is started in and prints its receipt's lines:
+    the cost gate's case by `IMAGE_PROGRAM`, or the release DLL by `driver`'s ship_image.py with
+    `ship_words` after its profile. The one place each image's build is named, for this action and
+    for the lane that reads the images at a landing (scripts/lib/landing_size.py)."""
+    if image == SHIP:
+        return ship_argv(driver, "build", "--profile", SHIP_PROFILE, *ship_words)
+    if image in IMAGES:
+        return ["python3", "-c", IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES[image]))]
+    raise Unbuilt(f"no image {image!r}: name {', '.join([*IMAGES, SHIP])}")
+
+
 def capabilities_of(driver: Path, tree: Path) -> list[str]:
     """The capabilities `tree`'s packager resolves the release's profile to."""
     out = run_in(tree, ship_argv(driver, "capabilities", "--profile", SHIP_PROFILE))
@@ -312,21 +324,16 @@ def build(image: str, out: Path, root: Path) -> list[str]:
     lay(root / SOURCE, tree)
     commit_tree(tree)
     extra = take_toolchain(tree, root / TOOLCHAIN_SOURCE)
-    if image == SHIP:
-        words = ["build", "--profile", SHIP_PROFILE]
-        if (root / PEER).is_dir() and not same_source("measured", "peer"):
-            peer = work / "peer"
-            lay(root / PEER, peer)
-            only = common_capabilities(capabilities_of(root, tree), capabilities_of(root, peer))
-            if only is not None:
-                if not only:
-                    raise Unbuilt("the measured tree and the peer share no capability")
-                words += ["--only", ",".join(only)]
-        output = run_in(tree, ship_argv(root, *words))
-    elif image in IMAGES:
-        output = run_in(tree, ["python3", "-c", IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES[image]))])
-    else:
-        raise Unbuilt(f"no image {image!r}: name {', '.join([*IMAGES, SHIP])}")
+    words: list[str] = []
+    if image == SHIP and (root / PEER).is_dir() and not same_source("measured", "peer"):
+        peer = work / "peer"
+        lay(root / PEER, peer)
+        only = common_capabilities(capabilities_of(root, tree), capabilities_of(root, peer))
+        if only is not None:
+            if not only:
+                raise Unbuilt("the measured tree and the peer share no capability")
+            words += ["--only", ",".join(only)]
+    output = run_in(tree, image_argv(image, root, *words))
     lines = receipt_lines(output) + extra
     if not any(line.startswith("FP ") for line in lines) or not any(line.startswith("SYM ") for line in lines):
         raise Unbuilt(f"the build of {image} printed no symbol or no fingerprint")
@@ -391,6 +398,20 @@ def selftest() -> int:
         expect("... and a machine without it refuses the image by name", "/pinned/bin/cc" in str(err), str(err))
     expect("the program names its case where the verdict asks", "__CASE__" in IMAGE_PROGRAM
            and "'pico-default'" in IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES["pdef"])))
+    # Red if an image's build is named anywhere but image_argv, or names another case or profile.
+    driver = Path(__file__).resolve().parents[2]
+    api = image_argv("api", driver)
+    ship = image_argv(SHIP, driver, "--only", "a,b")
+    expect("an image of the cost gate is built by its own case's program",
+           api[:2] == ["python3", "-c"] and "'pico-api-coop-nostd'" in api[2] and "__CASE__" not in api[2], api[:2])
+    expect("... and the DLL by the driver's ship_image.py, of the release's profile, with the words given",
+           ship[:2] == ["python3", "-c"] and ship[2] == SHIP_RUNNER
+           and ship[4:] == ["build", "--profile", SHIP_PROFILE, "--only", "a,b"], ship[4:])
+    try:
+        image_argv("other", driver)
+        failures.append("an image the verdict does not judge is given a build")
+    except Unbuilt as err:
+        expect("... and an image the verdict does not judge is refused by name", "'other'" in str(err), str(err))
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

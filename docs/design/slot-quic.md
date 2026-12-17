@@ -134,7 +134,8 @@ does, slower than a stock end's Cubic.
 
 The primitives are the ones `config/wz_tls_crypto_config.h` of `wz-tls-mbedtls` already
 states for the `tls/` channel: SHA-256, HMAC, HKDF extract and expand, ECDH and ECDSA over
-P-256, AES-128-GCM, the DRBG, and with the crate's `rsa` feature RSA-PSS and PKCS#1 v1.5
+P-256, AES-128-GCM, the random generator (the operating system's on a host, a DRBG over the
+TRNG on the kit), and with the crate's `rsa` feature RSA-PSS and PKCS#1 v1.5
 verification. One is new: a single AES block in ECB mode, for header protection (RFC 9001,
 5.4.3), which the configuration and its Kconfig twin on the kit must state.
 

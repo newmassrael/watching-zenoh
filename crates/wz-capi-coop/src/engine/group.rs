@@ -4512,12 +4512,14 @@ fn ask(
     future: bool,
     key: wz_session_core::declare_form::GroupKey<'_>,
 ) {
+    // The Interest's parts lend the suffix where it is held here.
+    let suffix = key.suffix.map(sce_forge_runtime::codec::FrameText::new);
     if let Ok(interest) = interest_exact(
         interest_id,
         kinds,
         current,
         future,
-        Some((key.mapping_id, key.suffix)),
+        Some((key.mapping_id, suffix.as_ref())),
     ) {
         multicast_tx_interest(&interest, |message| push.push(message));
     }
