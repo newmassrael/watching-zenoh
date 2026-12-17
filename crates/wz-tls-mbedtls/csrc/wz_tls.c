@@ -975,15 +975,14 @@ static int conf_certificate(struct wz_tls_session *s, const struct wz_tls_openin
 #if defined(WZ_TLS_DTLS)
 /* A datagram session of a pre-shared key: DTLS 1.2 and its one suite, as the library carries no
  * DTLS 1.3 (`config/wz_tls_mbedtls_config.h`), a server holding every client hello to its
- * cookie. */
+ * cookie, made and checked with its listener's key (`cookie_write`, `cookie_check`). */
 static void conf_datagram_psk(struct wz_tls_session *s, const struct wz_tls_opening *how,
 			      int endpoint)
 {
 	conf_tls12_psk(s);
 	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
-		mbedtls_ssl_conf_dtls_cookies(&s->conf, mbedtls_ssl_cookie_write,
-					      mbedtls_ssl_cookie_check,
-					      (mbedtls_ssl_cookie_ctx *)&how->server->cookies->ctx);
+		s->cookie_key = how->server->cookies->key;
+		mbedtls_ssl_conf_dtls_cookies(&s->conf, cookie_write, cookie_check, s);
 	}
 }
 #endif

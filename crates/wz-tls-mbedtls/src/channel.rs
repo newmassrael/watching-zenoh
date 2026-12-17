@@ -933,9 +933,9 @@ impl<'id, T: Handed> Session<'id, T> {
         };
         let mut raw = ptr::null_mut();
         // SAFETY: a live out-pointer; every pointer of `how` is null or live through the call,
-        // an identity, a trust and cookies borrowed for the session's `'id` by the opener's
-        // signature, a name, a key and a peer address the library copies; an `Io` it copies;
-        // and a clock it calls only inside a call that holds the transport.
+        // an identity and a trust borrowed for the session's `'id` by the opener's signature,
+        // cookies whose key's id, a name, a key and a peer address the library copies; an `Io`
+        // it copies; and a clock it calls only inside a call that holds the transport.
         check(unsafe { ffi::wz_tls_session_open(&mut raw, how, &io) })?;
         NonNull::new(raw)
             .map(|raw| Session {
