@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every rest body of the size register belongs to a family; face_link_at counts under connectivity, not peers.
+'''
+changes = '''
+deploy/size_register.toml family patterns and connectivity family; register/WS-1.toml and register/S4-rest.toml.
+'''
+verification = '''
+Family reassignment compared on the api, client and peer explains of origin/main: one move between families (peers to connectivity, 1,919 B of face_link_at), the rest moves from unassigned to families; wz_config, reason_citation, prose_dep_graph, gate_provenance checks rc0.
+'''
+carry = '''
+none
+'''
