@@ -23,8 +23,8 @@ use crate::keyexpr::{
 };
 use crate::result::{Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::serde::{
-    z_bytes_writer_drop, z_bytes_writer_empty, z_bytes_writer_move, ze_serializer_drop,
-    ze_serializer_empty, ze_serializer_move,
+    z_bytes_writer_drop, z_bytes_writer_empty, z_bytes_writer_move, z_internal_bytes_writer_check,
+    ze_internal_serializer_check, ze_serializer_drop, ze_serializer_empty, ze_serializer_move,
 };
 use crate::string_array::{
     z_internal_string_array_check, z_string_array_clone, z_string_array_drop, z_string_array_len,
@@ -89,36 +89,25 @@ fn a_full_heap_is_answered_by_the_string_and_slice_doors() {
     }
 }
 
-/// A writer and a serializer lie in the process's pool of writers, so a full heap does not
-/// refuse them: each door is called first with the heap giving, which reserves the pools whether
-/// or not another test of the binary did, and then answers `Z_OK` with every allocation refused,
-/// its state in the pools. Turned red by either boxed with `Box::new`, which the full heap
-/// answers with `Z_ERR_SYSTEM_OUT_OF_MEMORY` and a null handle.
+/// A writer and a serializer lie in the words of the program's own struct, so a full heap does
+/// not refuse them: each door answers `Z_OK` with every allocation refused, the struct a writer.
+/// Turned red by either boxed with `Box::new`, which the full heap answers with
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` and a null struct.
 #[test]
 fn a_full_heap_is_answered_by_the_writer_doors() {
-    let in_pools = |handle: *mut c_void| {
-        core::ptr::NonNull::new(handle.cast::<u8>()).is_some_and(crate::process_pool::lies_in_pools)
-    };
     // SAFETY: each output is the test's own.
     unsafe {
         let mut writer = crate::serde::z_owned_bytes_writer_t::null_value();
-        assert_eq!(z_bytes_writer_empty(&mut writer), Z_OK);
-        z_bytes_writer_drop(z_bytes_writer_move(&mut writer));
         let wrote = refused(|| z_bytes_writer_empty(&mut writer));
         assert_eq!(wrote, Z_OK);
-        assert!(
-            in_pools(writer.handle),
-            "the writer's state lies in the pools"
-        );
+        assert!(z_internal_bytes_writer_check(&writer), "a writer is made");
         z_bytes_writer_drop(z_bytes_writer_move(&mut writer));
         let mut serializer = crate::serde::ze_owned_serializer_t::null_value();
-        assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
-        ze_serializer_drop(ze_serializer_move(&mut serializer));
         let serialized = refused(|| ze_serializer_empty(&mut serializer));
         assert_eq!(serialized, Z_OK);
         assert!(
-            in_pools(serializer.handle),
-            "the serializer's state lies in the pools"
+            ze_internal_serializer_check(&serializer),
+            "a serializer is made"
         );
         ze_serializer_drop(ze_serializer_move(&mut serializer));
     }

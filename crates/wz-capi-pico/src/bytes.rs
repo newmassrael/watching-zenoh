@@ -1085,6 +1085,10 @@ const CLOSED: usize = usize::MAX;
 /// ([`ChainWriter::make_room`]), so a writer holds that many blocks of the largest room whatever
 /// its cuts were, and is refused only past them or where the pools have no block. No byte written
 /// into a piece is copied otherwise.
+///
+/// The chain first: a writer lies in the words of the program's struct, whose first word, the
+/// chain's start, says whether it holds one (`crate::serde::WriterState`).
+#[repr(C)]
 pub(crate) struct ChainWriter {
     chain: ByteBuf,
     /// The bytes the last piece still takes, or [`CLOSED`].

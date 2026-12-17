@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement T-BYTES step 3b: a writer's state lies in the five words of its own handle, so the writer pool and its limit are gone.
+'''
+changes = '''
+- WriterState (ChainWriter, quota room left) in z_owned_bytes_writer_t and ze_owned_serializer_t with size and alignment asserts; the limits key refuses HELD_WRITERS as a limit the build does not have; ABI meaning record.
+- Deleted old bodies: placed_state, free_writer, object_slot::take_out, the Writer kind pool and plan row, HELD_WRITERS in config, Kconfig and Zephyr confs, Sink for ChainWriter.
+'''
+verification = '''
+- serde, heap refusal, process pool, object pool and config limits 114 and serialize-quota 19 passed; clippy full, query-off, default and session-core rc0; static gates 19 and the Windows package check rc0.
+- Kind: structural replacement step (register TB-3b).
+'''
+carry = '''
+- TB-4; the object_pool_doors and programs integration targets run with the lane.
+'''

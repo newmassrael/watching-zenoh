@@ -342,7 +342,8 @@ one block; a refused write that leaves the writer as it was.
 The state in the writer's handle, its five words, as the owned payload lies in its value's: the
 pool of writers (`Kind::Writer`) and its count `HELD_WRITERS` go, the kind's number a gap and
 the counts struct's `writers` kept and of no effect, as the payload's and the declared key's
-were. **Deletes**: `serde::placed_state`, `serde::free_writer`, the pool of writers.
+were. **Deletes**: `serde::placed_state`, `serde::free_writer`, `object_slot::take_out`, the pool
+of writers and its limit.
 
 ### 5.4 TB-4: slices and strings as one piece
 

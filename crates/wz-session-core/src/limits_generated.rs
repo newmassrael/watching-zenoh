@@ -4873,11 +4873,11 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: PackedNames<59, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+pub static CAPACITY_LIMITS: PackedNames<58, { packed_len(&CAPACITY_LIMIT_IDS) }> =
     PackedNames::new(CAPACITY_LIMIT_IDS);
 
 /// The words [`CAPACITY_LIMITS`] packs, in its order.
-const CAPACITY_LIMIT_IDS: [&str; 59] = [
+const CAPACITY_LIMIT_IDS: [&str; 58] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "LINK_TX_BATCHES",
@@ -4897,7 +4897,6 @@ const CAPACITY_LIMIT_IDS: [&str; 59] = [
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "PAYLOAD_CHAIN_PIECES",
     "HELD_ENCODINGS",
-    "HELD_WRITERS",
     "MAX_ENCODING_SCHEMA_BYTES",
     "CONFIG_ENTRIES",
     "MAX_SCOUT_HELLOS",
@@ -4951,7 +4950,7 @@ const BUILD_CONSTANT_LIMIT_IDS: [&str; 2] = ["HELD_COMMITTED_SLOTS", "LINK_CLOSE
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
 /// the most the process reserves, and the first open's config the count it does reserve.
-pub static PROCESS_OPEN_COUNTS: [&str; 9] = [
+pub static PROCESS_OPEN_COUNTS: [&str; 8] = [
     "HELD_SAMPLES",
     "HELD_REPLIES",
     "HELD_QUERIES",
@@ -4960,5 +4959,4 @@ pub static PROCESS_OPEN_COUNTS: [&str; 9] = [
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "HELD_ENCODINGS",
-    "HELD_WRITERS",
 ];
