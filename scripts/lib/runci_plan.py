@@ -75,6 +75,10 @@ What is not carried, and why:
     runs one part, under the key the lane reads its part from.
   * Any other expression (`GH_TOKEN`): a secret of the hosted run, which a
     build machine does not hold.
+  * The keys of the hosted run's own time (`HOSTED_ONLY`): `WZ_VERIFY_BUDGET_S`
+    stops a hosted job's lane before the job's limit and names what it left;
+    a unit runs within no such limit, and a whole run of it on a machine is what
+    measures each part's time.
   * Steps that need `sudo` (apt packages, a kernel module, a raised limit):
     they change the machine, which a unit may not. Those are the image's
     (stage 2) or a machine's declaration in `bx.toml`.
@@ -619,6 +623,8 @@ def tree_image(bx: str) -> dict | None:
 
 # The workflow keys that tune the hosted runner's cargo and not a lane (see the docstring).
 BUILD_TUNING_PREFIX = "CARGO_"
+# The workflow keys that fit a lane to the hosted job's time limit, a unit's none (see the docstring).
+HOSTED_ONLY = frozenset({"WZ_VERIFY_BUDGET_S"})
 
 # A dispatch line, exactly as the table writes it. Anchored at column 0: the
 # lane functions call `run_layer` nowhere else, and a match inside a comment
@@ -790,7 +796,7 @@ def _carried(env: dict) -> dict[str, str]:
     out = {
         str(k): text(v)
         for k, v in env.items()
-        if not str(k).startswith(BUILD_TUNING_PREFIX) and "${{" not in text(v)
+        if not str(k).startswith(BUILD_TUNING_PREFIX) and str(k) not in HOSTED_ONLY and "${{" not in text(v)
     }
     for k, v in env.items():
         if "${{" in text(v) and "matrix." in text(v):
@@ -1761,6 +1767,15 @@ def selftest() -> int:
         f"lane N of the nightly workflow is {both['N']}"
     )
     assert both["A"] == hosted["A"] and both["C1"] == hosted["C1"], "a second workflow changed the first one's lanes"
+    # Red if a unit takes the hosted job's time budget: a whole run of the lane on a machine would
+    # stop where the hosted job must, and the parts it left would never be timed.
+    budgeted = hosted_runs({"jobs": {"verify": {"env": {"WZ_VERIFY_BUDGET_S": "60"}, "steps": [
+        {"run": "bash scripts/install-tool.sh", "env": {"WZ_VERIFY_BUDGET_S": "60"}},
+        {"run": "bash scripts/run-ci.sh --layer V", "env": {"WZ_VERIFY_BUDGET_S": "4200", "WZ_V_REQUIRE": "1"}}]}}})
+    assert budgeted["V"] == Hosted({"WZ_V_REQUIRE": "1"}, [({}, ["scripts/install-tool.sh"])]), (
+        f"lane V carries {budgeted['V']}: a whole run of it on a machine takes no hosted time budget"
+    )
+    cases += 1
     with_n = table + "layer_n_x() {\n    :\n}\nrun_layer N layer_n_x || overall=1\n"
     assert [u["name"] for u in plan(with_n, None, both, {}, {}, {}, tools_by_lane={}, modules_by_lane={},
                                     doors=())] == ["A", "C1", "N"]
