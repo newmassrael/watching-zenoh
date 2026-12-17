@@ -2537,13 +2537,11 @@ mod reply_egress_gate {
 /// of message the link's owner sends is asked of it once, a refused one never reaches the link and
 /// an admitted one is written, a key named by an id the link declared while the gate judged it is
 /// read as its literal, and a link with no gate, or with the gate of replies alone, asks it nothing.
-/// Its sends include a query, which only a build that writes Query bodies makes (`send_get_parts`).
+/// A query is among its sends only in a build that writes Query bodies (`send_get_parts`).
 #[cfg(all(
     wz_egress_gate,
     feature = "codec-push",
     feature = "codec-request",
-    feature = "request-query",
-    feature = "storage-profile",
     feature = "declare-subscriber",
     feature = "declare-keyexpr",
     feature = "declare-undeclare",
@@ -2562,6 +2560,7 @@ mod egress_gate {
     use crate::named_key::NamedKey;
     use crate::network_message::NetworkMessage;
     use crate::qos::Priority;
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     use crate::query_parts::{GetParts, QueryParts};
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{
@@ -2660,11 +2659,13 @@ mod egress_gate {
         let _ = actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
     }
 
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     fn get(actions: &Actions, key: &str) {
         get_on(actions, WireKey::literal(key).expect("a key"));
     }
 
     /// A get sent, or refused by the gate, which tells its sender so.
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     fn get_on(actions: &Actions, key: WireKey<'_>) {
         let sent = actions.send_get_parts(GetParts {
             rid: 3,
@@ -2718,7 +2719,17 @@ mod egress_gate {
     /// Each kind of message the link's owner sends, by the kind the gate is asked it as.
     type Sending = (fn(&Actions, &str), JudgedKind);
 
-    const SENDS: [Sending; 11] = [
+    /// Each send of the build: a get only where it writes Query bodies.
+    fn sends() -> impl Iterator<Item = Sending> {
+        SENDS.into_iter().chain(GETS)
+    }
+
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+    const GETS: [Sending; 1] = [(get, JudgedKind::Request(crate::judged::RequestArm::Query))];
+    #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+    const GETS: [Sending; 0] = [];
+
+    const SENDS: [Sending; 10] = [
         (put, JudgedKind::Push(DataArm::Put)),
         (owned_put, JudgedKind::Push(DataArm::Put)),
         (literal_put, JudgedKind::Push(DataArm::Put)),
@@ -2738,7 +2749,6 @@ mod egress_gate {
                 undeclare: true,
             },
         ),
-        (get, JudgedKind::Request(crate::judged::RequestArm::Query)),
         (reply, JudgedKind::Response(ReplyArm::Put)),
         (
             answer,
@@ -2763,7 +2773,7 @@ mod egress_gate {
     /// twice, or by a send that hands it another kind or key.
     #[test]
     fn each_send_the_gate_refuses_is_not_written_and_the_same_send_it_admits_is() {
-        for (index, (send, kind)) in SENDS.into_iter().enumerate() {
+        for (index, (send, kind)) in sends().enumerate() {
             let (actions, link) = established_bundle();
             let asked = Asked::default();
             actions.set_egress_gate(Some(gate(&asked)));
@@ -2831,34 +2841,38 @@ mod egress_gate {
     /// A key named by an id the link declared while the gate judged it is handed as the literal
     /// it was declared for, and one named by an id the link never declared is handed unresolved
     /// and refused, as upstream's egress refuses a key its face's mappings do not hold; a
-    /// declaration retracted is forgotten. CONTROL: the same get by a declared id is written.
+    /// declaration retracted is forgotten. CONTROL: the same send by a declared id is written.
+    /// A get is read alike where the build writes Query bodies.
     #[test]
     fn a_key_named_by_an_id_is_read_as_the_literal_the_link_declared_it_for() {
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/open/k"), Ok(()));
-        let declared = written(&link);
 
-        get_on(&actions, WireKey::from_parts(6, Some("/x")).expect("a key"));
-        assert!(written(&link) > declared, "CONTROL: a declared id passes");
-        assert_eq!(
-            asked_of(&asked),
-            [(
-                JudgedKind::Request(crate::judged::RequestArm::Query),
-                Some(String::from("lab/open/k/x"))
-            )],
-            "the gate reads the literal the id names"
-        );
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        {
+            let declared = written(&link);
+            get_on(&actions, WireKey::from_parts(6, Some("/x")).expect("a key"));
+            assert!(written(&link) > declared, "CONTROL: a declared id passes");
+            assert_eq!(
+                asked_of(&asked),
+                [(
+                    JudgedKind::Request(crate::judged::RequestArm::Query),
+                    Some(String::from("lab/open/k/x"))
+                )],
+                "the gate reads the literal the id names"
+            );
 
-        let before = written(&link);
-        get_on(&actions, WireKey::from_parts(8, None).expect("a key"));
-        assert_eq!(written(&link), before, "an id never declared is refused");
-        assert_eq!(
-            asked_of(&asked),
-            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
-            "handed unresolved"
-        );
+            let before = written(&link);
+            get_on(&actions, WireKey::from_parts(8, None).expect("a key"));
+            assert_eq!(written(&link), before, "an id never declared is refused");
+            assert_eq!(
+                asked_of(&asked),
+                [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
+                "handed unresolved"
+            );
+        }
 
         // A Push the sender built naming the id itself is read alike.
         let before = written(&link);
@@ -2879,15 +2893,30 @@ mod egress_gate {
             before,
             "a Push on an id never declared is refused"
         );
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Push(DataArm::Put), None)],
+            "the Push's id never declared is handed unresolved"
+        );
 
         let _ = actions.send_undeclare_kexpr(6);
         let before = written(&link);
-        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(actions.send_push_aliased(6, None, b"v", true), Ok(()));
         assert_eq!(
             written(&link),
             before,
             "a retracted declaration is forgotten"
         );
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        {
+            let before = written(&link);
+            get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+            assert_eq!(
+                written(&link),
+                before,
+                "a get on a retracted declaration is refused"
+            );
+        }
     }
 
     /// The gate keeps only what the link declared after it was installed: a key declared before is
@@ -2900,16 +2929,26 @@ mod egress_gate {
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
         let before = written(&link);
-        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(actions.send_push_aliased(6, None, b"v", true), Ok(()));
         assert_eq!(
             written(&link),
             before,
-            "the id declared before the gate is refused"
+            "a Push on the id declared before the gate is refused"
         );
-        assert_eq!(
-            asked_of(&asked),
-            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)]
-        );
+        assert_eq!(asked_of(&asked), [(JudgedKind::Push(DataArm::Put), None)]);
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        {
+            get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+            assert_eq!(
+                written(&link),
+                before,
+                "a get on the id declared before the gate is refused"
+            );
+            assert_eq!(
+                asked_of(&asked),
+                [(JudgedKind::Request(crate::judged::RequestArm::Query), None)]
+            );
+        }
     }
 
     /// CONTROL for the tokio session, which installs the gate of replies alone and judges the
@@ -2920,7 +2959,7 @@ mod egress_gate {
     #[test]
     fn a_link_with_no_gate_of_its_own_judges_nothing_but_its_replies() {
         let (actions, link) = established_bundle();
-        for (index, (send, _)) in SENDS.into_iter().enumerate() {
+        for (index, (send, _)) in sends().enumerate() {
             let before = written(&link);
             send(&actions, "lab/secret/a");
             assert!(written(&link) > before, "send {index}: no gate, written");
@@ -2935,6 +2974,7 @@ mod egress_gate {
         });
         actions.set_egress_reply_gate(Some(reply_gate));
         put(&actions, "lab/secret/a");
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         get(&actions, "lab/secret/a");
         declare(&actions, "lab/secret/a");
         assert_eq!(
@@ -2972,6 +3012,7 @@ mod egress_gate {
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         let query = |key: &str| {
             actions.send_get_parts(GetParts {
                 rid: 3,
@@ -2979,6 +3020,7 @@ mod egress_gate {
                 query: QueryParts::PLAIN,
             })
         };
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         let owned_query = |key: &str| {
             let request =
                 crate::request_build::build_request_query(4, WireKey::literal(key).expect("a key"))
@@ -2993,11 +3035,12 @@ mod egress_gate {
         let snapshot = |key: &str| actions.send_interest_liveliness_get(12, 0, Some(key));
         /// A send of the session that asks its egress gate, by the key it sends on.
         type KeySend<'a> = &'a dyn Fn(&str) -> Result<(), SendWireError>;
-        let sends: [(&str, KeySend<'_>); 3] = [
-            ("query", &query),
-            ("owned query", &owned_query),
-            ("liveliness get", &snapshot),
-        ];
+        let mut sends: Vec<(&str, KeySend<'_>)> = Vec::new();
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        sends.push(("query", &query));
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        sends.push(("owned query", &owned_query));
+        sends.push(("liveliness get", &snapshot));
         for (name, send) in sends {
             let before = written(&link);
             assert_eq!(send("lab/open/a"), Ok(()), "CONTROL {name}: admitted");
@@ -3487,11 +3530,13 @@ mod egress_gate {
         use crate::named_key::NamedKey;
         use crate::network_message::NetworkMessage;
         use crate::qos::Priority;
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         use crate::query_parts::{GetParts, QueryParts};
         use crate::sample::QosLevel;
         use crate::session_actions::{
             EgressAsk, EgressVerdict, Probed, PushParts, PushPromise, SendAs,
         };
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         use crate::wire_key::WireKey;
 
         /// The QoS the gate gives: a band and a flag no send below names of itself.
@@ -3584,6 +3629,7 @@ mod egress_gate {
             );
         }
 
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         fn get(actions: &Actions, qos: Option<QosLevel>) {
             assert_eq!(
                 actions.send_get_parts(GetParts {
@@ -3598,15 +3644,20 @@ mod egress_gate {
             );
         }
 
-        const SENDS: [(Sending, &str); 7] = [
+        const SENDS: [(Sending, &str); 6] = [
             (put, "put"),
             (owned_put, "owned put"),
             (offered_put, "offered put"),
             (literal_put, "literal put"),
             (put_with_meta, "put with metadata"),
             (promised_put, "put under a promise of its room"),
-            (get, "get"),
         ];
+
+        /// A get, where the build writes Query bodies.
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        const GETS: [(Sending, &str); 1] = [(get, "get")];
+        #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+        const GETS: [(Sending, &str); 0] = [];
 
         /// The frames a new established link is handed by `send` of a message carrying `qos`,
         /// under a gate that answers `verdict` where one is given.
@@ -3635,7 +3686,7 @@ mod egress_gate {
         /// `send_get_parts`), or that sends or drains it on its own band and flag.
         #[test]
         fn a_message_the_gate_gives_a_qos_is_written_as_one_that_carried_it() {
-            for (send, name) in SENDS {
+            for (send, name) in SENDS.into_iter().chain(GETS) {
                 let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), send, None);
                 assert!(!given.is_empty(), "{name}: the message is written");
                 assert_eq!(
