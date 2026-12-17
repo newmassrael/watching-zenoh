@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI, steps 2 and 3 re-merged onto main: ZeroEmpty checked per field and the close lets go of its jobs in the rows' walk.
+'''
+changes = '''
+- 295310e2e6 (OI-2, the ZeroEmpty check, OI-3) merged with 435ffb25f3; engine.rs conflict takes main's link_came_up for left_empty.
+- One commit fixes the field name in note 6.2.
+'''
+verification = '''
+- coop default and wide check rc0, pico check rc0; coop lib tests ran=5 ok; merge_keeps_parents 0.
+- Kind: structural replacement OI.
+'''
+carry = '''
+- OI-4 (zid once).
+'''
