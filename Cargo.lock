@@ -4142,6 +4142,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-own",
  "wz-platform",
  "wz-session-core",
 ]
