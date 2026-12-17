@@ -8028,8 +8028,15 @@ mod batch_budget {
 /// row reads, the deadlines read the stamps they compare only while their duty is armed, a tick
 /// ends once, and a reopen clears all three.
 mod link_stamps {
-    use super::{bundle, holds_in};
-    use crate::session_actions::LinkStamps;
+    use super::{bundle, holds_in, NoEntropy, PlainRuntime, StillClock};
+    use crate::session_actions::{EstablishPhase, LinkStamps};
+
+    /// What the machine's `Established` entry leaves the link, without a handshake: the phase
+    /// `record_established_at` raises, and the due `start_lease_monitor` has read anew.
+    fn establish(link: &crate::session_actions::LinkState<PlainRuntime>) {
+        link.set_establish_phase(EstablishPhase::Established);
+        link.rearm();
+    }
 
     /// Turned red by a door that writes another stamp than it names, or by a read of the row
     /// that takes a lock.
@@ -8058,7 +8065,7 @@ mod link_stamps {
     #[test]
     fn the_lease_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(250));
         let lease = actions.adopted_lease_ms();
@@ -8082,7 +8089,7 @@ mod link_stamps {
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         let stamp_ms: u64 = 4_000;
         actions.link.fact_established_at(|slot| *slot = Some(3_000));
         actions
@@ -8148,7 +8155,7 @@ mod link_stamps {
             for (receipts, lost) in RECEIPTS.into_iter().zip(lost_at) {
                 let (actions, _link) = super::bundle_with_lease_expiry(rule);
                 let mut engine = machine(&actions);
-                actions.link.set_lease_armed(true);
+                establish(&actions.link);
                 actions.link.fact_established_at(|slot| *slot = Some(1_000));
                 assert_eq!(
                     actions.adopted_lease_ms(),
@@ -8185,7 +8192,7 @@ mod link_stamps {
     #[test]
     fn the_declaration_watch_reads_the_stamps_the_lease_read() {
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         // A first event noted: the watch runs from the establishment.
         actions
@@ -8222,7 +8229,7 @@ mod link_stamps {
             super::NoEntropy,
         );
         engine.initialize().unwrap_or_else(|never| match never {});
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let expiry = crate::policy::LeaseExpiry::lapse_ms(100, 100, actions.adopted_lease_ms());
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8290,7 +8297,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         assert!(
             101 < 100 + 1 + actions.adopted_lease_ms(),
@@ -8334,7 +8341,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8372,7 +8379,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8417,7 +8424,7 @@ mod link_stamps {
             step(100).is_empty(),
             "CONTROL: no lease while the monitor is not running"
         );
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         assert_eq!(step(100 + 1 + lease), [LeaseCheckOutcome::Expired]);
     }
 
@@ -8437,7 +8444,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let lapse =
@@ -8504,7 +8511,7 @@ mod link_stamps {
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
         assert_eq!(due_ms(&*actions, 100), None, "CONTROL: nothing is armed");
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
         assert_eq!(
@@ -8579,7 +8586,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
@@ -8620,7 +8627,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8642,7 +8649,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(0));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8702,7 +8709,7 @@ mod link_stamps {
     fn a_build_without_the_declaration_watch_wakes_for_the_lease_alone() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.begin_due_read();
         actions.link.hold_due(7);
@@ -8759,7 +8766,7 @@ mod link_stamps {
         actions.link.fact_established_at(|slot| *slot = Some(1));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(2));
         actions.link.fact_keepalive_tick_at(|slot| *slot = Some(3));
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
         #[cfg(feature = "transport-keepalive")]
@@ -8767,37 +8774,70 @@ mod link_stamps {
             !actions.link.keepalive_armed(),
             "the keepalive worker stops with its word's clear"
         );
-        assert_eq!(
-            actions
-                .link
-                .stamps_while(crate::session_actions::LinkState::lease_armed, |link| link
-                    .stamps()),
-            None,
-            "the duty is lowered with them"
+        assert!(
+            !actions.link.lease_armed(),
+            "the lease is lowered with them"
         );
+        assert!(crate::drive::lease_deadlines(&*actions).is_none());
     }
 
-    /// A duty reads the stamps only while it is armed: lowered, it is answered with nothing,
-    /// whatever the stamps hold. Turned red by a read that does not ask the duty's flag.
+    /// The lease reads the stamps only while the session is established: before it, in the
+    /// instant of a reopen between the phase's fall and the stamps' clear, and after the
+    /// machine left `Established`, it is answered with nothing whatever the stamps hold. The
+    /// CONTROL is the established session, which reads them. Turned red by a reader that does not
+    /// ask the phase (`drive::lease_deadlines`), or a phase that reads `Ended` as established.
     #[test]
-    fn a_duty_reads_the_stamps_only_while_it_is_armed() {
+    fn the_lease_reads_the_stamps_only_while_the_session_is_established() {
         let (actions, _link) = bundle();
+        let deadlines = || crate::drive::lease_deadlines(&*actions);
         actions.link.fact_established_at(|slot| *slot = Some(7));
-        let armed = crate::session_actions::LinkState::lease_armed;
-        actions.link.set_lease_armed(false);
-        let established =
-            |link: &crate::session_actions::LinkState<_>| link.stamps().established_at;
-        assert_eq!(
-            actions.link.stamps_while(armed, established),
-            None,
-            "a lowered duty"
+        actions.link.fact_last_inbound_at(|slot| *slot = Some(9));
+        assert!(!actions.link.lease_armed());
+        assert!(deadlines().is_none(), "before the establishment");
+        establish(&actions.link);
+        assert!(actions.link.lease_armed());
+        assert!(deadlines().is_some(), "CONTROL: the established session");
+        actions.link.set_establish_phase(EstablishPhase::Before);
+        assert!(
+            deadlines().is_none(),
+            "a reopen's phase fallen, its stamps standing"
         );
-        actions.link.set_lease_armed(true);
-        assert_eq!(
-            actions.link.stamps_while(armed, established),
-            Some(Some(7)),
-            "an armed one reads the stamps"
+        establish(&actions.link);
+        actions.link.leave_established();
+        assert!(!actions.link.lease_armed());
+        assert!(deadlines().is_none(), "after Established's exit");
+    }
+
+    /// The machine's lease duties run the monitor by the phase: `Established`'s entry raises it
+    /// and its exit lowers it, each having the due read anew, and a start with no establishment
+    /// runs none. Turned red by a start or a stop that leaves the held due, or a stop that leaves
+    /// the session established.
+    #[test]
+    fn the_lease_duties_move_the_monitor_with_the_phase() {
+        use crate::session_actions::SessionActionsBinding;
+        use crate::session_fsm_unicast::SessionFsmUnicastActions;
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        let hold = |due_ms| {
+            link.begin_due_read();
+            link.hold_due(due_ms);
+        };
+        let mut binding = SessionActionsBinding::<PlainRuntime, StillClock>::new(
+            std::sync::Arc::clone(&actions),
+            NoEntropy,
         );
+        hold(500);
+        binding.start_lease_monitor();
+        assert!(!link.lease_armed(), "no establishment, no monitor");
+        assert_eq!(link.held_due_ms(), None, "the start re-arms the due");
+        binding.record_established_at();
+        binding.start_lease_monitor();
+        assert!(link.lease_armed(), "Established's entry runs the monitor");
+        hold(500);
+        binding.stop_lease_monitor();
+        assert!(!link.lease_armed(), "its exit stops it");
+        assert!(!actions.is_established(), "with the phase");
+        assert_eq!(link.held_due_ms(), None, "the stop re-arms the due");
     }
 
     /// Raising a duty and lowering it each have the link's due read anew: a raised duty brings a
@@ -8821,17 +8861,6 @@ mod link_stamps {
             link.held_due_ms(),
             Some(500),
             "CONTROL: a read leaves the held due"
-        );
-        link.set_lease_armed(true);
-        assert!(link.lease_armed());
-        assert_eq!(link.held_due_ms(), None, "the lease raised re-arms the due");
-        hold(500);
-        link.set_lease_armed(false);
-        assert!(!link.lease_armed());
-        assert_eq!(
-            link.held_due_ms(),
-            None,
-            "the lease lowered re-arms the due"
         );
         #[cfg(feature = "transport-keepalive")]
         {

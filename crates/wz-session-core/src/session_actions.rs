@@ -1860,24 +1860,12 @@ pub struct LinkState<R: SessionRuntime> {
     /// The send limits this link was established with.
     #[cfg(wz_data_send)]
     tx_limits: TxLimits,
-    /// Whether this link's lease monitor runs: set by the FSM's
-    /// `start_lease_monitor` on `Established` entry and cleared by
-    /// `stop_lease_monitor` on its exit (and by
-    /// [`SessionLinkActions::reset_for_reopen`]). Unarmed, the link has no
-    /// lease deadline ([`crate::drive::lease_wake_deadline`] is `None`) and
-    /// [`crate::drive::check_lease_deadline`] raises nothing, so the machine
-    /// is never told the lease's end outside the state that handles it.
-    /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew. The
-    /// keepalive worker's state is a value of its word (`Self::keepalive_armed`): set by the
-    /// FSM's `start_keepalive_worker` on `Established` entry and cleared by
-    /// `stop_keepalive_worker` on its exit and by a reopen's clear, so a session in `Closing`
-    /// sends nothing after its Close frame.
-    lease_armed: core::sync::atomic::AtomicBool,
     /// Where the link's session stands against its establishment, as the session machine's
     /// effects move it ([`EstablishPhase`]): the one answer to "is the session established"
-    /// ([`SessionLinkActions::is_established`]) and to "did this transport reach a session" (the
-    /// scope its Close names). The time the session was established at is `established_at`, a
-    /// time that is never read as the phase.
+    /// ([`SessionLinkActions::is_established`]), to "did this transport reach a session" (the
+    /// scope its Close names) and to "does its lease monitor run" ([`Self::lease_armed`]). The
+    /// time the session was established at is `established_at`, a time that is never read as
+    /// the phase. The keepalive worker's state is a value of its word (`Self::keepalive_armed`).
     establish_phase: core::sync::atomic::AtomicU8,
     /// The reason this link's Close frame carries: written by the FSM's
     /// `set_close_reason_*` on the transition into `Closing`, read by
@@ -2096,9 +2084,9 @@ pub enum EstablishPhase {
 /// compare-and-swap, so two judges of one tick end it once), and a reopen for all three. The
 /// keep-alive's word holds its worker's state too ([`keepalive_start`]), so its reader reads the
 /// duty and the tick in one load, and a reopen's clear stops the worker. A reader of the lease's
-/// stamps reads them while its duty is armed (`LinkState::stamps_while`): a reopen lowers that
-/// duty before it clears the stamps, so a reader that saw a stamp cleared sees its duty lowered
-/// too and is answered with nothing.
+/// stamps reads them while the session is established (`LinkState::lease_armed`), asked before
+/// and after: a reopen lowers the phase before it clears the stamps, so a reader that saw a stamp
+/// cleared sees the phase lowered too and is answered with nothing.
 pub(crate) struct StampWords<W: crate::runtime_cell::WordCell> {
     established_at: W,
     last_inbound_at: W,
@@ -2213,23 +2201,6 @@ macro_rules! link_stamp_doors {
             #[inline]
             pub fn stamps(&self) -> LinkStamps {
                 self.stamps.row()
-            }
-
-            /// What `read` takes off the link's stamps, for a duty that runs while `armed`
-            /// reads it raised ([`Self::lease_armed`]): `None` when it
-            /// is lowered before the stamps are read or after. A reopen lowers the duties before
-            /// it clears the stamps, so stamps read in part after a clear are never answered.
-            #[inline]
-            pub(crate) fn stamps_while<T>(
-                &self,
-                armed: impl Fn(&Self) -> bool,
-                read: impl FnOnce(&Self) -> T,
-            ) -> Option<T> {
-                if !armed(self) {
-                    return None;
-                }
-                let stamps = read(self);
-                armed(self).then_some(stamps)
             }
 
             /// The establishment, and the later of it and the last receipt, as the words that
@@ -2410,18 +2381,14 @@ impl<R: SessionRuntime> LinkState<R> {
             .store(left, core::sync::atomic::Ordering::Release);
     }
 
-    /// Whether this link's lease monitor runs: what gives it a lease deadline.
+    /// Whether this link's lease monitor runs: what gives it a lease deadline. It runs while the
+    /// session is in `Established`, the state whose entry starts it (`start_lease_monitor`)
+    /// and whose exit stops it (`stop_lease_monitor`), so it is read off the phase those move
+    /// ([`EstablishPhase::Established`]): outside that state the machine is never told the
+    /// lease's end.
     #[inline]
     pub fn lease_armed(&self) -> bool {
-        self.lease_armed.load(core::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Arm or lower the link's lease monitor, and have the due read anew: either moves its
-    /// deadline, from none to one or back.
-    pub fn set_lease_armed(&self, armed: bool) {
-        self.lease_armed
-            .store(armed, core::sync::atomic::Ordering::SeqCst);
-        self.rearm();
+        self.in_established()
     }
 
     /// Whether this link's keepalive worker runs: what gives it a keepalive deadline, read off the
@@ -2432,8 +2399,8 @@ impl<R: SessionRuntime> LinkState<R> {
         keepalive_start(self.keepalive_word()).is_some()
     }
 
-    /// Arm or lower the link's keepalive worker, and have the due read anew, as
-    /// [`Self::set_lease_armed`] does. Armed, a worker that did not run begins its first tick,
+    /// Arm or lower the link's keepalive worker, and have the due read anew: either moves its
+    /// deadline, from none to one or back. Armed, a worker that did not run begins its first tick,
     /// which ends at the establishment, and one that runs keeps the tick it is in; lowered, the
     /// tick it was in is gone, so a judge that read it ends nothing.
     #[cfg(feature = "transport-keepalive")]
@@ -4320,7 +4287,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 due_ms: due,
                 #[cfg(wz_data_send)]
                 tx_limits: TxLimits::new(),
-                lease_armed: core::sync::atomic::AtomicBool::new(false),
                 establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
                     None,
@@ -19097,18 +19063,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.release_handshake_answer();
             // The liveness duties belong to the transport that was
             // established: the replacement link's Established entry starts
-            // its own, and none runs over the re-dial window. The keepalive
-            // worker stops with the clear of its word below.
-            self.link
-                .lease_armed
-                .store(false, core::sync::atomic::Ordering::SeqCst);
+            // its own, and none runs over the re-dial window. The lease monitor
+            // stops with the phase, the keepalive worker with the clear of its word.
+            self.link.set_establish_phase(EstablishPhase::Before);
             // The stamps are the closed transport's: the replacement starts with no
             // establishment, nothing received and no TX history (pico's fresh transport
-            // initializes `_transmitted = 0`, unicast/transport.c:65). Cleared after the duties
-            // that read them are lowered (`StampWords`). One move counted for the duties and the
-            // stamps, after every write of them, as each setter counts its own.
+            // initializes `_transmitted = 0`, unicast/transport.c:65). Cleared after the phase
+            // the lease reads them by is lowered (`StampWords`). One move counted for the duties
+            // and the stamps, after every write of them, as each setter counts its own.
             self.link.stamps.clear();
-            self.link.set_establish_phase(EstablishPhase::Before);
             self.link.rearm();
             // The replacement's handshake is written bare, and its establishment settles the
             // compression anew from what that handshake negotiates.
@@ -20005,9 +19968,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     // the established stamp are done by the bodies below. The keepalive
     // worker and the lease monitor run in the drive loop that owns the clock,
     // and `start_*`/`stop_*` are what start and stop them: they arm and
-    // disarm the link's keepalive word and `lease_armed`, and
+    // disarm the link's keepalive word, and the lease runs while the session is
+    // established, which `record_established_at` and `stop_lease_monitor` move;
     // `check_keepalive_deadline` (with the tokio keepalive pacer) emits and
-    // `check_lease_deadline` ends the link only while those are set.
+    // `check_lease_deadline` ends the link only while those hold.
     // A build that compiles a duty body out simulates instead
     // (`SESSION_HOST_REALIZATION` names which builds).
     const REALIZATION: ::sce_rust_runtime::ActionRealization = SESSION_HOST_REALIZATION;
@@ -20612,9 +20576,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     fn start_lease_monitor(&mut self) {
         self.inner
             .note_action(|t| t.start_lease_monitor = t.start_lease_monitor.saturating_add(1));
-        // The monitor is the drive loop's lease deadline; arming it is what
-        // gives this link one (`drive::lease_wake_deadline`).
-        self.link().set_lease_armed(true);
+        // The monitor is the drive loop's lease deadline, which the link has while its session
+        // is established (`LinkState::lease_armed`), raised by `record_established_at` before
+        // this duty; its start has the due read anew.
+        self.link().rearm();
     }
 
     #[inline]
@@ -20622,9 +20587,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         self.inner
             .note_action(|t| t.stop_lease_monitor = t.stop_lease_monitor.saturating_add(1));
         let link = self.link();
-        link.set_lease_armed(false);
-        // `Established`'s exit, which this duty is one of: the session is no longer established.
+        // `Established`'s exit, which this duty is one of: the session is no longer established,
+        // and the lease that ran while it was has no deadline.
         link.leave_established();
+        link.rearm();
     }
 
     #[inline]
