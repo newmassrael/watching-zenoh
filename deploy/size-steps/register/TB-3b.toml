@@ -6,5 +6,5 @@ families = ["doors"]
 cases = ["*"]
 owner = "e2e-core-c-1215"
 estimate = [300, 900]
-deletes = ["serde::placed_state", "serde::free_writer"]
+deletes = ["serde::placed_state", "serde::free_writer", "object_slot::take_out"]
 after = ["TB-3a"]
