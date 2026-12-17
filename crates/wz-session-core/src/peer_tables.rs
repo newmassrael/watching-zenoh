@@ -2574,10 +2574,12 @@ mod lent_tests {
         let mut tables = lent(rows(1));
         assert!(tables.finals.has_room());
         assert!(tables.finals.arrive(PEER_LINK, 1, 0));
-        tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
+        let _ = tables
+            .finals
+            .keeping_finals(|finals| finals.end_owing(PEER_LINK, 1, QosLevel::DEFAULT));
         assert!(!tables.finals.has_room(), "the one row holds a Final");
         let mut owed = 0;
-        tables.finals.end_owed(PEER_LINK, |_, _| owed += 1);
+        tables.finals.take_owed(PEER_LINK, |_, _| owed += 1);
         assert_eq!(owed, 1);
         assert!(
             tables.finals.has_room(),
@@ -3371,10 +3373,12 @@ mod on_use_tests {
         let mut tables = counted(rows(1), budget(256));
         assert!(tables.finals.has_room());
         assert!(tables.finals.arrive(PEER_LINK, 1, 0));
-        tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
+        let _ = tables
+            .finals
+            .keeping_finals(|finals| finals.end_owing(PEER_LINK, 1, QosLevel::DEFAULT));
         assert!(!tables.finals.has_room(), "one row of Finals");
         let mut owed = 0;
-        tables.finals.end_owed(PEER_LINK, |_, _| owed += 1);
+        tables.finals.take_owed(PEER_LINK, |_, _| owed += 1);
         assert_eq!(owed, 1);
         assert!(tables.finals.has_room());
     }
