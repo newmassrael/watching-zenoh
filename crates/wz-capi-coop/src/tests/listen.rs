@@ -419,6 +419,63 @@ fn a_connection_past_max_faces_is_closed_unread() {
     });
 }
 
+/// A face that goes while a history of the faces holds the hand-out keeps its place until its
+/// departure is told, so a connection that arrives when that place alone fills the table is
+/// refused and no face takes the place; once the history ends the departure is told, the place is
+/// let go of and the next connection is taken. Turned red by a place given to a face while its
+/// departure is untold (the connection kept), or one kept after its departure was told (the next
+/// client never comes up). The CONTROL is that the departure was held untold.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::policy::LinkRefusal;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (full, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 1,
+            |config| refusing(config, LinkRefusal::Fin),
+        );
+        let full = sim.hand(full);
+        let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
+        let into = told.clone();
+        let end: &IpEngine = &full;
+        SessionApi::watch_faces(
+            end,
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                into.lock().unwrap().push(kind);
+            })),
+        )
+        .expect("an open session watches its faces");
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the one face to be up", || full.faces_up() == 1);
+        let _ = full.begin_face_history();
+        drop(first);
+        sim.turns_until("the face to go", || full.faces_up() == 0);
+        let over = raw_dial(&endpoint, 4);
+        sim.turns_until(
+            "the listener, its place owing a departure, to refuse",
+            || closed_by_peer(&over),
+        );
+        assert_eq!(full.faces_up(), 0, "no face took the place");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [FaceEventKind::Up],
+            "CONTROL: the history held the departure untold"
+        );
+        full.end_face_history();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [FaceEventKind::Up, FaceEventKind::Down],
+            "the departure told as the history ended"
+        );
+        let _next = world_client(&sim, &endpoint, 5, 0xc3);
+        sim.turns_until("the next client's face to be up", || full.faces_up() == 1);
+    });
+}
+
 /// The session's policies, with `link-refusal` at `value`.
 fn refusing(
     config: &CoopConfig,

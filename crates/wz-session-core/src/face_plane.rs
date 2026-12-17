@@ -333,9 +333,6 @@ struct Order {
     front: u32,
     held: u32,
     marks: Marks,
-    /// How many faces that came were refused while the places that would have taken them held
-    /// departures untold ([`FacePlane::refused_for_untold`]).
-    refused_held: u64,
     /// How many changes were taken out to be told: the number the next one taken is told by.
     taken: u64,
 }
@@ -353,7 +350,6 @@ impl Order {
             front: 0,
             held: 0,
             marks: Marks(0),
-            refused_held: 0,
             taken: 0,
         }
     }
@@ -662,21 +658,6 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
         self.order.is_pending()
     }
 
-    /// A face that came was refused for want of a place, and without the places held for
-    /// departures untold there was one: counted apart from a refusal of a table its standing
-    /// faces fill, so what a slow watcher costs reads here. A place whose departure is untold is
-    /// given to no face, and no place is kept in reserve for one beside the bound.
-    pub fn refused_for_untold(&self) {
-        self.order
-            .with(|order| order.refused_held = order.refused_held.saturating_add(1));
-    }
-
-    /// How many faces were refused for the places departures untold held
-    /// ([`Self::refused_for_untold`]).
-    pub fn refusals_held(&self) -> u64 {
-        self.order.with(|order| order.refused_held)
-    }
-
     /// Take out, under the owner's lock, the next change the owner's `take` finds (the first a
     /// place holds, its row handed with its ends written), numbered here by the count of the changes
     /// taken before it, for the hand-out to tell after the lock.
@@ -831,10 +812,6 @@ pub trait FaceReports {
 
     /// Room for the changes of `cells` more cells ([`FacePlane::room_for`]).
     fn room_for(&self, cells: usize) -> bool;
-
-    /// Count a face refused for the places departures untold held
-    /// ([`FacePlane::refused_for_untold`]).
-    fn refused_for_untold(&self);
 }
 
 impl FaceReports for () {
@@ -856,9 +833,6 @@ impl FaceReports for () {
     fn room_for(&self, _cells: usize) -> bool {
         true
     }
-
-    #[inline]
-    fn refused_for_untold(&self) {}
 }
 
 impl<K: LockFamily, L: FaceListeners> FaceReports for FacePlane<K, L> {
@@ -878,10 +852,6 @@ impl<K: LockFamily, L: FaceListeners> FaceReports for FacePlane<K, L> {
 
     fn room_for(&self, cells: usize) -> bool {
         FacePlane::room_for(self, cells)
-    }
-
-    fn refused_for_untold(&self) {
-        FacePlane::refused_for_untold(self);
     }
 }
 
@@ -903,10 +873,6 @@ impl<T: FaceReports> FaceReports for Arc<T> {
     fn room_for(&self, cells: usize) -> bool {
         T::room_for(self, cells)
     }
-
-    fn refused_for_untold(&self) {
-        T::refused_for_untold(self);
-    }
 }
 
 /// The owner of a plane placed in a session's arena, which the session's state holds.
@@ -927,10 +893,6 @@ impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
 
     fn room_for(&self, cells: usize) -> bool {
         T::room_for(self, cells)
-    }
-
-    fn refused_for_untold(&self) {
-        T::refused_for_untold(self);
     }
 }
 
@@ -1410,14 +1372,15 @@ mod tests {
         drop(plane);
     }
 
-    /// The order is its pointer, the ring's three counts, the word of its marks and its two counts
-    /// of 64 bits, and no word of padding: five words of 64 bits at most on a target of either
-    /// width. Turned red by a mark given a byte of its own beside the counts, or a ring kept in a
-    /// type of its own (each pads to a word more).
+    /// The order is its pointer, the ring's three counts, the word of its marks and its count of
+    /// the changes taken, and no word of padding: four words of 64 bits at most on a target of
+    /// either width, as the order of the stamps took. Turned red by a mark given a byte of its own
+    /// beside the counts, a ring kept in a type of its own (each pads to a word more), or a count
+    /// beside them that nothing reads.
     #[test]
     fn an_order_takes_its_counts_and_no_padding() {
         assert!(
-            core::mem::size_of::<Order>() <= 5 * core::mem::size_of::<u64>(),
+            core::mem::size_of::<Order>() <= 4 * core::mem::size_of::<u64>(),
             "the order is {} bytes",
             core::mem::size_of::<Order>()
         );
@@ -1620,18 +1583,6 @@ mod tests {
             [1, 2],
             "each change after the one before"
         );
-    }
-
-    /// A face refused for the places departures untold held is counted by the plane, from none.
-    /// Turned red by a plane that counts no such refusal, or one made with a count.
-    #[test]
-    fn a_face_refused_for_untold_departures_is_counted() {
-        let plane = plane::<StdLocks>();
-        assert_eq!(plane.refusals_held(), 0, "a plane is made with none");
-        plane.refused_for_untold();
-        plane.refused_for_untold();
-        assert_eq!(plane.refusals_held(), 2);
-        assert!(!plane.owed(), "a refusal is no change of a face");
     }
 
     /// Watchers are numbered from 1, each stopped by its own id once; the plane is watched while
