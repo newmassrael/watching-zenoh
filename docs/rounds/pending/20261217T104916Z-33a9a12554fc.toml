@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement gen-out step 3b of 5: out/ is a landing-derived path, so a merge keeps its own copy and the landing regenerates it.
+'''
+changes = '''
+- out/** joins landing_derived by the regen-codegen output pattern; .gitattributes and [land.merge.derived] gain one out/** line; gate 0m does not compare the path and its rule digest carries the pattern.
+'''
+verification = '''
+- derived_merge selftest 151 pass and check PASS; merge_keeps_parents selftest OK; static gates, prose_feature and facade_forward 0.
+- Kind: structural replacement gen-out, step 3b of 5.
+'''
+carry = '''
+- Steps 4 and 5 of gen-out.
+'''
