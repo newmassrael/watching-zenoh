@@ -1,0 +1,7 @@
+title = "the read turn's, the inbound's and the transport's rows no step reaches, counted by body"
+design = "docs/size/steps/step-choice.md"
+section = "3"
+status = "not-started"
+families = ["read-turn", "inbound", "transport"]
+cases = ["*"]
+owner = "a27f"

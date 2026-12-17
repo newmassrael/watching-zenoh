@@ -1,0 +1,9 @@
+title = "one keeper of a frame's room per link"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "4.2"
+status = "folded"
+into = ["S3-5"]
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sizes"
+measured = ["pico-api-coop-nostd=-690", "pico-client-coop-nostd=-505"]

@@ -1,0 +1,10 @@
+title = "one question of the interface walk, and names and metadata only where a link has them"
+design = "docs/size/steps/step-choice.md"
+section = "4"
+status = "branch"
+branch = "size-scout-iface-1214"
+change = "Ib32d5ee60f7c47cfec5c4745e29fe3fcf455e444"
+families = ["text", "scouting", "interfaces"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "a27f"
+measured = ["pico-client-coop-nostd=-352", "pico-api-coop-nostd=-4184"]

@@ -11,6 +11,8 @@
 # ONCE; if each engine carried its own reader, the refusal of an empty file and the handling of a
 # trailing newline in a base64 token would be written twice and could part. So it lives here, with
 # nothing of any engine in it: the `base64` decoder, and `std` where the reader of the file is.
+# A build whose secure channel is Mbed TLS decodes a base64 token by that library's own decoder,
+# as zenoh-pico's link does, so its image carries one: it leaves this crate's `base64` off.
 #
 # Reading the file is a host's: without `std` the crate is `no_std` with `alloc`, and the pico C
 # library, whose cooperative engine links no `std`, reads the file through its own host layer and
@@ -35,14 +37,17 @@ crate-type = ["rlib"]
 
 [features]
 default = ["std"]
+# A base64 token decoded by the `base64` crate (`pem_of_base64`), for a channel whose library
+# decodes no base64 of its own (rustls).
+base64 = ["dep:base64"]
 # The file read through `std::fs` and both resolutions spoken as `io::Result` (`read_pem_file`,
 # `decode_base64_pem`): the tokio runtime's config surface.
-std = ["base64/std"]
+std = ["base64", "base64/std"]
 
 [dependencies]
 # The same crate and version as the tokio runtime's, so the graph gains nothing. Standard
 # (RFC 4648) alphabet, as zenoh-rust's `base64_decode` reads it.
-base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 
 [lints]
 workspace = true

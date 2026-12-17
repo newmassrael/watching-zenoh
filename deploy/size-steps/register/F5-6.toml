@@ -1,0 +1,9 @@
+title = "one answer turn and one route of a reply, by one writer from any answerer"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [1500, 2300]
+after = ["F5-7"]

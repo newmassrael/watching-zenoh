@@ -1,0 +1,9 @@
+title = "declarations on their arm entries over the one layout"
+design = "docs/size/steps/codec-parity.md"
+section = "11.1"
+status = "folded"
+into = ["D7-G1a", "D7-G1b", "D7-G1c"]
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-codec-1210"
+estimate = [700, 1500]

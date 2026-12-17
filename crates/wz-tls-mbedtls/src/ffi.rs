@@ -3,6 +3,7 @@
 
 //! The calls of `csrc/wz_tls.h`, declared by hand: every argument is a scalar, a pointer or
 //! one of the plain structs [`Io`] and [`ServerName`], so no Mbed TLS layout crosses into Rust.
+//! One call is Mbed TLS's own, its base64 decoder, whose arguments are bytes and lengths alone.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
@@ -26,6 +27,10 @@ pub const SERVER: c_int = 1;
 /// PSA's "insufficient memory", which Mbed TLS also returns for a failed allocation
 /// (`MBEDTLS_ERR_SSL_ALLOC_FAILED` is defined as it).
 pub const PSA_ERROR_INSUFFICIENT_MEMORY: c_int = -141;
+/// `PSA_ERROR_BUFFER_TOO_SMALL`, which `mbedtls_base64_decode` answers a buffer too small for what
+/// it decodes with, and a null one with the length it would need (`mbedtls/base64.h`).
+#[cfg(feature = "alloc")]
+pub const BASE64_BUFFER_TOO_SMALL: c_int = -138;
 /// `MBEDTLS_ERR_X509_INVALID_FORMAT` (`mbedtls/x509.h`): a certificate's format is not one
 /// Mbed TLS parses.
 pub const X509_INVALID_FORMAT: c_int = -0x2180;
@@ -218,4 +223,15 @@ locked_calls! {
     fn wz_tls_session_pending(s: *const Session) -> c_int;
     fn wz_tls_session_close_notify(s: *mut Session);
     fn wz_tls_session_free(s: *mut Session);
+
+    // Mbed TLS's decoder (`mbedtls/base64.h`), the one zenoh-pico's link decodes a key's base64
+    // value with; it keeps no state, and is taken under the lock as every call here is.
+    #[cfg(feature = "alloc")]
+    fn mbedtls_base64_decode(
+        dst: *mut u8,
+        dlen: usize,
+        olen: *mut usize,
+        src: *const u8,
+        slen: usize,
+    ) -> c_int;
 }

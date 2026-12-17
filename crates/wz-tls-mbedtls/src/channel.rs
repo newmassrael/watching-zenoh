@@ -238,6 +238,41 @@ impl Identity {
     }
 }
 
+/// The bytes the base64 `token` spells, decoded by the Mbed TLS this crate links, as zenoh-pico's
+/// link decodes a TLS key's base64 value
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `static z_result_t _z_tls_decode_base64(`): line breaks, and spaces before one, are passed over;
+/// any other byte outside the alphabet, a quad left unfinished or padding before the end refuses,
+/// as `None`. Needs no [`start`]: the decoder keeps no state.
+#[cfg(feature = "alloc")]
+pub fn decode_base64(token: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut len = 0;
+    // SAFETY: a null buffer of no bytes asks for the decoded length alone; `token` is read for its
+    // length and `len` is a live out-pointer.
+    let rc = unsafe {
+        ffi::mbedtls_base64_decode(ptr::null_mut(), 0, &mut len, token.as_ptr(), token.len())
+    };
+    if rc == 0 {
+        // A null buffer is answered with success only for a token that spells no byte.
+        return Some(alloc::vec::Vec::new());
+    }
+    if rc != ffi::BASE64_BUFFER_TOO_SMALL {
+        return None;
+    }
+    let mut out = alloc::vec![0u8; len];
+    // SAFETY: `out` is the `len` bytes the first call asked for; `token` and `len` as above.
+    let rc = unsafe {
+        ffi::mbedtls_base64_decode(
+            out.as_mut_ptr(),
+            out.len(),
+            &mut len,
+            token.as_ptr(),
+            token.len(),
+        )
+    };
+    (rc == 0 && len == out.len()).then_some(out)
+}
+
 /// The most bytes the certificate of a made identity is, DER: [`make_identity_der`]'s buffer.
 pub const MADE_CERT_DER_MAX: usize = 1024;
 

@@ -21,10 +21,10 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xb2fca5d569b5de15;
 pub fn serde_leb128_length(value: u64) -> u32 {
     let mut n: u32 = 1;
     while n < 10 {
-        if sce_forge_runtime::algorithm::proven::shr::<u64, _>(value, sce_forge_runtime::algorithm::proven::mul::<u32>(7, n)) == 0 {
+        if sce_forge_runtime::algorithm::proven::u64::shr(value, sce_forge_runtime::algorithm::proven::u32::mul(7, n)) == 0 {
             return n;
         }
-        n = sce_forge_runtime::algorithm::proven::add::<u32>(n, 1);
+        n = sce_forge_runtime::algorithm::proven::u32::add(n, 1);
     }
     return n;
 }

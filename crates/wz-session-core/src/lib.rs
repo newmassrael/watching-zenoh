@@ -903,8 +903,8 @@ pub mod peer_init_caps;
 
 // R311ei — anti-amplification cookie signing key (`SigningKey` +
 // `SigningKeyTooShort`) + the HMAC-SHA256 cookie primitive
-// (`generate_cookie_hmac_sha256`). Pure crypto/value construction over
-// the RustCrypto hmac + sha2 stack; alloc-gated (the key is
+// (`generate_cookie_hmac_sha256`). Pure crypto/value construction, HMAC
+// over the SHA-256 a key is made with; alloc-gated (the key is
 // `Zeroizing<Vec<u8>>`). DP3 leaf lifted from
 // `wz-runtime-tokio::session_glue`; the OS-entropy constructor stays
 // AP-only as a free fn in the tokio crate (getrandom has no MCU
@@ -1000,6 +1000,13 @@ pub mod face;
 // engine names ([`plane_lock`]). Gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod face_plane;
+
+// A program's listeners of the faces, each a row of the face plane ([`face_plane`]) holding its
+// closure behind the row's gate, under the platform's lock (`wz-platform`). Named by a C ABI with
+// listeners of transports and links, on a target that has the face plane; the feature brings
+// `alloc`, which the plane is gated by too.
+#[cfg(feature = "face-listener-rows")]
+pub mod face_listener_rows;
 
 // The lock a plane of the session keeps its state under, named by the engine. Unconditional: it
 // is a trait and needs no feature.
@@ -1858,7 +1865,7 @@ mod lent_layout;
 // A `get` written into the slot its link lends from its borrowed description
 // ([`query_parts::GetParts`]), with nothing allocated. Byte-equal to the owned builder, which
 // the module's tests hold for every combination its description can state.
-#[cfg(all(feature = "storage-profile", feature = "codec-request"))]
+#[cfg(all(feature = "storage-profile", feature = "request-query"))]
 pub mod lent_request;
 
 // What a `get` asks, every field borrowed: the one description a query is written from on a
@@ -1940,7 +1947,7 @@ pub mod attachment;
 // (decode) select; owns the one encode / decode pair for the
 // `(0x3, ENC_ZBUF, ExtZbuf body = encoding || payload)` value ext. Sibling of
 // `source_info_ext` (0x01) and `attachment` (0x05) — the three Query body exts.
-#[cfg(all(feature = "alloc", feature = "query-value"))]
+#[cfg(all(feature = "alloc", feature = "query-value", feature = "request-query"))]
 pub mod query_value_ext;
 
 // SSOT for the Z_EXT_AUTH establishment extension wire shape. Gated on the
@@ -2259,7 +2266,7 @@ pub mod response_build;
 // Request-layer settings. Lifted from `wz-runtime-tokio::session_glue`;
 // the mirror of the `response_build` move. Gated on
 // `all(alloc, codec-request)` — the builders allocate owned codec
-// buffers and there is no Request frame to build without the codec.
+// buffers; a Query's builders are further gated on `request-query`.
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
 pub mod request_build;
 

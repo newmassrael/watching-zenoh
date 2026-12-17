@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+use super::*;
+use crate::face::LinkTexts;
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use std::sync::Mutex as StdMutex;
+
+/// What the listeners of a test did, in order: each by its name.
+#[derive(Default)]
+struct Log(StdMutex<Vec<(&'static str, &'static str)>>);
+
+impl Log {
+    fn push(&self, name: &'static str, what: &'static str) {
+        self.0
+            .lock()
+            .expect("an unpoisoned lock")
+            .push((name, what));
+    }
+
+    fn taken(&self) -> Vec<(&'static str, &'static str)> {
+        core::mem::take(&mut *self.0.lock().expect("an unpoisoned lock"))
+    }
+}
+
+/// A listener: the change it is owed from, the transport it is narrowed to, its name, the log it
+/// writes, and the listener it undeclares from inside its call, when it is to, by the address of
+/// the rows and its id. Its end is logged as it drops.
+struct Heard {
+    since: u64,
+    transport: Option<([u8; 16], bool)>,
+    name: &'static str,
+    log: Arc<Log>,
+    undeclares: Arc<StdMutex<Option<(usize, usize)>>>,
+}
+
+impl FaceListener for Heard {
+    fn since(&self) -> u64 {
+        self.since
+    }
+
+    fn transport(&self) -> Option<([u8; 16], bool)> {
+        self.transport
+    }
+
+    fn call(&self, _: ListenerPlane, _: FaceEventKind, _: &NumberedRow) {
+        self.log.push(self.name, "heard");
+        let undeclares = self.undeclares.lock().expect("an unpoisoned lock").take();
+        if let Some((rows, id)) = undeclares {
+            // SAFETY: the rows the address names outlive every call of the test.
+            unsafe { &*(rows as *const ListenerRows<Heard>) }.undeclare(id);
+            self.log.push(self.name, "undeclared");
+        }
+    }
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        self.log.push(self.name, "ended");
+    }
+}
+
+/// The listeners of a session of `limits`, in a box they stay in.
+fn listeners(limits: &SessionLimits) -> Box<ListenerRows<Heard>> {
+    // SAFETY: the box's place is valid for writes of the listeners, which stay there.
+    crate::plane_lock::boxed_at(|at| unsafe { ListenerRows::init_at(at, limits) })
+}
+
+/// A listener named `name` of `plane`, owed the changes from `since` of every transport,
+/// writing `log`.
+fn declare(
+    rows: &ListenerRows<Heard>,
+    plane: ListenerPlane,
+    since: u64,
+    name: &'static str,
+    log: &Arc<Log>,
+) -> Option<usize> {
+    rows.declare(plane, heard(since, None, name, log)).ok()
+}
+
+/// A listener named `name` writing `log`, owed the changes from `since` of `transport`.
+fn heard(
+    since: u64,
+    transport: Option<([u8; 16], bool)>,
+    name: &'static str,
+    log: &Arc<Log>,
+) -> Heard {
+    Heard {
+        since,
+        transport,
+        name,
+        log: log.clone(),
+        undeclares: Arc::default(),
+    }
+}
+
+/// The one row of a face of one link to the peer `zid`, numbered `at`.
+fn told_of(at: u64, zid: u8) -> NumberedRow {
+    let (ends, group, texts) = LinkTexts::written("tcp/a", "tcp/b", None);
+    let row = FaceLinkRow {
+        cause: crate::link::LinkCause::UNSTATED,
+        zid: [zid; 16],
+        whatami: 1,
+        is_qos: false,
+        is_multicast: false,
+        is_shm: false,
+        link: 0,
+        links: 1,
+        ends,
+        kind: None,
+        mtu: 0,
+        group,
+        closed_whole: false,
+        said: crate::face::SaidAt::NONE,
+    };
+    NumberedRow::new(at, row, texts)
+}
+
+/// [`told_of`] the peer 3.
+fn told(at: u64) -> NumberedRow {
+    told_of(at, 3)
+}
+
+/// An arrival is told the transport listener and then the link listener, and a departure the
+/// link listener first, whatever order they were declared in; a listener is told no change taken
+/// out before it was written. Turned red by a walk of the rows in one direction for both changes,
+/// by rows given in the order of the declares, or by a row told past its number.
+#[test]
+fn a_change_is_told_in_picos_order_to_the_listeners_owed_it() {
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    assert!(!rows.listening(), "CONTROL: none declared");
+    declare(&rows, ListenerPlane::Links, 5, "link", &log).expect("a row");
+    declare(&rows, ListenerPlane::Transports, 6, "transport", &log).expect("a row");
+    assert!(rows.listening());
+    rows.tell(FaceEventKind::Up, &told(4));
+    assert_eq!(log.taken(), [], "taken out before either was written");
+    rows.tell(FaceEventKind::Up, &told(5));
+    assert_eq!(log.taken(), [("link", "heard")], "owed by one");
+    rows.tell(FaceEventKind::Up, &told(6));
+    assert_eq!(log.taken(), [("transport", "heard"), ("link", "heard")]);
+    rows.tell(FaceEventKind::Down, &told(7));
+    assert_eq!(log.taken(), [("link", "heard"), ("transport", "heard")]);
+    rows.close();
+    assert!(!rows.listening(), "the close let go of both");
+    assert_eq!(log.taken(), [("transport", "ended"), ("link", "ended")]);
+}
+
+/// A link listener narrowed to one transport hears that transport's links alone, and a transport
+/// listener hears a face's arrival by its first row alone. CONTROL: a link listener of every
+/// transport hears every link. Turned red by a row that reads no narrowing (`hears`), or tells a
+/// transport listener a row that is not its face's first.
+#[test]
+fn a_listener_hears_only_the_changes_of_what_it_listens_to() {
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    let narrowed = heard(0, Some(([3; 16], false)), "narrowed", &log);
+    assert!(rows.declare(ListenerPlane::Links, narrowed).is_ok());
+    declare(&rows, ListenerPlane::Links, 0, "every", &log).expect("a row");
+    declare(&rows, ListenerPlane::Transports, 0, "transport", &log).expect("a row");
+    rows.tell(FaceEventKind::Up, &told_of(0, 9));
+    assert_eq!(
+        log.taken(),
+        [("transport", "heard"), ("every", "heard")],
+        "another transport's link reaches the listener of every transport alone"
+    );
+    let mut second = told(1);
+    second.row.link = 1;
+    second.row.links = 2;
+    rows.tell(FaceEventKind::Up, &second);
+    assert_eq!(
+        log.taken(),
+        [("narrowed", "heard"), ("every", "heard")],
+        "CONTROL: its own transport's link reaches both; the transport listener hears no second row"
+    );
+    rows.close();
+}
+
+/// A listener undeclared from inside its own call is let go of as the call returns, not while its
+/// closure runs, and is told nothing after; its row goes to the next listener, whose id the
+/// first's does not name. CONTROL: undeclared from outside, a listener ends at once. Turned red by
+/// an undeclare that waits on the call it is made from (the test never ends), that ends the
+/// closure inside its call, or by an id that names whichever listener its row holds.
+#[test]
+fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    let first = heard(0, None, "first", &log);
+    let undeclares = first.undeclares.clone();
+    let id = rows
+        .declare(ListenerPlane::Links, first)
+        .ok()
+        .expect("a row");
+    let address = core::ptr::from_ref::<ListenerRows<Heard>>(&rows) as usize;
+    *undeclares.lock().expect("an unpoisoned lock") = Some((address, id));
+    rows.tell(FaceEventKind::Up, &told(0));
+    assert_eq!(
+        log.taken(),
+        [
+            ("first", "heard"),
+            ("first", "undeclared"),
+            ("first", "ended")
+        ]
+    );
+    rows.tell(FaceEventKind::Down, &told(1));
+    assert_eq!(log.taken(), [], "told nothing after");
+    let next = declare(&rows, ListenerPlane::Links, 0, "second", &log).expect("the row it freed");
+    assert_ne!(next, id, "an id names one listener");
+    assert_eq!(next.checked_rem(ROWS), id.checked_rem(ROWS), "in one row");
+    rows.undeclare(id);
+    rows.tell_announced(id, &told(2));
+    assert_eq!(log.taken(), [], "the first's id reaches no later listener");
+    rows.tell_announced(next, &told(2));
+    rows.undeclare(next);
+    assert_eq!(
+        log.taken(),
+        [("second", "heard"), ("second", "ended")],
+        "CONTROL: told by its id, and ended at once"
+    );
+}
+
+/// A plane's listeners are held to its share of the rows and to what the session's limits admit
+/// of it, and leave the other plane its own; one past them is handed back and ended by the
+/// caller. Turned red by a declare that counts the rows of both planes, or reads the build's share
+/// alone.
+#[test]
+fn each_plane_is_held_to_its_own_share() {
+    let log = Arc::new(Log::default());
+    let mut limited = SessionLimits::BUILD;
+    let one = limited.select_max_transport_events_listeners(Quota::at_most(1));
+    let rows = listeners(&limited);
+    let held = |plane| {
+        (0..ROWS)
+            .take_while(|_| declare(&rows, plane, 0, "each", &log).is_some())
+            .count()
+    };
+    let transports = if one.is_ok() {
+        1
+    } else {
+        MAX_TRANSPORT_EVENTS_LISTENERS
+    };
+    assert_eq!(held(ListenerPlane::Transports), transports);
+    assert_eq!(held(ListenerPlane::Links), MAX_LINK_EVENTS_LISTENERS);
+    assert_eq!(
+        log.taken(),
+        [("each", "ended"), ("each", "ended")],
+        "each refused listener was the caller's to end"
+    );
+    rows.close();
+}

@@ -1502,6 +1502,7 @@
 "off_axis wz-tls-mbedtls es256" = ""
 "off_axis wz-tls-mbedtls psk" = "`psk` gates `channel::Psk`, `channel::Session::open_psk`, `stream::MbedPolicy::psk` and `stream::TlsDial::psk`, the sessions of a pre-shared key over TLS 1.2, which the cooperative engine's `link-tls-psk` turns on and this crate's `tests::psk` run"
 "off_axis wz-tls-mbedtls quic" = ""
+"off_axis wz-tls-mbedtls vendored" = "`vendored` gates `sha256::sha256_two`, SHA-256 by the library's built-in compression, whose C side (`csrc/wz_tls_sha256.c`) only this crate's build of the pinned library compiles; the cooperative engine's `tls-mbedtls`, which turns `vendored` on, draws its sessions' cookie keys with it, and this crate's `tests::sha256_of_two_parts_is_sha256_of_both_joined` runs it"
 "off_axis wz-tls-record" = "`publish = false`, and the only workspace edge that turns `fixtures` on is a `dev-dependency`; no feature definition anywhere in this workspace enables it either, so the only sites that can name its gated paths are test targets. The CRATE is not test-only -- `wz-analyze` takes it as a normal dependency -- which is why this is held to `TEST_ONLY_FEATURE` below and not to `TEST_ONLY_REACH`"
 "off_axis wz-tls-record fixtures" = ""
 

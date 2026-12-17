@@ -476,6 +476,12 @@ close-scope-link = ["codec-close"]
 # pico-compatible; an image of the zenoh preset leaves it off, and a Put or Del tag under a Request
 # is then refused by the decoder (SCE ADR 0072).
 request-put-del = ["wz-codecs/request-put-del", "rx-request"]
+# The Query body of a Request, read or written: the Query arm of `wz-codecs/request-query`, its
+# codecs, and the code that builds, reads and judges a Query. A node that neither answers nor asks
+# a query leaves it off; its Request decoder then crosses a Query body by its framing (SCE ADR 0072,
+# amendment of 2026-12-15), and the session passes a crossed body over as it passes over a Query
+# it has no queryable for, so the records after it in the frame are still read.
+request-query = ["codec-request", "wz-codecs/request-query"]
 # `alloc` brings `Box`/`Vec`/`String` into scope so the session machinery
 # (HashMap-backed mapping tables, Vec-backed ext chains, owned codec
 # byte buffers) can compose. R311di-2+ will gate the alloc-bound surface
@@ -1476,14 +1482,14 @@ multicast-ingress-gate = ["session-multicast", "alloc"]
 # (attachment ext extraction / selector-parameters projection / Err-form
 # reply emit); the wz-runtime-tokio side forwards its same-named features
 # here so the gated production arms compile consistently workspace-wide.
-query-queryable = ["codec-request", "codec-response", "rx-request"]
+query-queryable = ["request-query", "codec-response", "rx-request"]
 # The requesting end's own capabilities, which `query_options::QueryOptions` reads (moved down
 # from `wz-runtime-tokio`, whose same-named features forward here): `query-get` asks a query at
 # all; `query-target`, `query-timeout` and `query-consolidation` are the three request slots a
 # build may or may not honour. Gate-only: the type and its wire metadata are this crate's, and
 # the last hop that knows whether a slot is honoured is now the one that defines it. A node that
 # asks is answered: it receives the Responses and the ResponseFinal that end its query.
-query-get = ["rx-response"]
+query-get = ["rx-response", "request-query"]
 query-target = ["query-get"]
 query-timeout = ["query-get"]
 query-consolidation = ["query-get"]
@@ -1776,6 +1782,7 @@ dissect = [
     "codec-close",
     "codec-push",
     "codec-request",
+    "request-query",
     "codec-response",
     "codec-response-final",
     "codec-declare",
@@ -1915,7 +1922,7 @@ tx-held-wait = []
 # (`SessionLinkActions::set_chain_sender`) where a fragment past the first finds no room, and
 # goes on with it when that sender comes back with the same message, so a sender that may not wait
 # under the place sends a chain the link takes a fragment at a time. Where the one thread of the
-# session runs its one link, the link waits for its room in place and no sender comes back, so a
+# session runs its links, each link waits for its room in place and no sender comes back, so a
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]
@@ -2110,6 +2117,12 @@ process-runtime = ["dep:wz-platform"]
 # listeners; a build without it has no set.
 listener-sets = ["alloc", "dep:wz-platform"]
 
+# A program's listeners of the session's faces, each a row of the face plane (`face_listener_rows`):
+# its closure behind the row's gate, which every call holds and an undeclaration takes it out
+# under, under the platform's lock (`wz-platform`). The zenoh-pico ABI names it for its transport
+# and link events listeners; a build without it has no rows.
+face-listener-rows = ["alloc", "dep:wz-platform"]
+
 # The queries an engine keeps on the heap past their callbacks (`held_slab`), for an engine whose
 # runtime holds a kept query as a value of its own (the tokio registry's faces, a router node),
 # under the platform's lock (`wz-platform`). The cooperative engine keeps a kept query in the row
@@ -2230,13 +2243,12 @@ log = { version = "0.4", optional = true }
 # ES256 is a port each profile fills with the signature code it links, so no signature library
 # comes with it.
 wz-command-seal = { path = "../wz-command-seal", default-features = false, optional = true }
-# R311ei — HMAC-SHA256 anti-amplification cookie primitive (the
-# signing_key module). default-features = false keeps the RustCrypto
-# stack no_std so the Accepting-side cookie path cross-compiles to the
-# Layer G MCU targets (the OS-entropy constructor stays AP-only as a
-# free fn in wz-runtime-tokio; getrandom is NOT pulled here). zeroize's
-# `alloc` feature supplies the `Zeroizing<Vec<u8>>` key wrapper.
-hmac = { version = "0.12", default-features = false }
+# R311ei — the SHA-256 the anti-amplification cookie's HMAC (the signing_key
+# module, which spells RFC 2104 itself) is built on where the image's secure
+# channel brings none of its own (`signing_key::Sha256Two`).
+# default-features = false keeps it no_std so the Accepting-side cookie path
+# cross-compiles to the Layer G MCU targets (the OS-entropy constructor stays
+# AP-only as a free fn in wz-runtime-tokio; getrandom is NOT pulled here).
 sha2 = { version = "0.10", default-features = false }
 # `sha3` is not a runtime dependency of this crate: its one consumer, the usrpwd method's
 # HMAC-SHA3-256, is the `wz-auth` crate's. R2776 moved the SHAKE128 of an Open body's

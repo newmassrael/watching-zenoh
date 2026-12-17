@@ -1,0 +1,10 @@
+title = "one trait between the life and its I/O"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.4"
+branch = "s1life-1212"
+families = ["read-turn"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [50, 250]
+after = ["S1R-2"]
+deletes = ["LinkIo", "StateLook", "link_life::look", "link_life::carry", "SessionState::carry"]

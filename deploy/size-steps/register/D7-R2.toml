@@ -1,0 +1,7 @@
+title = "consumers read the entry the hook kept"
+design = "docs/design/d7-one-body-helpers.md"
+status = "folded"
+into = ["codec-C6"]
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "sz-codec-1210"

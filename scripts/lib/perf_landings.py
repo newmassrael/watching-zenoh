@@ -145,7 +145,7 @@ GOALS = "deploy/perf_goals.json"
 GOALS_SCHEMA = "wz-perf-goals/1"
 #: The two registers an owner is named from: the size register's steps (one not withdrawn), and the open debts of
 #: the store's inventory (an entry of the open-debt register that is active).
-SIZE_REGISTER = "deploy/size_register.toml"
+SIZE_REGISTER = "deploy/size-steps/register"
 STORE = "docs/.atomic/workspace.atomic.json"
 OPEN_DEBT_SOURCE = "open-debt register"
 #: The tables of held rows a board's own gate judges, each row `{"held": ..., "debt": ...}` (perf_matrix.py,
@@ -918,7 +918,7 @@ GOALS_ABOUT = ("Each figure a measurement read, on the board that reads it (scri
                "its baseline (wz's figure and the reference's of the same run, where and when it was read), its target "
                "(`at_most`, of the board's figure: a count for a count, the cost ratio wz over the reference for a "
                "ratio) and, while the baseline falls short of the target, the owner: the id of the recorded item that "
-               "pays the gap, an open debt of the store's inventory or a step of deploy/size_register.toml. "
+               "pays the gap, an open debt of the store's inventory or a step of deploy/size-steps/register. "
                "docs/pico-perf-matrix.md section 7.")
 GOAL_FIELDS = {"board": str, "row": str, "unit": str, "baseline": dict, "target": dict}
 BASELINE_NUMBERS = ("wz", "reference")
@@ -967,10 +967,19 @@ def open_debts(text: str) -> set[str]:
             and str(entry.get("source", "")).startswith(OPEN_DEBT_SOURCE)}
 
 
+def register_steps(root: Path) -> str:
+    """The size register's steps as the [[step]] tables of one text: a step is a file of SIZE_REGISTER,
+    its id the file's name (scripts/lib/size_register_gate.py, "What is where")."""
+    place = root / SIZE_REGISTER
+    if not place.is_dir():
+        raise OSError(f"{SIZE_REGISTER} is no directory")
+    return "".join(f'[[step]]\nid = "{path.stem}"\n{path.read_text(encoding="utf-8")}\n'
+                   for path in sorted(place.glob("*.toml")))
+
+
 def owners_of(root: Path) -> set[str]:
     """Every id an owner may name: the size register's steps and the store's open debts."""
-    return (step_ids((root / SIZE_REGISTER).read_text(encoding="utf-8"))
-            | open_debts((root / STORE).read_text(encoding="utf-8")))
+    return step_ids(register_steps(root)) | open_debts((root / STORE).read_text(encoding="utf-8"))
 
 
 def short_rows(text: str) -> list[tuple[str, str | None]]:
@@ -1884,6 +1893,21 @@ def selftest() -> int:
                step_ids('[[family]]\nid = "f"\n\n[[step]]\nid = "S1"\ntitle = "x"\n\n[[row]]\nid = "r"\n'
                         '\n[[step]]\nid = "S2"\nstatus = "withdrawn"\n\n[[step]]\nid = "S3"\nstatus = "branch"\n')
                == {"S1", "S3"})
+        with tempfile.TemporaryDirectory() as tmp:
+            steps_dir = Path(tmp) / SIZE_REGISTER
+            steps_dir.mkdir(parents=True)
+            (steps_dir / "S1.toml").write_text('title = "x"\nstatus = "not-started"\n', encoding="utf-8")
+            (steps_dir / "S2.toml").write_text('title = "y"\nstatus = "withdrawn"\n', encoding="utf-8")
+            (steps_dir / "notes.md").write_text('status = "branch"\n', encoding="utf-8")
+            expect("the steps of the size register are its files' names, a withdrawn step and a file of no step "
+                   "aside", step_ids(register_steps(Path(tmp))) == {"S1"}, register_steps(Path(tmp)))
+            try:
+                register_steps(Path(tmp) / "none")
+                no_steps = False
+            except OSError:
+                no_steps = True
+            expect("a tree with no steps directory cannot name its owners", no_steps)
+
         def refuses(call: Callable[[], object]) -> bool:
             try:
                 call()

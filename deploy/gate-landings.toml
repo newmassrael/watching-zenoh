@@ -58,6 +58,7 @@
 "perf_landings.py" = "5338"
 "pico_upstream_windows_run.py" = "5612"
 "pico_windows_fuzz.py" = "5323"
+"pinned_cc.py" = "6040"
 "pinning_layout.py" = "5489"
 "profile_input.py" = "5751"
 "push-verdict.sh" = "5200"

@@ -1,0 +1,9 @@
+title = "a listener's row read once as it is undeclared"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+branch = "sessionsback-u1-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]

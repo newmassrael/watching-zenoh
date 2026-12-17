@@ -96,16 +96,9 @@
 //! happening.
 
 use core::ffi::{c_int, c_void};
-use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicUsize, Ordering};
-
-use wz_platform::os::{mutex_in, CalledGuard, Mutex};
-
-use wz_session_core::caps::{MAX_LINK_EVENTS_LISTENERS, MAX_TRANSPORT_EVENTS_LISTENERS};
+use core::ptr::NonNull;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
-use wz_session_core::face_plane::FaceListeners;
-use wz_session_core::limit_binding::Quota;
-use wz_session_core::limits::SessionLimits;
+use wz_session_core::face_listener_rows::{FaceListener, ListenerPlane, ListenerRows};
 use wz_session_core::text_out::{SliceText, TextOut};
 
 use crate::abi::z_owned_string_t;
@@ -781,15 +774,6 @@ pub(crate) fn each_link_facts(engine: &Engine, mut each: impl FnMut(wz_capi_port
 /// pico's closure callback shape: `void call(<loaned>*, void *context)`.
 pub type Callback<T> = Option<unsafe extern "C" fn(*mut T, *mut c_void)>;
 
-/// The two planes of a session's listeners, each a share of their rows ([`Listeners`]): the
-/// transport events listeners (`MAX_TRANSPORT_EVENTS_LISTENERS`) and the link events listeners
-/// (`MAX_LINK_EVENTS_LISTENERS`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListenerPlane {
-    Transports,
-    Links,
-}
-
 /// The form a listener's callback is handed its events in: pico's, or, for a link listener
 /// declared through wz's door, wz's link event, pico's event and why its link left beside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -856,7 +840,7 @@ impl ConnEvent {
 
 /// A listener's C callback as its row holds it: the event's type is left out, as the plane the row
 /// is of names it, and the row hands the callback that plane's events alone
-/// ([`ListenerGate::call`]).
+/// ([`Listening::call_event`]).
 type EventCall = Callback<c_void>;
 
 /// A transport events listener's C callback as its row holds it.
@@ -906,8 +890,9 @@ fn erase_zext_link_call(
     })
 }
 
-/// What a declare writes into a listener's row: the listener as it hears the faces and the closure
-/// it hears them by.
+/// What a declare writes into a listener's row of the face plane
+/// (`wz_session_core::face_listener_rows`): the listener as it hears the faces and the closure it
+/// hears them by.
 pub(crate) struct Listening {
     /// How many changes were taken out as the listener was written
     /// (`wz_capi_coop::Session::begin_face_history`): it is owed each numbered at it and past.
@@ -915,9 +900,8 @@ pub(crate) struct Listening {
     /// The form the closure reads its plane's events in.
     #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
     shape: EventShape,
-    /// `(zid, is_multicast)` — pico's transport filter matches on exactly these
-    /// two (`vendor/zenoh-pico/src/api/api.c` @
-    /// `bool _z_info_transport_filter_match(`). `None` for a transport listener.
+    /// `(zid, is_multicast)` of the transport a link listener is narrowed to; `None` for a
+    /// transport listener and one of every transport.
     filter: Option<([u8; 16], bool)>,
     closure: CClosure<EventCall>,
     /// The engine of the session the listener is declared on, which each link it is told keeps
@@ -927,155 +911,16 @@ pub(crate) struct Listening {
 }
 
 impl Listening {
-    /// Whether the listener, of `plane`, is told of `row` as `kind` says its face came or went: a
-    /// transport listener at its face's first row as it comes and at its last as it goes, and not
-    /// of a link that joined a face that stands or left it, whose transport neither came nor went;
-    /// a link listener by each link, unless it is filtered to another transport.
-    fn hears(&self, plane: ListenerPlane, kind: FaceEventKind, row: &FaceLinkRow) -> bool {
-        match plane {
-            ListenerPlane::Transports => {
-                kind.of_face()
-                    && if kind.is_arrival() {
-                        row.link == 0
-                    } else {
-                        row.is_last_of_face()
-                    }
-            }
-            ListenerPlane::Links => {
-                row.links > 0
-                    && self.filter.is_none_or(|(zid, multicast)| {
-                        zid == row.zid && multicast == row.is_multicast
-                    })
-            }
-        }
-    }
-}
-
-/// The word of a row no listener holds ([`ListenerGate::id`]).
-const FREE: usize = 0;
-/// The word of a row whose listener was undeclared from inside its own call, which lets go of it
-/// as it returns.
-const RETIRED: usize = usize::MAX;
-
-/// What a row keeps behind its gate.
-struct Slot {
-    /// The id of the last listener the row was given, and the row's own place before the first: each
-    /// is the one before it and [`ROWS`], so an id names its row and no later listener.
-    last: usize,
-    listening: Option<Listening>,
-}
-
-/// A row of the session's connectivity listeners. `gate` holds the listener and is held for the
-/// length of every call of it, so the thread that undeclares takes it out under it and knows
-/// nothing is running.
-struct ListenerGate {
-    /// The id of the listener the row holds, [`FREE`] or [`RETIRED`]: written under `gate`, but
-    /// for the mark of a listener undeclared from inside its own call, whose call holds it.
-    id: AtomicUsize,
-    /// The word of the thread calling the closure now (`wz_platform::os::current_word`), `0`
-    /// while none does: written by the caller under `gate`, read by an undeclare, which must not
-    /// wait on `gate` when the call that holds it is its own thread's.
-    calling: AtomicUsize,
-    gate: Mutex<Slot>,
-}
-
-/// `mutex`, held until the guard drops, the take and the release each a call of the host lock's
-/// one body: a row's gate is taken at a face's event, a declare and an undeclaration, never at a
-/// sample, and at many sites.
-fn lock<T>(mutex: &Mutex<T>) -> CalledGuard<'_, T> {
-    mutex.lock_called()
-}
-
-/// The rows of a session's connectivity listeners: the transport listeners', then the link
-/// listeners'.
-const ROWS: usize = MAX_TRANSPORT_EVENTS_LISTENERS.saturating_add(MAX_LINK_EVENTS_LISTENERS);
-
-/// The plane whose listeners the row at `at` is of.
-fn plane_of(at: usize) -> ListenerPlane {
-    if at < MAX_TRANSPORT_EVENTS_LISTENERS {
-        ListenerPlane::Transports
-    } else {
-        ListenerPlane::Links
-    }
-}
-
-impl ListenerGate {
-    /// Row `row` of the listeners, held by none, made in `place`, where it stays: its lock is made there
-    /// ([`mutex_in`]).
-    ///
-    /// # Safety
-    /// `place` is valid for writes of a `Self`, aligned for it and holds none; the row is not
-    /// moved from it until it is dropped there.
-    unsafe fn init_at(place: NonNull<Self>, row: usize) {
-        let at = place.as_ptr();
-        // SAFETY: the caller's: each field is written once through a pointer to it, not null as
-        // it is inside the place, and the lock is made there.
-        unsafe {
-            addr_of_mut!((*at).id).write(AtomicUsize::new(FREE));
-            addr_of_mut!((*at).calling).write(AtomicUsize::new(0));
-            mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).gate)), |gate| {
-                gate.write(Slot {
-                    last: row,
-                    listening: None,
-                })
-            });
-        }
-    }
-
-    /// Tell the row's listener, of `plane`, that the face of `told` came or went, as `kind` says,
-    /// when it hears it: the listener `only` names, its history, or the one owed the change by its
-    /// number. A listener undeclared from inside the call is let go of as it returns, with the gate
-    /// no longer held, so its `drop(context)` may reach the session.
-    fn tell(
-        &self,
-        plane: ListenerPlane,
-        only: Option<usize>,
-        kind: FaceEventKind,
-        told: &NumberedRow,
-    ) {
-        if self.id.load(Ordering::Relaxed) == FREE {
-            return;
-        }
-        let let_go = {
-            let mut slot = lock(&self.gate);
-            let id = self.id.load(Ordering::Relaxed);
-            let heard = slot.listening.as_ref().filter(|listening| {
-                only.map_or(listening.since <= told.at, |only| only == id)
-                    && listening.hears(plane, kind, &told.row)
-            });
-            if let Some(listening) = heard {
-                let kind = if kind.is_arrival() {
-                    Z_SAMPLE_KIND_PUT
-                } else {
-                    Z_SAMPLE_KIND_DELETE
-                };
-                if let Some(event) = event_of_row(plane, kind, &told.row, &told.texts) {
-                    #[cfg(feature = "link-accessors")]
-                    let event = event.reached(&listening.engine, &told.row);
-                    self.call(listening, event);
-                }
-            }
-            if self.id.load(Ordering::Relaxed) == RETIRED {
-                self.id.store(FREE, Ordering::Relaxed);
-                slot.listening.take()
-            } else {
-                None
-            }
-        };
-        drop(let_go);
-    }
-
-    /// Call the closure of `listening`, the row's listener, with `event`, one of its plane's, under
-    /// the gate its caller holds, then release the event.
-    fn call(&self, listening: &Listening, mut event: ConnEvent) {
-        if let Some(call) = listening.closure.call {
-            let context = listening.closure.context.0;
+    /// Call the closure with `event`, one of its plane's, then release the event.
+    fn call_event(&self, mut event: ConnEvent) {
+        if let Some(call) = self.closure.call {
+            let context = self.closure.context.0;
             // A listener of wz's door is lent wz's link event, which holds pico's for the call and
             // hands it back after (`crate::link_cause::Lent`).
             #[cfg(feature = "link-event-cause")]
             let mut lent = None;
             #[cfg(feature = "link-event-cause")]
-            let lends = listening.shape == EventShape::WithCause;
+            let lends = self.shape == EventShape::WithCause;
             #[cfg(feature = "link-event-cause")]
             let loaned = match &mut event {
                 ConnEvent::Link(link, cause) if lends => {
@@ -1085,14 +930,11 @@ impl ListenerGate {
             };
             #[cfg(not(feature = "link-event-cause"))]
             let loaned = event.as_loaned();
-            self.calling
-                .store(wz_platform::os::current_word(), Ordering::Relaxed);
             // A panic unwinding out of the C callback across this `extern "C"` boundary is UB and
             // would tear down the drive thread.
             // SAFETY: the function reads the events of the plane it was declared on, and `loaned`
             // is one of them, standing for the call.
             let _ = catch(|| unsafe { call(loaned, context) });
-            self.calling.store(0, Ordering::Relaxed);
             #[cfg(feature = "link-event-cause")]
             if let (Some(lent), ConnEvent::Link(link, _)) = (lent, &mut event) {
                 lent.give_back(link);
@@ -1102,158 +944,36 @@ impl ListenerGate {
         // peer took it out through `take_from_loaned`, which nulled it.
         unsafe { event.clear() };
     }
+}
 
-    /// Let go of the row's listener, the one `only` names or whichever it holds, once nothing is
-    /// running its closure, whose `drop(context)` runs here. Asked from inside the closure's own
-    /// call, which holds the gate on this thread, it marks the row retired instead, and that call
-    /// lets the listener go as it returns: waiting for it here would wait on this thread itself.
-    /// Only this thread writes its own word into `calling`, so reading it there means the call is
-    /// this thread's.
-    // Out of line: each undeclaration and the close inlined the check of the caller.
-    #[inline(never)]
-    fn retire(&self, only: Option<usize>) {
-        // A closure's `drop(context)` may reach the session, whose lock is then taken again.
-        debug_assert!(
-            !wz_platform::sync::SessionHeld::any_here(),
-            "a connectivity listener is let go of under a session's lock"
-        );
-        let names = |id: usize| only.is_none_or(|only| only == id);
-        if self.calling.load(Ordering::Relaxed) == wz_platform::os::current_word() {
-            if names(self.id.load(Ordering::Relaxed)) {
-                self.id.store(RETIRED, Ordering::Relaxed);
-            }
-            return;
-        }
-        let let_go = {
-            let mut slot = lock(&self.gate);
-            if names(self.id.load(Ordering::Relaxed)) {
-                self.id.store(FREE, Ordering::Relaxed);
-                slot.listening.take()
-            } else {
-                None
-            }
+impl FaceListener for Listening {
+    fn since(&self) -> u64 {
+        self.since
+    }
+
+    fn transport(&self) -> Option<([u8; 16], bool)> {
+        self.filter
+    }
+
+    fn call(&self, plane: ListenerPlane, kind: FaceEventKind, told: &NumberedRow) {
+        let kind = if kind.is_arrival() {
+            Z_SAMPLE_KIND_PUT
+        } else {
+            Z_SAMPLE_KIND_DELETE
         };
-        drop(let_go);
+        if let Some(event) = event_of_row(plane, kind, &told.row, &told.texts) {
+            #[cfg(feature = "link-accessors")]
+            let event = event.reached(&self.engine, &told.row);
+            self.call_event(event);
+        }
     }
 }
 
 /// A program's connectivity listeners, kept in the engine's face plane where the session placed
-/// it: each in a row of its own plane's share, its closure behind the row's gate, which is the one
-/// record of whether it stands, is called or was let go of. A listener is told in pico's order: a
-/// face's arrival is its transport, at its first row, then each link; its departure each link, then
-/// its transport, at its last row.
-pub(crate) struct Listeners {
-    /// The most transport listeners and link listeners the session's limits admit.
-    quotas: [Quota; 2],
-    rows: [ListenerGate; ROWS],
-}
-
-impl Listeners {
-    /// Write `listening`, a listener of `plane`, in a free row of that plane's share: its id, which
-    /// [`Self::undeclare`] lets go of. Handed back when the plane's rows the session's limits admit
-    /// are held, for the caller to let go of past the engine's span; a listener undeclared from
-    /// inside its own call holds its row until that call returns.
-    fn declare(&self, plane: ListenerPlane, listening: Listening) -> Result<usize, Listening> {
-        let [transports, links] = self.quotas;
-        let quota = match plane {
-            ListenerPlane::Transports => transports,
-            ListenerPlane::Links => links,
-        };
-        let mut within = 0_usize;
-        for (at, row) in self.rows.iter().enumerate() {
-            if plane_of(at) != plane {
-                continue;
-            }
-            within = within.saturating_add(1);
-            if !quota.admits(within) {
-                break;
-            }
-            // A row's gate is taken only while it is free, when no call holds it for longer than a
-            // look: a call of this thread's own under way holds another.
-            if row.id.load(Ordering::Relaxed) != FREE {
-                continue;
-            }
-            let mut slot = lock(&row.gate);
-            if row.id.load(Ordering::Relaxed) != FREE {
-                continue;
-            }
-            let id = match slot.last.checked_add(ROWS) {
-                Some(id) if id != RETIRED => id,
-                _ => ROWS.saturating_add(at),
-            };
-            slot.last = id;
-            slot.listening = Some(listening);
-            row.id.store(id, Ordering::Relaxed);
-            return Ok(id);
-        }
-        Err(listening)
-    }
-
-    /// Tell listener `id` the face of `told` as its history reads it.
-    fn tell_announced(&self, id: usize, told: &NumberedRow) {
-        if let Some((at, row)) = self.row_of(id) {
-            row.tell(plane_of(at), Some(id), FaceEventKind::Up, told);
-        }
-    }
-
-    /// Undeclare listener `id`: let go of, as [`ListenerGate::retire`] says, when its row still
-    /// holds it.
-    fn undeclare(&self, id: usize) {
-        if let Some((_, row)) = self.row_of(id) {
-            row.retire(Some(id));
-        }
-    }
-
-    /// The row listener `id` was given ([`Slot::last`]).
-    fn row_of(&self, id: usize) -> Option<(usize, &ListenerGate)> {
-        let at = id.checked_rem(ROWS)?;
-        self.rows.get(at).map(|row| (at, row))
-    }
-}
-
-impl FaceListeners for Listeners {
-    unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
-        let at = at.as_ptr();
-        // SAFETY: the caller's: `at` is valid for writes of the listeners, which stay there; each
-        // field, and each row of the rows' array, is written once where it lies.
-        unsafe {
-            addr_of_mut!((*at).quotas).write([
-                limits.max_transport_events_listeners(),
-                limits.max_link_events_listeners(),
-            ]);
-            let rows = addr_of_mut!((*at).rows).cast::<ListenerGate>();
-            for row in 0..ROWS {
-                ListenerGate::init_at(NonNull::new_unchecked(rows.add(row)), row);
-            }
-        }
-    }
-
-    fn listening(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|row| row.id.load(Ordering::Relaxed) != FREE)
-    }
-
-    fn tell(&self, kind: FaceEventKind, told: &NumberedRow) {
-        let last = ROWS.saturating_sub(1);
-        for step in 0..ROWS {
-            let at = if kind.is_arrival() {
-                step
-            } else {
-                last.saturating_sub(step)
-            };
-            if let Some(row) = self.rows.get(at) {
-                row.tell(plane_of(at), None, kind, told);
-            }
-        }
-    }
-
-    fn close(&self) {
-        for row in &self.rows {
-            row.retire(None);
-        }
-    }
-}
+/// it: the plane's rows of listeners (`wz_session_core::face_listener_rows`), each holding its C
+/// closure. A listener is told in pico's order: a face's arrival is its transport, at its first
+/// row, then each link; its departure each link, then its transport, at its last row.
+pub(crate) type Listeners = ListenerRows<Listening>;
 
 /// What an owned listener's C block holds, of either plane: a count of its session's engine,
 /// first, so the block's first word is never null while the listener stands and a block of zero
@@ -1335,8 +1055,6 @@ mod cause_tests {
     /// `call`: what it saw.
     fn delivered(shape: EventShape, call: EventCall, events: Vec<ConnEvent>) -> Seen {
         let mut seen = Seen::default();
-        let mut place = core::mem::MaybeUninit::<ListenerGate>::uninit();
-        let at = NonNull::new(place.as_mut_ptr()).expect("a local place");
         let listening = Listening {
             since: 0,
             shape,
@@ -1345,16 +1063,10 @@ mod cause_tests {
             #[cfg(feature = "link-accessors")]
             engine: crate::session::EngineHandle::vacant(),
         };
-        // SAFETY: the place is this frame's, holds no row, and is not moved until the row is
-        // dropped there below.
-        unsafe { ListenerGate::init_at(at, 0) };
         for event in events {
-            // SAFETY: written just above.
-            unsafe { at.as_ref() }.call(&listening, event);
+            listening.call_event(event);
         }
         drop(listening);
-        // SAFETY: as above; dropped once, here.
-        unsafe { core::ptr::drop_in_place(at.as_ptr()) };
         seen
     }
 
@@ -4582,233 +4294,14 @@ mod history_tests {
     }
 }
 
-/// The listeners' rows by themselves, on no session: told, undeclared and closed as the engine's
-/// plane and the doors ask them to be.
-#[cfg(test)]
-mod listeners_tests {
-    use super::*;
-    use std::sync::Mutex as StdMutex;
-
-    /// What the listeners of one test heard: each call by the listener's name, and each closure's
-    /// end.
-    #[derive(Default)]
-    struct Log(StdMutex<Vec<(&'static str, &'static str)>>);
-
-    impl Log {
-        fn push(&self, name: &'static str, what: &'static str) {
-            self.0
-                .lock()
-                .expect("an unpoisoned lock")
-                .push((name, what));
-        }
-
-        fn taken(&self) -> Vec<(&'static str, &'static str)> {
-            core::mem::take(&mut *self.0.lock().expect("an unpoisoned lock"))
-        }
-    }
-
-    /// A listener's context: its name, the log it writes, and the listener it undeclares from
-    /// inside its call, when it is to.
-    struct Context {
-        name: &'static str,
-        log: *const Log,
-        undeclares: StdMutex<Option<(*const Listeners, usize)>>,
-    }
-
-    unsafe extern "C" fn heard(_: *mut c_void, context: *mut c_void) {
-        // SAFETY: the context, the log and the listeners it names outlive every call of the test.
-        let (context, log) = unsafe {
-            let context = &*context.cast::<Context>();
-            (context, &*context.log)
-        };
-        log.push(context.name, "heard");
-        let undeclares = context
-            .undeclares
-            .lock()
-            .expect("an unpoisoned lock")
-            .take();
-        if let Some((listeners, id)) = undeclares {
-            // SAFETY: as above.
-            unsafe { &*listeners }.undeclare(id);
-            log.push(context.name, "undeclared");
-        }
-    }
-
-    unsafe extern "C" fn ended(context: *mut c_void) {
-        // SAFETY: as in `heard`.
-        unsafe {
-            let context = &*context.cast::<Context>();
-            (*context.log).push(context.name, "ended");
-        }
-    }
-
-    /// The listeners of a session of `limits`, in a box they stay in.
-    fn listeners(limits: &SessionLimits) -> Box<Listeners> {
-        let mut place = Box::<Listeners>::new_uninit();
-        // SAFETY: the box's place is valid for writes of the listeners, which stay there, and is
-        // whole once they are made.
-        unsafe {
-            Listeners::init_at(NonNull::from(&mut *place).cast(), limits);
-            place.assume_init()
-        }
-    }
-
-    /// A context named `name` writing `log`, boxed where it stays.
-    fn context(name: &'static str, log: &Log) -> Box<Context> {
-        Box::new(Context {
-            name,
-            log,
-            undeclares: StdMutex::new(None),
-        })
-    }
-
-    /// A listener of `plane` owed the changes from `since`, its closure over `context`.
-    fn declare(
-        listeners: &Listeners,
-        plane: ListenerPlane,
-        since: u64,
-        context: &Context,
-    ) -> Option<usize> {
-        let listening = Listening {
-            since,
-            shape: EventShape::Pico,
-            filter: None,
-            closure: CClosure::uncounted(
-                core::ptr::from_ref(context).cast_mut().cast(),
-                Some(heard),
-                Some(ended),
-            ),
-            #[cfg(feature = "link-accessors")]
-            engine: crate::session::EngineHandle::vacant(),
-        };
-        listeners.declare(plane, listening).ok()
-    }
-
-    /// The one row of a face of one link, numbered `at`.
-    fn told(at: u64) -> NumberedRow {
-        let (ends, group, texts) = LinkTexts::written("tcp/a", "tcp/b", None);
-        let row = FaceLinkRow {
-            cause: wz_session_core::link::LinkCause::UNSTATED,
-            zid: [3; 16],
-            whatami: 1,
-            is_qos: false,
-            is_multicast: false,
-            is_shm: false,
-            link: 0,
-            links: 1,
-            ends,
-            kind: None,
-            mtu: 0,
-            group,
-            closed_whole: false,
-            said: wz_session_core::face::SaidAt::NONE,
-        };
-        NumberedRow::new(at, row, texts)
-    }
-
-    /// An arrival is told the transport listener and then the link listener, and a departure the
-    /// link listener first, whatever order they were declared in; a listener is told no change
-    /// taken out before it was written. Turned red by a walk of the rows in one direction for both
-    /// changes, by rows given in the order of the declares, or by a row told past its number.
-    #[test]
-    fn a_change_is_told_in_picos_order_to_the_listeners_owed_it() {
-        let log = Log::default();
-        let rows = listeners(&SessionLimits::BUILD);
-        let (link, transport) = (context("link", &log), context("transport", &log));
-        assert!(!rows.listening(), "CONTROL: none declared");
-        declare(&rows, ListenerPlane::Links, 5, &link).expect("a row");
-        declare(&rows, ListenerPlane::Transports, 6, &transport).expect("a row");
-        assert!(rows.listening());
-        rows.tell(FaceEventKind::Up, &told(4));
-        assert_eq!(log.taken(), [], "taken out before either was written");
-        rows.tell(FaceEventKind::Up, &told(5));
-        assert_eq!(log.taken(), [("link", "heard")], "owed by one");
-        rows.tell(FaceEventKind::Up, &told(6));
-        assert_eq!(log.taken(), [("transport", "heard"), ("link", "heard")]);
-        rows.tell(FaceEventKind::Down, &told(7));
-        assert_eq!(log.taken(), [("link", "heard"), ("transport", "heard")]);
-        rows.close();
-        assert!(!rows.listening(), "the close let go of both");
-        assert_eq!(log.taken(), [("transport", "ended"), ("link", "ended")]);
-    }
-
-    /// A listener undeclared from inside its own call is let go of as the call returns, not while
-    /// its closure runs, and is told nothing after; its row goes to the next listener, whose id the
-    /// first's does not name. CONTROL: undeclared from outside, a listener ends at once. Turned red
-    /// by an undeclare that waits on the call it is made from (the test never ends), that ends the
-    /// closure inside its call, or by an id that names whichever listener its row holds.
-    #[test]
-    fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
-        let log = Log::default();
-        let rows = listeners(&SessionLimits::BUILD);
-        let (first, second) = (context("first", &log), context("second", &log));
-        let id = declare(&rows, ListenerPlane::Links, 0, &first).expect("a row");
-        *first.undeclares.lock().expect("an unpoisoned lock") = Some((&*rows, id));
-        rows.tell(FaceEventKind::Up, &told(0));
-        assert_eq!(
-            log.taken(),
-            [
-                ("first", "heard"),
-                ("first", "undeclared"),
-                ("first", "ended")
-            ]
-        );
-        rows.tell(FaceEventKind::Down, &told(1));
-        assert_eq!(log.taken(), [], "told nothing after");
-        let next = declare(&rows, ListenerPlane::Links, 0, &second).expect("the row it freed");
-        assert_ne!(next, id, "an id names one listener");
-        assert_eq!(next.checked_rem(ROWS), id.checked_rem(ROWS), "in one row");
-        rows.undeclare(id);
-        rows.tell_announced(id, &told(2));
-        assert_eq!(log.taken(), [], "the first's id reaches no later listener");
-        rows.tell_announced(next, &told(2));
-        rows.undeclare(next);
-        assert_eq!(
-            log.taken(),
-            [("second", "heard"), ("second", "ended")],
-            "CONTROL: told by its id, and ended at once"
-        );
-    }
-
-    /// A plane's listeners are held to its share of the rows and to what the session's limits admit
-    /// of it, and leave the other plane its own; one past them is handed back and ended by the
-    /// caller. Turned red by a declare that counts the rows of both planes, or reads the build's
-    /// share alone.
-    #[test]
-    fn each_plane_is_held_to_its_own_share() {
-        let log = Log::default();
-        let mut limited = SessionLimits::BUILD;
-        let one = limited.select_max_transport_events_listeners(Quota::at_most(1));
-        let rows = listeners(&limited);
-        let each = context("each", &log);
-        let held = |plane| {
-            (0..ROWS)
-                .take_while(|_| declare(&rows, plane, 0, &each).is_some())
-                .count()
-        };
-        let transports = if one.is_ok() {
-            1
-        } else {
-            MAX_TRANSPORT_EVENTS_LISTENERS
-        };
-        assert_eq!(held(ListenerPlane::Transports), transports);
-        assert_eq!(held(ListenerPlane::Links), MAX_LINK_EVENTS_LISTENERS);
-        assert_eq!(
-            log.taken(),
-            [("each", "ended"), ("each", "ended")],
-            "each refused listener was the caller's to end"
-        );
-        rows.close();
-    }
-}
-
 /// What a session keeps for the watchers of its faces, against what it kept before the plane held
 /// its listeners: the plane's sinks beside the hub's table of listeners.
 #[cfg(test)]
 mod row_size_tests {
     use super::*;
     use core::mem::MaybeUninit;
-    use core::sync::atomic::AtomicBool;
+    use core::sync::atomic::{AtomicBool, AtomicUsize};
+    use wz_platform::os::{mutex_in, Mutex};
     use wz_session_core::bounded::PlacedRows;
     use wz_session_core::face::FaceRowSink;
     use wz_session_core::face_plane::{FacePlane, MAX_WATCHERS};
@@ -4874,9 +4367,9 @@ mod row_size_tests {
         let hub = core::mem::size_of::<Hub>();
         std::println!(
             "listening plane {listening} B against a plane of sinks {sinks} B and the hub {hub} B: \
-             {} B; a listener {} B, a sink entry {} B",
+             {} B; the listeners {} B, a sink entry {} B",
             sinks.saturating_add(hub),
-            core::mem::size_of::<ListenerGate>(),
+            core::mem::size_of::<Listeners>(),
             core::mem::size_of::<(u64, FaceRowSink)>()
         );
         assert!(
@@ -4889,6 +4382,7 @@ mod row_size_tests {
 #[cfg(test)]
 mod listener_door_tests {
     use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
     /// A listener's options are read for what they ask: NULL asks for no history and every
     /// transport, and a filled struct's `history` and moved transport reach the declaration.
