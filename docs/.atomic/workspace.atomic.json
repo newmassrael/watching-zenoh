@@ -5966,6 +5966,25 @@
       "carry_forward_bullets": [
         "Q5a builds on this tip."
       ]
+    },
+    "Round 6085": {
+      "decision_summary": "Replacement WW-ROW step R1a: a link session reads its actions through the one handle its machine binding holds.",
+      "changes_bullets": [
+        "LinkSession loses its actions field; SessionActionsBinding::actions_handle names the handle; new_session_engine_in takes it without a clone.",
+        "Places that pass the engine by &mut copy the handle (on_time, due_ms, check_out_of_band, datagram).",
+        "Deleted old body: the per-session actions copy."
+      ],
+      "verification_bullets": [
+        "bx check -p wz-runtime-coop; wz-runtime-coop changed tests ran 9 passed.",
+        "clippy wz-session-core and wz-runtime-coop -D warnings rc0; static gates, deterministic_test_layer and size_register rc0.",
+        "Kind: replacement WW-ROW, step 1 of 5 (R1a). Measured bytes are filed after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R1b removes the clock arguments across six crates; runtime leaves with R2."
+      ]
     }
   },
   "inventory_entries": {
