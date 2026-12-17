@@ -16839,6 +16839,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.store(true, Ordering::Release);
+        #[cfg(wz_push_runs)]
+        self.cut_runs();
         #[cfg(wz_owners)]
         self.wake_owners();
         #[cfg(feature = "link-tasks")]
@@ -23795,6 +23797,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // SAFETY: the caller's.
         unsafe { self.deliveries.defer(node) };
+        // A run of Pushes ends before its next, so the let-go runs where the callback returned.
+        #[cfg(wz_push_runs)]
+        self.cut_runs();
         true
     }
 
@@ -24140,6 +24145,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
         self.closed.store(true, Ordering::Release);
+        #[cfg(wz_push_runs)]
+        self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the
         // program runs with no read task beside it among them, waited for as the stop waits.
         #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]

@@ -7274,6 +7274,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     face_row.kernel_holds.fetch_add(1, Ordering::AcqRel);
                     #[cfg(any(wz_pushes_apart, wz_push_runs))]
                     face_row.joins.fetch_add(1, Ordering::AcqRel);
+                    #[cfg(wz_push_runs)]
+                    self.engine.cut_runs();
                     face_row.joined_links.fetch_add(1, Ordering::AcqRel);
                     // SAFETY: the row's room holds the link's actions, reached under the
                     // session's lock and the row's read slot, both held, and by no send, the link
@@ -7390,6 +7392,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for row in self.direct.walked() {
             row.joins.fetch_add(1, Ordering::AcqRel);
         }
+        self.cut_runs();
     }
 }
 

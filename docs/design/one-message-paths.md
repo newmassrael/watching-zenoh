@@ -59,10 +59,13 @@ records asks its host what it knows of the bytes it stands at before it reads a 
 (`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; a walk its
 host may not hand itself is read through by the same loop, which then asks nothing, so the host's
 records have one reader. The Pushes of one publisher that follow each other in a frame are handed in
-one delivery of the thread's (`Session::hand_stretch`): the Push they repeat, the row, the sample
-and the receive buffer are found once for them all. Before each of them the run asks what another
-thread or the callback may have changed: the session's end, the rows' moves, a link that joined, and
-the let-goes owed, which wait for a delivery's end and so end this one. The room the link owes
+one delivery of the thread's (`Session::hand_stretch`): the Push they repeat on the frame, the row,
+the sample and the receive buffer are found once for them all, and the callback is handed them in
+one call of its own (`SampleCallback::hand_each`). What another thread or the callback may change,
+the session's end, the rows' moves, a link that joined and a let-go deferred, each moves one count
+(`Session::runs_cut`), and a run asks that count alone between two Pushes: a move ends it before
+its next Push, and the next run asks what it stands on again. A let-go owed as a run begins makes
+it a run of one. The room the link owes
 answers in is asked by the walk, before the first of them and after the last, as no Push takes it. A
 Push a run keeps is pinned and called by the one body every Push's hand goes through
 (`Session::pin_and_call`).
@@ -81,10 +84,10 @@ node's clock has a say in each sample. What a Push kept stands on, and what forg
 |---|---|---|
 | the key its id names | the peer declares or undeclares it | each record of the link that is no Push |
 | the face, its link and class | the link comes up or goes | each event of the link |
-| the peer naming its keys over one link | a second link joins the face | the face's count of the links that joined, read for each Push; none is handed as a run while one stands joined |
+| the peer naming its keys over one link | a second link joins the face | the face's count of the links that joined, read before each run, a join cutting the run in flight; none is handed as a run while one stands joined |
 | the row the key reaches | a subscriber's row is written, or about to go | the tables' count, told with the session held; in a read team's build, the lists' |
 | the key gate admitting all | a gate replaces it | the same count |
-| the session standing open | it closes | read for each Push |
+| the session standing open | it closes | read before each run, the close cutting the run in flight |
 
 The runs stand beside the plans below, neither in the other's place: a run answers a Push by the
 bytes before its payload and reads no record, and a plan answers one whose key a run does not know.
