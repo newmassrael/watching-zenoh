@@ -121,12 +121,31 @@ pinned SCE holds the runtime (`forge-runtime`'s `records.rs`) and the conformanc
 Declare, OAM), each but the Interest and the OAM, which every build has, under the build feature its
 codec is (`codec-*`). The seven ids leave the tag's range open, so the variant states a default arm (SCE
 ADR 0100), the OAM; one message's decode reads it and the records do not (ADR 0130 section 1), so a
-transport id ends the walk where it begins. `hand_records` becomes one loop over `NetworkMessageRecords::next`:
-the bytes the walk read are `consumed()`, the record's span is `consumed()` before and after its
-read (the Request's `wire`, `read_alone`'s bytes), and what the consumer is asked before a read
-(`takes`) it is asked of the handle. Each arm's read is `read_with` with `ChainAdmission`; the
-verdict is the sequence's (`verdict()`). `record_at`, `is_request`, `is_push` and `lend_next`
-go; the owned walk (`decode_one_record`) reads the same records, so the third dispatch on the id goes.
+transport id ends the walk where it begins. `hand_records` becomes one loop over `NetworkMessageRecords::next`;
+`record_at`, `is_request`, `is_push` and `lend_next` go, and the owned walk (`decode_one_record`)
+reads the same records, so the third dispatch on the id goes.
+
+**The walk.** Where a record starts is `consumed()` before `next()` once the record before it was
+read, and those bytes and the ones the consumer knew of a Push it took by its bytes (`take_known`)
+where it was not. What the consumer is asked before a read (`takes`) it is asked of the handle, whose
+arm says whether it is a Request. Each arm the build reads is handed unread to one body of its kind,
+out of line (`lend::<K>`), which reads it by `read_with` with `ChainAdmission`, asks the namespace and
+scopes a group member's Declare, and hands the view from its own frame, as `lend_view` does today: the
+loop's frame holds no view. A refusal is the sequence's `verdict()`, named by the hook
+(`ChainAdmission::named`). A Push the consumer asks about (`read_alone`) is told after its body
+returns, its bytes `consumed()` before and after. When `next()` is `None` with a clean verdict and
+bytes left, a transport id ends the walk there and any other id is one skipped record with the rest,
+as today. A kind whose codec the build has and whose records it does not read (`rx-*` off) is one
+skipped record with the rest, not read.
+
+**SR22 (to send). A record's read hands the bytes it read.** Extends ADR 0130 section 1. A
+Request's `wire`, which a consumer that dispatches it later keeps, and under `wz_relay_wire` a Push's
+`tail` are the record's own bytes, read in its kind's body, where the walk's `consumed()` is out of
+reach: `Record` borrows the sequence and its `read_with` consumes the handle. Asked: the read of a
+record hands the bytes it went through beside the view (`Record::read_spanned_with(hook) -> (View,
+&'f [u8])`, the reader's position before and after; `read_spanned` likewise), so the body that
+hands a record holds its span. Without it either the loop hands a Request from its own frame, which
+then holds the largest view, or the hand cursor (`lend_next`) stays, which C8 deletes.
 
 **Decided before code.**
 - `take_known`: the consumer may know a Push by its bytes and hand it itself. A network message in a
