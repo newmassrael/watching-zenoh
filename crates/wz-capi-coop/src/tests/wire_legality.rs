@@ -69,10 +69,31 @@ fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
     policy
         .select_peer_ends_asks_on_peers(ends)
         .expect("a host build allows every value");
-    let listener = sim.hand(
-        sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
-            .expect("the session opens"),
-    );
+    holding_the_control(
+        sim.hand(
+            sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens"),
+        ),
+    )
+}
+
+/// A session of a router's role with no routing node, listening at [`LISTENER_AT`] and holding a
+/// subscriber on [`CONTROL_KEY`]: what a document of mode `router` opens in a build without the
+/// router (`open_plan`), which tells its faces what it declares as a peer does.
+fn a_router_listener(sim: &Sim) -> HandedSession {
+    holding_the_control(sim.open_handed(
+        SESSION_HOST,
+        CoopConfig {
+            whatami: WhatAmI::Router,
+            zid: config_zid(0xa1),
+            listen: vec![format!("tcp/{LISTENER_AT}")],
+            ..client_config()
+        },
+    ))
+}
+
+/// `listener`, once it holds a subscriber on [`CONTROL_KEY`].
+fn holding_the_control(listener: HandedSession) -> HandedSession {
     listener
         .declare_entity_on_wire(
             CONTROL_KEY,
@@ -165,13 +186,30 @@ fn each_order<T>(
     retract: impl Fn(&HandedSession, T),
     judge: impl Fn(&str, &StandIn),
 ) {
+    each_order_of(
+        |sim| a_peer_listener(sim, asks),
+        role,
+        declare,
+        retract,
+        judge,
+    );
+}
+
+/// [`each_order`] on the listener `listening` opens in each world.
+fn each_order_of<T>(
+    listening: impl Fn(&Sim) -> HandedSession,
+    role: WhatAmI,
+    declare: impl Fn(&HandedSession) -> T,
+    retract: impl Fn(&HandedSession, T),
+    judge: impl Fn(&str, &StandIn),
+) {
     each_seed(|seed| {
         for (what, before) in [
             ("declared before the remote dials", true),
             ("declared once the remote is up", false),
         ] {
             let sim = Sim::new(seed);
-            let listener = a_peer_listener(&sim, asks);
+            let listener = listening(&sim);
             let held = before.then(|| declare(&listener));
             let remote = dials(&sim, &listener, role);
             let held = held.unwrap_or_else(|| declare(&listener));
@@ -469,4 +507,32 @@ fn a_peers_liveliness_get_asks_an_eastwest_peer_under_every_value() {
             );
         }
     });
+}
+
+/// A router's session asks a router beside it for nothing to come and ends nothing on it, whatever
+/// it declares: upstream's dispatcher ignores every Interest from a router
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `"Ignoring interest from router (unsupported)"`), so none would be answered, and its router hat
+/// holds no remote Interest to end, asserting it is south of what sent the Final
+/// (`zenoh/src/net/routing/hat/router/interests.rs` @ `fn unregister_interest(`, then
+/// `debug_assert!(self.region().bound().is_south());`): a build with debug assertions aborts at it.
+/// Turned red by `carries_interest` carrying a router's Interest for what is declared later, or
+/// its Final, to a router.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_router_asks_a_router_nothing_to_come_nor_ends_on_it() {
+    each_order_of(
+        a_router_listener,
+        WhatAmI::Router,
+        ask_and_filter,
+        retract_ask_and_filter,
+        |what, router| {
+            let sent = router.seen(|s| s.interest_shapes.clone());
+            assert!(
+                sent.iter()
+                    .all(|shape| shape.is_some_and(|shape| !shape.future)),
+                "{what}: the router was sent {sent:?}"
+            );
+        },
+    );
 }
