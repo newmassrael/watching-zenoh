@@ -266,10 +266,6 @@ fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does()
             .expect("no quota is stated on this table");
     }
     let table: HashMap<u64, String> = HashMap::new();
-    let info = |complete| QueryableInfo {
-        complete,
-        distance: 0,
-    };
     for declare in [
         fx::stamped(fx::declare(fx::decl_queryable_with_info(
             1,

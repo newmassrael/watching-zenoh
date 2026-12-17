@@ -4913,7 +4913,7 @@ mod cut {
     /// refused while the row's places are taken has its Final dropped and counted as a reply the
     /// group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
-    /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
+    /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
     /// or one kept in the place of the first.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]

@@ -169,7 +169,7 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::SessionWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
+    DynLink, DynSink, PlacedBody, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -3611,10 +3611,14 @@ pub(crate) struct Takes {
     /// wait for it (`Session::send_owed_at`).
     #[cfg(wz_owes_answers)]
     pub(crate) owed_place_waits: core::sync::atomic::AtomicUsize,
-    /// The Requests refused for want of a row whose Final the read kept in its face's send place or
-    /// dropped, each counted once that is done (`Session::keep_refused_final`).
+    /// The Requests refused for want of a row whose Final the read kept in its face's mark or
+    /// dropped, each counted once what the reader owes was sent after it (`DirectSink::keep_refused`).
     #[cfg(wz_owes_answers)]
     pub(crate) refusals_answered: core::sync::atomic::AtomicUsize,
+    /// The tells of reads that found the session's send lock held, each taken by the holder that
+    /// let it go (`SendTell`).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    pub(crate) send_tells: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -3782,6 +3786,8 @@ pub(crate) struct Takes {
     /// The publishes that began to wait for their links' room with nothing held
     /// (`Session::until_room`): what waits now is these less [`Self::slot_waits_ended`].
     #[cfg(all(
+        test,
+        feature = "std",
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_send_waits)
@@ -3790,6 +3796,8 @@ pub(crate) struct Takes {
     /// The publishes that stopped waiting for an outbound slot, counted once each has sent or
     /// given up.
     #[cfg(all(
+        test,
+        feature = "std",
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_send_waits)
@@ -3959,19 +3967,18 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(feature = "std")]
     pub(crate) after_bring_up: AfterBringUp,
-    /// The handshakes a placement owed its made link, its try having found the face's send place
-    /// held by a send (`direct`).
+    /// The placings of a link the read left to its face's place, a dial's made link's or one taken
+    /// off a port, their try having found the place held by a send (`direct`).
     #[cfg(wz_place_waits)]
-    pub(crate) handshakes_owed: core::sync::atomic::AtomicUsize,
-    /// Of the handshakes owed, those a look begun under the place it took first (`direct`).
+    pub(crate) placings_left: core::sync::atomic::AtomicUsize,
+    /// The dials a look began again that the life owed, their first begin having found the row's
+    /// place for the link still held with its last link's parts (`direct`).
     #[cfg(wz_place_waits)]
-    pub(crate) owed_handshakes_begun: core::sync::atomic::AtomicUsize,
-    /// What a test runs once, on the read's thread, before it takes a face's send place for a
-    /// placing (a look's that its last look owed, or a taken link's), a take that waits for a send
-    /// holding the place: where a test that holds the place learns, with no clock, that the read
-    /// reached that wait (`direct`).
-    #[cfg(all(feature = "std", wz_place_waits))]
-    pub(crate) before_placing_wait: AfterBringUp,
+    pub(crate) dials_left: core::sync::atomic::AtomicUsize,
+    /// The free places a face beside the dial role's passed over, their rows still holding their
+    /// last link's parts, which a send on another thread held (`direct`).
+    #[cfg(all(wz_place_waits, feature = "listen"))]
+    pub(crate) rows_passed_over: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
     /// that wait, and looks at what it holds there (`tests::one_lock`).
@@ -4002,6 +4009,7 @@ pub(crate) struct Takes {
 /// returns ([`Takes::slot_waits_begun`], [`Takes::slot_waits_ended`]).
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4011,6 +4019,7 @@ struct SlotWaiting<'a>(&'a Takes);
 
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4025,6 +4034,7 @@ impl<'a> SlotWaiting<'a> {
 
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4201,12 +4211,16 @@ impl Takes {
     /// The lent Pushes handed with nothing of the session read: those a read team read over what
     /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
     /// links that churn, or of two links of one face, counts them.
-    #[cfg(any(
-        all(wz_pushes_apart, feature = "query", feature = "queryable"),
-        all(
-            wz_face_joins,
-            feature = "connectivity",
-            any(wz_pushes_apart, wz_push_runs)
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(
+            all(wz_pushes_apart, feature = "query", feature = "queryable"),
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                any(wz_pushes_apart, wz_push_runs)
+            )
         )
     ))]
     pub(crate) fn pushes_without_the_session(&self) -> usize {
@@ -4259,20 +4273,6 @@ impl Takes {
     fn brought_up(&self) {
         let hook = self
             .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
-        if let Some(hook) = hook {
-            hook();
-        }
-    }
-
-    /// Run, once, what a test set to run before a look takes a face's send place for an owed
-    /// placing (`before_placing_wait`), taken out before it runs, as [`Self::brought_up`] does.
-    #[cfg(all(feature = "std", wz_place_waits))]
-    fn before_placing_wait(&self) {
-        let hook = self
-            .before_placing_wait
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -7176,6 +7176,38 @@ struct SendHeld<'a> {
     _rank: RankHeld,
     #[cfg(all(debug_assertions, feature = "std"))]
     _here: SendHere,
+    /// Dropped after the guard, so the lock is let go of before the tell is read.
+    #[cfg(wz_owes_answers)]
+    _tell: SendTell<'a>,
+}
+
+/// What a hold of the session's send lock does as it lets go, after the lock: a read that found
+/// the lock held left its tell on the table's first row and returned
+/// (`Session::try_send_for_read`), and is woken here, the tell taken by one holder alone.
+#[cfg(all(wz_send_lock, wz_owes_answers))]
+struct SendTell<'a> {
+    marks: &'a wz_session_core::face_read::FaceMarks<direct::ReadWord>,
+    wake: Option<&'a core::task::Waker>,
+    #[cfg(test)]
+    taken: &'a core::sync::atomic::AtomicUsize,
+}
+
+#[cfg(all(wz_send_lock, wz_owes_answers))]
+impl Drop for SendTell<'_> {
+    fn drop(&mut self) {
+        // I15: the let go of the lock before this and the read of the tell after it are a store
+        // and a load of two words, as the read's tell and its second try are: with a fence on
+        // each side, as `FaceSite::leave` and `FaceSite::after_let_go` pair (I13), either the read
+        // takes the lock or this holder finds its tell.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if self.marks.take_send_tell() {
+            #[cfg(test)]
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            if let Some(wake) = self.wake {
+                wake.wake_by_ref();
+            }
+        }
+    }
 }
 
 /// A debug build's mark of a send lock the calling thread holds, by the lock's address: a take of
@@ -8413,22 +8445,45 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     abi: core::marker::PhantomData<fn() -> Abi>,
     /// What the face's life and its telling keep of the face beside its link (`FaceUp`).
     up: FaceUp,
-    /// The link the face's last dial made until its handshake is begun, with what the dial named
-    /// of the endpoint it reached beside its life's row: nothing in a build without `listen`,
-    /// whose endpoint is the life's row alone. Let go of with the face's links
-    /// (`Ending::end_links`) or with the record.
-    opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
-    /// Whether the link in `opened` is owed its handshake: its placing found the face's send place
-    /// held by a send, and the read's next look, which takes the place before the session's lock,
-    /// begins it (`Session::look_input`).
-    #[cfg(wz_place_waits)]
-    handshake_owed: bool,
+    /// The link made for the face and not placed yet: its last dial's until its handshake is
+    /// begun, or one taken off a port whose placing was left to the face's place
+    /// (`Session::leave_placing`), with what the record keeps of its endpoint (`MadeLink`). Let go
+    /// of with the face's links (`Ending::end_links`) or with the record.
+    opened: Option<(PlacedBody<L::Body, LinkCount>, MadeLink)>,
     /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
     /// face that dials again holds the link of each life in turn, each counting its own from zero
     /// (`link-facts`).
     #[cfg(feature = "link-facts")]
     lost_earlier: u64,
 }
+
+/// A face row's place for its link's body (`direct::DirectFace::body`), as a dial or an accept
+/// writes the link in it.
+#[cfg(feature = "listen")]
+type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
+
+/// What a face's record keeps of the endpoint of a link made for the face and not placed yet
+/// (`Face::opened`), and so which role its session is placed in (`Session::begin_handshake`).
+/// A build without `listen` takes no link off a port, and keeps nothing.
+// The record keeps the room of the dial's variant whichever it holds, so the taken variant costs
+// no room of its own (the assert below), and boxing the dial's would take the heap the engine never
+// takes: clippy weighs the variants apart all the same.
+#[allow(clippy::large_enum_variant)]
+enum MadeLink {
+    /// Made by the face's dial: what the dial named of the endpoint it reached beside its life's
+    /// row.
+    Dialled(DialNamed),
+    /// Taken off a port: the row of the endpoint the port is stated for, where it states one.
+    #[cfg(feature = "listen")]
+    Taken(Option<usize>),
+}
+
+// A taken link's row lies in the room a dial's named endpoint takes, so a record grows by none.
+const _: () = assert!(
+    core::mem::size_of::<MadeLink>() == core::mem::size_of::<DialNamed>()
+        && core::mem::align_of::<MadeLink>() == core::mem::align_of::<DialNamed>(),
+    "a taken link's endpoint row is kept in no more room than a dial's named endpoint"
+);
 
 /// What a face's record keeps of the face beside its link: the telling of the session's
 /// declarations to the link's peer and what the link said of its peer, under the session's lock.
@@ -8479,8 +8534,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 abi: _,
                 up: _,
                 opened: _,
-                #[cfg(wz_place_waits)]
-                    handshake_owed: _,
                 #[cfg(feature = "link-facts")]
                     lost_earlier: _,
             } = face;
@@ -8493,21 +8546,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).abi).write(core::marker::PhantomData);
             core::ptr::addr_of_mut!((*at).up).write(FaceUp::new());
             core::ptr::addr_of_mut!((*at).opened).write(None);
-            #[cfg(wz_place_waits)]
-            core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
             #[cfg(feature = "link-facts")]
             core::ptr::addr_of_mut!((*at).lost_earlier).write(0);
             &mut *at
         }
     }
 
-    /// Let go of the link the face's last dial made, with any handshake owed it.
+    /// Let go of the link the face's last dial made.
     fn let_go_opened(&mut self) {
         self.opened = None;
-        #[cfg(wz_place_waits)]
-        {
-            self.handshake_owed = false;
-        }
     }
 
     /// What the face's link said of its peer when it came up, while the link is up and its
@@ -8774,11 +8821,12 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         row.life.end_retry();
     }
 
-    type Made = OpenedLink<L::Pump, LinkCount>;
+    /// The link lies in the face's row, where its dial wrote it (`direct::DirectFace::body`).
+    type Made = PlacedBody<L::Body, LinkCount>;
 
     /// The made link waits in the record for its handshake.
     fn hold_made(&mut self, made: Self::Made, named: DialNamed) {
-        self.opened = Some((made, named));
+        self.opened = Some((made, MadeLink::Dialled(named)));
     }
 
     fn holds_made(&self) -> bool {
@@ -10869,6 +10917,10 @@ pub(crate) struct OpenHolds {
     /// take their memory on use makes each link's parts on the heap, and its plan lays out no cell.
     #[cfg(not(wz_on_use))]
     pub(crate) cells: usize,
+    /// Whether each link is written whole in its face's row and takes no cell, so the cells are
+    /// the ports' alone (`SessionLinks::LINKS_TAKE_CELLS`).
+    #[cfg(not(wz_on_use))]
+    pub(crate) links_in_place: bool,
     /// The bytes of the faces' rooms, where the arena holds them: a session whose tables take their
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
@@ -10983,7 +11035,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     holds: &OpenHolds,
 ) -> Result<(), ArenaRefused> {
     #[cfg(not(wz_on_use))]
-    plan.lay_cells(holds.cells);
+    plan.lay_cells(holds.cells, holds.links_in_place);
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
     // own (`state_places::RoomsPlace`) and take no place of the arena.
     #[cfg(not(wz_on_use))]
@@ -14885,7 +14937,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ArenaRefused::TooLarge);
         };
         #[cfg(not(wz_on_use))]
-        let holds = Self::open_holds(driver, runtime);
+        let holds = OpenHolds {
+            links_in_place: !<S as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS,
+            ..Self::open_holds(driver, runtime)
+        };
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
         // A region laid out for the links of `S` holds their queues where `S` keeps them.
@@ -14979,6 +15034,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         OpenHolds {
             #[cfg(not(wz_on_use))]
             cells: driver,
+            // Told by the open of the links it is handed (`Self::from_config`) or of the stack a
+            // region is laid out for (`Self::open_region_over`); a cell for each link until then.
+            #[cfg(not(wz_on_use))]
+            links_in_place: false,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
@@ -15010,7 +15069,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// handed.
     fn by_region<'r>(region: &'r ShapeRegion, #[cfg(not(wz_on_use))] links: &L) -> OpenFrom<'r> {
         #[cfg(not(wz_on_use))]
-        debug_assert_eq!(region.cell_bytes(), link_cells(links));
+        debug_assert_eq!(
+            region.cell_bytes(),
+            region.cells_for(link_cells(links), !links.links_take_cells())
+        );
         OpenFrom::Region(region)
     }
 
@@ -15025,10 +15087,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         shape: crate::arena::PlanShape,
     ) -> Result<OpenFrom<'h>, OpenError> {
         #[cfg(not(wz_on_use))]
-        let holds = Self::open_holds(
-            links.link_cell_bytes(),
-            tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
-        );
+        let holds = OpenHolds {
+            links_in_place: !links.links_take_cells(),
+            ..Self::open_holds(
+                links.link_cell_bytes(),
+                tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
+            )
+        };
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -17403,6 +17468,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held()
     }
 
+    /// Try the session's send lock as a read does (`Self::try_send_for_read`), while this thread
+    /// holds it (`held`) or not, letting go of whatever was taken: whether the read took it, and
+    /// how many reads' tells the lets go took.
+    #[cfg(all(test, feature = "std", wz_send_lock, wz_owes_answers))]
+    pub(crate) fn read_beside_the_send_lock(&self, held: bool) -> (bool, usize) {
+        let before = self.takes.send_tells.load(Ordering::SeqCst);
+        let holder = held.then(|| self.send_held());
+        let took = self.try_send_for_read().is_some();
+        drop(holder);
+        let taken = self.takes.send_tells.load(Ordering::SeqCst) - before;
+        (took, taken)
+    }
+
     /// Run `with` while the caller's thread holds the session's lock: what a test of the one-lock
     /// form holds the session with, to see the read task's step wait for it.
     #[cfg(all(test, wz_one_lock))]
@@ -17463,6 +17541,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .faces
             .get(0)
             .map(|place| place.row.life.phase())
+    }
+
+    /// The endpoint row of the dial the dial role's life owes and its begin left unmade, the row's
+    /// place for the link still holding the last link's parts (`direct`): what a test of a dial
+    /// begun while a send holds them reads. Read under the lock, uncounted as a take.
+    #[cfg(all(
+        test,
+        feature = "std",
+        debug_assertions,
+        wz_place_waits,
+        not(any(feature = "listen", feature = "group", feature = "connectivity"))
+    ))]
+    pub(crate) fn dial_owed(&self) -> Option<usize> {
+        self.lock()
+            .0
+            .faces
+            .get(0)
+            .and_then(|place| place.row.life.owed_dial())
     }
 
     /// Where the link of the face at row `at` stands, as the life of its record says: what a test
@@ -17889,11 +17985,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: rank,
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: here,
+            #[cfg(wz_owes_answers)]
+            _tell: self.send_tell(),
         }
     }
 
+    /// What a hold of the send lock tells as it lets go (`SendTell`).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    fn send_tell(&self) -> SendTell<'_> {
+        SendTell {
+            marks: self.tell_marks(),
+            wake: self.reader_wake.as_ref(),
+            #[cfg(test)]
+            taken: &self.takes.send_tells,
+        }
+    }
+
+    /// The session's send lock for the read, which waits on no send: `None` while another send
+    /// holds it, a tell left on the table's first row for its holder, who wakes the session's
+    /// reader as it lets go (`SendTell`, I15).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    fn try_send_for_read(&self) -> Option<SendHeld<'_>> {
+        if let Some(held) = self.try_send_held() {
+            return Some(held);
+        }
+        self.tell_marks().leave_send_tell();
+        // I15: the tell before this and the try after it are a store and a load of two words, as
+        // the holder's let go and its read of the tell are: a fence on each side.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        // A lock taken here keeps the tell, which its own let go takes and wakes the reader with:
+        // a pass more, and no tell of another read lost.
+        self.try_send_held()
+    }
+
     /// The session's send lock, `None` without waiting while another send holds it.
-    #[cfg(all(feature = "push", wz_send_lock))]
+    #[cfg(all(wz_send_lock, any(feature = "push", wz_owes_answers)))]
     fn try_send_held(&self) -> Option<SendHeld<'_>> {
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
@@ -17901,6 +18027,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: crate::form::rank_tried(HoldRank::SendPlace).naming(&self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
+            #[cfg(wz_owes_answers)]
+            _tell: self.send_tell(),
         })
     }
 
@@ -21398,7 +21526,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ask: wz_session_core::session_actions::RoomAsk| {
             if let Some(at) = owed_at.get() {
                 let once = wz_session_core::session_actions::RoomAsk::Tries;
-                took.set(self.write_owed(at, Some(on), ask, once, None, &of_link));
+                took.set(self.write_owed(at, Some(on), ask, once, false, &of_link));
             }
         };
         let end = |actions: &LinkActions<C, SinkOf<L>>| {

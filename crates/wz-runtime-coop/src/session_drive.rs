@@ -39,6 +39,8 @@ use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 #[cfg(feature = "session-slot")]
 use core::ops::{Deref, DerefMut};
+#[cfg(not(feature = "session-slot"))]
+use core::ptr::NonNull;
 
 #[cfg(feature = "session-slot")]
 use critical_section::Mutex;
@@ -500,6 +502,47 @@ pub enum WaitOn {
     /// An event object a socket's readiness sets (a Windows socket's under `WSAEventSelect`):
     /// ready while it is set. A stack whose sockets set none cannot name it.
     Event(usize),
+}
+
+/// The bits of a packed [`WaitOn`] that name its kind ([`WaitOn::packed`]), above its value.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const WAIT_KIND_SHIFT: u32 = 61;
+
+/// The bits of a packed [`WaitOn`] that hold its value.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const WAIT_VALUE: u64 = u64::MAX >> 3;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const _: () = assert!(WAIT_VALUE >> WAIT_KIND_SHIFT == 0 && (WAIT_VALUE << 3) >> 3 == WAIT_VALUE);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl WaitOn {
+    /// The handle as one word, which a row keeps where a wait over the rows reads it with no lock
+    /// (`faces::SiteFacts::wait`): its kind in the three bits at the top, never all clear, and its
+    /// value below. `None` for a value the word has no room for, which no stack's handle reaches
+    /// (a descriptor's number, a handle of the program's or a pointer below 2^61).
+    pub fn packed(self) -> Option<u64> {
+        let (kind, value) = match self {
+            WaitOn::Socket(value) => (1, u64::try_from(value).ok()?),
+            WaitOn::AppLink(value) => (2, value),
+            WaitOn::Wake(value) => (3, u64::try_from(value).ok()?),
+            WaitOn::Event(value) => (4, u64::try_from(value).ok()?),
+        };
+        (value <= WAIT_VALUE).then_some((kind << WAIT_KIND_SHIFT) | value)
+    }
+
+    /// The handle a word [`Self::packed`] made holds; `None` for a word it never makes, the
+    /// clear word among them.
+    pub fn unpacked(word: u64) -> Option<Self> {
+        let value = word & WAIT_VALUE;
+        match word >> WAIT_KIND_SHIFT {
+            1 => usize::try_from(value).ok().map(WaitOn::Socket),
+            2 => Some(WaitOn::AppLink(value)),
+            3 => usize::try_from(value).ok().map(WaitOn::Wake),
+            4 => usize::try_from(value).ok().map(WaitOn::Event),
+            _ => None,
+        }
+    }
 }
 
 /// A wake a stack makes once for a session ([`LinkWaits::wake`]): what a wait names it by, and
@@ -2304,6 +2347,13 @@ pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTas
 
     /// The pump as the one reference its readers share.
     fn share(self) -> crate::link_cells::CellRef<Self::Link, N>;
+
+    /// A second pump on the link this one reads.
+    ///
+    /// # Safety
+    /// The answer is read only while the link this pump reads lies where it lies: its holder lets
+    /// it go, or never reads it again, before the link is let go of.
+    unsafe fn again(&self) -> Self;
 }
 
 /// Where an open writes the link it makes ([`SessionLinks::open_initiator_in`]): asked for by the
@@ -2391,6 +2441,17 @@ pub trait LinkBody<N: crate::link_cells::CountKind = crate::link_cells::OneTask>
         cells: &N::Cells,
         open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
     ) -> Result<HeldOpen<Self::Pump, N, T>, LinkOpenError>;
+
+    /// What the session's actions send through for the body at `at`, as the type the pump names
+    /// ([`SharedPump::Sink`]): the link the body is, or the one its cell's owner owns.
+    fn sink_at(at: NonNull<Self>) -> NonNull<<Self::Pump as SharedPump<N>>::Sink>;
+
+    /// The pump that reads the body at `at`, a reference on it that counts nothing.
+    ///
+    /// # Safety
+    /// `at` holds a whole body, and the pump, every copy of it and every reference made of it are
+    /// read only while the body lies there: the holder of the place drops the body after them.
+    unsafe fn pump_at(at: NonNull<Self>) -> Self::Pump;
 }
 
 /// A link of one type is its own body: held in a cell of that type, which its sink owns, and
@@ -2424,6 +2485,15 @@ where
         // SAFETY: the open answered that it wrote a whole link in its place.
         let whole = unsafe { place.written() };
         Ok((whole.map(crate::ip_link::owned_opened), value))
+    }
+
+    fn sink_at(at: NonNull<Self>) -> NonNull<Self> {
+        at
+    }
+
+    unsafe fn pump_at(at: NonNull<Self>) -> Self::Pump {
+        // SAFETY: the caller's contract: the body lies at `at` for as long as the pump is read.
+        unsafe { crate::ip_link::OwnedLink::over_place(at) }
     }
 }
 
@@ -2526,6 +2596,112 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InCell 
     }
 }
 
+/// A link written in a place its holder keeps itself (a face's row), owned where it lies: the
+/// link is dropped in that place when this goes, and read through references made over the place
+/// that count nothing ([`LinkBody::pump_at`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct PlacedBody<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
+{
+    at: NonNull<B>,
+    of: core::marker::PhantomData<(B, fn() -> N)>,
+}
+
+// SAFETY: the value owns the body it names as a field would, and nothing else reaches the place
+// while it does.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe impl<B: LinkBody<N> + Send, N: crate::link_cells::CountKind> Send for PlacedBody<B, N> {}
+// SAFETY: as `Send`: a shared borrow reaches the body as a shared borrow of a field would.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe impl<B: LinkBody<N> + Sync, N: crate::link_cells::CountKind> Sync for PlacedBody<B, N> {}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> PlacedBody<B, N> {
+    /// The owner of the body at `at`.
+    ///
+    /// # Safety
+    /// `at` holds a whole body nothing else owns, which stays where it lies while the answer
+    /// lives.
+    pub unsafe fn new(at: NonNull<B>) -> Self {
+        Self {
+            at,
+            of: core::marker::PhantomData,
+        }
+    }
+
+    /// Where the body lies.
+    pub fn at(&self) -> NonNull<B> {
+        self.at
+    }
+
+    /// What the session's actions send through.
+    pub fn sink(&self) -> &<B::Pump as SharedPump<N>>::Sink {
+        // SAFETY: the body lies at `at` while this owns it, and the borrow is this one's.
+        unsafe { B::sink_at(self.at).as_ref() }
+    }
+
+    /// The pump that reads the body, a reference on it that counts nothing.
+    ///
+    /// # Safety
+    /// The pump and every copy of it are read only while this lives.
+    pub unsafe fn pump(&self) -> B::Pump {
+        // SAFETY: the caller's contract.
+        unsafe { B::pump_at(self.at) }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> core::ops::Deref for PlacedBody<B, N> {
+    type Target = <B::Pump as SharedPump<N>>::Sink;
+
+    fn deref(&self) -> &Self::Target {
+        self.sink()
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> Drop for PlacedBody<B, N> {
+    fn drop(&mut self) {
+        // SAFETY: the body is whole and owned by this alone (`Self::new`), and dropped once.
+        unsafe { core::ptr::drop_in_place(self.at.as_ptr()) }
+    }
+}
+
+/// The place a holder keeps a link in itself (a face's row) as a [`MadeHold`]: an open writes it,
+/// and the link written is owned by a [`PlacedBody`] over it.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct InPlace<B>(NonNull<MaybeUninit<B>>);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B> InPlace<B> {
+    /// The hold of the place at `at`.
+    ///
+    /// # Safety
+    /// `at` holds no link, nothing else reaches it while an open is handed this hold, and it
+    /// stays where it lies while an owner of a link written there lives.
+    pub unsafe fn new(at: NonNull<MaybeUninit<B>>) -> Self {
+        Self(at)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InPlace<B> {
+    type Made = PlacedBody<B, N>;
+
+    fn open<T>(
+        &mut self,
+        _: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError> {
+        // SAFETY: the place is this hold's to write (`Self::new`).
+        let (written, value) = open(unsafe { self.0.as_mut() })?;
+        // SAFETY: `true` is the place written whole, which nothing else owns.
+        Ok((
+            written.then(|| unsafe { PlacedBody::new(self.0.cast()) }),
+            value,
+        ))
+    }
+}
+
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<P, N> LinkBody<N> for OpenedBody<P, N>
 where
@@ -2550,6 +2726,18 @@ where
         let (written, value) = open(&mut place)?;
         // SAFETY: `true` is the place written whole.
         Ok((written.then(|| unsafe { place.assume_init() }.0), value))
+    }
+
+    fn sink_at(at: NonNull<Self>) -> NonNull<P::Sink> {
+        // SAFETY: the caller hands a whole body, whose owner's cell lies where it lies while the
+        // body does.
+        NonNull::from(&**unsafe { at.as_ref() }.0.sink())
+    }
+
+    unsafe fn pump_at(at: NonNull<Self>) -> P {
+        // SAFETY: the caller's contract: the body, and the cell its owner owns, lie where they lie
+        // for as long as the pump is read.
+        unsafe { at.as_ref().0.pump().again() }
     }
 }
 
@@ -2868,6 +3056,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// one's.
     fn link_cell_bytes(&self) -> usize {
         Self::LINK_CELL_BYTES
+    }
+
+    /// Whether each link these links open, dialled or taken off a port, claims a cell of the
+    /// session's table ([`Self::lend_cells`]) beside the place its holder writes it in: a driver
+    /// behind the link's handle, or a dial's handshake kept apart until it makes the link. A stack
+    /// that writes each link whole in its holder's place (a face's row) claims none for its links,
+    /// only for its ports, so a session's arena lays a cell out for each link it may hold only where
+    /// this says so. A constant of the type, read where no stack is at hand, as
+    /// [`Self::LINK_CELL_BYTES`] is.
+    const LINKS_TAKE_CELLS: bool = true;
+
+    /// [`Self::LINKS_TAKE_CELLS`], and for a stack that chooses one of two at run time
+    /// (`crate::either_links::EitherLinks`) the chosen one's.
+    fn links_take_cells(&self) -> bool {
+        Self::LINKS_TAKE_CELLS
     }
 
     /// Where every link a holder of these links places in a cell of its own from now on is placed
@@ -7746,6 +7949,38 @@ mod locator_kind_tests {
         let text = Locator::dtls(widest).text();
         assert_eq!(text.demanded(), LONGEST_DTLS_LOCATOR_LEN);
         assert!(text.finish().is_ok());
+    }
+
+    /// Each kind of handle comes back from its word as it went in, a word is never clear, and a
+    /// value the word has no room for packs to none; the clear word and a kind no handle has
+    /// unpack to none. Turned red by two kinds sharing their bits, a value cut to the word's room
+    /// (`WAIT_VALUE` narrower), or a clear word read as a descriptor 0.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_wait_handle_packs_into_one_word_and_back() {
+        use super::WaitOn;
+        let top = u64::MAX >> 3;
+        let wide = usize::try_from(top).map_or(WaitOn::Socket(usize::MAX), WaitOn::Socket);
+        for on in [
+            WaitOn::Socket(0),
+            WaitOn::Socket(7),
+            WaitOn::AppLink(0),
+            WaitOn::AppLink(top),
+            WaitOn::Wake(3),
+            WaitOn::Event(0x7fff_0000),
+            wide,
+        ] {
+            let word = on.packed().expect("room for the value");
+            assert_ne!(word, 0, "{on:?}: a word is never clear");
+            assert_eq!(WaitOn::unpacked(word), Some(on));
+        }
+        assert_eq!(WaitOn::AppLink(1 << 61).packed(), None);
+        assert_eq!(
+            WaitOn::unpacked(0),
+            None,
+            "CONTROL: the clear word is no handle"
+        );
+        assert_eq!(WaitOn::unpacked(7 << 61), None);
     }
 
     #[cfg(feature = "ws")]

@@ -2292,6 +2292,274 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     });
 }
 
+/// A link taken while a send still holds the parts of the last link of the one row the listener
+/// has room for is refused, as one past `max_faces` is: a row whose last link's parts are held is
+/// not a free place, the read waits for no send, and a face never waits for one
+/// (`Session::row_for`). The client whose face holds the row goes while the test's thread holds
+/// the row's place, and a connection made then is closed, its row passed over, no face up; the
+/// reads, on a thread of their own, return while the place is held. Once the place is let go of,
+/// the next client's link is taken into that row and its face comes up. The order of the locks
+/// bars a read inside a send's hold on one thread, so the reads run on a second thread, joined
+/// inside the hold.
+///
+/// # Control
+///
+/// The first client's face comes up at that row with the place free.
+///
+/// Turned red by a taking that waits for the held place (the read's thread never returns while it
+/// is held), one that writes the link in a row whose last link's parts are held (no row passed
+/// over, or a face up while it is held), one that keeps the connection it has no row for (the
+/// connection never closed), or a row never given again once its parts went (no face up after the
+/// let go). Run under each seed of `SEEDS`, the listener read on the test's own thread.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+#[test]
+fn a_link_taken_while_its_only_row_holds_the_last_links_parts_is_refused_and_the_row_takes_the_next(
+) {
+    /// The reads the read's thread makes at most to reach what it waits for.
+    const READS: usize = 4_096;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| config.max_faces = 1);
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let first = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+        sim.reads_until(&listener, "CONTROL: the first client's face", || {
+            listener.faces_up() == 1
+        });
+
+        let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
+        // The read's thread is handed the session by reference.
+        let session: &IpEngine = &listener;
+        let reads_until = |done: &(dyn Fn() -> bool + Sync)| {
+            for _ in 0..READS {
+                if done() {
+                    break;
+                }
+                let _ = SessionDrive::read(session, false);
+            }
+        };
+        // Dialled once the held face went, and read on the read's thread, which outlives the hold.
+        let refused = std::sync::OnceLock::new();
+        std::thread::scope(|scope| {
+            let held = listener.holding_the_send_place_of(1, || {
+                first.send(super::Command::Close);
+                scope
+                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                    .join()
+                    .expect("the read's thread returns while the place is held");
+                assert_eq!(listener.faces_up(), 0, "the held face went");
+                let refused = refused.get_or_init(|| raw_dial(&endpoint, 4));
+                scope
+                    .spawn(|| reads_until(&|| closed_by_peer(refused)))
+                    .join()
+                    .expect("the read's thread returns while the place is held");
+                assert!(
+                    closed_by_peer(refused),
+                    "the connection the listener has no row for is closed"
+                );
+                assert!(
+                    listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
+                    "the row holding the last link's parts passed over"
+                );
+                // The send that holds the place takes the session's lock here, as a send may.
+                assert_eq!(listener.faces_up(), 0, "no face up while the place is held");
+            });
+            held.expect(
+                "the first client's face holds its link at the first place past the dial role's",
+            );
+        });
+        let second = sim.tcp_stand_in_dialling(host(5), at, 0xc2, WhatAmI::Client);
+        sim.reads_until(&listener, "the next client's face at the row", || {
+            listener.faces_up() == 1
+                && listener.face_phase(1) == Some(wz_session_core::link_life::LinkPhase::Up)
+        });
+        drop(second);
+    });
+}
+
+/// A link taken while a send still holds the parts of the last link of the first free row is
+/// taken into the next free row, at once: the held row is passed over, as it is not a free place
+/// yet (`Session::row_for`), and the read waits for no send. The client whose face holds the first
+/// row goes while the test's thread holds that row's place; the next client's link is taken at
+/// the second row while the place is still held, the reads on a thread of their own, and its face
+/// comes up.
+///
+/// # Control
+///
+/// The first client's face comes up at the first row with the place free.
+///
+/// Turned red by a taking that waits for the held place (the read's thread never returns while it
+/// is held), one that writes the link in the held row (no row passed over, or the face at the first
+/// row), or one that refuses the link though a row is free (no link taken while the place is held).
+/// Run under each seed of `SEEDS`, the listener read on the test's own thread.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+#[test]
+fn a_link_taken_while_the_first_free_row_holds_the_last_links_parts_takes_the_next_row() {
+    /// The reads the read's thread makes at most to reach what it waits for.
+    const READS: usize = 4_096;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| config.max_faces = 2);
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let first = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+        sim.reads_until(&listener, "CONTROL: the first client's face", || {
+            listener.faces_up() == 1
+                && listener.face_phase(1) == Some(wz_session_core::link_life::LinkPhase::Up)
+        });
+
+        let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
+        // The read's thread is handed the session by reference.
+        let session: &IpEngine = &listener;
+        let reads_until = |done: &(dyn Fn() -> bool + Sync)| {
+            for _ in 0..READS {
+                if done() {
+                    break;
+                }
+                let _ = SessionDrive::read(session, false);
+            }
+        };
+        let second = std::thread::scope(|scope| {
+            let held = listener.holding_the_send_place_of(1, || {
+                first.send(super::Command::Close);
+                scope
+                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                    .join()
+                    .expect("the read's thread returns while the place is held");
+                assert_eq!(listener.faces_up(), 0, "the held face went");
+                let second = sim.tcp_stand_in_dialling(host(4), at, 0xc2, WhatAmI::Client);
+                scope
+                    .spawn(|| reads_until(&|| session.face_phase(2).is_some()))
+                    .join()
+                    .expect("the read's thread returns while the place is held");
+                // The send that holds the place takes the session's lock here, as a send may.
+                assert!(
+                    listener.face_phase(2).is_some(),
+                    "the next client's link taken at the second row while the first is held"
+                );
+                assert_eq!(listener.face_phase(1), None, "nothing at the held row");
+                assert!(
+                    listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
+                    "the row holding the last link's parts passed over"
+                );
+                second
+            });
+            held.expect(
+                "the first client's face holds its link at the first place past the dial role's",
+            )
+        });
+        sim.reads_until(
+            &listener,
+            "the next client's face up at the second row",
+            || listener.face_phase(2) == Some(wz_session_core::link_life::LinkPhase::Up),
+        );
+        drop(second);
+    });
+}
+
+/// A link taken off a port whose session is not made, its cookie key not drawn for want of
+/// randomness, takes its face out again with the link closed unread (`Session::begin_handshake`):
+/// no face is left of it, and the row it was given takes the next link. The listener has room for
+/// one face, so a face left of the refused link would refuse the next.
+///
+/// # Control
+///
+/// With randomness to draw a first client's link is taken at that row and its face comes up.
+///
+/// Turned red by a refused taking that leaves its face in the table (the next client never comes
+/// up), keeps its link (the refused connection is never closed), or leaves its row held for the
+/// walk (`PumpRows::hold_face` not told the row went: the walk reaches past the dial role's row). Run under each seed of
+/// `SEEDS`, the listener read on the test's own thread.
+#[cfg(feature = "accept-cookie")]
+#[test]
+fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_next() {
+    use std::sync::atomic::AtomicBool;
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+
+    /// The seed's randomness until the test runs it dry.
+    struct RunsDry {
+        dry: Arc<AtomicBool>,
+        words: super::sim::SeededEntropy,
+    }
+
+    impl EntropySource for RunsDry {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            if self.dry.load(Ordering::SeqCst) {
+                return Err(EntropyUnavailable);
+            }
+            self.words.try_fill_bytes(buf)
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dry = Arc::new(AtomicBool::new(false));
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![format!("tcp/{SESSION_HOST}:0")],
+            max_faces: 1,
+            ..client_config()
+        };
+        let policy = crate::engine::resolve_policy(&config);
+        let listener = IpEngine::open_with_key_ids(
+            sim.ip_links(SESSION_HOST),
+            sim.clock(),
+            RunsDry {
+                dry: dry.clone(),
+                words: sim.entropy_on(SESSION_HOST),
+            },
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
+        super::sim::opened_on(&listener, SESSION_HOST);
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+
+        let first = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+        sim.reads_until(&listener, "CONTROL: the first client's face", || {
+            listener.faces_up() == 1
+        });
+        first.send(super::Command::Close);
+        sim.reads_until(&listener, "the first client's face to go", || {
+            listener.faces_up() == 0
+        });
+        drop(first);
+
+        dry.store(true, Ordering::SeqCst);
+        let refused = raw_dial(&endpoint, 4);
+        sim.reads_until(
+            &listener,
+            "the link whose session is not made to be closed",
+            || closed_by_peer(&refused),
+        );
+        assert_eq!(listener.faces_up(), 0, "no face came up of it");
+        assert_eq!(
+            listener.walked_rows(),
+            1,
+            "the row given the refused link is walked no more: the dial role's row alone"
+        );
+
+        dry.store(false, Ordering::SeqCst);
+        let next = sim.tcp_stand_in_dialling(host(5), at, 0xc2, WhatAmI::Client);
+        sim.reads_until(&listener, "the next client's face at the row", || {
+            listener.faces_up() == 1
+        });
+        drop(next);
+    });
+}
+
 /// A droppable put of a listener with two clients that states an admission retry, made while
 /// another sender holds one face's send place, is offered to the other face, which takes it, and
 /// dropped on the held face alone, the listener opened under `held-publish-drop = held-faces`; its

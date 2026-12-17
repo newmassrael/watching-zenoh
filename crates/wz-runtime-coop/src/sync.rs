@@ -1341,6 +1341,75 @@ impl Drop for Inside<'_> {
     }
 }
 
+/// A face's lock of the raw lock kind `K` names ([`LockKind::PlaceLock`]) over a value of kind
+/// `T` that names its own empty state: the lock under a [`FacePlace`], and the place of a value
+/// that keeps more than a transport or none in no more room than the value (`faces::FaceSite`).
+/// The lock is not reentrant: a try made inside a hold of the place on the same thread finds it
+/// held, whatever the lock is.
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+pub struct PlaceLock<K: LockKind, T: Send + 'static> {
+    place: wz_host_sync::in_place::Mutex<T, K::PlaceLock>,
+}
+
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
+    /// Whether a take of the place can wait for a hold another thread has: the host's lock can,
+    /// a flag of one thread at a time never does.
+    pub const WAITS: bool = <K::PlaceLock as wz_host_sync::RawMutex>::WAITS;
+
+    /// A place that holds `value`.
+    pub fn new(value: T) -> Self {
+        Self {
+            place: wz_host_sync::in_place::Mutex::const_new(
+                <K::PlaceLock as wz_host_sync::ConstRawMutex>::INIT,
+                value,
+            ),
+        }
+    }
+
+    /// `f` on the place's value, waiting for whatever holds it now. A debug build fails a wait
+    /// made under a lock of a later rank ([`HoldRank`]).
+    pub fn with_place<U>(&self, f: impl FnOnce(&mut T) -> U) -> U {
+        let _rank = place_waited::<K, _>(&self.place);
+        f(&mut self.place.lock())
+    }
+
+    /// `f` on the place's value when no other thread holds it now, and wait for nothing: `None`,
+    /// with `f` not run, while another thread holds it or the calling thread is inside a hold of
+    /// it.
+    pub fn try_with_place<U>(&self, f: impl FnOnce(&mut T) -> U) -> Option<U> {
+        let mut place = self.place.try_lock()?;
+        let _rank = place_tried::<K, _>(&self.place);
+        Some(f(&mut place))
+    }
+
+    /// [`Self::with_place`] as a value: the place's value, held until the hold drops, waiting for
+    /// whatever holds it now.
+    #[inline]
+    pub fn hold_place(&self) -> PlaceHold<'_, K, T> {
+        let rank = place_waited::<K, _>(&self.place);
+        PlaceHold {
+            hold: self.place.lock(),
+            _rank: rank,
+        }
+    }
+
+    /// [`Self::hold_place`] that waits for nothing, as [`Self::try_with_place`] finds the place:
+    /// `None` while another thread holds it or the calling thread is inside a hold of it.
+    #[inline]
+    pub fn try_hold_place(&self) -> Option<PlaceHold<'_, K, T>> {
+        let hold = self.place.try_lock()?;
+        let rank = place_tried::<K, _>(&self.place);
+        Some(PlaceHold { hold, _rank: rank })
+    }
+}
+
 /// The transport of one face of a session that keeps one for each face, behind the face's own
 /// lock, of the raw lock kind `K` names ([`LockKind::PlaceLock`]): the place the face policy
 /// keeps for a face, lent under the lock
@@ -1354,7 +1423,7 @@ impl Drop for Inside<'_> {
     any(feature = "alloc", feature = "session-slot")
 ))]
 pub struct FacePlace<K: LockKind, X: Send + 'static> {
-    place: wz_host_sync::in_place::Mutex<Option<X>, K::PlaceLock>,
+    place: PlaceLock<K, Option<X>>,
 }
 
 /// What a lend of a [`FacePlace`] that does not wait came to ([`FacePlace::try_lend`]).
@@ -1380,15 +1449,12 @@ pub enum Lend<U> {
 impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// Whether a take of the place can wait for a hold another thread has: the host's lock can,
     /// a flag of one thread at a time never does.
-    pub const WAITS: bool = <K::PlaceLock as wz_host_sync::RawMutex>::WAITS;
+    pub const WAITS: bool = PlaceLock::<K, Option<X>>::WAITS;
 
     /// A place that holds no transport yet.
     pub fn empty() -> Self {
         Self {
-            place: wz_host_sync::in_place::Mutex::const_new(
-                <K::PlaceLock as wz_host_sync::ConstRawMutex>::INIT,
-                None,
-            ),
+            place: PlaceLock::new(None),
         }
     }
 
@@ -1405,8 +1471,7 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// `f` on the place itself, waiting for whatever holds it now: a change of the transport
     /// made together with what lies beside the place, with no holder of the transport between.
     pub fn with_place<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> U {
-        let _rank = place_waited::<K, _>(&self.place);
-        f(&mut self.place.lock())
+        self.place.with_place(f)
     }
 
     /// `f` on the place itself as a lend of it, waiting for whatever holds it now: a try made from
@@ -1437,9 +1502,7 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// must not wait for the face (one that holds the session's lock) puts in the place or takes
     /// out of it goes through here.
     pub fn try_with_place<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> Option<U> {
-        let mut place = self.place.try_lock()?;
-        let _rank = place_tried::<K, _>(&self.place);
-        Some(f(&mut place))
+        self.place.try_with_place(f)
     }
 
     /// Lend the transport to `f`, waiting for whatever holds the face now; `None`, with `f` not
@@ -1455,32 +1518,26 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// hold drops, waiting for whatever holds the face now. A debug build fails a wait made under
     /// a lock that bars one, as [`Self::lend`] does.
     #[inline]
-    pub fn hold_place(&self) -> PlaceHold<'_, K, X> {
-        let rank = place_waited::<K, _>(&self.place);
-        PlaceHold {
-            hold: self.place.lock(),
-            _rank: rank,
-        }
+    pub fn hold_place(&self) -> PlaceHold<'_, K, Option<X>> {
+        self.place.hold_place()
     }
 
     /// [`Self::hold_place`] that waits for nothing, as [`Self::try_with_place`] finds the place:
     /// `None` while another thread holds it or the calling thread is inside a hold of it.
     #[inline]
-    pub fn try_hold_place(&self) -> Option<PlaceHold<'_, K, X>> {
-        let hold = self.place.try_lock()?;
-        let rank = place_tried::<K, _>(&self.place);
-        Some(PlaceHold { hold, _rank: rank })
+    pub fn try_hold_place(&self) -> Option<PlaceHold<'_, K, Option<X>>> {
+        self.place.try_hold_place()
     }
 }
 
-/// A hold of a [`FacePlace`]'s values as a value of its own ([`FacePlace::hold_place`]): the
+/// A hold of a [`PlaceLock`]'s value as a value of its own ([`PlaceLock::hold_place`]): the
 /// place's lock, let go of as it drops.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
-pub struct PlaceHold<'a, K: LockKind, X: Send + 'static> {
-    hold: wz_host_sync::in_place::MutexGuard<'a, Option<X>, K::PlaceLock>,
+pub struct PlaceHold<'a, K: LockKind, T: Send + 'static> {
+    hold: wz_host_sync::in_place::MutexGuard<'a, T, K::PlaceLock>,
     /// Dropped last, once the hold is let go of.
     _rank: RankHeld,
 }
@@ -1489,11 +1546,11 @@ pub struct PlaceHold<'a, K: LockKind, X: Send + 'static> {
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
-impl<K: LockKind, X: Send + 'static> core::ops::Deref for PlaceHold<'_, K, X> {
-    type Target = Option<X>;
+impl<K: LockKind, T: Send + 'static> core::ops::Deref for PlaceHold<'_, K, T> {
+    type Target = T;
 
     #[inline]
-    fn deref(&self) -> &Option<X> {
+    fn deref(&self) -> &T {
         &self.hold
     }
 }
@@ -1502,9 +1559,9 @@ impl<K: LockKind, X: Send + 'static> core::ops::Deref for PlaceHold<'_, K, X> {
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
-impl<K: LockKind, X: Send + 'static> core::ops::DerefMut for PlaceHold<'_, K, X> {
+impl<K: LockKind, T: Send + 'static> core::ops::DerefMut for PlaceHold<'_, K, T> {
     #[inline]
-    fn deref_mut(&mut self) -> &mut Option<X> {
+    fn deref_mut(&mut self) -> &mut T {
         &mut self.hold
     }
 }

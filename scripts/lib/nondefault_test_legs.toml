@@ -8677,6 +8677,22 @@
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 tx-lend-only" = ""
 
+# The same egress gate in a build that cuts a message too long for a frame into a chain
+# (`transport-fragmentation`): the leg below has none, so the put promised room for a chain and
+# a pass of a chain run here, where the leg below runs the long put a build without it refuses.
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba" = "wz-session-core|hook|session_actions::bundle_tests::egress_gate::|"
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-linkstate" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-request" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-response" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-interest" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-subscriber" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba reply-egress-gate" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba transport-fragmentation" = ""
+
 # The egress gate a link's owner installs on everything the link sends
 # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
 # send it refuses is not written and the same send it admits is, a key named by an id the link
