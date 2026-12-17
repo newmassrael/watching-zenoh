@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the session-core test build red: a begun get's request id is read through its method.
+'''
+changes = '''
+- session_tables/tests.rs: five query.request and snapshot.request reads become .request(), the method 3f44c85a3b put in place of the field.
+'''
+verification = '''
+- the test passed in the default and liveliness-get forms; clippy session-core all targets rc0; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- none.
+'''
