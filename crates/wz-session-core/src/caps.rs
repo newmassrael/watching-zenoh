@@ -161,7 +161,7 @@ const _: () = assert!(
 );
 
 /// The rows of each table of a session whose memory is committed at its open, in a build that commits
-/// a reservation in two steps (`commit-rows`, [`crate::late_commit`]): the rest of each table is
+/// a reservation in two steps (`commit-rows`, [`wz_heap::late_commit`]): the rest of each table is
 /// committed a chunk at a time as its rows are first used. The default is every row. It sizes no
 /// table, and is read only by a build with that feature: a build without it that states a count does
 /// not compile.

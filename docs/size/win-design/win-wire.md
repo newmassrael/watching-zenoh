@@ -385,7 +385,9 @@ construction: the reference holds every place through one allocator of four func
 is that allocator's shape with no free list search. Per message: none on the data path (a place is taken at a
 declaration or a link's open). Estimate -2,500 to -3,800 B api in the heap and -300 to -500 B in the region
 job, client -1,000 to -1,400, **R**. The register's
-`left-heap` (unowned) and `D5-left`'s heap half (owner no longer live) fold into it.
+`left-heap` (unowned) and `D5-left`'s heap half (owner no longer live) fold into it. The step's design is
+`docs/size/steps/one-store-of-chunks.md`: read in the code, `object_slot::Lender` and
+`process_pool::Reserved` hold no store of their own and stay (its section 1).
 
 ## 8. The coverage sums
 
@@ -423,7 +425,7 @@ named in two rows is split between them, never counted twice.
 |  |  |  |  | WW-E, its life half | unowned | -700 / -1,200 |
 | handshake | 6,568 | 4,378 | +2,190 | WW-E, its handshake half | unowned | -1,500 / -2,190 |
 | region and close | 3,724 | 0 | +3,724 | OC1-OC4 | session-open | -1,000 / -1,800 |
-|  |  |  |  | WW-H, the arena's lenders | unowned | -300 / -500 |
+|  |  |  |  | WW-H, the arena's lenders | session-open-s1c-1216 | -300 / -500 |
 |  |  |  |  | the session's end a Close a face | readturn | -300 / -600 |
 | scouting and interfaces | 2,698 | 723 | +1,975 | WW-S | unowned | -800 / -1,500 |
 | lease | 1,904 | 1,812 | +92 | irb-R2 | drv-wait | -0 / -92 |
@@ -462,7 +464,7 @@ are measured, not before (**M**).
 
 | job | wz | bound | over | step | owner | estimate |
 |---|---:|---:|---:|---|---|---:|
-| heap | 5,917 | 1,521 | +4,396 | WW-H | unowned | -2,500 / -3,800 |
+| heap | 5,917 | 1,521 | +4,396 | WW-H | session-open-s1c-1216 | -2,500 / -3,800 |
 
 ### 8.4 The four areas
 

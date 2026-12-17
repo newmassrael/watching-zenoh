@@ -46,6 +46,8 @@ use crate::prelude::*;
 use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
+#[cfg(feature = "advanced-recovery")]
+use wz_heap::chunks::ChunkId;
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "engine-host")]
 use wz_session_core::bounded::left_empty;
@@ -53,8 +55,6 @@ use wz_session_core::bounded::left_empty;
 use wz_session_core::cache_chunk::CacheTable;
 #[cfg(feature = "engine-host")]
 use wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
-#[cfg(feature = "advanced-recovery")]
-use wz_session_core::chunks::ChunkId;
 
 mod sources;
 

@@ -2221,8 +2221,8 @@ mod tests {
     /// reply that lies whole (`whole_parts`), or a reply lent with no room for its copy.
     #[test]
     fn a_reply_lent_walked_is_read_whole_from_a_copy_held_for_the_call() {
+        use wz_heap::chunks::{ChunkId, ChunkSpan};
         use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
-        use wz_session_core::chunks::{ChunkId, ChunkSpan};
         let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
         let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
         let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");
