@@ -6,3 +6,9 @@ commit = "83615528d89200b9791c0acbae4eec0c8e702382"
 base = "624236d748b6143cffa250a5417225e34b4c427e"
 machine = "mf977c53d872e"
 at = 1797535900
+
+[return]
+reason = "conflict"
+detail = "crates/wz-runtime-coop/src/transport/state.rs deploy/size-steps/register/WW-ROW-R3b.toml docs/size/steps/ww-u-row.md"
+report = "m4ebcafa55b94:0000002721-90d4c48ff487/attempt-1.log"
+at = 1797543193
