@@ -2251,9 +2251,10 @@ mod held_by_threads_tests {
         let conduit = Kind::own_lock(0_u64);
         let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let held = &conduit;
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                Kind::with_own(&conduit, |frames| {
+            scope.spawn(move || {
+                Kind::with_own(held, |frames| {
                     held_tx.send(()).expect("the taker waits");
                     go_rx.recv().expect("the taker lets the holder go");
                     *frames += 1;
