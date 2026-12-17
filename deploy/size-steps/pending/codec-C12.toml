@@ -1,4 +1,0 @@
-step = "codec-C12"
-change = "I8b9ed815cad8523ab70447a4e888ad956bcafbac"
-commit = "fb57614a125d5623db59717bce91f3ad828506f7"
-unmeasured = "landed in the SCE pin move fb57614a12 before the size verdict tool existed; its bytes are inside that pin move's measurement and cannot be separated"
