@@ -537,37 +537,87 @@ pub fn wire_legality(
 /// cannot take would stand there for good. Every one is carried while the peer's role has not
 /// arrived.
 ///
-/// Written as that reading of the table by pairs of roles, so a send reads no table: a router
-/// carries nothing to any peer, which stands south of it or, a router, ignores what it asks; a
-/// peer beside a peer carries what the two policies say; any other pair carries all but an
-/// Interest for what stands now that asks for more than tokens, which every receiver drops.
+/// Read as that table by pairs of roles: a router carries nothing to any peer, which stands south
+/// of it or, a router, ignores what it asks; a peer beside a peer carries what the two policies
+/// say; any other pair carries all but an Interest for what stands now that asks for more than
+/// tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
+/// things a link may be sent ([`InterestSent::place`]), worked out when the crate is built
+/// ([`carried_by`]).
 pub const fn carries_interest(
     own: WhatAmI,
     peer: Option<WhatAmI>,
     sent: InterestSent,
     asks: PeerAsks,
 ) -> bool {
-    use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
     let Some(remote) = peer else {
         return true;
     };
-    if stands_north_of(own, peer) {
+    if matches!(own, WhatAmI::Router) || stands_north_of(own, peer) {
         return false;
     }
-    let beside_peer = matches!((own, remote), (WhatAmI::Peer, WhatAmI::Peer));
-    let end_taken = !beside_peer || matches!(asks.ends, PeerEndsAsksOnPeers::Always);
-    match (own, sent) {
-        (WhatAmI::Router, _) => false,
-        (_, InterestSent::Final) => end_taken,
-        (
-            _,
-            InterestSent::Ask {
+    let mask = if matches!((own, remote), (WhatAmI::Peer, WhatAmI::Peer)) {
+        use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+        match (asks.entities, asks.ends) {
+            (E::Never, F::Never) => BESIDE_PEER[0],
+            (E::Never, F::Always) => BESIDE_PEER[1],
+            (E::WhenARouter, F::Never) => BESIDE_PEER[2],
+            (E::WhenARouter, F::Always) => BESIDE_PEER[3],
+        }
+    } else {
+        ELSEWHERE
+    };
+    mask >> sent.place() & 1 != 0
+}
+
+impl InterestSent {
+    /// Its place among the 17 things a link may be sent, the bit of it in a mask of them
+    /// ([`carries_interest`]): an Interest by its four answers, `current` lowest, and the Final
+    /// last.
+    pub const fn place(self) -> u32 {
+        match self {
+            Self::Ask {
                 current,
                 future,
                 entities,
                 tokens,
-            },
-        ) => {
+            } => {
+                current as u32
+                    | (future as u32) << 1
+                    | (entities as u32) << 2
+                    | (tokens as u32) << 3
+            }
+            Self::Final => 16,
+        }
+    }
+
+    /// The one at `place` ([`Self::place`]), the Final for every place past the Interests'.
+    pub const fn at(place: u32) -> Self {
+        if place >= 16 {
+            return Self::Final;
+        }
+        Self::Ask {
+            current: place & 1 != 0,
+            future: place & 2 != 0,
+            entities: place & 4 != 0,
+            tokens: place & 8 != 0,
+        }
+    }
+}
+
+/// Whether a link from a peer or a client that does not stand north of its peer carries `sent`:
+/// beside a peer (`beside_peer`) as the session's policies `asks` say, elsewhere all but what
+/// every receiver drops. An Interest for what is declared later goes only where its Final is taken.
+const fn carried_by(beside_peer: bool, asks: PeerAsks, sent: InterestSent) -> bool {
+    use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
+    let end_taken = !beside_peer || matches!(asks.ends, PeerEndsAsksOnPeers::Always);
+    match sent {
+        InterestSent::Final => end_taken,
+        InterestSent::Ask {
+            current,
+            future,
+            entities,
+            tokens,
+        } => {
             let taken = if beside_peer && entities {
                 !current || matches!(asks.entities, PeerAsksPeersEntities::WhenARouter)
             } else {
@@ -577,6 +627,43 @@ pub const fn carries_interest(
         }
     }
 }
+
+/// The mask of what [`carried_by`] carries, one bit at each place ([`InterestSent::place`]).
+const fn carried_mask(beside_peer: bool, asks: PeerAsks) -> u32 {
+    let mut mask = 0;
+    let mut place = 0;
+    while place <= 16 {
+        if carried_by(beside_peer, asks, InterestSent::at(place)) {
+            mask |= 1 << place;
+        }
+        place = place.wrapping_add(1);
+    }
+    mask
+}
+
+/// The masks of a peer beside a peer, by `peer-asks-peers-entities` and then
+/// `peer-ends-asks-on-peers`, `never` first in each.
+const BESIDE_PEER: [u32; 4] = {
+    use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+    const fn beside(entities: E, ends: F) -> u32 {
+        carried_mask(true, PeerAsks { entities, ends })
+    }
+    [
+        beside(E::Never, F::Never),
+        beside(E::Never, F::Always),
+        beside(E::WhenARouter, F::Never),
+        beside(E::WhenARouter, F::Always),
+    ]
+};
+
+/// The mask of every other pair a link may carry an Interest on, which no policy moves.
+const ELSEWHERE: u32 = carried_mask(
+    false,
+    PeerAsks {
+        entities: crate::policy::PeerAsksPeersEntities::Never,
+        ends: crate::policy::PeerEndsAsksOnPeers::Never,
+    },
+);
 
 /// The interest id the envelope of a declaration sent for `cause` over `face` carries, under
 /// the session's `initial-push-interest-id` `policy`: the one rule of it.
@@ -845,6 +932,17 @@ mod tests {
             );
         }
     }
+    /// Each of the 17 things a link may be sent has a place of its own, and the one at a place is
+    /// the one that has it, so a mask read at a place reads what was sent. Turned red by a place
+    /// two answers share, or by `InterestSent::at` reading a bit `place` does not write.
+    #[test]
+    fn each_thing_sent_has_a_place_of_its_own() {
+        for place in 0..=16 {
+            assert_eq!(InterestSent::at(place).place(), place, "{place}");
+        }
+        assert_eq!(InterestSent::at(17), InterestSent::Final);
+    }
+
     /// The rule a link reads is the table's, for every pair of roles, a peer whose role has not
     /// arrived, every Interest and Final and every value of the two policies: carried where the
     /// sender does not stand north of the peer and its receiver takes what is sent, and an
