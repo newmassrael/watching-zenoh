@@ -2026,9 +2026,9 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
-    // Read for its length alone. One whose extension chain must be refused ends the session, as
-    // any message's does.
-    if passed_over && !message.ext_admission().is_refusal() {
+    // Read for its length alone. One whose extension chain must be refused ended the read above,
+    // and with it the session, as any message's does.
+    if passed_over {
         let outcome = if silent {
             DriverLoopOutcome::HandshakeStrayIgnored
         } else {
