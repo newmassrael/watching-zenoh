@@ -41,11 +41,16 @@ subscriber judges the rows that deliver to own subscribers; a link that comes up
 group asked or left, judge every row, as now. A prepared put is forgotten with its row's verdict,
 not with every row's.
 
-Deleted: the walk of `kept_write_filter_rows` in `publish_verdicts_at` at every let-go, the
-`VerdictInputs` comparison that decides it, and `PreparedPuts::forget_all` (each row's is
-forgotten with its verdict). Red test first: a session with no write filter declares and
-undeclares a subscriber with no verdict written (red while the let-go walks the rows); a
-declaration of a peer that meets one filter's key writes that filter's verdict alone.
+Done on the session's own side (branch `decl-d2-1217`): a write of the tables that a verdict reads
+owes the verdicts of the rows it meets (`SessionTables::take_owed_verdicts`), and a let-go whose
+`VerdictInputs` stand judges those rows alone, each one's plan and prepared put forgotten alone
+(`PreparedPuts::forget`). Deleted: the session's declared epoch and subscribers' epoch from
+`VerdictInputs` (so an own declaration no longer walks every row nor forgets every prepared
+put), `SessionTables::declared_epoch`, and `EngineHalf::republish` (each per-row write owes its
+row). Red test: `a_declaration_of_the_session_judges_the_filters_it_moves_alone`.
+
+Left: a peer's declaration still moves `PeerDeclarations::written`, which walks every row and
+forgets every prepared put; judging the rows its key meets is the next part of this step.
 
 Expected (**E**): about -1,000 a `declare-pub`, -250 a `declare-sub` or `declare-qbl`.
 
