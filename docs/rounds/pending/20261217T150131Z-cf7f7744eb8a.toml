@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI, OI-2 addendum: ZeroEmpty is implemented only through a macro that names every field and requires each field to be ZeroEmpty.
+'''
+changes = '''
+- zero_empty! names every field without .. and asks each field for ZeroEmpty, so a missing field or a non-zero empty value fails to compile; no bytes.
+- The seven OI-2 types use it in place of hand impls.
+'''
+verification = '''
+- three doc tests (two compile_fail) and named lib tests passed; clippy across forms rc0; static gates rc0.
+- Kind: structural replacement OI, step OI-2.
+'''
+carry = '''
+- about seventy hand impls of ZeroEmpty remain; a gate against hand impls (own-kernel).
+'''
