@@ -1083,7 +1083,8 @@ impl ExecutorState {
             chunks: Mutex::new(RefCell::new(Vec::new())),
         })
         .ok()?;
-        let taking: NonNull<dyn TakesMemory> = wz_heap::Block::into_raw(taking);
+        let taking = wz_heap::Block::into_raw(taking);
+        let taking: NonNull<dyn TakesMemory> = taking;
         let mut state = Self::over(Cells::Store(store), None, &MANY_CELLS);
         // SAFETY: the place `into_raw` answered for the block just made, viewed as the cells that
         // take memory, and owned by nothing else.
