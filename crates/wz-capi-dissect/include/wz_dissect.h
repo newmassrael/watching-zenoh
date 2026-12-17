@@ -481,7 +481,8 @@
  *                "header":[{"name":"mark","offset":0,"bytes":2,"value":N},...],
  *                "chunk_bytes":N,"crc_stated":N,"crc_computed":N,"crc_error":false,
  *                "stream":[{"name":"origin","value":N}],
- *                "transfer":N,"whole_bytes":N,"chunk_offset":N,
+ *                "transfer":N,"begun":{"at":AT},
+ *                "whole_bytes":N,"chunk_offset":N,
  *                "unjoined":null,"place":"continuing",
  *                "missing_ranges":[[from,to],...],"out_of_order":false,
  *                "overlap":false,
@@ -515,6 +516,31 @@
  * the counter is judged once per joined message. A transfer that never
  * completes yields no message. `segment` and everything in it can change in an
  * issued row (see the list of revisable cells).
+ *
+ * WHERE ITS TRANSFER BEGAN, since revision 103 (row-facts 44). A number is used
+ * again, so two transfers of one stream can have the same `transfer`; `begun`
+ * tells them apart. It is `null` on a piece that joined none (its `unjoined`
+ * says why), and on every other the same value on every piece of one transfer,
+ * the `begun` a row of the transfers document has:
+ *
+ *     AT is   {"packet":P,"record":R,"time_ns":T}   the first piece of it seen:
+ *             the packet that completed that piece's row, the piece's place in
+ *             the row's batch, from 0, and the capture's instant for it
+ *             (`null` without one)
+ *             {"packet":P,"record":R,"time_ns":T,"seq":S}   from a live handle,
+ *             whose rows have numbers: a reading of one file numbers none, so
+ *             the two kinds of document agree on the first three
+ *             null   where it is not known
+ *
+ * A transfer whose first piece the capture never held begins at the first it
+ * did, and `missing_ranges` says what was before it. Where this reader itself
+ * did not have every row before that piece (a ceiling let go of one no walk had
+ * read, or its bytes were not to be had) and the piece is not the front of its
+ * message, the transfer may have begun there, and `at` is `null`: compare such a
+ * piece with nothing. `seq` is the number the row had; it stands when the handle
+ * has let go of the row, as a `request_seq` does not. Two transfers of one
+ * number that began in two Frames of one packet, each with another between them,
+ * have one `at` from a file.
  *
  * WHAT ENDED A TRANSFER, and a query's final, at field-document revision 66.
  * Every ended transfer says what ended it:
@@ -555,6 +581,7 @@
  *                "channel":"pieces","class":"piece",
  *                "id_count":N,"id_sender":N,
  *                "roles":[{"role":"id","value":N,"called":null},...],
+ *                "begun":{"at":AT},"transfer_row":N,
  *                "answered_as":null,"offer_seen":true,
  *                "target_keyexpr":"demo/pose","target_cause":null,
  *                "fault":null,"place":"continuing",
@@ -604,6 +631,19 @@
  * `target_keyexpr` is the key the transfer's message is read under as far as
  * the rows up to this one say, or `null` with its `target_cause` as in `joined`
  * below; both are `null` where the protocol names no targets.
+ *
+ * Since revision 103 (row-facts 44) it says which transfer the message is of.
+ * `begun` is where that transfer began, in the shape a `segment`'s has: the
+ * `begun` of its row in the transfers document (wz_dissect_pcap_transfers,
+ * wz_dissect_live_transfers_since), value for value, on every message of it
+ * whichever side sent it. `offer_seen` `false` says what went before is not
+ * known. `transfer_row` is the `transfer_row` of that row: join on it and not on
+ * the number and the place between two ends. It is `null` once the table has let
+ * the row go (its `let_go` counts those), and `begun` stands; a row written
+ * while the table had it keeps the number, which then names a row the table
+ * tells `gone`. Both are `null` on a message of no transfer: a payload that is
+ * none of the channel's, and one that names another sender than its offer did or
+ * answers nothing seen.
  *
  * A transfer is told by the flow its messages travelled, the direction its
  * sender's did, the protocol and the number. `joined` is the message, on the
@@ -1388,7 +1428,8 @@
  * entries); to every integer of a `segment` block (keys that exist from field
  * document 59 and take the rule from their first appearance: a header field of
  * a declared segment profile is up to eight bytes wide) and of a
- * `transfer_message` block (from field document 100, likewise); to the `expected_sn`
+ * `transfer_message` block (from field document 100, likewise), but for the
+ * `transfer_row` and, of a `begun`, all but the `time_ns`, which count; to the `expected_sn`
  * and `received_sn` of a row's `chain` (keys that exist from field document 62
  * and take the rule from their first appearance: a sequence number is as wide
  * as the session's ring); to the `first_sn`, `last_sn` and `keyexpr_id` of a
@@ -1993,7 +2034,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":102,"key":"kind","values":[...],
+ *     {"name":"fields","revision":103,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -4234,9 +4275,9 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * says of each message which transfer it is of; this says of each transfer
  * what became of it:
  *
- *     {"document":{"name":"transfers","revision":4},"ok":true,
+ *     {"document":{"name":"transfers","revision":5},"ok":true,
  *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
- *         "id":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
+ *         "id":N,"transfer_row":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
  *         "offer":SAID,"offer_seen":true,
  *         "receivers":[{"receiver":N,"offer_seen":true,
  *                       "ended_as":"released","reopened":0,
@@ -4258,6 +4299,10 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * whose sender is at `sender_end` (`a`, the flow's `low` end, or `b`). Rows
  * stand in the order the transfers began. An `id` is `null` for a protocol
  * whose messages state none, and a number used again is another row.
+ * `transfer_row` (since revision 5) is the name the field document's
+ * `transfer_message` blocks give this row, for the same capture under the same
+ * declarations: the row's place, from 1, in the order the transfers began, those
+ * let go of counted. `begun` is the same value there.
  *
  * WHAT WAS SAID AND WHAT IS JUDGED are kept apart. `offer`, `receivers`, `end`
  * and `abort` are the messages' own words: `at` is where the last of them
@@ -7492,7 +7537,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":102,"key":"state",
+ *     "value_families":[{"name":"fields","revision":103,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -9247,7 +9292,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  * `window.through_seq` the last document gave you; where `window.whole` is
  * true, replace what you hold.
  *
- *     {"document":{"name":"transfers","revision":4},"ok":true,
+ *     {"document":{"name":"transfers","revision":5},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
  *                    ...},...],
@@ -9256,7 +9301,13 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  *
  * Each row has the `list_id` of its flow's list and each AT the `seq` of its
  * row, the numbers this handle's other documents give them; a `seq` is
- * `null` once the handle has let go of that row. A step reads only what
+ * `null` once the handle has let go of that row, but for the `seq` of `begun`,
+ * which since revision 5 stands: `begun` is what tells a transfer from another
+ * of its number, here and in the field documents' rows. Join a field document's
+ * row on `transfer_row`; `row_id` is for this table's own changes. Where a
+ * later packet changes the order the messages are read in, the numbers can
+ * move, and both sides are told: the row here again, the field document's under
+ * `revised`. A step reads only what
  * arrived since the last: the handle judges the messages once for a
  * declaration text, for this document and its field documents alike. Another
  * text is another table, written whole.
@@ -9455,6 +9506,15 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *                                              trimmed: the same
  *     /above_transport/carried[]/closes and    the same, for a final or a
  *     /above_transport/carried[]/answers       response that arrived in fragments
+ *     /carried[]/segment and                   a message split over samples some
+ *     /carried[]/transfer_message (and under   of which were trimmed: here it is
+ *     /above_transport/carried[]), each its    of the transfer they began and
+ *     whole subtree                            `begun` says where; there the
+ *                                              first held begins it, `begun.at`
+ *                                              is `null` unless a transfer begins
+ *                                              with such a message, and
+ *                                              `transfer_row` is `null` on every
+ *                                              row once a list was trimmed
  *
  * and /carried[]/e2e, whose counters this function keeps across a trim like the rest
  * (see WHAT A CALL COSTS): a slot's verdict depends on the frames of its slot
