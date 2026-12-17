@@ -1,0 +1,168 @@
+# Generated output is made where it is used, not merged
+
+Status: design, 2026-12-17, owner decision of the same day given through the coordinator:
+generated output that every landing must merge again is the root cause of the landing queue's low
+throughput, and no generated artifact is to be a merge surface. Section 6 is the order of the
+steps; each is one branch from origin/main, keeps the four size images unchanged (it is build
+plumbing: the bytes compiled are the same) and leaves its gates green.
+
+## 1. The measure
+
+The non-merge commits of origin/main in the seven days to 2026-12-17: 711, of which 135 are the
+landing's derive commits ("File the landed item's round, ABI numbers and test records"). Changes
+to each generated path, by lane commits and by derive commits:
+
+| Path | lanes | derives |
+|---|---:|---:|
+| `deploy/fixtures/manifests/**` (file changes) | 1988 | 0 |
+| `deploy/size-steps/register/*` | 262 | 0 |
+| `deploy/size_register.toml` | 218 | 0 |
+| `out/wz-codecs/**` | 133 | 1 |
+| `crates/wz-conformance-build/statement_vectors.json` | 113 | 0 |
+| `out/wz-session-core/**` | 110 | 66 |
+| `crates/wz-conformance-build/src/items_generated.rs` | 104 | 0 |
+| `deploy/Kconfig.capabilities` | 80 | 0 |
+| `crates/wz-session-core/src/policy_generated.rs` | 67 | 0 |
+| `deploy/Kconfig.policies` | 57 | 0 |
+| `deploy/wz-config.schema.json` | 51 | 0 |
+| `docs/size/README.md` | 48 | 68 |
+| `out/wz-keyexpr-match/**` | 38 | 0 |
+| `deploy/Kconfig.limits` | 28 | 0 |
+| `configs/zenoh-c_defconfig`, `configs/zenoh_defconfig` | 27 each | 0 |
+| `deploy/size_ledger.json` | 25 | 0 |
+| `crates/wz-session-core/src/{limits,caps,caps_binding}_generated.rs` | 19, 15, 13 | 0 |
+| `crates/wz-capi-pico/src/revision_generated.rs` | 0 | 62 |
+| `crates/wz-capi-pico/src/capabilities_generated.rs` | 0 | 38 |
+| `deploy/nodes/generated/*`, `seams/*_generated/**`, `zenoh_calibration_generated.rs` | 0 | 0 |
+
+The merges that failed on 2026-12-17 failed in `policy_generated.rs`, `statement_vectors.json`,
+`capabilities_generated.rs`, `revision_generated.rs`, the size register, and on
+`out/wz-session-core/*_sm.rs` read as stale by `out_source_hash_gate.py`.
+
+## 2. How a generated file stops a merge
+
+Three ways, and the structure already built (`derived_merge.py`, the `[land] derive` actions,
+docs/design/merge-conflict-structure.md S1) answers each only in part:
+
+- M1. Both sides commit the file. A file derived from a shared input (`deploy/wz-config.toml`)
+  is written again by every lane that moves the input, so two lanes meet in it though their
+  inputs merge. The `wz-derived` driver derives it again from the merged tree, but only in a
+  clone that registered the driver, only where the generator's inputs merged and its tools
+  (the pinned kconfiglib) are there, and a digest file such as the statement vectors changes on
+  every line at once.
+- M2. Two lineages each derive. The landing writes a derive output (`abi-file`,
+  `regen-codegen`) on main; a branch started from a tree that was merged and derived elsewhere (a
+  verification tree that ran `abi_register.py generate`) holds another copy. `landing_derived`
+  leaves out every output an input pattern covers and every pattern output, so
+  `revision_generated.rs`, `capabilities_generated.rs` and `out/**` have no driver in a
+  session's clone; only the integrator settles them (bx RFC 0024, 4.5a).
+- M3. A merged tree is read before it is derived. The coordinator verifies a lane merged onto
+  main before the landing derives it; every gate that holds a generated file to its inputs
+  (`wz_config.py --check`, `abi_register.py --check`, `out_source_hash_gate.py`, Layer B2) is red
+  there on a file nobody edited.
+
+A file that is not in the tree is in none of the three.
+
+## 3. The rule
+
+A generated file is a function of its inputs, and the step that reads it makes it:
+
+- Rust a crate compiles: the crate's build script, into `OUT_DIR`, from the inputs, with
+  `cargo:rerun-if-changed` on each. A build script is Rust and runs no interpreter, so no build
+  (no_std and MCU targets, the Windows DLL, the Zephyr Rust application) gains a requirement.
+- An oracle a test compares against: made by the test, from the other implementation, when it
+  runs (the differential form). The test declares what it reads (`wz_codegen_build::data`).
+- A file a package ships (a C header, the config schema): made by the package step, which
+  already rewrites what it ships (`capi_headers.py`).
+- A file a tool reads (a Kconfig tree, a defconfig): made by the tool in memory or in a scratch
+  directory before it reads it.
+- Output whose generator is not part of a build (SCE's `sce-codegen`, an upstream measurement):
+  committed, written only by the landing's derive, never by a lane, merged by keeping main's copy
+  in every clone, and derived before anything verifies a merged tree.
+
+A digest of the inputs is committed only where a gate must name staleness without the generator;
+SCE's source-hash header in `out/**` is the one such digest, and it is SCE's.
+
+Constraints kept by every step: the SCE ownership of `out/**` and of the headers SCE emits; what
+the release package ships (it is built by the package step, which makes what it ships); no_std and
+MCU builds (no interpreter, no network, no file outside the checkout); the hooks and gates of
+section 5.
+
+## 4. Inventory
+
+Class: (a) made at build, test or use time; (b) committed but merge-free; (c) committed as now,
+for the reason given.
+
+| Files | Generator and inputs | Readers | Why committed today | Class |
+|---|---|---|---|---|
+| `crates/wz-conformance-build/statement_vectors.json` | `wz_config.py --emit statement-vectors`; the declaration | one test of wz-conformance-build (`include_str!`) | the test read it at compile time | (a) test time: the test runs the emitter (step 1) |
+| `crates/wz-capi-pico/src/{revision,capabilities}_generated.rs`, `crates/wz-capi-c/src/revision_generated.rs` | `abi_register.py` (`abi-file` at landing, `generate` in a verification tree); `docs/abi/<family>/register.toml` and `docs/abi/pending/*.toml` | the two ABI crates (`include!`), `wz-cdylib-build/src/pico.rs`, `pico_windows_package.py`, `capi_abi_baseline_gate.py`, `pico-compare.sh` | builds read them; numbers are the landing's | (a) build script of each ABI crate reads the register and numbers the pending records as `generate` does (step 2) |
+| `crates/wz-capi-core/include/zext/revision.h`, `crates/wz-capi-c/include/wz_capi_c_revision.h` | `abi_register.py`; the register | C programs compiled against `include/`, the package (`capi_headers.py stage`), the baselines | a C compile has no build script | (c) committed, landing-only writer; M2 closed by a keep-main merge in every clone (step 3) |
+| `docs/abi/<family>/register.toml`, baselines | `abi-file` at landing | `abi_register.py`, the baseline gate, manuals | it is the record, not a derivation | (c) as now |
+| `deploy/fixtures/manifests/synthetic/**`, `index.json` | `wz_package.py --write-fixtures`; the declaration, the entry | `wz_package.py --check-fixtures` (selftest) and, by the README, a consumer's reader of `wz-target-manifest.json` | the corpus is the contract two readers are held to | (a) made by the selftest in a scratch directory and published on demand (`--write-fixtures DIR`); `measured/**` stays, it is a record (step 4, after Q2) |
+| `crates/wz-session-core/src/{caps,caps_binding,limits,feature_bits,policy}_generated.rs`, `crates/wz-quic/src/limits_generated.rs`, `crates/wz-conformance-build/src/items_generated.rs`, `crates/wz-session-core/src/static_key_ids/*_generated.rs` | `wz_config.py --write`; the declaration (and `static_key_ids/fixture.json`) | the crates (`#[path]`, `include!`), `wz-capi-pico/src/version_info.rs` (`include_str!` of the items), `feature_gate_diagnostic.py`, `tools/wz-verify` gates `policy_read_gate`, `limit_read_gate`, `mutation_ratchet_gate`, `text.rs` | a cargo build cannot run the Python generator | (a) a build-dependency crate that reads the declaration and writes `OUT_DIR`, one output a step, each held byte for byte to the Python emit until that emitter is removed (step 5, after Q1) |
+| `deploy/Kconfig`, `deploy/Kconfig.{axes,capabilities,limits,policies}`, `configs/{zenoh,zenoh-c,zenoh-pico}_defconfig`, `deploy/wz-config.schema.json`, `deploy/zephyr-admin-node/{Kconfig.axes,Kconfig.policies,wz_axes.cmake}`, `scripts/lib/lane_forms_derived.toml` | `wz_config.py --write`; the declaration | kconfiglib in the scripts, the Zephyr build (`rsource`, `include`), workflows and lanes that name a defconfig, the package (schema), `zephyr_board_table_gate`, `verify_plan.py`, `run-ci.sh` | a Kconfig or CMake reader opens a file | (a) each reader makes it: the scripts in a scratch tree, the Zephyr CMake before `find_package(Zephyr)` into the build directory (`rsource "$(WZ_KCONFIG_GEN)/..."`), the package step the schema, a defconfig by `--emit` (step 6) |
+| `out/**` | `regen-codegen` (pinned `sce-codegen`, `codec-gen`); `sources/**`, the switchboards, `vendor/sce` | the crates (`include!`), Layer B2, `out_source_hash_gate.py` | SCE owns the files and their headers; a build of wz needs no SCE toolchain (libxml2) | (c) committed, landing-only writer; keep-main merge in every clone, derived before a merged tree is verified (step 3, Q3) |
+| `crates/wz-session-core/src/seams/{session,transport}_generated/**` | `sce-codegen generate` by hand | the session core | SCE output outside `out/**` | (c) no churn measured; joins `regen-codegen` when it next moves |
+| `crates/wz-capture/src/zenoh_calibration_generated.rs` | `regen-calibration.sh`; a run of upstream zenoh at the pin | wz-capture | a measurement, not a function of the tree | (c) |
+| `deploy/nodes/generated/slot-*.rs` | `wz_node.py`; `deploy/nodes/*.toml` | the slot node build, `run-ci.sh` | the node build has no build script | (c) no churn measured; (a) by a build script when a node lane next moves it |
+| `deploy/size_register.toml`, `deploy/size-steps/**` | a person and `size_register_gate.py --refresh` | the size gates | it is the record | (b) built (merge-conflict-structure S2: one file a step, a case's readings one); the head remains (S4 form) |
+| `docs/size/README.md` | `size-view` at landing | readers | a document | (c) landing-only writer, keep-ours merge (built) |
+| `deploy/size_ledger.json` | the sheriff and repays | the size gates | it is the record | (b) built (`--merge` key by key) |
+| `Cargo.lock` (every workspace) | cargo | cargo | reproducible builds | (c) with the derived merge (built) |
+
+## 5. The hooks and gates that read these files
+
+- `.githooks/pre-commit`: `out_source_hash_gate.py --check ':' --owed` (names, refuses nothing),
+  `cargo fmt --check` of staged generated Rust. `.githooks/pre-push`: gate 1b
+  `abi_register.py --landed`, gate 0m (`merge_keeps_parents_gate.py`, reads `landing_derived`),
+  gate 0d (`merge_drivers.py --clone`).
+- `wz_config.py --check` (generated files current, `check_policy_reads`), `--write`, `--emit`.
+- `derived_merge.py --check` and `merge_drivers.py --check`: the `wz-derived` paths of
+  `.gitattributes` against `[land.merge.derived]` and the generators' outputs.
+- `derive_outputs_gate.py`: each derive action's `outputs` against its code.
+- `abi_register.py --check`, `capi_abi_baseline_gate.py`, `pico_windows_package.py`,
+  `capi_manual.py`, `pico-compare.sh`.
+- `out_source_hash_gate.py`, Layer B2 (regen diff), `wz_package.py --check-fixtures`.
+- `feature_gate_diagnostic.py`, `changed_gate_selftests.py` (historical incident paths, data),
+  `zephyr_board_table_gate.py`, `verify_plan.py`, `size_ledger_gate.py`,
+  `size_register_gate.py`, `run-ci.sh`, the workflows that name a defconfig.
+- `tools/wz-verify`: `policy_read_gate`, `limit_read_gate`, `mutation_ratchet_gate`,
+  `zephyr_board_table_gate`, `runtime_read_gate` (a test's runtime reads are declared).
+
+A step that removes a file changes each reader of it in the same commit, so that the reader asks
+the generator (in memory) instead of the tree; none of them changes what it judges.
+
+## 6. Steps, smallest first
+
+1. The statement vectors at test time. The test of wz-conformance-build runs
+   `wz_config.py --emit statement-vectors` and reads its output; the file, its `--write`,
+   `--check`, `.gitattributes` and `bx.toml` entries go. `--emit statement-vectors` stays,
+   printed and written nowhere. The test declares the declaration, the generator's modules and the
+   ABI crates' roots it reads.
+2. The ABI numbers in the Rust of the ABI crates at build time. Each crate's build script reads
+   its family's register and the pending records and writes the constants and the capability
+   table into `OUT_DIR`, numbering the pending records as `abi_register.py generate` does; a test
+   holds the build script's output to `abi_register.py`'s for the tree's register and for its
+   fixtures. The three files leave the tree, and `abi-file` and `generate` stop writing them.
+3. Every landing-only output merged by keeping main's copy in every clone (the integrator's rule
+   4.5a, declared in `.gitattributes` too): the ABI headers and `out/**`. With it, the
+   coordinator's verification of a merged lane runs the landing's derive actions first (Q3).
+4. The fixture corpus made by its selftest (Q2).
+5. The declaration's Rust outputs at build time (Q1), one output a step, smallest first:
+   `feature_bits`, the limits of each crate, `caps` and `caps_binding`, the conformance items,
+   `static_key_ids`, `policy`.
+6. The Kconfig tree, the defconfigs, the schema and the Zephyr image files made by their readers.
+
+## 7. Decisions asked of the coordinator
+
+- Q1. The declaration's Rust outputs: (R1) a Rust build-dependency crate that reads
+  `deploy/wz-config.toml` and emits them, the Python emitters of those outputs removed once each is
+  held equal, or (R2) the build script runs `python3 wz_config.py --emit`. R2 keeps one
+  generator but makes Python a requirement of every cargo build of the session core, which no
+  build script has today. Recommended: R1.
+- Q2. Whether any reader outside this repository takes `deploy/fixtures/manifests/` from the
+  tree. If one does, the corpus is published by `--write-fixtures DIR` (or shipped), not tracked.
+- Q3. `scripts/verify-once.sh` deriving a merged tree (the `[land] derive` actions, each served
+  from its key) before its lanes: a change to the verification flow, asked before it is made.
+- Q4. The head of the size register (S4 of merge-conflict-structure.md) belongs to the size lane.
