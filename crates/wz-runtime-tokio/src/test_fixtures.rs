@@ -304,6 +304,16 @@ pub(crate) fn handshaking_actions_with_params(
     (actions, driver)
 }
 
+/// [`recording_actions`] of a session that negotiated QoS: the offer is made before the session
+/// is established, as a handshake settles it, so each priority has a conduit of its own.
+#[cfg(feature = "transport-qos")]
+pub(crate) fn qos_recording_actions() -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
+    let (actions, driver) = handshaking_actions_with_params(fixture_session_init_params());
+    assert!(actions.set_qos_offer(true), "qos offer applies");
+    actions.enter_established();
+    (actions, driver)
+}
+
 /// A bundle over `driver` with `params`, established ([`SessionLinkActions::enter_established`])
 /// as a session that completed its handshake stands: the one door every fixture here that sends
 /// data takes, since a session refuses a data send before establishment. A test that sets an

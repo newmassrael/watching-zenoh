@@ -3827,11 +3827,12 @@ mod tests {
     #[cfg(all(feature = "declare-keyexpr", feature = "codec-push"))]
     #[test]
     fn a_declaration_raises_the_links_fence_after_the_data_before_it_and_before_itself() {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
         // A session that negotiated no QoS writes every frame on one lane, which keeps its own
         // order and needs no fence: the fence is the QoS session's, so that is the session tested.
         #[cfg(feature = "transport-qos")]
-        assert!(actions.set_qos_offer(true), "qos offer applies");
+        let (actions, driver) = crate::test_fixtures::qos_recording_actions();
+        #[cfg(not(feature = "transport-qos"))]
+        let (actions, driver) = crate::test_fixtures::recording_actions();
         actions
             .send_push_literal("home/temp", b"21", true)
             .expect("a put");
@@ -3867,8 +3868,7 @@ mod tests {
         Arc<SessionLinkActions>,
         Arc<crate::test_fixtures::RecordingLinkDriver>,
     ) {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        assert!(actions.set_qos_offer(true), "qos offer applies");
+        let (actions, driver) = crate::test_fixtures::qos_recording_actions();
         actions.set_auto_batching(true);
         (actions, driver)
     }
@@ -6264,8 +6264,7 @@ mod batch_tx_tests {
     #[test]
     fn batch_drains_conduits_in_ascending_priority_order() {
         use wz_session_core::qos::Priority;
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        assert!(actions.set_qos_offer(true), "qos offer applies");
+        let (actions, driver) = crate::test_fixtures::qos_recording_actions();
         actions.batch_start().expect("batch_start");
 
         actions
@@ -6315,8 +6314,7 @@ mod batch_tx_tests {
     #[test]
     fn batch_keeps_a_conduit_open_across_a_higher_priority_interleave() {
         use wz_session_core::qos::Priority;
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        assert!(actions.set_qos_offer(true), "qos offer applies");
+        let (actions, driver) = crate::test_fixtures::qos_recording_actions();
         actions.batch_start().expect("batch_start");
 
         actions
@@ -6397,12 +6395,7 @@ mod batch_tx_tests {
     #[test]
     fn an_express_message_drains_through_its_own_band_and_no_further() {
         use wz_session_core::qos::Priority;
-        // The offer is settled as the session is established, as a handshake settles it.
-        let (actions, driver) = crate::test_fixtures::handshaking_actions_with_params(
-            wz_runtime_tokio_test_support::fixture_session_init_params(),
-        );
-        assert!(actions.set_qos_offer(true), "qos offer applies");
-        actions.enter_established();
+        let (actions, driver) = crate::test_fixtures::qos_recording_actions();
         actions.batch_start().expect("batch_start");
 
         actions
@@ -6733,8 +6726,7 @@ mod link_priority_tests {
     /// A data frame on a QoS session goes to the link at its OWN band.
     #[test]
     fn a_data_frame_reaches_the_link_at_its_band() {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        assert!(actions.set_qos_offer(true), "qos offer applies");
+        let (actions, driver) = crate::test_fixtures::qos_recording_actions();
         actions
             .send_push_literal_qos("home/rt", b"RT", true, Priority::RealTime)
             .expect("realtime push");

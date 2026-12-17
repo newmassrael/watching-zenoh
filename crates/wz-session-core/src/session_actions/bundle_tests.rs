@@ -3366,7 +3366,7 @@ mod egress_gate {
     /// A put asked room for from its parts (`SessionLinkActions::promise_push`) and sent under that
     /// room (`SessionLinkActions::send_promised_push`) is written in the frames the owned message
     /// of the same parts is under its own (`SessionLinkActions::send_network_message_reserved_chain`),
-    /// one that fits a frame and one cut to a chain alike, the gate asked of it once, by the
+    /// one that fits a frame and, in a build that fragments, one cut to a chain alike, the gate asked of it once, by the
     /// promise; one the gate refuses is answered so and holds no room. The CONTROL is the promise,
     /// which writes nothing. Turned red by a send that asks the gate again or writes the put in
     /// another form, or by a promise that keeps a put the gate refused.
@@ -3374,10 +3374,16 @@ mod egress_gate {
     fn a_put_promised_room_from_its_parts_is_written_as_the_owned_one() {
         use crate::session_actions::{Probed, PushParts, PushPromise};
 
+        // A value past one frame is a chain, which only a build that fragments writes.
+        #[cfg(feature = "transport-fragmentation")]
         const LONG: &[u8] = &[0x5a; 70_000];
         let meta = crate::metadata::PushMetadata::default();
         let key = NamedKey::literal("lab/open/a").expect("a key");
-        for value in [&b"value"[..], LONG] {
+        for value in [
+            &b"value"[..],
+            #[cfg(feature = "transport-fragmentation")]
+            LONG,
+        ] {
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
                 value,
