@@ -1,0 +1,9 @@
+title = "a port asked for a connection by one bit its writers keep"
+design = "docs/size/steps/accept-one-outcome.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "sz-get"
+estimate = [150, 250]
+deletes = ["LinkSupervisor::accept_at"]

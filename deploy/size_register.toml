@@ -327,6 +327,10 @@ path = "docs/size/readings/work-census-sessions-driver.md"
 about = "The work of wz's sessions, driver and transport areas, against zenoh-pico's"
 
 [[document]]
+path = "docs/size/steps/accept-one-outcome.md"
+about = "the accept read by line against zenoh-pico's, and its one-outcome replacement"
+
+[[document]]
 path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
 
