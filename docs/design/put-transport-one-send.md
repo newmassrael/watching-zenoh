@@ -134,3 +134,37 @@ moves but the relay's drain of step 2 (section 6).
    `send_network_message_reserved` and its chain form, `send_promised_message`, the express
    flag of `egress_judged_for_room` and `egress_judged_message`, `SendAs::express` and
    `PlainPutParams::express`, and their forwards in the face, router and runtime crates.
+4. The write under the conduit's lock in the one body: `TxRoute::write_under_lock` goes, and the
+   lock is taken at one site whether its sender waits for it or not (`TxConduits::take_conduit`,
+   over the runtime's `take_own_lock`), so the write is compiled once in the send; the drain of
+   the conduits takes alike. Where one place compiles it and no lean message pushes, the place's
+   push is inline in the send.
+
+## 7. Proof of completion
+
+What the finished replacement deletes, in bytes linked now (symbol receipts of the size verdict of
+`c03b1ae200`, the tip after step 3), and the one body that replaces them, measured on the step
+that builds it (`c7df67235b`, step 4):
+
+| body | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| `TxRoute::write_under_lock` | 509 | 441 | 441 | not read |
+| `TxRoute::send`, its own frame before step 4 | 380 | 627 | 627 | not read |
+| `PlaceState::push_within`, its own frame where one place compiles it | 3,066 | stays | stays | not read |
+| **(a) deleted** | **3,955** | **1,068** | **1,068** | not read |
+| **(b) `TxRoute::send`, one body** | **3,440** | **835** | **835** | not read |
+| **(b) - (a)** | **-515** | **-233** | **-233** | not read |
+
+pdef and api compile two places (a group's and a link's) over one body of the place, whose push
+stays out of line there. The release DLL is not read: its action fails on the base, where
+`size_image.py` cannot import `pinned_cc`.
+
+So far, the four steps against their merge base with main (`3f61d71de9`, by
+`scripts/size-verdict.sh` on `c7df67235b`): nostd -236 (text -248, rodata +12), pdef -2,080,
+api -1,776, RAM +0 on each; ship not read. Steps 1 to 3 alone read nostd +340, pdef -1,440 and
+api -1,576 against `399a0309c7`.
+
+The Push's writer stays one call through `&dyn WireWrite`: the place's push writes every message
+through it, and nostd links three writers that reach it (the Push's, a declaration's, an
+interest's), pdef and api more. A push monomorphic in its writer would be one copy of the place's
+push (2,385 to 3,066 bytes) per writer, against one indirect call per message.
