@@ -466,7 +466,7 @@ pub trait FaceWire: FaceSession {
     /// How long until the link is to be stepped whatever input comes
     /// ([`SessionDatagramLink::step_due_ms`]): what bounds a wait on its input. The provided form
     /// is a link with no timer of its own.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -678,7 +678,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     }
 
     /// [`FaceWire::step_due_ms`].
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     pub fn step_due_ms(&self) -> Option<u64> {
         self.facts.fact_step_due_ms()
     }
@@ -2164,7 +2164,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
 
     // Read through a lend of the place: a link another thread holds now is that holder's to step,
     // and bounds no wait of this one's.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         let due = crate::atomic::AtomicU64::new(u64::MAX);
         self.act(|link| {
@@ -5087,7 +5087,7 @@ impl<
             let now = clock.now_us();
             let mut on = OwingWaits::new_static();
             let mut first_due = None::<u64>;
-            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            #[cfg(wz_link_steps)]
             let mut step_us = None::<u64>;
             for wire in faces
                 .placed()
@@ -5107,7 +5107,7 @@ impl<
                         if let Some(wait) = wait {
                             let _ = on.push(wait);
                         }
-                        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                        #[cfg(wz_link_steps)]
                         if let Some(ms) = wire.step_due_ms() {
                             let us = ms.saturating_mul(1_000);
                             step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
@@ -5120,7 +5120,7 @@ impl<
                 return;
             };
             let left_us = due.saturating_sub(now);
-            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            #[cfg(wz_link_steps)]
             let left_us = step_us.map_or(left_us, |us| left_us.min(us));
             let bound = left_us.min(CloseClock::TICK_US);
             if on.is_empty() {
@@ -5754,7 +5754,7 @@ mod tests {
             self.lent().close_turn(now_us)
         }
 
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(wz_link_steps)]
         fn step_due_ms(&self) -> Option<u64> {
             self.lent().step_due_ms()
         }
@@ -5899,7 +5899,7 @@ mod tests {
             (**self).room_wait()
         }
 
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(wz_link_steps)]
         fn step_due_ms(&self) -> Option<u64> {
             (**self).step_due_ms()
         }
@@ -7733,7 +7733,7 @@ mod tests {
             CloseTurn::Ended
         }
 
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(wz_link_steps)]
         fn fact_step_due_ms(&self) -> Option<u64> {
             None
         }

@@ -396,7 +396,7 @@ pub struct SocketOps {
     send_apart: unsafe fn(&SocketPlace, &[u8]) -> Result<bool, SocketFault>,
     #[cfg(feature = "quic")]
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
@@ -579,7 +579,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             send_apart: stream_send_apart::<S>,
             #[cfg(feature = "quic")]
             ms_since_apart: stream_ms_since_apart::<S>,
-            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            #[cfg(wz_link_steps)]
             step_due_ms: stream_step_due_ms::<S>,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
@@ -689,7 +689,9 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             send_apart: no_send_apart,
             #[cfg(feature = "quic")]
             ms_since_apart: no_ms,
-            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            #[cfg(feature = "dtls")]
+            step_due_ms: datagram_step_due_ms::<S>,
+            #[cfg(all(wz_link_steps, not(feature = "dtls")))]
             step_due_ms: no_ms,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: no_expiry,
@@ -800,7 +802,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         send_apart: no_send_apart,
         #[cfg(feature = "quic")]
         ms_since_apart: no_ms,
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(wz_link_steps)]
         step_due_ms: no_ms,
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
@@ -1229,7 +1231,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// How long until the stream is to be read whatever comes in (`StreamSocket::step_due_ms`).
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     pub fn step_due_ms(&self) -> Option<u64> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().step_due_ms)(self.place()) }
@@ -1683,7 +1685,7 @@ unsafe fn stream_ms_since_apart<S: StreamSocket>(place: &SocketPlace) -> Option<
     unsafe { socket::<S>(place) }.ms_since_apart()
 }
 
-#[cfg(all(feature = "quic", not(feature = "session-slot")))]
+#[cfg(wz_link_steps)]
 unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.step_due_ms()
@@ -1978,6 +1980,12 @@ unsafe fn datagram_recv_posted<S: DatagramSocket>(
 }
 
 #[cfg(feature = "dtls")]
+unsafe fn datagram_step_due_ms<S: DatagramSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.step_due_ms()
+}
+
+#[cfg(feature = "dtls")]
 unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
@@ -2046,8 +2054,9 @@ unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> 
     Err(SocketFault::WRONG_FLOW)
 }
 
-// No time of a socket with no timer and no carriage apart.
-#[cfg(feature = "quic")]
+// No time of a socket with no timer and no carriage apart: a QUIC build's datagram and line
+// tables, and a line's in a build whose links keep a timer.
+#[cfg(any(feature = "quic", all(wz_link_steps, feature = "serial")))]
 unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
     None
 }

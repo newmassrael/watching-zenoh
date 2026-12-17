@@ -276,10 +276,8 @@ impl<
         let mut look_again = false;
         let mut own_loop = false;
         // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
-        #[cfg(all(
-            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
-            not(feature = "session-slot")
-        ))]
+        // `faces` is the heap profile's, where a link or a port keeps a timer exactly here.
+        #[cfg(wz_link_steps)]
         let mut stack_left_us: Option<u64> = None;
         let WaitedFaces { table, lent } = faces;
         for (at, place) in table.placed() {
@@ -308,7 +306,7 @@ impl<
                             // lock pins (0.11.12), wakes a blocked reader so, on the stream's
                             // `Readable` event whichever task drove the connection
                             // (`src/connection.rs`, `wake_stream(id, &mut self.blocked_readers)`).
-                            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                            #[cfg(wz_link_steps)]
                             if let Some(left_ms) = wire.step_due_ms() {
                                 holds |= left_ms == 0;
                                 let left_us = left_ms.saturating_mul(1_000);
@@ -451,10 +449,8 @@ impl<
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
-        #[cfg(all(
-            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
-            not(feature = "session-slot")
-        ))]
+        // `faces` is the heap profile's, where a link or a port keeps a timer exactly here.
+        #[cfg(wz_link_steps)]
         let most_us = stack_left_us.map_or(most_us, |left| left.min(most_us));
         let us = if most_us > 0 {
             // A link that waits in its own loop, or a port that gives no wait or that the room
