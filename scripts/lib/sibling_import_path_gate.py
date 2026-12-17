@@ -47,12 +47,24 @@ A module whose gate tools/wz-verify/PORTING.md marks `wired` is not read: the po
 and the script stays only for the modules that import it, which put the directory on sys.path
 before they do.
 
+## An action's inputs
+
+An action of bx.toml (`[actions.<name>]`) runs on a tree of the paths its `inputs` name, on whichever
+machine bx places it: a module of scripts/lib its `run` reaches, and the inputs do not name, is not
+there. `size-ship` ran `size_image.py`, whose first lines import `pinned_cc`, with an inputs list that
+left `pinned_cc.py` out while the three other images' lists named it, so the ship image could not be
+measured on a fleet machine and every lane that asked it read nothing. So each action whose `run`
+names a `scripts/lib/*.py` and that lists its inputs is held to them as a sparse checkout is: the
+module its `run` names, every module its inputs name, and each sibling those import as they are
+loaded or entered, and what those import in turn, is named by an input (a path, or a pattern that
+covers it). An action with no `inputs` is not read.
+
 ## What this does not claim
 
 - An import by a name held in a string (`importlib.import_module(name)`).
 - That the module runs: only that its own directory is on sys.path before it imports from it.
-- An import inside a function, or a data file, of a script a sparse checkout runs: which of its
-  functions a job's arguments reach is not read.
+- An import inside a function, or a data file, of a script a sparse checkout or an action runs:
+  which of its functions a job's arguments reach is not read.
 
     python3 scripts/lib/sibling_import_path_gate.py --check       the checkout's tracked modules
     python3 scripts/lib/sibling_import_path_gate.py --check :     the index (the pre-commit hook)
@@ -62,6 +74,7 @@ before they do.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import re
 import subprocess
 import sys
@@ -71,6 +84,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LIB = "scripts/lib/"
 PORTING = "tools/wz-verify/PORTING.md"
 GITHUB = ".github/"
+BX = "bx.toml"
 LINE = "sys.path.insert(0, str(Path(__file__).resolve().parent))"
 
 #: A row of the PORTING.md work list: the module in the first cell, its status in the last.
@@ -207,26 +221,37 @@ def grade(files: dict[str, str], porting: str | None) -> list[str]:
     return out
 
 
-def _entered(body: list[ast.stmt]) -> list[ast.stmt]:
-    """The statements that run when a module is loaded or run as the program: every one outside a
-    function, those nested in a block or a class included."""
+def _is_main_block(stmt: ast.stmt) -> bool:
+    """True for `if __name__ == "__main__":`, which runs only when the module is the program."""
+    test = stmt.test if isinstance(stmt, ast.If) else None
+    return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "__name__"
+            and len(test.comparators) == 1 and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value == "__main__")
+
+
+def _entered(body: list[ast.stmt], as_main: bool = True) -> list[ast.stmt]:
+    """The statements that run when a module is loaded or, `as_main`, run as the program: every one
+    outside a function, those nested in a block or a class included, and its `__main__` block only
+    when it is the program."""
     out: list[ast.stmt] = []
     for stmt in body:
+        if not as_main and _is_main_block(stmt):
+            continue
         out.append(stmt)
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for block in _blocks(stmt):
-                out.extend(_entered(block))
+                out.extend(_entered(block, as_main))
     return out
 
 
-def entry_imports(text: str, siblings: set[str]) -> set[str]:
-    """The siblings a module imports as it is loaded or run; none of one that does not parse, which
-    `file_findings` names."""
+def entry_imports(text: str, siblings: set[str], as_main: bool = True) -> set[str]:
+    """The siblings a module imports as it is loaded or, `as_main`, run; none of one that does not
+    parse, which `file_findings` names."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return set()
-    return {name for stmt in _entered(tree.body) for name in _imported(stmt, siblings)}
+    return {name for stmt in _entered(tree.body, as_main) for name in _imported(stmt, siblings)}
 
 
 #: The key of a checkout step that names what it checks out, and its value.
@@ -291,6 +316,90 @@ def sparse_findings(workflows: dict[str, str], files: dict[str, str]) -> list[st
     return out
 
 
+#: A table header of bx.toml, and the action's name when it is one of `[actions.<name>]`.
+_HEADER = re.compile(r"^\[+([^\]]*)\]+\s*(?:#.*)?$")
+_ACTION = re.compile(r"actions\.([A-Za-z0-9_-]+)")
+_RUN = re.compile(r'^run\s*=\s*"(.*)"\s*(?:#.*)?$')
+_INPUTS = re.compile(r"^inputs\s*=\s*\[(.*)$")
+_STRING = re.compile(r'"([^"]*)"')
+_MODULE = re.compile(r"(?<![A-Za-z0-9_./-])(scripts/lib/[A-Za-z0-9_]+\.py)(?![A-Za-z0-9_./-])")
+
+
+def bx_actions(text: str) -> list[tuple[str, int, str, list[str] | None]]:
+    """(name, line, run, inputs) of each `[actions.<name>]` of bx.toml's text: its `run` as written
+    on its one line, and its `inputs`, an array of strings on one line or several; None where it
+    lists none."""
+    out: list[tuple[str, int, str, list[str] | None]] = []
+    current: list | None = None
+    lines = text.splitlines()
+    at = 0
+    while at < len(lines):
+        line = lines[at].strip()
+        at += 1
+        header = _HEADER.match(line)
+        if header:
+            action = _ACTION.fullmatch(header.group(1).strip())
+            current = [action.group(1), at, "", None] if action else None
+            if current is not None:
+                out.append(current)  # type: ignore[arg-type]
+            continue
+        if current is None:
+            continue
+        run = _RUN.match(line)
+        if run:
+            current[2] = run.group(1)
+            continue
+        inputs = _INPUTS.match(line)
+        if inputs:
+            rest = inputs.group(1)
+            while "]" not in rest.split("#")[0] and at < len(lines):
+                rest += " " + lines[at].strip()
+                at += 1
+            current[3] = _STRING.findall(rest.split("]")[0])
+    return [(name, line, run, inputs) for name, line, run, inputs in out]
+
+
+def _covered(path: str, inputs: list[str]) -> bool:
+    """True when an input names `path`, as a path, a directory above it or a pattern."""
+    for entry in inputs:
+        if entry.endswith("/**") and path.startswith(entry[:-2]):
+            return True
+        if path == entry.rstrip("/") or path.startswith(entry.rstrip("/") + "/") or fnmatch.fnmatchcase(path, entry):
+            return True
+    return False
+
+
+def action_findings(bx_text: str | None, files: dict[str, str]) -> list[str]:
+    """The findings for the actions of bx.toml's text, over the modules `files`."""
+    if bx_text is None:
+        return []
+    modules = {Path(p).stem: p for p in files if in_population(p)}
+    names = set(modules)
+    out: list[str] = []
+    for name, line, run, inputs in bx_actions(bx_text):
+        ran = [Path(m).stem for m in _MODULE.findall(run) if Path(m).stem in modules]
+        if inputs is None or not ran:
+            continue
+        where = f"{BX}:{line}: [actions.{name}]"
+        for stem in ran:
+            if not _covered(modules[stem], inputs):
+                out.append(f"{where}: its inputs leave out {modules[stem]}, which its run names")
+        # The module the run names runs as the program; every other is imported, so its `__main__`
+        # block does not run.
+        held = {stem for stem, path in modules.items() if _covered(path, inputs)}
+        todo = sorted(set(ran) | held)
+        seen = set(todo)
+        while todo:
+            stem = todo.pop(0)
+            for imported in sorted(entry_imports(files[modules[stem]], names - {stem}, stem in ran) - seen):
+                seen.add(imported)
+                todo.append(imported)
+                if not _covered(modules[imported], inputs):
+                    out.append(f"{where}: its inputs leave out {modules[imported]}, which {modules[stem]} "
+                               f"imports as it starts: the action ends there with ModuleNotFoundError")
+    return out
+
+
 def _git(*args: str, data: bytes | None = None) -> bytes:
     return subprocess.run(["git", "-C", str(ROOT), *args], input=data, check=True, capture_output=True).stdout
 
@@ -299,8 +408,8 @@ def is_workflow(path: str) -> bool:
     return path.startswith(GITHUB) and path.endswith((".yml", ".yaml"))
 
 
-#: The modules, the workflows and the PORTING.md text a check reads.
-Tree = tuple[dict[str, str], dict[str, str], "str | None"]
+#: The modules, the workflows, the PORTING.md text and bx.toml's a check reads.
+Tree = tuple[dict[str, str], dict[str, str], "str | None", "str | None"]
 
 
 def _checkout() -> Tree:
@@ -314,22 +423,24 @@ def _checkout() -> Tree:
         except FileNotFoundError:
             continue
     porting = ROOT / PORTING
-    return _split(texts, porting.read_text(encoding="utf-8") if porting.is_file() else None)
+    bx = ROOT / BX
+    return _split(texts, porting.read_text(encoding="utf-8") if porting.is_file() else None,
+                  bx.read_text(encoding="utf-8") if bx.is_file() else None)
 
 
-def _split(texts: dict[str, str], porting: str | None) -> Tree:
+def _split(texts: dict[str, str], porting: str | None, bx: str | None) -> Tree:
     return ({p: t for p, t in texts.items() if in_population(p)},
-            {p: t for p, t in texts.items() if is_workflow(p)}, porting)
+            {p: t for p, t in texts.items() if is_workflow(p)}, porting, bx)
 
 
 def _index() -> Tree:
     """The staged blobs of the modules, the workflows and PORTING.md, read through one cat-file."""
     wanted: list[tuple[str, str]] = []
-    for raw in _git("ls-files", "-s", "-z", "--", LIB, GITHUB, PORTING).split(b"\0"):
+    for raw in _git("ls-files", "-s", "-z", "--", LIB, GITHUB, PORTING, BX).split(b"\0"):
         if not raw:
             continue
         meta, path = raw.decode().split("\t", 1)
-        if in_population(path) or is_workflow(path) or path == PORTING:
+        if in_population(path) or is_workflow(path) or path in (PORTING, BX):
             wanted.append((path, meta.split()[1]))
     blob = _git("cat-file", "--batch", data="".join(f"{sha}\n" for _, sha in wanted).encode())
     texts: dict[str, str] = {}
@@ -340,12 +451,13 @@ def _index() -> Tree:
         texts[path] = blob[head_end + 1:head_end + 1 + size].decode("utf-8")
         at = head_end + 1 + size + 1
     porting = texts.pop(PORTING, None)
-    return _split(texts, porting)
+    bx = texts.pop(BX, None)
+    return _split(texts, porting, bx)
 
 
 def check(spec: str | None) -> int:
-    files, workflows, porting = _index() if spec == ":" else _checkout()
-    findings = grade(files, porting) + sparse_findings(workflows, files)
+    files, workflows, porting, bx = _index() if spec == ":" else _checkout()
+    findings = grade(files, porting) + sparse_findings(workflows, files) + action_findings(bx, files)
     if findings:
         for f in findings:
             print(f"  sibling-import-path: {f}", file=sys.stderr)
@@ -354,7 +466,8 @@ def check(spec: str | None) -> int:
     where = "the index" if spec == ":" else "the checkout"
     print(f"  sibling-import-path OK: {len(files)} module(s) of {where} read; each import of a sibling "
           f"comes after the line that puts its directory on sys.path, and each of "
-          f"{sum(len(sparse_lists(t)) for t in workflows.values())} sparse checkout(s) holds what its modules import")
+          f"{sum(len(sparse_lists(t)) for t in workflows.values())} sparse checkout(s) and each of "
+          f"{sum(1 for a in bx_actions(bx or '') if a[3] is not None)} action input list(s) hold what its modules import")
     return 0
 
 
@@ -459,6 +572,38 @@ def selftest() -> int:
     ]
     for name, text, needles in sparse:
         findings = sparse_findings({"w.yml": text}, tree)
+        ok = len(findings) == len(needles) and all(any(n in f for f in findings) for n in needles)
+        print(f"  selftest {'ok  ' if ok else 'BAD '} {name}")
+        if not ok:
+            bad += 1
+            for f in findings:
+                print(f"      {f}", file=sys.stderr)
+    # An action of bx.toml over the same tree: its run names `tool`, which imports `held` in its
+    # __main__ block, and `held` imports `base` as it loads.
+    head_of = '[actions.size-x]\nrun = "python3 -I scripts/lib/tool.py build x"\n'
+    acts = [
+        ("an action whose inputs leave out what its run imports",
+         head_of + 'inputs = ["scripts/lib/tool.py", "scripts/lib/held.py"]\n',
+         ["bx.toml:1: [actions.size-x]: its inputs leave out scripts/lib/base.py, which scripts/lib/held.py imports"]),
+        ("one whose list spans lines and holds them all",
+         head_of + 'inputs = ["scripts/lib/tool.py",\n          "scripts/lib/held.py", "scripts/lib/base.py"]\n', []),
+        ("one that leaves out the module its run names", head_of + 'inputs = ["scripts/lib/held.py", "scripts/lib/base.py"]\n',
+         ["leave out scripts/lib/tool.py, which its run names"]),
+        ("one of a pattern", head_of + 'inputs = ["scripts/lib/*.py"]\n', []),
+        ("one of the directory", head_of + 'inputs = ["scripts/lib/**"]\n', []),
+        ("one with no inputs", head_of + 'products = ["p"]\n', []),
+        ("a module an input names is held too", '[actions.other]\nrun = "python3 scripts/lib/plain.py"\n'
+         'inputs = ["scripts/lib/plain.py", "scripts/lib/held.py"]\n',
+         ["leave out scripts/lib/base.py, which scripts/lib/held.py imports"]),
+        ("a module imported, not run, imports nothing its __main__ block does",
+         '[actions.other]\nrun = "python3 scripts/lib/plain.py"\ninputs = ["scripts/lib/plain.py", "scripts/lib/tool.py"]\n',
+         []),
+        ("a table that is no action", '[checks.size-x]\nrun = "python3 -I scripts/lib/tool.py"\ninputs = []\n', []),
+        ("an action after another table", '[land]\nx = 1\n\n' + head_of + 'inputs = ["scripts/lib/tool.py"]\n',
+         ["bx.toml:4: [actions.size-x]: its inputs leave out scripts/lib/held.py", "leave out scripts/lib/base.py"]),
+    ]
+    for name, text, needles in acts:
+        findings = action_findings(text, tree)
         ok = len(findings) == len(needles) and all(any(n in f for f in findings) for n in needles)
         print(f"  selftest {'ok  ' if ok else 'BAD '} {name}")
         if not ok:
