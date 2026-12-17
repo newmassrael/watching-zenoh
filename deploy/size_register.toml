@@ -2992,6 +2992,7 @@ families = ["rest", "declare", "links"]
 cases = ["pico-api-coop-nostd"]
 owner = "ws-conn-1216"
 estimate = [1500, 2200]
+measured = ["pico-api-coop-nostd=-2228"]
 deletes = ["Connectivity", "Connectivity::admit", "Connectivity::next_listener", "Connectivity::take", "Connectivity::let_go", "Connectivity::fan", "Connectivity::on_face_row", "connectivity::Table", "connectivity::ListenerRow", "connectivity::KeptListener", "hub_watch", "tell_hub", "SessionApi::begin_face_history", "SessionApi::announced_face_link_at", "SessionApi::end_face_history", "FaceRecord::begin_history"]
 
 [[step]]
@@ -3287,8 +3288,10 @@ families = ["read-turn", "inbound"]
 cases = ["pico-api-coop-nostd"]
 owner = "readturn"
 estimate = [3354, 3764]
-deletes = ["face_link_at", "SessionState::look", "session_turn", "Session::look", "link_wait", "place_link_session", "engine_of"]
-after = ["OL-3b"]
+deletes = ["face_link_at", "session_turn", "place_link_session", "engine_of"]
+# l3-W1 folds the look (Session::look, SessionState::look, link_wait) first, in the read-turn lane
+# that owns it; this step finds it gone.
+after = ["OL-3b", "l3-W1"]
 
 [[step]]
 id = "OL-8c"
