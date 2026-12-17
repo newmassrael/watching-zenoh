@@ -201,7 +201,8 @@ struct Cache {
     queryable: PlainQueryable,
     store: CacheIn,
     /// The publisher's key as a cached sample holds it, asked once at the declaration so a put
-    /// makes nothing to hold the key with.
+    /// makes nothing to hold the key with: a key placed, as the samples lie in the session's own
+    /// memory (`crate::keyexpr::PlacedKey`).
     key: Option<Retained>,
     /// Whether the cache kept a sample: a key no sample took goes with the publisher, as
     /// zenoh-pico's does, and one a sample took goes after the cache.
@@ -232,7 +233,8 @@ impl KeptCounter {
 /// The publisher a heartbeat is sent on, retracted when the heartbeat's job lets go of its place
 /// ([`beacon_let_go`]), after the job's last run.
 struct Beacon {
-    engine: EngineHold,
+    /// The session's engine, reached as everything in the place reaches it: uncounted.
+    engine: crate::session::EngineUnder,
     publisher: PlainPublisher,
     sporadic: bool,
     /// The counter's value when the last beacon was sent; 0 before any.
@@ -260,11 +262,17 @@ impl AdvPubKept {
         ) else {
             return false;
         };
+        // Sent under a hold of the session taken for the send, as every send of a closure is:
+        // none once the session closed or its last holder let go, and then nothing is sent.
+        // SAFETY: the engine stands while the place the beacon lies in does (`Beacon::engine`).
+        let Some(engine) = (unsafe { EngineHold::hold_at(beacon.engine.as_ptr()) }) else {
+            return false;
+        };
         let mut options = beacon_options();
         // A failed send is not the job's end: the next run sends again.
         let _ = beacon
             .publisher
-            .publish(&beacon.engine, &payload, Some(&mut options));
+            .publish(&engine, &payload, Some(&mut options));
         beacon.sent.store(next, Ordering::Relaxed);
         true
     }
@@ -378,7 +386,7 @@ pub(crate) struct AdvPubKept {
     /// stands and kept until the place goes back, since a query on its way reads it after the
     /// publisher is retracted. It holds the key's text alone: the declaration goes with the key
     /// the block holds, in zenoh-pico's order ([`Block::retract`]).
-    key: Option<crate::keyexpr::DeclaredKeyexpr>,
+    key: Option<crate::keyexpr::PlacedKey>,
     /// Whether the cache's answer reads a query's `_time` range with zenoh's whole grammar
     /// ([`BlockOptions::time_grammar`]).
     time_grammar: bool,
@@ -544,7 +552,7 @@ unsafe fn declare_cache_queryable(
     let sink = unsafe {
         let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         (*kept).cache = Some(cache);
-        (*kept).key = Some(sample_key);
+        (*kept).key = Some(crate::keyexpr::PlacedKey::of(sample_key));
         (*kept).time_grammar = options.time_grammar;
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
@@ -607,8 +615,7 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
         )
     };
     // Written before the queryable stood, so a query finds them.
-    let (Some(cache), Some(key)) = (cache, key.map(crate::keyexpr::DeclaredKeyexpr::literal))
-    else {
+    let (Some(cache), Some(key)) = (cache, key.map(crate::keyexpr::PlacedKey::literal)) else {
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
@@ -813,7 +820,11 @@ impl Block {
             self.cache = Some(Cache {
                 queryable,
                 store,
-                key: key.map(|key| Retained::new(Arc::new(key))),
+                // SAFETY: the key lies in the cache, in the place and the session's memory its
+                // samples lie in, which the publisher's retraction lets go of.
+                key: key.map(|key| {
+                    Retained::new(Arc::new(unsafe { crate::keyexpr::PlacedKey::of(key) }))
+                }),
                 key_cached: AtomicBool::new(false),
                 #[cfg(feature = "advanced-lent-storage")]
                 back: cache.made.take().and_then(|made| made.back),
@@ -869,10 +880,11 @@ impl Block {
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
-        // any thread.
+        // any thread; the beacon lies in the place, which its owner, or the engine's last holder,
+        // retires before the engine goes.
         let tick = unsafe {
             (*kept).beacon = Some(Beacon {
-                engine: EngineHold::clone(session.engine),
+                engine: crate::session::under(session.engine),
                 publisher: beacon,
                 sporadic,
                 sent: AtomicU32::new(0),
@@ -974,7 +986,7 @@ impl Block {
     /// undeclare and for a declaration refused part way.
     // Out of line: the undeclare and a refused declaration call this one body.
     #[inline(never)]
-    pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &EngineHold) {
+    pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &crate::session::Engine) {
         publisher.retract(engine);
         // A key no sample took goes with the publisher.
         if let Some(cache) = &mut self.cache {
@@ -1435,7 +1447,8 @@ mod tests {
             .expect("the beacon's publisher");
             let kept = AdvPubKept {
                 beacon: Some(Beacon {
-                    engine: EngineHold::clone(pico.engine),
+                    // SAFETY: the beacon goes at the end of this turn, before the session does.
+                    engine: unsafe { crate::session::under(pico.engine) },
                     publisher,
                     sporadic,
                     sent: AtomicU32::new(0),

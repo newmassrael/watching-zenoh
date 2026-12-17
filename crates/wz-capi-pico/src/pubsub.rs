@@ -2523,7 +2523,7 @@ impl PlainPublisher {
     /// Retract the publisher from `engine`, its session: its filter and the listeners on it, whose
     /// row lets everything of the publisher go with it. Once, by its owner, on every path that
     /// lets go of it.
-    pub(crate) fn retract(&self, engine: &crate::session::EngineHold) {
+    pub(crate) fn retract(&self, engine: &crate::session::Engine) {
         self.filter.retract(engine);
     }
 

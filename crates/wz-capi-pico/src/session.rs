@@ -1135,6 +1135,27 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 /// what an entity's block holds of its session ([`crate::entity_handle::EntityHandle`]).
 pub(crate) type EngineWeak = wz_capi_coop::EngineWeak<Engine>;
 
+/// What lies in the session's own places reaches its engine by, counting nothing
+/// (`wz_own::Under`): the engine's last holder retires each such child before the engine goes
+/// (`wz_own::RetiresFirst`, `crate::session_places::PicoPlaces`'s orphans), so the place keeps
+/// no cycle with the engine that would hold it for ever.
+pub(crate) type EngineUnder = wz_own::Under<Engine>;
+
+/// The reach a child of `engine`'s session's own places holds the engine by.
+///
+/// # Safety
+/// What holds the reach, and every copy of it, lies in the session's own places and is retired by
+/// the engine's last holder before the engine goes, or before it by its owner: invariant I12 of
+/// docs/design/own-kernel.md.
+#[cfg(any(
+    feature = "advanced",
+    all(test, feature = "peer", feature = "query", feature = "link-tcp")
+))]
+pub(crate) unsafe fn under(engine: &EngineHold) -> EngineUnder {
+    // SAFETY: the caller's: the engine is live, read shared alone, and outlives the holders.
+    unsafe { wz_own::Under::of(EngineHold::address(engine)) }
+}
+
 /// A write filter's row of the engine, lent under one hold of its session
 /// (`wz_capi_coop::Session::change_write_filter`).
 #[cfg(feature = "publisher-settings")]
