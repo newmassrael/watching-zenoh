@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design notes: L7b turns the read's last two waits (owed answers, the send lock's place turn) into a try and a tell, and l3-W2 plans the read pass by events, as zenoh-pico's read keeps no wait set.
+'''
+changes = '''
+- read-life-by-events.md 4.3 and 5.1; register rows l3-W1-L7b and l3-W2.
+- No code.
+'''
+verification = '''
+- static gates 15 and prose_feature rc0.
+- Kind: structural replacement design (register l3-W1-L7b, l3-W2).
+'''
+carry = '''
+- L7b code, then l3-W2 steps.
+'''
