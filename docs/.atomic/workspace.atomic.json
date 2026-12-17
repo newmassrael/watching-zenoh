@@ -4860,6 +4860,21 @@
       "carry_forward_bullets": [
         "The judge still matches a sample's key expression against the declared rules one after another: the first judgement of 30,000 samples took 190 ms under 1 rule, 588 ms under 100 and 4,019 ms under 941, in a debug build. The next change of this lane is that search."
       ]
+    },
+    "Round 6015": {
+      "decision_summary": "Main's reds are paid as defect fixes: the websocket openers keep one DEFAULT constant instead of a derived Default the dialer no longer has, the form coverage and package arm tables name the arms main added, and the upstream program census drops a local reason whose test now runs.",
+      "changes_bullets": [
+        "wz-runtime-posix websocket openers, the form coverage, package and upstream program gates and their tables, and the session-core policy default and lease stamp tests."
+      ],
+      "verification_bullets": [
+        "Defect fix: clippy of wz-runtime-posix with ws, form_coverage_gate check and selftest, pico_windows_package selftest, pico_upstream_programs selftest 417 of 417, wz_config selftest 1002 of 1002, the three no-policy tests ran 3 and passed; the sixteen static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The session-mcu fragment pacing tests, the codec-request dead field and the quic get through a router are paid by the next item of the same lane."
+      ]
     }
   },
   "inventory_entries": {
