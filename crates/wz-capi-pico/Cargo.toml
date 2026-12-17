@@ -570,6 +570,7 @@ switch-doors = [
     "queryable",
     "liveliness",
     "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
     "wz-capi-coop?/link-sets",
 ]
 # `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
@@ -615,12 +616,25 @@ matching-links = [
 # which it implies. The cooperative engine reads a set off its rows with its `set-reads`,
 # selected here.
 link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
-# `entity-link-table`: `zext_config_set_entity_links` and a config document's `zext/entity-links`
-# (with `config-document`), a table of a config that gives an entity declared with no set the set
-# of the first row whose key includes its key. wz's own and part of the unstable surface; a set is
-# `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
-# the engine, which carries nothing of its own for it.
+# `entity-link-table`: `zext_config_set_link_sets` and a config document's `zext/link-sets`
+# (with `config-document`), a config's numbered sets of links, which an entity of its closed key
+# set (`key-set-closed`) names in its own row; an entity declared with no set takes the one its row
+# names. wz's own and part of the unstable surface; a set is `switch-doors`', which it implies.
+# The set is read by this ABI when the entity is declared, before the declaration reaches the
+# engine, which carries nothing of its own for it.
 entity-link-table = ["switch-doors"]
+# `named-link-sets`: a set of a config document's `zext/link-sets` that names group rows by their
+# ids (`groups`) beside its slots, and bears a name of its own (`name`) that only the document and
+# the program composing it read. The open reads each id as the slot of its row's group, so a session
+# keeps the table of slots `entity-link-table` keeps and reads it by number. wz's own, off as the
+# reference build is; the rows are `session-groups`' and the document `config-document`'s. The
+# document's reader takes a member that is a list of names with wz-session-core's `row-name-lists`.
+named-link-sets = [
+    "entity-link-table",
+    "session-groups",
+    "config-document",
+    "wz-session-core/row-name-lists",
+]
 # `entity-link-rules`: the `link_rule` member of the options of the subscriber's, the queryable's,
 # the querier's and the publisher's declaring doors, how an entity's set is read (`ZEXT_LINK_RULE_*`,
 # `wz-session-core`'s `LinkRule`): the links of the set and the peers a table names as two conditions
@@ -1864,6 +1878,7 @@ pinning-lock = [
     "matching-links",
     "link-set-reads",
     "entity-link-table",
+    "named-link-sets",
     "entity-link-rules",
     "e2e-supervision",
     "e2e-sender",
@@ -2224,6 +2239,11 @@ workspace = true
 [dependencies]
 # The ABI stamp this artifact carries as an ELF note (`src/revision.rs`).
 wz-abi-stamp = { path = "../wz-abi-stamp" }
+# The face a package implements and the place its crate takes in this build
+# (docs/design/package-extension-points.md, section 2): the tree's slot, which a build that links a
+# package patches on its command line, and the face to judge the stamp with (`src/lib.rs`).
+wz-package-face = { path = "../wz-package-face" }
+wz-package-slot = { path = "../wz-package-slot" }
 # The cooperative engine (`os-host`, `os-zephyr`), over the host's sockets and clock
 # (`wz-runtime-posix`). On a host its runtime's critical sections take no lock: the engine reaches
 # each runtime only under the session's lock (the engine selects the runtime's

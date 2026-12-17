@@ -969,6 +969,13 @@ where
 
     const IPV6: bool = opens_ipv6::<U, D, L>();
 
+    // A stack that carries no datagram socket opens no datagram link to hold a sender on.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = !U::CARRIED || U::HOLDS;
+
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = G::HOLDS;
+
     // A stream is opened by the plain dial or the secure one; a stack that names neither
     // (`NoDial`) opens datagram links alone.
     const STREAMS: bool = D::CARRIED || L::CARRIED;
@@ -3202,11 +3209,11 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn heap_links_lent_group_buffers_hand_one_to_each_group() {
+        use crate::atomic::AtomicBool;
         use crate::group_transport::RxBytes;
         use crate::link_cells::Atomic;
         use alloc::vec::Vec;
         use core::cell::RefCell;
-        use core::sync::atomic::AtomicBool;
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
         const GROUP: &str = "udp/239.1.2.3:7447#iface=lo";

@@ -203,8 +203,6 @@ use crate::engine::gossip::held as gossip_rows;
 #[cfg(wz_face_spans)]
 use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
-#[cfg(all(feature = "group", wz_face_spans))]
-use crate::engine::FACE_PEER_ROW_BYTES;
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
 use crate::image::ImageTail;
@@ -300,7 +298,7 @@ impl ArenaRow {
 /// A count or a size as a list of rows keeps it ([`ListedRows`]): as it is, where a config states
 /// the limits of a plan.
 #[cfg(feature = "runtime-plan")]
-mod listed_word {
+mod listed_word_planned {
     pub(super) type ListedWord = usize;
 
     /// `value` as a list keeps it.
@@ -317,7 +315,7 @@ mod listed_word {
 /// A count or a size as a list of rows keeps it ([`ListedRows`]): in 32 bits, where the build states
 /// the limits, whose regions each carry a list of their own in the image.
 #[cfg(all(any(wz_rows_held, test), not(feature = "runtime-plan")))]
-mod listed_word {
+mod listed_word_built {
     pub(super) type ListedWord = u32;
 
     /// `value` as a list keeps it, `None` past what it can state.
@@ -335,8 +333,10 @@ mod listed_word {
         word as usize
     }
 }
-#[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-use listed_word::{kept, stated, ListedWord};
+#[cfg(all(any(wz_rows_held, test), not(feature = "runtime-plan")))]
+use listed_word_built::{kept, stated, ListedWord};
+#[cfg(feature = "runtime-plan")]
+use listed_word_planned::{kept, stated, ListedWord};
 
 /// The rows a plan lists, a column for each of their parts, so a row takes no padding: a build that
 /// reports its sessions' memory carries a list for each region it lays out. A table's record and
@@ -434,7 +434,6 @@ pub enum ArenaPart {
     HandedLegs,
     PeerTables,
     FaceRows,
-    FacePeers,
     PeerAliasPool,
     PeerDeclarationPools,
     PeerInterestPool,
@@ -523,7 +522,6 @@ impl ArenaPart {
             Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
             Self::PeerTables => (c"peer tables", c""),
             Self::FaceRows => (c"face rows", c"MAX_FACES + 1"),
-            Self::FacePeers => (c"face peers", c"MAX_TASKS * MAX_GROUP_MEMBERS"),
             Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
@@ -605,10 +603,6 @@ const PEER_ROWS: usize =
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
 /// faces come and go each place lies in one block with its set's peer tables.
 const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
-/// The rows of the face table's peers, the members of the groups the session may join
-/// (`group`), lent apart from the table where faces come and go (`wz_face_spans`); a session
-/// whose tables take their memory on use takes them at its first member.
-const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
 /// The links' drivers' cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 1;
 /// The most rows the build keeps of `kind`: its limit's build value ([`entity_rows`] holds the
@@ -677,7 +671,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
-    + FACE_PEER_ROWS
     + CELL_ROWS
     + ABI_PLACE_ROWS
     + LOOKUP_ROWS
@@ -1369,17 +1362,31 @@ const TX_BASIS: &CStr = LINK_BASIS;
 #[cfg(not(feature = "listen"))]
 const TX_BASIS: &CStr = c"PICO_UNICAST_BATCH_BYTES";
 
-/// The buffers of the batch each link's transmit ring holds: one, as zenoh-pico keeps one write
-/// buffer for a transport (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// The buffers of the batch each link's transmit ring holds: the build's `LINK_TX_BATCHES`, one
+/// by default, as zenoh-pico keeps one write buffer for a transport
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `static z_result_t _z_transport_tx_send_t_msg_inner(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`).
 /// The frames a session holds lent at once share it, each written from where it was sealed in the
 /// order it was lent, and what a stream took in part stays where it lies until the stream takes
 /// the rest (`wz_session_core::tx_ring::TxRing`), so a link owes its peer nothing outside its
-/// ring and no frame is kept elsewhere.
-pub const LINK_TX_SLOTS: usize = 1;
+/// ring and no frame is kept elsewhere. Past one, the batches a window filled wait there to leave
+/// together in one write of the stream.
+pub const LINK_TX_SLOTS: usize = wz_session_core::caps::LINK_TX_BATCHES;
 
-// The arena lends each link one buffer of the batch (`TransportRows::links_from`).
-const _: () = assert!(LINK_TX_SLOTS == 1);
+// The arena lends each link at least one buffer of the batch (`TransportRows::links_from`).
+const _: () = assert!(LINK_TX_SLOTS >= 1);
+
+/// The batches each receive buffer of a link holds, each link's own or each of the pool its links
+/// share: the build's `LINK_RX_BATCHES`, one by default, as zenoh-pico reads a peer's batches into
+/// one buffer of its batch size (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `read_size = _z_link_socket_recv_zbuf(ztu->_common._link, &peer->flow_buff, peer->_socket);`).
+/// Past one, a read into a buffer that holds nothing takes as many of the peer's batches as have
+/// arrived, and a read for the rest of a batch still ends at that batch's end, so a buffer of a
+/// shared pool goes back once its batches are handed over.
+pub const LINK_RX_BATCHES: usize = wz_session_core::caps::LINK_RX_BATCHES;
+
+// A receive buffer holds at least the batch it reads.
+const _: () = assert!(LINK_RX_BATCHES >= 1);
 
 /// A limit an arena is sized by, as a refusal names it ([`ArenaRefused::Limit`]): a byte, so
 /// laying a plan out passes no text, and only what reports a refusal reads [`Self::name`].
@@ -1667,8 +1674,9 @@ pub struct TransportRows {
     /// their pipeline's), whose links hold their own.
     #[cfg(wz_links_lent)]
     rx_buffers: usize,
-    /// The length of a link's receive buffer: the batch the session advertises, or the
-    /// handshake's room where that is wider ([`link_capacity`]).
+    /// The room of one batch of a link: the batch the session advertises, or the handshake's room
+    /// where that is wider ([`link_capacity`]). A receive buffer holds [`LINK_RX_BATCHES`] of it
+    /// ([`Self::rx_bytes`]).
     link_bytes: usize,
     /// The length of each of a link's transmit slots: `link_bytes` where a link may be a stream,
     /// within UDP's link MTU where all are datagrams ([`slot_capacity`]).
@@ -1850,12 +1858,8 @@ impl TransportRows {
                 entry_bytes,
             });
         };
-        row(ArenaPart::LinkReceiveBuffers, self.links, self.link_bytes);
-        row(
-            ArenaPart::LinkTransmitSlots,
-            self.links.saturating_mul(LINK_TX_SLOTS),
-            self.slot_bytes,
-        );
+        row(ArenaPart::LinkReceiveBuffers, self.links, self.rx_bytes());
+        row(ArenaPart::LinkTransmitSlots, self.links, self.ring_bytes());
         row(
             ArenaPart::ReassemblyBuffers,
             self.reassembly_chains,
@@ -1932,7 +1936,7 @@ impl TransportRows {
         let reassembly = self.growing_chains()?;
         Ok(TransportTables {
             #[cfg(not(wz_link_pipeline))]
-            links: HeapBuffers::slotted(self.link_bytes, LINK_TX_SLOTS, self.slot_bytes),
+            links: HeapBuffers::slotted(self.rx_bytes(), LINK_TX_SLOTS, self.slot_bytes),
             #[cfg(wz_link_pipeline)]
             links: PipelineBuffers::sized(self.link_bytes),
             #[cfg(feature = "group")]
@@ -1958,6 +1962,21 @@ impl TransportRows {
         )
     }
 
+    /// The length of each receive buffer of the links: [`LINK_RX_BATCHES`] batches' room.
+    #[cfg(any(
+        wz_links_lent,
+        all(wz_on_use, any(not(wz_link_pipeline), feature = "memory-rows"))
+    ))]
+    const fn rx_bytes(&self) -> usize {
+        self.link_bytes.saturating_mul(LINK_RX_BATCHES)
+    }
+
+    /// The length of each link's transmit ring: [`LINK_TX_SLOTS`] slots.
+    #[cfg(any(wz_links_lent, all(wz_on_use, feature = "memory-rows")))]
+    const fn ring_bytes(&self) -> usize {
+        self.slot_bytes.saturating_mul(LINK_TX_SLOTS)
+    }
+
     /// The cells of the links' table: one for each link the session may hold, and one for each
     /// `udp/` port it listens on, whose port is placed in a cell of the table as a link is, so a
     /// port listened on again after the open takes nothing of the heap.
@@ -1981,8 +2000,9 @@ impl TransportRows {
         LinkRows {
             links: self.links,
             rx_buffers: self.rx_buffers,
-            rx_len: self.link_bytes,
+            rx_len: self.rx_bytes(),
             slot_len: self.slot_bytes,
+            ring_len: self.ring_bytes(),
             cells: self.cell_count(),
             cell_bytes: self.cell_bytes,
         }
@@ -2515,7 +2535,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // as its two parts: the buffer, the batch up to the next head (the batch itself where
             // it is a whole number of heads), and the head, so the buffers' row is the batch the
             // session advertises and the two rows' spans are the cells' span whatever the batch.
-            let buffer = match CountedByteCells::<core::cell::Cell<bool>>::stride_for(link_bytes) {
+            let rx_bytes = link_bytes.saturating_mul(LINK_RX_BATCHES);
+            let buffer = match CountedByteCells::<core::cell::Cell<bool>>::stride_for(rx_bytes) {
                 Some(cell) => cell.saturating_sub(CELL_HEAD),
                 None => usize::MAX,
             };
@@ -2530,11 +2551,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 CELL_HEAD,
             );
             // A ring for each link, which bounds the links that open: a link the table has none
-            // left for is not opened.
+            // left for is not opened. Each holds the batches its ring is built for.
             self.put_table(
                 ArenaPart::LinkTransmitSlots,
                 links,
-                self.transport.slot_bytes,
+                self.transport.slot_bytes.saturating_mul(LINK_TX_SLOTS),
             );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
@@ -2549,14 +2570,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let buffers = group_rows(shape.groups);
             let bytes = shape.group_batch.saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
-            // A row of the face table's peers for each member each group may hold, lent apart
-            // from the table (`Self::face_peer_rows`).
-            #[cfg(wz_face_spans)]
-            self.put(
-                ArenaPart::FacePeers,
-                self.face_peer_rows(),
-                FACE_PEER_ROW_BYTES,
-            );
             // Where the tables take their memory on use none is laid out: each group takes its
             // own buffer of the batch as it is joined (`TransportRows::groups_sized`).
             #[cfg(not(wz_on_use))]
@@ -2832,9 +2845,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.transport.links
     }
 
-    /// The bytes of each link's receive buffer and of each of its slots: the batch the session
-    /// advertises, or the handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]), whether
-    /// the arena lends the links their buffers or each link takes its own of the heap as it opens.
+    /// The room of one batch of a link, the bytes of each of its slots and of each of the
+    /// [`LINK_RX_BATCHES`] batches its receive buffer holds: the batch the session advertises, or the
+    /// handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]), whether the arena lends the
+    /// links their buffers or each link takes its own of the heap as it opens.
     pub const fn link_bytes(&self) -> usize {
         self.transport.link_bytes
     }
@@ -2894,16 +2908,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// each.
     pub fn peers(&self) -> FacePeers {
         self.session.peers
-    }
-
-    /// The rows of the face table's peers: a row for each member (`MAX_GROUP_MEMBERS`) of each
-    /// group the plan counts, none for a plan that counts no group.
-    #[cfg(feature = "group")]
-    pub const fn face_peer_rows(&self) -> usize {
-        self.transport
-            .group_rx
-            .0
-            .saturating_mul(caps::MAX_GROUP_MEMBERS)
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3321,15 +3325,17 @@ pub const LINKS_SHARE_POOLS: bool = cfg!(all(feature = "listen", wz_links_lent))
 pub struct LinkBuffers {
     /// The receive buffers the plan lends the links.
     pub receive: usize,
-    /// The transmit rings the plan lends the links: one for each link, a buffer of the batch.
+    /// The transmit rings the plan lends the links: one for each link, of `ring` bytes.
     pub transmit: usize,
-    /// The bytes of each receive buffer: the batch the session advertises, or the handshake's
-    /// room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
+    /// The bytes of each receive buffer: [`LINK_RX_BATCHES`] batches of the size the session
+    /// advertises, or of the handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
     pub bytes: usize,
     /// The bytes of each transmit slot: `bytes` where the links may open a stream, whose frames
     /// are the whole batch, and within UDP's link MTU where they are datagrams alone
     /// ([`PlanShape::streams`]).
     pub slot: usize,
+    /// The bytes of each link's transmit ring: [`LINK_TX_SLOTS`] slots.
+    pub ring: usize,
     /// The reassembly buffers of the session's one pool, which its faces share: its stated
     /// `REASSEMBLY_CHAINS`, up to what its links claim at once.
     pub chains: usize,
@@ -3348,14 +3354,16 @@ pub const fn link_buffers(
     streams: bool,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
-    let bytes = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
+    let room = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
+    let slot = slot_bytes(room, streams, batch, HANDSHAKE_MESSAGE_MAX_BYTES);
     let receive = tried!(receive_buffers(links, limits));
     let chains = tried!(reassembly_pool(chains_claimed(links, 0), limits));
     Ok(LinkBuffers {
         receive,
         transmit: links,
-        bytes,
-        slot: slot_bytes(bytes, streams, batch, HANDSHAKE_MESSAGE_MAX_BYTES),
+        bytes: room.saturating_mul(LINK_RX_BATCHES),
+        slot,
+        ring: slot.saturating_mul(LINK_TX_SLOTS),
         chains,
     })
 }

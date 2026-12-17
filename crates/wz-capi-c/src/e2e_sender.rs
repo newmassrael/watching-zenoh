@@ -341,6 +341,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_drop(this_: *mut wz_capi_c_moved_e
         drop wz_capi_c_owned_e2e_sender_t,
         wz_capi_c_moved_e2e_sender_t,
         wz_capi_c_internal_e2e_sender_null,
+        wz_capi_c_internal_e2e_sender_check,
         wz_capi_c_e2e_sender_drop,
     );
     let _ = guarded(|| {

@@ -45,8 +45,9 @@ use crate::policy_binding::{names_value, Binding, LimitKind, PolicyEntry};
 use crate::policy_document::{PolicySet, Profile, Statement};
 
 /// The variable of the build's environment that names the file of the profiles the build
-/// declares: an absolute path, or one from the directory of this crate. A build where it is unset
-/// declares none.
+/// declares, or a directory of such files (each whose name ends in `.toml`, read in the byte
+/// order of the names): an absolute path, or one from the directory of this crate. A build where
+/// it is unset declares none, and one whose files declare a profile twice is refused.
 pub const PROFILES_FILE_VARIABLE: &str = "WZ_SESSION_PROFILES_FILE";
 
 /// The originals, each of which names a profile of its own.
@@ -231,6 +232,37 @@ const fn same_text(a: &str, b: &str) -> bool {
 
 /// Whether `id` names a profile of the declaration or of an original, held by this build or
 /// not: a name the profiles a build declares may not take.
+///
+/// The build script writes, for each row it reads, an item of this form (`profile_rows::emit`),
+/// so a row named as a profile of the core's, one the declaration states or an original's, stops
+/// the build when it is compiled, naming its file and line, before `Profile::find` could take the
+/// core's profile for it:
+///
+/// ```compile_fail,E0080
+/// use wz_session_core::profile_table::names_a_core_profile;
+/// const _: () = assert!(
+///     !names_a_core_profile("standard"),
+///     "the profile `standard` the build declares (profiles.toml, line 2): its name is a profile of the core's"
+/// );
+/// ```
+///
+/// ```compile_fail,E0080
+/// use wz_session_core::profile_table::names_a_core_profile;
+/// const _: () = assert!(
+///     !names_a_core_profile("zenoh-pico"),
+///     "the profile `zenoh-pico` the build declares (profiles.toml, line 2): its name is a profile of the core's"
+/// );
+/// ```
+///
+/// A row of a name of its own passes the same item:
+///
+/// ```
+/// use wz_session_core::profile_table::names_a_core_profile;
+/// const _: () = assert!(
+///     !names_a_core_profile("quiet-lantern"),
+///     "the profile `quiet-lantern` the build declares (profiles.toml, line 2): its name is a profile of the core's"
+/// );
+/// ```
 pub const fn names_a_core_profile(id: &str) -> bool {
     let mut declared: &[Profile] = &DECLARED_PROFILES;
     while let [one, tail @ ..] = declared {
@@ -429,8 +461,8 @@ const fn check_limit_of<S: LimitIds>(entry: &LimitEntry<S>, value: LimitValue) -
     }
 }
 
-/// The profiles the build declares, which the build script writes from the file
-/// [`PROFILES_FILE_VARIABLE`] names: none where it names none.
+/// The profiles the build declares, which the build script writes from what
+/// [`PROFILES_FILE_VARIABLE`] names: none where it names nothing.
 mod built {
     include!(concat!(env!("OUT_DIR"), "/build_profiles.rs"));
 }
@@ -564,7 +596,7 @@ mod tests {
             assert_eq!(Profile::find(id), Some(&one.profile));
             for base in bases {
                 let overrides = Overrides {
-                    profile: Some(id),
+                    profile: Profile::find(id),
                     ..Overrides::default()
                 };
                 let resolved = match resolve_under(base, overrides) {
@@ -1012,11 +1044,13 @@ mod tests {
     #[cfg(wz_build_profiles)]
     #[test]
     fn each_profile_the_build_declares_opens_a_session_at_the_values_of_its_row() {
-        use crate::policy_document::{resolve_under_into, Base};
-        use crate::profile_rows::{read, Limit};
+        use crate::policy_document::{resolve_layers_into, Base, DocumentLayers};
+        use crate::profile_rows::{read, Limit, Row};
 
-        let rows =
-            read(include_str!(env!("WZ_SESSION_PROFILES_PATH"))).expect("the rows the build read");
+        let rows: std::vec::Vec<Row> = super::built::BUILD_PROFILE_TEXTS
+            .iter()
+            .flat_map(|text| read(text).expect("the rows the build read"))
+            .collect();
         assert!(!rows.is_empty());
         assert_eq!(BUILD_PROFILES.len(), rows.len());
         let plain =
@@ -1029,7 +1063,7 @@ mod tests {
                 Profile::find(id).expect("the table holds each profile the build declares");
             assert_eq!(profile, built);
             let overrides = Overrides {
-                profile: Some(id),
+                profile: Some(profile),
                 ..Overrides::default()
             };
             let resolved = match resolve_under(Base::session(SessionPolicy::defaults()), overrides)
@@ -1101,8 +1135,14 @@ mod tests {
             }
             assert_eq!(unapplied.next(), None, "{id}");
             let (mut policy, mut limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
-            resolve_under_into(overrides, &mut policy, &mut limits)
-                .expect("what resolve_under took");
+            resolve_layers_into(
+                DocumentLayers::default(),
+                overrides,
+                &mut policy,
+                &mut limits,
+                None,
+            )
+            .expect("what resolve_under took");
             assert_eq!((policy, limits), (resolved.policy, resolved.limits.session));
         }
     }
@@ -1122,7 +1162,7 @@ mod tests {
         let first = limits.first().expect("a limit");
         let over = [LimitStatement::new(first.limit, LimitValue::Integer(1))];
         let overrides = Overrides {
-            profile: Some(*id),
+            profile: Profile::find(id),
             limits: StatedLimits::Read(&over),
             ..Overrides::default()
         };

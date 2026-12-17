@@ -286,6 +286,18 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
+    // A hold takes nothing off the port's socket, so a lane holds as that socket does.
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = S::HOLDS;
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        match self {
+            Self::Own(socket) => socket.hold_for(timeout_us),
+            Self::Lane { socket, .. } => socket.hold_for(timeout_us),
+        }
+    }
+
     // The port's socket is every lane's, so no lane sets its receive timeout.
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         match self {
@@ -374,6 +386,16 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         match self {
             Self::Own(socket) => socket.holds_datagram(),
             Self::Lane { .. } => false,
+        }
+    }
+
+    // A lane's datagram stays on the socket until the lane takes it, so its reader is woken by its
+    // wait on the socket alone.
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        match self {
+            Self::Own(socket) => socket.wake_on_input(waker),
+            Self::Lane { .. } => {}
         }
     }
 

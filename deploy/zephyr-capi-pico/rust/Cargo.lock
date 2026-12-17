@@ -742,6 +742,8 @@ dependencies = [
  "wz-codecs",
  "wz-conformance-build",
  "wz-node-time",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-zephyr",
  "wz-session-core",
@@ -824,6 +826,17 @@ version = "0.1.0"
 dependencies = [
  "wz-codecs",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
 ]
 
 [[package]]

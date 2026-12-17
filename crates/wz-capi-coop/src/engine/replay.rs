@@ -102,7 +102,8 @@ use wz_session_core::wire_id::EntityId;
     feature = "interest-answer",
     feature = "group",
     all(feature = "push", not(wz_told_at_once)),
-    all(wz_send_lock, wz_send_legs, not(wz_in_place))
+    all(wz_send_lock, wz_send_legs, not(wz_in_place)),
+    feature = "query"
 ))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
@@ -194,6 +195,14 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// keeps of each face its message reaches (a get's legs), told where the message is written,
     /// now or at a plan's write. Nothing by default.
     fn told(&self, _at: usize, _took: bool) {}
+
+    /// It goes to the face at place `at` next: what a message that names its key by what each
+    /// face's link was told reads to name it there (a get's). Whether it goes ahead of the changes
+    /// of the declarations the face is owed, which such a message names nothing of. `false` by
+    /// default: the message stands behind them, as it may name what they declare.
+    fn to_face(&self, _at: usize) -> bool {
+        false
+    }
 
     /// The face at place `at` was written nothing of it at a plan's write: the link its leg was
     /// decided on is no longer the face's, having ended between the decision and the write. By
@@ -864,10 +873,13 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
     /// The one rule every form's leg reads before it names a declaration on a link
-    /// (`Session::declare_first_on`).
+    /// (`Session::declare_first_on`), and a get's request on each face. A session that keeps
+    /// nothing of what its peers were told (`wz_told_at_once`) holds it only while no face's
+    /// replay is under way (`Self::told_every_link`).
     #[cfg(any(
         all(feature = "push", not(wz_told_at_once)),
-        all(wz_send_lock, wz_send_legs, not(wz_in_place))
+        all(wz_send_lock, wz_send_legs, not(wz_in_place)),
+        feature = "query"
     ))]
     fn names_on(&self, at: usize, id: ExprId) -> bool;
 
@@ -892,6 +904,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// Whether no face's replay is under way (`EngineHalf::replays_under_way`).
     fn replays_none(&self) -> bool;
+
+    /// Whether the peer of every face was told every declaration the session holds: no face's
+    /// replay is under way, read off the faces. A session that keeps nothing of what its peers
+    /// were told (`wz_told_at_once`) names the key of a put and of a get by a declaration only
+    /// while it holds, and whole otherwise: a peer not told the id yet cannot read it.
+    fn told_every_link(&self) -> bool;
 
     /// `Self::replay_turn_ms` while a replay is under way: the earliest turn of every face's.
     fn paced_turn_ms(&self) -> Option<u64>;
@@ -1441,9 +1459,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }
 
-    #[cfg(any(
-        all(feature = "push", not(wz_told_at_once)),
-        all(wz_send_lock, wz_send_legs, not(wz_in_place))
+    #[cfg(all(
+        not(wz_told_at_once),
+        any(
+            feature = "push",
+            all(wz_send_lock, wz_send_legs, not(wz_in_place)),
+            feature = "query"
+        )
     ))]
     fn names_on(&self, at: usize, id: ExprId) -> bool {
         if id == 0 || !self.owes_changes(at) {
@@ -1497,10 +1519,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn replays_none(&self) -> bool {
         let none = self.engine.replays_under_way.none();
         debug_assert!(
-            !none || self.faces.faces().all(|face| face.up.replay.finished()),
+            !none || self.told_every_link(),
             "a replay under way the count does not hold"
         );
         none
+    }
+
+    #[inline]
+    fn told_every_link(&self) -> bool {
+        self.faces.faces().all(|face| face.up.replay.finished())
+    }
+
+    #[cfg(all(wz_told_at_once, feature = "query"))]
+    fn names_on(&self, _at: usize, id: ExprId) -> bool {
+        id == 0 || self.told_every_link()
     }
 
     // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.
@@ -2277,7 +2309,7 @@ const TOLD_TOKENS: u8 = 4;
 
 /// An Interest whose answer stopped where its face had no room, a linked peer's or a group
 /// member's, kept past the frame it came in, its key copied, with how far its answer went: what
-/// a link's records owe (`OwedAnswers::head`), or a group's join (`group::GroupJoinPart`). One
+/// a link's records owe (`OwedAnswers::head`), or a group's row (`group::RowCells`). One
 /// a face at most: the Interests a link reads after it are kept owed in the rows of its peer's
 /// side until it is written (`OwedAnswers`), and a group answers another member's Interest with
 /// nothing while it is owed.
@@ -2865,13 +2897,16 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
         let _ = entry;
         let own = self.own?;
+        let ahead = own.to_face(at);
         // A face still owed changes of the declarations is written them first, after the decision
         // (`Session::planned_told`): a message of the operation's own may name what they declare.
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-        if self.behind.has(at) {
+        if self.behind.has(at) && !ahead {
             self.held_own.set(at);
             return None;
         }
+        #[cfg(any(wz_plans, wz_told_at_once))]
+        let _ = ahead;
         let took = super::send_through(wire, self.tx, own)?;
         own.told(at, took);
         Some(took)
@@ -3323,7 +3358,7 @@ mod tests {
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::{KeyForm, Retraction};
+        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction};
 
         with_placed_tables(|tables| {
             let declared = tables
@@ -3350,7 +3385,9 @@ mod tests {
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
             assert_eq!(
-                tables.undeclare_keyexpr(declared.handle),
+                tables
+                    .let_go_of_keyexpr(declared.handle, KeyGoes::WithRow)
+                    .map(|gone| gone.id),
                 None,
                 "the subscriber holds the declaration"
             );

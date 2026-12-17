@@ -154,6 +154,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("matching-links", &["core", "pico"]),
     ("link-set-reads", &["core", "pico"]),
     ("entity-link-table", &["core", "pico"]),
+    ("named-link-sets", &["core", "pico"]),
     ("entity-link-rules", &["core", "pico"]),
     ("peer-slots", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
@@ -244,6 +245,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         256,
     ),
     ("MAX_QUERYABLES", "WZ_LIMIT_MAX_QUERYABLES", 100),
+    ("LINK_TX_BATCHES", "WZ_LIMIT_LINK_TX_BATCHES", 1),
+    ("LINK_RX_BATCHES", "WZ_LIMIT_LINK_RX_BATCHES", 1),
     (
         "MAX_HISTORY_QUERYABLES",
         "WZ_LIMIT_MAX_HISTORY_QUERYABLES",
@@ -477,18 +480,18 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "TX_NO_PROGRESS_WINDOW_US",
         "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US",
-        1000000,
+        5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
-        8,
+        0,
     ),
     (
         "DATAGRAM_FRAGMENT_GAP_US",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US",
-        1000,
+        0,
     ),
     (
         "LINK_CLOSE_LINGER_US",
@@ -1258,6 +1261,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),

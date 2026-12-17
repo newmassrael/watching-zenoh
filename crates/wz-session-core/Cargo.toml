@@ -212,6 +212,7 @@ carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
 carries-tls-empty-roots-refused = []
+carries-switch-doors = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -586,6 +587,12 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
 
+# `row-name-lists`: a member of a row of a configuration document that holds a list of strings, each
+# once (`json5_rows::RowValue::Names`), as the pico ABI's `named-link-sets` reads the group rows a
+# set of links names by their ids. Without it a row's members hold a string, a whole number or a set
+# of numbers, and a document reader that names none of the lists pays no code for them.
+row-name-lists = []
+
 # `rx-key-plans` keeps a delivery plan in the row of each key a peer declared
 # (`session_tables::KeyPlan`): a message that names the key by its alias reaches the rows the plan
 # names, compiled again only after a subscriber was declared or undeclared, and no row's pattern is
@@ -597,7 +604,9 @@ rx-key-plans = []
 
 # `test-doors` opens doors that only tests go through, for the tests of the crates over this one:
 # `SessionTables::plan_moves_at`, which sets the count of moves the delivery plans are read under,
-# so a test reaches its last value without that many moves. No build that ships names it.
+# so a test reaches its last value without that many moves; and `TxRegion::park`, which leaves a
+# frame in a link's ring for a later write where the build's rings hold one batch. No build that
+# ships names it.
 test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
@@ -2004,6 +2013,15 @@ told-link-facts = []
 # nothing noted moves it, and no quiet window settles an accepted link's sync, as with the window
 # at 0. On by default.
 declaration-sync-watch = ["alloc"]
+
+# `fragment-pacing`: the session tells a link that paces its own fragments the time
+# (`BoxedLinkDriver::pace_fragments`, `BoxedLinkDriver::pace_to`) under the
+# `datagram-fragment-pacing` policy: before each batch it hands the link and each room it asks
+# of it, at each turn of its drive, and at the link's next due, which its timers hold with the
+# lease's. A link whose writer keeps a clock of its own (the tokio pipelines) paces by its own
+# snapshot and is told nothing. Off by default: named by the cooperative engine's feature of the
+# same name.
+fragment-pacing = []
 
 # `link-admission`: a link's place in its node's admission (`link_admission::LinkLease`), installed
 # before its handshake and asked while the link is established: a second link to a node the node

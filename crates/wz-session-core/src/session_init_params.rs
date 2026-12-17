@@ -1393,14 +1393,21 @@ mod no_progress_tests {
         }
     }
 
-    /// The build with no policy states is upstream's: the total wait alone, and a blocking
-    /// message that finds no room closes the session.
+    /// The build with no policy states is zenoh-pico's: the total wait alone, and a blocking
+    /// message that finds no room is dropped with the session kept, whichever queue reads the
+    /// defaults. Upstream zenoh's queue, which closes the session there, is its own
+    /// ([`TxQueueConf::upstream`]), which
+    /// `upstreams_queue_holds_upstreams_behaviour_and_the_queues_own_numbers` holds. Turned red by a default of the
+    /// policy that is not zenoh-pico's value.
     #[test]
-    fn a_build_that_states_no_policy_is_upstreams_behaviour() {
+    fn a_build_that_states_no_policy_is_picos_behaviour() {
+        use crate::policy::TxExpiryKeepsSession;
         assert_eq!(zenoh_queue().no_progress_us, None);
-        assert!(!zenoh_queue().expiry_keeps_session);
         assert_eq!(pico_queue().no_progress_us, None);
-        assert!(!pico_queue().expiry_keeps_session);
+        if !TxExpiryKeepsSession::STATED {
+            assert!(zenoh_queue().expiry_keeps_session);
+            assert!(pico_queue().expiry_keeps_session);
+        }
     }
 
     /// A droppable message behind a held conduit: zenoh's profile waits for room out of
@@ -1625,6 +1632,32 @@ mod no_progress_tests {
             TxQueueConf::of_snapshot(&on, &crate::limits::SessionLimits::BUILD).sizes,
             TxQueueConf::of_snapshot(&off, &crate::limits::SessionLimits::BUILD).sizes
         );
+    }
+
+    /// A build that states no `TX_NO_PROGRESS_WINDOW_US` gives the window the whole wait a
+    /// blocking message has (upstream's `wait_before_close`), so a session with the policy on and
+    /// no window of its own gives a message up no sooner than one with it off: a shorter stretch
+    /// is a value a deployment states. A build whose domain leaves `on` out skips it.
+    #[test]
+    fn with_no_window_stated_the_policy_gives_a_message_up_at_the_whole_wait() {
+        use crate::policy::TxNoProgressDeadline;
+        if option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US").is_some() {
+            return;
+        }
+        let mut on = SessionPolicy::defaults();
+        if on
+            .select_tx_no_progress_deadline(TxNoProgressDeadline::On)
+            .is_err()
+        {
+            return;
+        }
+        for queue in [
+            TxQueueConf::of_snapshot(&on, &SessionLimits::defaults()),
+            TxQueueConf::pico_of_snapshot(&on, &SessionLimits::defaults()),
+        ] {
+            assert_eq!(queue.wait_before_close_us, WAIT_BEFORE_CLOSE_US);
+            assert_eq!(queue.no_progress_us, Some(WAIT_BEFORE_CLOSE_US));
+        }
     }
 
     /// `PICO_TX_QUEUE_SIZE` with nothing stated: the pico queue holds the build's size for every

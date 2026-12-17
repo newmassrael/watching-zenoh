@@ -1108,6 +1108,11 @@ pub use session::*;
 // and a 32-bit host's the same way: the Windows package's test compiles that file against the
 // package's own headers with the compiler of each width it ships
 // (`scripts/lib/pico_windows_package.py`).
+// The package this build links in the slot's place, or the slot's own build of none, is one this
+// face takes: a package's crate written against another face stops the build here, with the reason
+// (docs/design/package-extension-points.md, section 6).
+const _: () = wz_package_face::accept::<wz_package_slot::Selected>();
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::size_of;

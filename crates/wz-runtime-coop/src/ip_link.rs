@@ -527,8 +527,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.service();
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        self.0.service_within(max_wait_ms);
+    fn service_within(&self, max_wait_us: u64) {
+        self.0.service_within(max_wait_us);
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -595,6 +595,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn lends_until_next_receive(&self) -> bool {
         self.0.lends_until_next_receive()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        self.0.wake_on_input(waker);
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use wz_cdylib_build::stable_link::{
-    expand_args, link_roots, linker_args, pdb_source_arg, response_file, rustc_link_dir,
-    rustc_output, stable_args, Host, Root, LINK_ROOTS_ENV, RESPONSE_FILE, RUSTC_LINK_TOKEN,
+    expand_args, link_place, link_roots, linker_args, pdb_source_arg, response_file,
+    rustc_link_dir, search_roots, stable_args, Host, Root, LINK_ROOTS_ENV, RESPONSE_FILE,
+    RUSTC_LINK_TOKEN,
 };
 
 fn main() -> ExitCode {
@@ -63,13 +64,22 @@ fn link() -> Result<ExitCode, Box<dyn Error>> {
             path: dir,
         });
     }
+    let search = search_roots(&args, &roots, host)?;
+    roots.extend(search);
     let mut stable = stable_args(&args, &roots, host)?;
     stable.push(pdb_source_arg());
     let rsp = response_file(&stable)?;
 
-    // Beside rustc's output, under a name of its own: the place is named by no argument of the
-    // link, which reads every path through the tokens.
-    let place = PathBuf::from(format!("{}.wz-link", rustc_output(&args)?));
+    // The place is named by no argument of the link, which reads every path through the tokens,
+    // and lies outside every directory of the build (`link_place`).
+    let temp = std::env::temp_dir();
+    let temp = temp.to_str().ok_or_else(|| {
+        format!(
+            "the temporary files {} are named by no text",
+            temp.display()
+        )
+    })?;
+    let place = PathBuf::from(link_place(temp, std::process::id(), &roots, host)?);
     if fs::symlink_metadata(&place).is_ok() {
         clear(&place, &roots)?;
     }

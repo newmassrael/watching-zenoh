@@ -1144,10 +1144,13 @@ mod under_way {
     /// A group's session is read where its join placed it: the join writes the session in the
     /// group's place before the program reports the group joined, its receive half there; the
     /// session the report opens is that one, at the same address, and its first step sends its
-    /// JOIN; a join again after the group was lost writes its session in the same place. The
-    /// CONTROL is the session before the report, written and not opened. Turned red by a join that
-    /// builds a value it moves into the place (`GroupFaces::join_group` handing the row's column a seed
-    /// the seat builds the session of), which leaves the place empty until the report.
+    /// JOIN; a join again after the group was lost writes its session in the same place, and once
+    /// reported joined sends its JOIN on its own link through the send part the first join placed,
+    /// which reaches whichever join the group's row holds. The CONTROL is the session before the
+    /// report, written and not opened. Turned red by a join that builds a value it moves into the
+    /// place (`GroupFaces::join_group` handing the row's column a seed the seat builds the session
+    /// of), which leaves the place empty until the report, or by a send part that keeps the link of
+    /// the join that placed it (`GroupFace::send_part`, `GroupTx::link`).
     #[cfg(feature = "group")]
     #[test]
     fn a_groups_session_is_read_where_its_join_placed_it() {
@@ -1182,46 +1185,18 @@ mod under_way {
             Some((placed, false)),
             "the join again wrote its session in the same place"
         );
-        drop(engine);
-        transport.release_drive(word);
-    }
-
-    /// A group's session reads the parameters its join's transmit state holds in the group's row,
-    /// one value for the join, as a link's session reads its own where its transmit half lies; a
-    /// join again reads those of the transmit state it placed. Turned red by a join that writes
-    /// its session a value of its own (`GroupFaces::join_group`, `GroupRun::params`).
-    #[cfg(feature = "group")]
-    #[test]
-    fn a_groups_session_reads_the_parameters_its_transmit_state_holds() {
-        let group_at = crate::tests::group_stack::GROUP;
-        let sim = Sim::new(SEED);
-        let (transport, asked, word) = bound_transport();
-        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
-        let group = asked.port(group_at);
-        assert_eq!(
-            engine.group_params_held_once(0),
-            Some(true),
-            "the first join's session reads its transmit state's"
-        );
-        transport.event(group, ProgramEvent::Connected).unwrap();
+        let again = asked.port(group_at);
+        let sent_before = asked.sends_on(again);
+        transport.event(again, ProgramEvent::Connected).unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        transport.event(group, ProgramEvent::Closed).unwrap();
-        for _ in 0..4 {
-            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-            if asked.opens(group_at) > 1 {
-                break;
-            }
-            sim.advance_ms(1_000);
-        }
-        assert_eq!(
-            asked.opens(group_at),
-            2,
-            "CONTROL: the lost group is joined again"
+        assert!(
+            asked.sends_on(again) > sent_before,
+            "the join again's first JOIN, on its own link"
         );
         assert_eq!(
-            engine.group_params_held_once(0),
-            Some(true),
-            "the join again's session reads the transmit state it placed"
+            engine.group_session_at(0),
+            Some((placed, true)),
+            "the join again opened where it wrote its session"
         );
         drop(engine);
         transport.release_drive(word);

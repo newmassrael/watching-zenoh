@@ -128,20 +128,20 @@ pub fn ext_wireexpr_body_into(
     suffix: &str,
     out: &mut [u8],
 ) -> Option<usize> {
-    use sce_forge_runtime::codec::SceSink;
     let has_suffix = if suffix.is_empty() {
         0
     } else {
         INNER_HAS_SUFFIX
     };
-    let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-    {
-        let mut sink = crate::tx_buf::TxSink::over(&mut buf);
-        sink.write_u8(INNER_IS_LOCAL | has_suffix).ok()?;
-        sink.write_vle_u64(u64::from(mapping_id)).ok()?;
-        sink.write_bytes(suffix.as_bytes()).ok()?;
-    }
-    Some(crate::tx_buf::TxBuf::len(&buf))
+    // Laid out over the session's one sink, whose VLE is the one every codec writer laid out
+    // over it writes.
+    let room = out.len();
+    let mut body = crate::lent_layout::Layout::window(out);
+    body.byte(INNER_IS_LOCAL | has_suffix);
+    body.vle(u64::from(mapping_id));
+    body.bytes(suffix.as_bytes());
+    let left = body.left()?;
+    Some(room.wrapping_sub(left))
 }
 
 /// Parse the `ext_keyexpr` entry in `exts` into its raw inner fields —

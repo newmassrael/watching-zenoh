@@ -1094,7 +1094,17 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
+	  A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_NAMED_LINK_SETS
+	bool "named-link-sets"
+	default n
+	select WZ_CAP_ENTITY_LINK_TABLE
+	select WZ_CAP_SESSION_GROUPS
+	select WZ_CAP_CONFIG_DOCUMENT
+	help
+	  A set of links of a config document's zext/link-sets that names group rows by their ids (groups) beside its slots, and bears a name of its own (name); the open turns each id into the slot of its row's group, and a set naming an id no row has refuses the open (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_ENTITY_LINK_RULES

@@ -1383,6 +1383,16 @@ impl ReadFacts {
     }
 }
 
+/// The place holds no link that hears of input sorted for it ([`SiteFacts::hear_sorted`]).
+#[cfg(feature = "udp-listen")]
+const SORT_UNHEARD: u32 = 0;
+/// Nothing was sorted for the link since its read last began.
+#[cfg(feature = "udp-listen")]
+const SORT_NONE: u32 = 1;
+/// Input was sorted for the link since its read last began.
+#[cfg(feature = "udp-listen")]
+const SORT_TOLD: u32 = 2;
+
 /// The words a link's node is kept in ([`SiteFacts::node`]).
 const NODE_WORDS: usize = ZID_MAX / 4;
 
@@ -1407,6 +1417,11 @@ pub struct WriteMark(u32);
 ///   read before it wrote ([`Self::write_mark`], [`Self::wrote`]). The link owes a write while
 ///   the two differ. A writer that finds the link's send half held by the other tells nothing,
 ///   that one telling as it lets go ([`Self::read_wrote`], [`FaceSite::tell_written`]);
+/// - whether another link's read took input of this one off the socket the two share, since this
+///   link's read last began: told by whoever took it ([`Self::tell_sorted`]), from any thread and
+///   at any time while the place holds the link, and taken by the holder of the face's read as it
+///   begins a step ([`Self::take_sorted`]). Not a bit of the read's word, which that holder writes
+///   whole: a step that ends as the input is sorted would write over it;
 /// - the node the link reached: told once per link by the read ([`Self::tell_node`]), and read
 ///   whole or not at all, as a sequence count guards its words across the change of the place's
 ///   link.
@@ -1417,6 +1432,10 @@ pub struct SiteFacts {
     written: AtomicU32,
     /// The count of `written` the last writer that left nothing owed read as it began.
     drained: AtomicU32,
+    /// Whether input of the link waits that the read's word does not tell of: [`SORT_UNHEARD`],
+    /// [`SORT_NONE`] or [`SORT_TOLD`].
+    #[cfg(feature = "udp-listen")]
+    sorted: AtomicU32,
     /// Even while the node's words are whole, odd while the read writes them.
     node_seq: AtomicU32,
     /// The node's length, 0 for none.
@@ -1449,6 +1468,8 @@ impl SiteFacts {
             read: AtomicU32::new(0),
             written: AtomicU32::new(0),
             drained: AtomicU32::new(0),
+            #[cfg(feature = "udp-listen")]
+            sorted: AtomicU32::new(SORT_UNHEARD),
             node_seq: AtomicU32::new(0),
             node_len: AtomicU32::new(0),
             node_bytes: core::array::from_fn(|_| AtomicU32::new(0)),
@@ -1465,10 +1486,53 @@ impl SiteFacts {
         }
     }
 
-    /// What the face's read last told of the link.
+    /// What the face's read last told of the link, with the input another link's read took off a
+    /// socket the two share since ([`Self::tell_sorted`]) as input it holds.
     #[inline]
     pub fn read(&self) -> ReadFacts {
-        ReadFacts::of_word(self.read.load(Ordering::Acquire))
+        let facts = ReadFacts::of_word(self.read.load(Ordering::Acquire));
+        #[cfg(feature = "udp-listen")]
+        let facts = ReadFacts {
+            holds_input: facts.holds_input || self.sorted.load(Ordering::Acquire) == SORT_TOLD,
+            ..facts
+        };
+        facts
+    }
+
+    /// The place holds a link that is told of input another link's read takes
+    /// ([`Self::tell_sorted`]): by the holder of the face's read, as it places the link.
+    #[cfg(feature = "udp-listen")]
+    pub fn hear_sorted(&self) {
+        let _one = self.one_teller();
+        self.sorted.store(SORT_NONE, Ordering::Release);
+    }
+
+    /// Tell that input of the link waits which another link's read took off the socket the two
+    /// share, before the link's reader is woken for it: by the thread of that read. Nothing where
+    /// the place holds no link that hears it, so a tell that comes after its link went leaves no
+    /// input to read of none.
+    #[cfg(feature = "udp-listen")]
+    pub fn tell_sorted(&self) {
+        let _ =
+            self.sorted
+                .compare_exchange(SORT_NONE, SORT_TOLD, Ordering::AcqRel, Ordering::Relaxed);
+    }
+
+    /// Take what was told of input sorted for the link ([`Self::tell_sorted`]): by the holder of
+    /// the face's read before a step that reads the link, which then reads all that was sorted
+    /// before this and tells what it left ([`Self::tell`]); what is sorted from here on is told
+    /// anew.
+    #[cfg(feature = "udp-listen")]
+    #[inline]
+    pub fn take_sorted(&self) {
+        if self.sorted.load(Ordering::Relaxed) == SORT_TOLD {
+            let _ = self.sorted.compare_exchange(
+                SORT_TOLD,
+                SORT_NONE,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
     }
 
     /// Tell `facts` of the link: by the holder of the face's read alone, after a step of the
@@ -1665,6 +1729,8 @@ impl SiteFacts {
     fn clear(&self) {
         let _one = self.one_teller();
         self.read.store(0, Ordering::Release);
+        #[cfg(feature = "udp-listen")]
+        self.sorted.store(SORT_UNHEARD, Ordering::Release);
         if self.has_node() {
             self.write_node(&[]);
         }
@@ -3263,13 +3329,11 @@ fn face_of<F: FaceRecord<N>, D, N: CountKind>(place: &CorePlace<F, D, N>) -> Opt
     place.record.get()
 }
 
-impl<F, D, N, S, const P: usize, M, R> FacePlaces<F, N>
-    for FaceTable<CorePlace<F, D, N>, S, P, M, R>
+impl<F, D, N, S, const P: usize, M> FacePlaces<F, N> for FaceTable<CorePlace<F, D, N>, S, P, M>
 where
     F: FaceRecord<N>,
     N: CountKind,
     S: face_table::PlaceStore<CorePlace<F, D, N>>,
-    R: face_table::FacePeerRows,
 {
     const TAKES: bool = P > 1;
 
@@ -4413,14 +4477,26 @@ impl<
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
         let mut closed_by_peer = false;
+        // Whether the read ends a handshake this end closed for a reason no second dial answers
+        // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
+        // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
+        let mut refused = false;
         let read = face.link().wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
+            refused = read.over
+                && !life.rests_when_unreached()
+                && wire
+                    .close_reason()
+                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
             // Asked only where the build may take a peer's Close as final.
             closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
                 && read.input == LinkInput::Ended
                 && wire.closed_by_peer();
             read
         });
+        if refused {
+            face.end_retry(face_row);
+        }
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
@@ -8953,6 +9029,37 @@ mod tests {
             WireLook::Quiet,
             "the owed write drained, and nothing held"
         );
+    }
+
+    /// Input another link's read sorted for the link reads as input the link holds until a step of
+    /// the link's read takes the tell, whatever the read tells of the link meanwhile: a step that
+    /// ends as the input is sorted tells it took none. A place that holds no link hears of none, so
+    /// a tell that outlives its link leaves nothing to read. Turned red by a tell kept in the
+    /// read's word (`SiteFacts::tell`), by a take that leaves the tell (`SiteFacts::take_sorted`),
+    /// and by a tell heard with no link placed or past its link (`SiteFacts::tell_sorted`,
+    /// `SiteFacts::clear`).
+    #[cfg(feature = "udp-listen")]
+    #[test]
+    fn input_sorted_for_a_link_reads_as_held_until_its_step_takes_the_tell() {
+        let facts = SiteFacts::new();
+        facts.tell_sorted();
+        assert!(!facts.read().holds_input, "no link hears it");
+        facts.hear_sorted();
+        assert!(!facts.read().holds_input, "nothing sorted yet");
+        facts.tell_sorted();
+        assert!(facts.read().holds_input);
+        facts.tell(ReadFacts::default());
+        assert!(
+            facts.read().holds_input,
+            "a step that took none leaves what was sorted as it ended"
+        );
+        facts.take_sorted();
+        assert!(!facts.read().holds_input, "the next step took it");
+        facts.tell_sorted();
+        assert!(facts.read().holds_input, "and the next sort is told anew");
+        facts.clear();
+        facts.tell_sorted();
+        assert!(!facts.read().holds_input, "the link went before the tell");
     }
 
     /// Every fact a read tells is read back as it was told, each Close by the session's own word

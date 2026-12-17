@@ -10,7 +10,11 @@
 #                                             side (rtt_tool below). Left under target/pico-compare/rtt-runs/host-<time>/
 #   scripts/pico-compare.sh thr [reps] [sizes...]
 #                                             delivered messages per second of the upstream z_pub_thr / z_sub_thr
-#                                             examples, send side and receive side, per payload size
+#                                             examples, send side and receive side, per payload size; with
+#                                             PICO_CMP_THR_TOOL=perfstat or strace, what one delivered message costs
+#                                             the publisher putting back to back instead, by system call and event,
+#                                             the two libraries side by side (thr_tool below). Left under
+#                                             target/pico-compare/thr-runs/host-<time>/
 #   scripts/pico-compare.sh nodrop [reps] [sizes]
 #                                             the highest rate OFFERED at which nothing is lost (RFC 2544), with
 #                                             scripts/host-bench's paced publisher and counting subscriber, which
@@ -55,9 +59,13 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv and report also left under
+#                                             per-op.tsv, waits.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
+#   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
+#                                             opcount over two wz libraries and no zenoh-pico: B, the library of
+#                                             <commit>, beside W, this tree's, under the same probes in one run (THE
+#                                             PAIR OF COUNTS, opprofile below)
 #   scripts/pico-compare.sh selftest          the helpers the modes lean on (selftest below), on no build and no pinning
 #   scripts/pico-compare.sh parity <pico|c|rust> [boots] [sizes]
 #                                             the host side of the parity matrix (docs/upstream-parity.md section 5b):
@@ -190,7 +198,9 @@
 # core: a process pinned to a single CPU measured a 2 ms scheduler tick in BOTH libraries.
 #
 # Environment: PICO_CMP_RTT_TOOL, PICO_CMP_RTT_EVENTS, PICO_CMP_RTT_BASE and PICO_CMP_RTT_PINGS (`rtt`, rtt_tool
-# below), PICO_CMP_PING_CPUS / PICO_CMP_PONG_CPUS (`rtt`) and PICO_CMP_PUB_CPUS / PICO_CMP_SUB_CPUS
+# below), PICO_CMP_THR_TOOL, PICO_CMP_THR_EVENTS, PICO_CMP_THR_BASE, PICO_CMP_THR_COUNT, PICO_CMP_THR_BLOCK and
+# PICO_CMP_THR_SLACK_S (`thr`, thr_tool below), PICO_CMP_PING_CPUS / PICO_CMP_PONG_CPUS (`rtt`) and
+# PICO_CMP_PUB_CPUS / PICO_CMP_SUB_CPUS
 # (`thr`, `nodrop`, `nodrop-c`, `profile`, `tids`, `subprofile`, `opprofile`), each unset one from the topology,
 # PICO_CMP_WZ_ENV (extra `VAR=value` words put in front of every wz process,
 # for example WZ_CAPI_RX_BUSY_POLL_US=10), PICO_CMP_NO_BUILD=1 (use the libraries already built), PICO_CMP_ENGINE
@@ -223,7 +233,11 @@
 # measured runs on (the transport of subprofile and opprofile, below; A GROUP'S RECORDS, the operations of the
 # latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the shipped
 # wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
-# capability saves; refused beside the package arm, whose profile states its own. PICO_CMP_SEPARATE_THREADS=1
+# capability saves; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
+# `nodrop`, `profile`, `tids`, `subprofile`, `opprofile`, `opcount`, `perf`, `run-text`, `heap-count`, `parity pico`):
+# limits, ID=value comma-separated, every wz arm of the pico library the run builds holds over its preset (THE LIMITS
+# A RUN STATES, below); refused by every other mode and beside the package arm of `subprofile`, `opprofile` and
+# `opcount`; in `perf` a package's arm X holds its profile's own. PICO_CMP_SEPARATE_THREADS=1
 # (`opprofile`): the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
 # PICO_CMP_KEYS=N (`subprofile`): the publisher puts on N keys in turn (paced_pub -K: thr/0 to thr/N-1, each its
 # own publisher and so its own declared id) and the subscriber takes thr/*, so every message names another key than
@@ -245,6 +259,64 @@ cd "$root" || exit 2
 
 wz_env="${PICO_CMP_WZ_ENV:-}"
 
+# THE LIMITS A RUN STATES over the preset of the wz library it builds: PICO_CMP_WZ_LIMITS, ID=value words separated
+# by commas (LINK_TX_BATCHES=8,LINK_RX_BATCHES=8), each a limit the declaration names, within its range, read by
+# the one reader (perf_matrix.py wz-limits) into wz_limits, the NAME=value words a build reads. Every wz arm the run
+# builds holds them over its preset, and the config.h its programs are built over states them (limits_header_refusal,
+# which refuses one that does not); the run's head names them, and a build of the run records them, so a run with
+# PICO_CMP_NO_BUILD=1 reads only a build of the same limits. A WZ_LIMIT_* or WZ_POLICY_* of the environment is refused:
+# some arms are built in the environment and others in their preset's alone, so such a value would be measured by one
+# mode and silently not by another. The modes whose wz builds do not take the door refuse it (wz_limits_refusal).
+wz_limits=()
+wz_limits_said=""
+for p in $(compgen -e); do
+    case "$p" in
+        WZ_LIMIT_* | WZ_POLICY_*)
+            echo "pico-compare: NOT-MEASURED, $p is set in the environment; state a limit with PICO_CMP_WZ_LIMITS"
+            exit 2
+            ;;
+    esac
+done
+if [ -n "${PICO_CMP_WZ_LIMITS:-}" ]; then
+    wz_limits_said="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" wz-limits)" \
+        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_WZ_LIMITS='$PICO_CMP_WZ_LIMITS' was refused (said why above)"; exit 2; }
+    read -r -a wz_limits <<<"$wz_limits_said"
+fi
+# wz_limits_refusal <mode> [family]: why the mode does not take PICO_CMP_WZ_LIMITS, or nothing: its wz builds are
+# made where the door does not reach (another ABI's library, or the arms of a tree other than this one).
+wz_limits_refusal() {
+    [ ${#wz_limits[@]} -gt 0 ] || return 0
+    case "$1" in
+        rtt | thr | nodrop | profile | tids | subprofile | opprofile | opcount | perf | run-text | heap-count) return 0 ;;
+        parity) [ "${2:-}" != pico ] || return 0 ;;
+    esac
+    echo "PICO_CMP_WZ_LIMITS states limits of the pico library's wz arms, which \`${1:-}${2:+ $2}\` does not build"
+}
+# limits_header_refusal <config.h>: why the config.h a wz arm's programs are built over does not state each limit the
+# run states at its value, or nothing (wz_config.py with_wz_limits writes the value of every limit of the build it
+# renders): a header that states another value is the header of a build that held the preset's.
+limits_header_refusal() {
+    local word id
+    for word in ${wz_limits[@]+"${wz_limits[@]}"}; do
+        id="${word%%=*}"
+        id="${id#WZ_LIMIT_}"
+        grep -Eq "^#define ZEXT_LIMIT_${id} ${word#*=}( |\$)" "$1" 2>/dev/null \
+            || { echo "$1 does not state ZEXT_LIMIT_$id ${word#*=}, which PICO_CMP_WZ_LIMITS states"; return 0; }
+    done
+}
+# built_limits_refusal <file> <what>: why the build <what> PICO_CMP_NO_BUILD=1 reads, its limits recorded in <file>,
+# is not a build of the limits this run states, or nothing.
+built_limits_refusal() {
+    local built
+    built="$(cat "$1" 2>/dev/null)" || { echo "$2 records no limits it was built under ($1)"; return 0; }
+    [ "$built" = "$wz_limits_said" ] \
+        || echo "PICO_CMP_WZ_LIMITS states '$wz_limits_said', and $2 was built under '$built'"
+}
+why="$(wz_limits_refusal "${1:-}" "${2:-}")"
+[ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+[ ${#wz_limits[@]} -eq 0 ] \
+    || echo "pico-compare: wz limits stated over the preset (PICO_CMP_WZ_LIMITS): $wz_limits_said"
+
 # THE CPUS EACH SIDE OF A PAIR RUNS ON, by the one rule of scripts/host-bench/cpu_layout.py (plan pair). A variable
 # that names them is held to them once checked (online, runnable, off the system's core, no CPU or physical core
 # shared with the other side); an unset one takes its side from this host's topology. A host the plan does not fit
@@ -255,9 +327,20 @@ server_cpus=""
 layout_json=""
 pin_sides() {
     local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
-    out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
-        "$server_role:$server_var=${!server_var:-}")" \
-        || { echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"; exit 2; }
+    if ! out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
+        "$server_role:$server_var=${!server_var:-}")"; then
+        if [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ]; then
+            # A count is of instructions, so two sides on the same CPUs read what two on their own do; what they lose is
+            # time, which opcount judges by itself (THE COUNT ON ANY MACHINE). A hosted runner has two cores.
+            client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+            server_cpus="$client_cpus"
+            layout_json="none, both sides on every CPU of a host with no core for each"
+            echo "pico-compare: no core for each side on this host; opcount runs both on $client_cpus"
+            return 0
+        fi
+        echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"
+        exit 2
+    fi
     { read -r client_cpus server_cpus harness; read -r how; read -r layout_json; } <<<"$out"
     echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus, harness $harness ($how)"
 }
@@ -265,9 +348,28 @@ pin_sides() {
 # opcount is opprofile read off a machine that other work shares (THE COUNT ON ANY MACHINE, opprofile below): the
 # same build, the same runs and the same reading, so every step below takes it as opprofile.
 OPPROF_ANY_MACHINE=0
+# The arms opprofile runs, the reference first, and the commit arm B is of (THE PAIR OF COUNTS): none but in a pair.
+OPPROF_ARMS=(P W)
+OPPROF_BASE=""
 if [ "${1:-}" = opcount ]; then
     OPPROF_ANY_MACHINE=1
     set -- opprofile "${@:2}"
+elif [ "${1:-}" = opcount-pair ]; then
+    OPPROF_ANY_MACHINE=1
+    OPPROF_ARMS=(B W)
+    OPPROF_BASE="$(git rev-parse --verify --quiet "${2:-}^{commit}" || echo "${2:-}")"
+    if ! [[ "$OPPROF_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "pico-compare: NOT-MEASURED, opcount-pair pairs this tree with a commit, and '${2:-}' names none"
+        exit 2
+    fi
+    # Arm B is built as its commit's release, so a setting that makes arm W another library pairs two things.
+    for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_WZ_TURN_ON PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
+        if [ -n "${!pair_setting:-}" ] && [ "${!pair_setting}" != 0 ]; then
+            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are releases built now"
+            exit 2
+        fi
+    done
+    set -- opprofile "${@:3}"
 fi
 ping_cpus=""
 pong_cpus=""
@@ -351,6 +453,7 @@ bench_tree_stamp() {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
         echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-} first_link=${PICO_CMP_FIRST_LINK:-0}"
+        echo "limits=${PICO_CMP_WZ_LIMITS:-}"
         echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
         # A profile kept outside the tree is in no digest of it: its content chooses the build too.
         echo "package_file=${PICO_CMP_PACKAGE_PROFILE_FILE:-}"
@@ -510,19 +613,25 @@ stamped_engine() {
 
 # build_libraries: the pico library and the wz library on the bench's engine, with the wz library's config.h.
 build_libraries() {
+    local why
     resolve_wz_engine
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
     wz_args="$(wz_cargo_args "")" \
         || { echo "pico-compare: NOT-MEASURED, no cargo words for the $wz_engine engine"; exit 2; }
-    rm -f "$out/wz-engine" "$out/wz-tree"
+    rm -f "$out/wz-engine" "$out/wz-tree" "$out/wz-limits"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
-    (cd crates && cargo build "${wz_pico_args[@]}" -p wz-capi-pico-lib $wz_args) >"$out/build-wz.log" 2>&1 \
+    (cd crates && env ${wz_limits[@]+"${wz_limits[@]}"} cargo build "${wz_pico_args[@]}" -p wz-capi-pico-lib $wz_args) \
+        >"$out/build-wz.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the wz library did not build (see $out/build-wz.log)"; exit 2; }
     rm -rf "$out/include-W"
     mkdir -p "$out/include-W/zenoh-pico"
-    python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" >"$out/include-W/zenoh-pico/config.h" \
+    env ${wz_limits[@]+"${wz_limits[@]}"} python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" \
+        >"$out/include-W/zenoh-pico/config.h" \
         || { echo "pico-compare: NOT-MEASURED, the config.h of the wz library did not render"; exit 2; }
+    why="$(limits_header_refusal "$out/include-W/zenoh-pico/config.h")"
+    [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+    printf '%s\n' "$wz_limits_said" >"$out/wz-limits"
     echo "$wz_engine" >"$out/wz-engine"
     stamp_tree "$out/wz-tree"
 }
@@ -539,7 +648,11 @@ fi
 wz_include=()
 case "${1:-}" in
     rtt | thr | nodrop | profile | tids)
-        [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] || stamped_tree "$out/wz-tree" "the libraries under $out"
+        if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+            stamped_tree "$out/wz-tree" "the libraries under $out"
+            why="$(built_limits_refusal "$out/wz-limits" "the wz library under $out")"
+            [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+        fi
         [ -n "$wz_engine" ] || stamped_engine "$(cat "$out/wz-engine" 2>/dev/null)"
         [ -f "$out/include-W/zenoh-pico/config.h" ] \
             || { echo "pico-compare: NOT-MEASURED, no config.h of the wz library under $out/include-W (build it first)"
@@ -586,6 +699,7 @@ build_shipped() {
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
     printf '%s\n' "${PICO_CMP_WZ_TURN_ON:-}" >"$shipped_dir/turned-on"
+    printf '%s\n' "$wz_limits_said" >"$shipped_dir/limits"
     stamp_tree "$shipped_dir/tree-digest"
 }
 # shipped_turn_on_refusal <dir>: why the shipped arm under <dir>, which PICO_CMP_NO_BUILD=1 reads, is not the build
@@ -635,8 +749,9 @@ package_read() {
 package_read
 # package_arm_refusal <profile>: why a package of <profile> cannot be the wz arm of this run, or nothing.
 package_arm_refusal() {
-    if [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ]; then
-        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile $1 states its own"
+    if [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ] \
+        || [ -n "${PICO_CMP_WZ_LIMITS:-}" ]; then
+        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile $1 states its own"
     elif [ "$shipped_first" = 1 ]; then
         echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile $1's package"
     fi
@@ -696,6 +811,8 @@ case "${1:-}" in
                 stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
                 turn_on_why="$(shipped_turn_on_refusal "$shipped_dir")"
                 [ -z "$turn_on_why" ] || { echo "pico-compare: NOT-MEASURED, $turn_on_why"; exit 2; }
+                why="$(built_limits_refusal "$shipped_dir/limits" "the shipped wz arm under $shipped_dir")"
+                [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
             else
                 bench_build "${shipped_dir##*/}" build_shipped
             fi
@@ -739,6 +856,10 @@ build_bench() {
     if [ "$variant" = P ]; then
         lib="$pico_lib"
         libname=zenohpico
+    elif [ "$variant" = B ]; then
+        lib="$opcount_base_dir/lib-B"
+        libname=wz_capi_pico
+        [ ! -d "$opcount_base_dir/include-B" ] || own=(-I"$opcount_base_dir/include-B")
     else
         lib="${wz_bench_lib:-$wz_pico_lib}"
         libname=wz_capi_pico
@@ -759,6 +880,70 @@ build_programs() {
             "$builder" "$program" "$variant"
         done
     done
+}
+
+# THE BASE ARM OF A PAIR OF COUNTS (opcount-pair). Arm B is the library of the commit $OPPROF_BASE, built in a checkout
+# of that commit by its own perf_matrix.py preset-arm, the build arm W is of this tree, on this machine and with its
+# toolchain; its programs are this tree's, so the library alone differs between the two. They are compiled over the
+# zenoh-pico headers arm W's are, unless the commit pins another zenoh-pico: then over its own, the ones of its
+# reference build, since a program over another tree's headers allocates the structs of another library. It is kept
+# under opcount-base/<commit>/ by what it is made of (opcount_base_key), so the runs of one job build it once.
+opcount_base_dir=""
+if [ -n "$OPPROF_BASE" ]; then
+    opcount_base_dir="$out/opcount-base/$OPPROF_BASE"
+    # shellcheck source=scripts/lib/base-checkout.sh
+    source "$root/scripts/lib/base-checkout.sh"
+fi
+
+# opcount_base_key <standard library>: what arm B is made of besides its commit.
+opcount_base_key() {
+    echo "stdlib $1; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
+}
+
+# build_base_arm: arm B in $opcount_base_dir, and the pair's programs against it.
+build_base_arm() {
+    local stdlib key program
+    stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib)" \
+        || { echo "pico-compare: NOT-MEASURED, the standard library of arm B did not resolve"; exit 2; }
+    key="$(opcount_base_key "$stdlib")"
+    if [ "$(cat "$opcount_base_dir/key" 2>/dev/null)" != "$key" ]; then
+        rm -rf "$opcount_base_dir"
+        mkdir -p "$opcount_base_dir"
+        opcount_base_build "$opcount_base_dir" "$stdlib" || exit 2
+        printf '%s\n' "$key" >"$opcount_base_dir/key"
+    fi
+    for program in op_probe count_sub; do
+        build_bench "$program" B
+    done
+}
+
+# opcount_base_build <dir> <standard library>: the library of $OPPROF_BASE in <dir>/lib-B and its build line in
+# <dir>/build.txt, the checkout it was built in gone when this ends. The body is a subshell in braces, so that the trap is its own.
+opcount_base_build() {
+    (
+        dir="$1"
+        work="$(mktemp -d "${TMPDIR:-/tmp}/opcount-base.XXXXXX")" \
+            || { echo "pico-compare: NOT-MEASURED, no directory for the checkout of $OPPROF_BASE"; exit 2; }
+        trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
+        base_checkout "$root" "$OPPROF_BASE" "$work/tree" \
+            || { echo "pico-compare: NOT-MEASURED, the tree of $OPPROF_BASE was not had (base-checkout said why above)"; exit 2; }
+        cd "$work/tree" || exit 2
+        # Its products stay in it, not in this tree's mirror under an artifact root.
+        unset WZ_ARTIFACT_ROOT
+        python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
+            >"$dir/build.txt" \
+            || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
+                 echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
+        mv "$dir/lib-W" "$dir/lib-B" || exit 2
+        if ! diff -rq vendor/zenoh-pico/include "$root/vendor/zenoh-pico/include" >/dev/null; then
+            mkdir -p "$work/reference"
+            resolve_wz_engine
+            python3 -I scripts/host-bench/perf_matrix.py reference --out "$work/reference" --engine "$wz_engine" \
+                --stdlib "$2" >"$dir/build-reference.log" 2>&1 \
+                || { echo "pico-compare: NOT-MEASURED, the zenoh-pico headers of $OPPROF_BASE were not had (see $dir/build-reference.log)"; exit 2; }
+            mv "$work/reference/include-P" "$dir/include-B" || exit 2
+        fi
+    )
 }
 
 # build_get_relay: the get's link of opprofile, which uses no zenoh library.
@@ -812,6 +997,7 @@ case "${1:-}" in
         ;;
     opprofile)
         bench_build programs-opprofile build_programs build_bench op_probe count_sub
+        [ -z "$OPPROF_BASE" ] || bench_build_locked build_base_arm
         # The get's link (opprofile_trial), the same program for both arms: it uses no zenoh library.
         bench_build get-relay build_get_relay
         ;;
@@ -821,6 +1007,10 @@ case "${1:-}" in
         ;;
     rtt | thr)
         bench_build programs-examples build_programs build_example z_ping z_pong z_pub_thr z_sub_thr
+        # thr under a counter (thr_tool) runs profile's programs, against the same library.
+        if [ "${1:-}" = thr ] && [ -n "${PICO_CMP_THR_TOOL:-}" ]; then
+            bench_build programs-profile build_programs build_bench paced_pub count_sub
+        fi
         ;;
     *)
         # selftest builds nothing (its helpers are read on no build), and a mode not named above is refused below.
@@ -835,7 +1025,7 @@ compose() {
     local variant="$1" cpus="$2" words=()
     shift 2
     CMD=()
-    if [ "$variant" = W ] && [ -n "$wz_env" ]; then
+    if [ "$variant" != P ] && [ -n "$wz_env" ]; then
         read -r -a words <<<"$wz_env"
         CMD+=(env "${words[@]}")
     fi
@@ -945,8 +1135,11 @@ rtt() {
 # its rows are calls. [reps] does not apply. Left under target/pico-compare/rtt-runs/host-<time>/ (report.txt,
 # record.txt, each run's output and tables); exit 0 when both libraries' four processes were counted, 2 when one was
 # not. The syscalls a wait takes differ by C library and architecture (select may enter as pselect6, and an arm64
-# kernel has neither poll nor select), so the default events name each; a host that lacks one refuses the list.
-rtt_events="${PICO_CMP_RTT_EVENTS:-context-switches,syscalls:sys_enter_futex,syscalls:sys_enter_poll,syscalls:sys_enter_ppoll,syscalls:sys_enter_select,syscalls:sys_enter_pselect6,syscalls:sys_enter_sendto,syscalls:sys_enter_recvfrom,raw_syscalls:sys_enter,instructions}"
+# kernel has neither poll nor select), so the default events (tool_events, which thr_tool counts too) name each; a
+# host that lacks one refuses the list. A send is a sendto of one buffer or a sendmsg of several, and a library may
+# write a socket instead, so each is named.
+tool_events="context-switches,syscalls:sys_enter_futex,syscalls:sys_enter_poll,syscalls:sys_enter_ppoll,syscalls:sys_enter_select,syscalls:sys_enter_pselect6,syscalls:sys_enter_sendto,syscalls:sys_enter_sendmsg,syscalls:sys_enter_write,syscalls:sys_enter_writev,syscalls:sys_enter_recvfrom,raw_syscalls:sys_enter,instructions"
+rtt_events="${PICO_CMP_RTT_EVENTS:-$tool_events}"
 
 # rtt_tool_end <pid>: ends a process the tool of <pid> runs (its child, timeout(1), which hands the signal to the
 # program it bounds) and waits for the tool, which writes its table once its child has ended. The tool is not the
@@ -982,39 +1175,52 @@ rtt_tool_trial() {
     rtt_tool_end "$pong"
 }
 
-# rtt_tool_rows <tool> <side> <variant> <base> <count> <run>: subprofile_table's rows of one side of one library, the
-# larger run past the smaller over the round trips between them, on standard output; fails, why on standard error,
-# when a ping did not make its round trips or a process left no table.
+# tool_rows <tool> <lower table> <upper table> <units> <what>: subprofile_table's rows of the upper run past the
+# lower over the <units> (round trips, messages) between them, on standard output; fails, why on standard error
+# with <what> (the side and library read), when a run left no table, counted nothing or made no unit past the other.
+tool_rows() {
+    local tool="$1" lower="$2" upper="$3" units="$4" what="$5" table rows
+    for table in "$lower" "$upper"; do
+        if [ ! -s "$table" ]; then
+            echo "  $what: NOT-MEASURED, $tool left no table $table" >&2
+            return 2
+        fi
+    done
+    if ! [ "$units" -gt 0 ] 2>/dev/null; then
+        echo "  $what: NOT-MEASURED, the larger run made $units past the smaller, nothing to divide by" >&2
+        return 2
+    fi
+    rows="$(subprofile_table "$tool" "$lower" "$upper" "$units")"
+    if [ -z "$rows" ]; then
+        echo "  $what: NOT-MEASURED, $tool counted nothing in $lower and $upper" >&2
+        return 2
+    fi
+    echo "$rows"
+}
+
+# rtt_tool_rows <tool> <side> <variant> <base> <count> <run>: tool_rows of one side of one library, the larger run past
+# the smaller over the round trips between them; fails when a ping did not make its round trips.
 rtt_tool_rows() {
-    local tool="$1" side="$2" variant="$3" base="$4" count="$5" run="$6" n made rows
+    local tool="$1" side="$2" variant="$3" base="$4" count="$5" run="$6" n made
     for n in "$base" "$count"; do
         made="$(grep -c -E '^[0-9]+$' "$run/$variant-$n.ping" 2>/dev/null)"
         if [ "${made:-0}" != "$n" ]; then
             echo "  $side $variant: NOT-MEASURED, the ping of n=$n printed ${made:-0} round trips; it said: $(tail -n 2 "$run/$variant-$n.ping" 2>/dev/null | tr '\n' '|')" >&2
             return 2
         fi
-        if [ ! -s "$run/$variant-$n.$side.$tool" ]; then
-            echo "  $side $variant: NOT-MEASURED, $tool left no table of the $side of n=$n (see $run/$variant-$n.$side)" >&2
-            return 2
-        fi
     done
-    rows="$(subprofile_table "$tool" "$run/$variant-$base.$side.$tool" "$run/$variant-$count.$side.$tool" \
-        $((count - base)))"
-    if [ -z "$rows" ]; then
-        echo "  $side $variant: NOT-MEASURED, $tool counted nothing in the $side's tables" >&2
-        return 2
-    fi
-    echo "$rows"
+    tool_rows "$tool" "$run/$variant-$base.$side.$tool" "$run/$variant-$count.$side.$tool" $((count - base)) \
+        "$side $variant"
 }
 
-# rtt_tool_join <P rows> <W rows>: two files of subprofile_table's rows ("<per message> <name>") joined by name, one
-# line a name: P's figure, W's and W past P. P's order first, then the names W alone has; a name a side lacks is 0
-# there.
-rtt_tool_join() {
-    awk 'FILENAME == ARGV[1] { if (!($2 in p)) order[++n] = $2; p[$2] = $1; next }
+# tool_join <P rows> <W rows> <unit>: two files of subprofile_table's rows ("<per unit> <name>") joined by name, one
+# line a name under a head naming <unit>: P's figure, W's and W past P. P's order first, then the names W alone has;
+# a name a side lacks is 0 there.
+tool_join() {
+    awk -v unit="$3" 'FILENAME == ARGV[1] { if (!($2 in p)) order[++n] = $2; p[$2] = $1; next }
         { if (!($2 in p) && !($2 in w)) order[++n] = $2; w[$2] = $1 }
         END {
-            printf "    %-32s %14s %14s %14s\n", "per round trip", "P", "W", "W-P"
+            printf "    %-32s %14s %14s %14s\n", unit, "P", "W", "W-P"
             for (i = 1; i <= n; i++) {
                 k = order[i]
                 printf "    %-32s %14.3f %14.3f %14.3f\n", k, p[k] + 0, w[k] + 0, w[k] - p[k]
@@ -1022,47 +1228,63 @@ rtt_tool_join() {
         }' "$1" "$2"
 }
 
+# tool_refusal <variable> <tool> <base variable> <base> <count variable> <count>: why a run under a counter named by
+# <variable> cannot be made, or nothing: a tool that is not perfstat or strace, a run length that is no whole number,
+# or a larger run that is not larger.
+tool_refusal() {
+    case "$2" in
+        strace | perfstat) ;;
+        *) echo "$1=$2 is not perfstat or strace"; return 0 ;;
+    esac
+    [[ "$4" =~ ^[0-9]+$ ]] || { echo "$3=$4 is not a whole number"; return 0; }
+    [[ "$6" =~ ^[0-9]+$ ]] || { echo "$5=$6 is not a whole number"; return 0; }
+    [ "$6" -gt "$4" ] || echo "$5 $6 is not above $3 $4"
+}
+
+# tool_record <tool> <events>: the lines a run under a counter records first: the tree, the host and the tools.
+tool_record() {
+    echo "tree=$(git rev-parse HEAD)"
+    echo "host=$(hostname)"
+    echo "kernel=$(uname -r)"
+    echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+    echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
+    echo "perf=$(perf --version 2>/dev/null)"
+    echo "strace=$(strace -V 2>/dev/null | head -1)"
+    echo "tool=$1 events=$2"
+    echo "wz_limits=${wz_limits_said:-none}"
+}
+
+# tool_usable <tool> <run> <events>: whether this host runs <tool> over <events>; says why not into the run's report,
+# and fails.
+tool_usable() {
+    local why
+    if ! subprofile_has "$1" || ! command -v pkill >/dev/null 2>&1; then
+        echo "  $1: NOT-MEASURED, the program it runs or pkill is not on PATH" | tee -a "$2/report.txt"
+        return 1
+    fi
+    if ! why="$(subprofile_refusal "$1" "$2/probe-$1" "$3")"; then
+        echo "  $1: NOT-MEASURED, this host refused it: $why" | tee -a "$2/report.txt"
+        return 1
+    fi
+}
+
 rtt_tool() {
     local tool="$1" base="${PICO_CMP_RTT_BASE:-2000}" count="${PICO_CMP_RTT_PINGS:-20000}" run variant side n
     local why status=0 measured
-    case "$tool" in
-        strace | perfstat) ;;
-        *)
-            echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_TOOL=$tool is not perfstat or strace"
-            exit 2
-            ;;
-    esac
-    for n in "$base" "$count"; do
-        [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
-    done
-    [ "$count" -gt "$base" ] \
-        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_PINGS $count is not above PICO_CMP_RTT_BASE $base"; exit 2; }
+    why="$(tool_refusal PICO_CMP_RTT_TOOL "$tool" PICO_CMP_RTT_BASE "$base" PICO_CMP_RTT_PINGS "$count")"
+    [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
     run="$(bench_run_dir rtt)"
     bench_keep_last rtt "$run"
     mkdir -p "$run"
     {
-        echo "tree=$(git rev-parse HEAD)"
-        echo "host=$(hostname)"
-        echo "kernel=$(uname -r)"
-        echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
-        echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
-        echo "perf=$(perf --version 2>/dev/null)"
-        echo "strace=$(strace -V 2>/dev/null | head -1)"
-        echo "tool=$tool events=$rtt_events"
+        tool_record "$tool" "$rtt_events"
         echo "size=8 base=$base count=$count warmup_ms=0 transport=tcp mode=peer"
         echo "ping_cpus=$ping_cpus pong_cpus=$pong_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
         echo "layout=$layout_json"
     } >"$run/record.txt"
     echo "round trip under $tool, 8 B, n=$base and n=$count round trips, no warm-up; ping on $ping_cpus, pong on $pong_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
         | tee -a "$run/report.txt"
-    if ! subprofile_has "$tool" || ! command -v pkill >/dev/null 2>&1; then
-        echo "  $tool: NOT-MEASURED, the program it runs or pkill is not on PATH" | tee -a "$run/report.txt"
-        return 2
-    fi
-    if ! why="$(subprofile_refusal "$tool" "$run/probe-$tool" "$rtt_events")"; then
-        echo "  $tool: NOT-MEASURED, this host refused it: $why" | tee -a "$run/report.txt"
-        return 2
-    fi
+    tool_usable "$tool" "$run" "$rtt_events" || return 2
     for variant in P W; do
         for n in "$base" "$count"; do
             rtt_tool_trial "$tool" "$variant" "$n" "$run/$variant-$n" || status=2
@@ -1082,7 +1304,7 @@ rtt_tool() {
         done
         echo "  $side: per round trip (n=$count past n=$base, over $((count - base)) round trips):" | tee -a "$run/report.txt"
         if [ "$measured" = 2 ]; then
-            rtt_tool_join "$run/$side-P.rows" "$run/$side-W.rows" | tee -a "$run/report.txt"
+            tool_join "$run/$side-P.rows" "$run/$side-W.rows" "per round trip" | tee -a "$run/report.txt"
         else
             for variant in P W; do
                 [ -s "$run/$side-$variant.rows" ] || continue
@@ -1127,6 +1349,10 @@ one_thr() {
 
 thr() {
     local reps="${1:-2}" size rep
+    if [ -n "${PICO_CMP_THR_TOOL:-}" ]; then
+        thr_tool "$PICO_CMP_THR_TOOL" "${@:2}"
+        return
+    fi
     shift
     local sizes="${*:-8 64 1024 8192}"
     echo "delivered msg/s counted by the subscriber; publisher on $pub_cpus, subscriber on $sub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine"
@@ -1141,6 +1367,88 @@ thr() {
             one_thr CONTROL P P "$size" "$rep"
         done
     done
+}
+
+# ── thr under a counter: what one delivered message costs the publisher ──────────────────────────────────────────
+#
+# PICO_CMP_THR_TOOL=perfstat|strace thr [reps] [sizes...]: the publisher of each library putting as fast as it can,
+# under the tool as rtt_tool runs its sides (tool_events, PICO_CMP_THR_EVENTS names others), to count_sub of the same
+# library, which is not counted. The publisher is paced_pub given its whole count in one second's slots, which no
+# library puts in a second, so every slot is late and its puts run back to back, as z_pub_thr's do; it drops what the
+# link cannot take (Z_CONGESTION_CONTROL_DROP, z_pub_thr's) unless PICO_CMP_THR_BLOCK=1, and batches its slots with
+# PICO_CMP_BATCH=1 (thr's cells `on`). A counter charges the run's start and end to whatever the run counted, so each
+# library runs twice, PICO_CMP_THR_BASE (100000) and PICO_CMP_THR_COUNT (1000000) messages: what the larger run counted
+# past the smaller, over the messages its subscriber received past the smaller's (the count a thr reading is of), is
+# what one delivered message costs the publisher (subprofile_table, tool_join). Each run is subprofile_trial's, the
+# tool on the publisher's side. [sizes] default 8 64 1024; [reps] does not apply. Left under
+# target/pico-compare/thr-runs/host-<time>/ (report.txt, record.txt, each run's output and tables); exit 0 when both
+# libraries were counted at every size, 2 when one was not.
+thr_events="${PICO_CMP_THR_EVENTS:-$tool_events}"
+
+thr_tool() {
+    local tool="$1" base="${PICO_CMP_THR_BASE:-100000}" count="${PICO_CMP_THR_COUNT:-1000000}" run variant size n
+    local why status=0 measured stem lo hi recv_lo recv_hi units sizes cc=(-d) congestion=drop batched=no said
+    shift
+    sizes="${*:-8 64 1024}"
+    why="$(tool_refusal PICO_CMP_THR_TOOL "$tool" PICO_CMP_THR_BASE "$base" PICO_CMP_THR_COUNT "$count")"
+    [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+    if [ "${PICO_CMP_THR_BLOCK:-0}" = 1 ]; then
+        cc=()
+        congestion=block
+    fi
+    [ "${PICO_CMP_BATCH:-0}" != 1 ] || batched=yes
+    bench_transport_ok || exit 2
+    run="$(bench_run_dir thr)"
+    bench_keep_last thr "$run"
+    mkdir -p "$run"
+    said="publisher under $tool, congestion $congestion, batched $batched, n=$base and n=$count messages put back to back, sizes $sizes"
+    {
+        tool_record "$tool" "$thr_events"
+        echo "sizes=$sizes base=$base count=$count congestion=$congestion batched=$batched transport=$bench_transport mode=peer"
+        echo "pub_cpus=$pub_cpus sub_cpus=$sub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+        echo "layout=$layout_json"
+    } >"$run/record.txt"
+    echo "$said; publisher on $pub_cpus, subscriber on $sub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
+        | tee -a "$run/report.txt"
+    tool_usable "$tool" "$run" "$thr_events" || return 2
+    for size in $sizes; do
+        [[ "$size" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, size $size is not a whole number"; exit 2; }
+        measured=0
+        for variant in P W; do
+            for n in "$base" "$count"; do
+                stem="$run/$variant-$size-$n"
+                subprofile_trial "$tool" "$variant" "$n" 1 "$size" "${PICO_CMP_THR_SLACK_S:-5}" "$stem" pub \
+                    "$thr_events" ${cc[@]+"${cc[@]}"}
+                echo "  $variant size=$size n=$n: $(tail -n 1 "$stem.pub" 2>/dev/null); $(tail -n 1 "$stem.sub" 2>/dev/null)" \
+                    | tee -a "$run/report.txt"
+            done
+            lo="$run/$variant-$size-$base"
+            hi="$run/$variant-$size-$count"
+            recv_lo="$(subprofile_number "$lo.sub" received)"
+            recv_hi="$(subprofile_number "$hi.sub" received)"
+            units=$((${recv_hi:-0} - ${recv_lo:-0}))
+            if tool_rows "$tool" "$lo.pub.$tool" "$hi.pub.$tool" "$units" "pub $variant size=$size" \
+                >"$run/$size-$variant.rows" 2>>"$run/report.txt"; then
+                measured=$((measured + 1))
+                echo "  $variant size=$size: $units messages delivered past the smaller run" | tee -a "$run/report.txt"
+            else
+                status=2
+                tail -n 1 "$run/report.txt"
+            fi
+        done
+        echo "  size=$size: per delivered message, the publisher (n=$count past n=$base):" | tee -a "$run/report.txt"
+        if [ "$measured" = 2 ]; then
+            tool_join "$run/$size-P.rows" "$run/$size-W.rows" "per delivered message" | tee -a "$run/report.txt"
+        else
+            for variant in P W; do
+                [ -s "$run/$size-$variant.rows" ] || continue
+                echo "    $variant alone:" | tee -a "$run/report.txt"
+                tee -a "$run/report.txt" <"$run/$size-$variant.rows"
+            done
+        fi
+    done
+    echo "pico-compare: thr run $run (report.txt, record.txt, each run's output and tables)"
+    return "$status"
 }
 
 # nodrop [reps] [sizes]: the highest rate OFFERED at which nothing is lost (RFC 2544), for the four pairs of
@@ -1624,25 +1932,34 @@ subprofile_pace() {
 #   * once the publisher has ended the subscriber is written its end line, and leaves once the publisher's session
 #     has left it.
 # A step that fails ends the run, and why is added to <stem>.pub. Leaves <stem>.sub, <stem>.pub and the tool's files.
+# [side] is the process under the tool: sub (the default), its files under <stem>, or pub (thr_tool), its files under
+# <stem>.pub; perf stat counts [events] (subprofile_words), and [pub words...] are the publisher's own besides.
 subprofile_trial() {
-    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7"
+    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7" side="${8:-sub}" events="${9:-}"
     local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why="" batch=()
+    local sub_tool=() pub_tool=() pub_words=("${@:10}")
     [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
-    subprofile_words "$tool" "$stem"
+    if [ "$side" = pub ]; then
+        subprofile_words "$tool" "$stem.pub" "$events"
+        pub_tool=("${SUBPROF_WORDS[@]}")
+    else
+        subprofile_words "$tool" "$stem" "$events"
+        sub_tool=("${SUBPROF_WORDS[@]}")
+    fi
     bench_ends "$(bench_port)"
     rm -f "$stem.sub" "$stem.pub"
     # What a process of the run may live at most, the readiness bounds and count_sub's leave bound included: a bound
     # for timeout(1) only.
     life=$((3 * ready + seconds + slack + 120))
-    compose "$variant" "$sub_cpus" timeout "$life" "${SUBPROF_WORDS[@]}" "$subprofile_bin/count_sub_$variant" \
+    compose "$variant" "$sub_cpus" timeout "$life" ${sub_tool[@]+"${sub_tool[@]}"} "$subprofile_bin/count_sub_$variant" \
         -m peer "${LISTEN_END[@]}" "${KEYS_SUB[@]}"
     bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
     sub="$BENCH_PID"
     sub_gate="$BENCH_GATE_FD"
     if [ -z "$why" ]; then
-        compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
-            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
-            "${batch[@]}" "${KEYS_PUB[@]}"
+        compose "$variant" "$pub_cpus" timeout "$life" ${pub_tool[@]+"${pub_tool[@]}"} "$subprofile_bin/paced_pub_$variant" \
+            -m peer "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - \
+            -M "$ready" "${batch[@]}" "${KEYS_PUB[@]}" ${pub_words[@]+"${pub_words[@]}"}
         bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
         pub="$BENCH_PID"
         pub_gate="$BENCH_GATE_FD"
@@ -2246,12 +2563,13 @@ subprofile_c() {
 # cost every other paced operation carries and which the summary takes off the op role ("net"; declare-recv runs no
 # loop, so its net is its line). The peer of every operation but get is count_sub of the same library, listening and
 # not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
-# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
-# 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
-# 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW (16) puts, is
-# measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span begins at one
-# instant every counted
+# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (400 and
+# 1200; THE WAITS below), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and
+# _DECL_COUNT (16 and 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW
+# (16) puts, is measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span
+# begins at one instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
+
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
 # and the operation once its session knows the peer's entity, by the matching status of a querier or a publisher;
@@ -2323,6 +2641,16 @@ subprofile_c() {
 # thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
 # where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
 #
+# THE WAITS. A session's read task waits for its link at most Z_CONFIG_SOCKET_TIMEOUT (100 ms) at a time, so a run
+# holds some 260 waits that found nothing, and how many is the life of the process and the host's scheduling. For a
+# wz arm whose run is one file, scripts/lib/opcount_waits.py reads each cell's two files again with every wait taken
+# out: what an operation executes outside them, the waits of an operation and what one wait executes, left as
+# waits.tsv, which scripts/lib/opcount_ratchet.py judges. It moves no line above. The turn the read task makes after
+# a wait that found nothing stays in both figures, so the runs of a cell are paced to have as many of them: a get
+# every 100 ms raced the wait's own end, and 200 gets in 20 s waited 274 times in one run and 300 in another of the
+# same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
+# its time.
+#
 # THE COUNT ON ANY MACHINE (opcount). callgrind counts the instructions a program executed and not the time they
 # took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
 # chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
@@ -2339,8 +2667,16 @@ subprofile_c() {
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well, emptied at
-# its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
+# run's record.txt, per-op.tsv, waits.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well,
+# emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
+#
+# THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
+# the instrument moves: valgrind, the compilers, the C library, the probes, this script. So opcount-pair reads the
+# library of an earlier commit (arm B, THE BASE ARM OF A PAIR OF COUNTS above) and this tree's (W) in one run with the
+# instrument at hand, the two under the same programs, and the difference is the libraries'. zenoh-pico is not run.
+# What a figure of B's is read by is arm W's: its functions are looked for by the names this tree gives them, and a
+# commit that named one otherwise is NOT-MEASURED for the cell that counts it. record.txt names the arms (arms=), the
+# commit (base=) and B's build (wz_base=); scripts/lib/opcount_ratchet.py judges the run.
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
@@ -2540,7 +2876,7 @@ opprofile_declares() {
 # opprofile_counts <op>: the smaller and the larger count of <op>.
 opprofile_counts() {
     case "$1" in
-        get) echo "${PICO_CMP_OPPROF_GET_BASE:-200} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
+        get) echo "${PICO_CMP_OPPROF_GET_BASE:-400} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
         open) echo "${PICO_CMP_OPPROF_OPEN_BASE:-20} ${PICO_CMP_OPPROF_OPEN_COUNT:-120}" ;;
         declare-recv) echo "${PICO_CMP_OPPROF_DECL_BASE:-16} ${PICO_CMP_OPPROF_DECL_COUNT:-80}" ;;
         *) echo "${PICO_CMP_OPPROF_BASE:-2000} ${PICO_CMP_OPPROF_COUNT:-12000}" ;;
@@ -2725,9 +3061,22 @@ opprofile_role() {
         opprofile_threads "$op" "$variant" "$lo" "$hi" "$ops" "$base" "$count" "$run"
         return 0
     fi
+    opprofile_waits "$op" "$variant" op "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
     return 0
+}
+
+# opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
+# (THE WAITS above), appended to <run>/waits.tsv; nothing for zenoh-pico's, whose executor waits in functions of its
+# own. A read the reader refuses is said and changes no exit status: the line stands, and the ratchet, which judges
+# this figure, has none of the cell to judge.
+opprofile_waits() {
+    local op="$1" variant="$2" role="$3" ops="$4" lo="$5" hi="$6" run="$7"
+    [ "$variant" != P ] || return 0
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --role "$role" --tsv "$run/waits.tsv" 2>&1 \
+        || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
 }
 
 # opprofile_threads <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the op role's line of one arm by
@@ -2758,7 +3107,7 @@ opprofile_executor_fn() {
     case "$1-$2" in
         turn-P) echo "${PICO_CMP_OPPROF_TURN_P:-_z_executor_spin}" ;;
         read-P) echo "${PICO_CMP_OPPROF_READ_P:-$(opprofile_read_task)}" ;;
-        turn-W) echo "${PICO_CMP_OPPROF_TURN_W:-<wz_runtime_coop::executor::ExecutorState>::run_among}" ;;
+        turn-*) echo "${PICO_CMP_OPPROF_TURN_W:-<wz_runtime_coop::executor::ExecutorState>::run_among}" ;;
         *) echo "${PICO_CMP_OPPROF_READ_W:-}" ;;
     esac
 }
@@ -2817,6 +3166,7 @@ opprofile_peer() {
     net="$(awk -v a="$ir_0" -v b="$ir_hi" -v m="$((in_hi - in_0))" 'BEGIN { printf "%.1f", (b - a) / m }')"
     echo "  op=get arm=$variant role=peer: Ir in the window n=0 $ir_0, n=$base $ir_lo, n=$count $ir_hi; per query $per (over $((in_hi - in_lo))); net $net (n=$count past the idle run, over $((in_hi - in_0)))"
     printf '%s\t%s\t%s\t%s\t%s\n' get "$variant" peer "$per" "$net" >>"$run/per-op.tsv"
+    opprofile_waits get "$variant" peer "$((in_hi - in_lo))" "$cg_lo" "$cg_hi" "$run"
     opprofile_turns "$variant" "$cg_0" "$cg_lo" "$cg_hi" "$in_0" "$in_hi" "$base" "$count"
     echo "  op=get arm=$variant role=peer: top 20 functions by Ir per query, self (inclusive=no):"
     opprofile_tables "$((in_hi - in_lo))" "$lo.peer" "$hi.peer" "$cg_lo" "$cg_hi"
@@ -2941,25 +3291,26 @@ opprofile_stages() {
             *) tsv="$run/stages-$op-thread-$thread.tsv" ;;
         esac
         python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op "$op" --base "$base" --count "$count" \
-            --thread "$thread" --tsv "$tsv" >"$run/stages.txt" 2>&1 || rc=$?
+            --arms "${OPPROF_ARMS[0]},${OPPROF_ARMS[1]}" --thread "$thread" --tsv "$tsv" >"$run/stages.txt" 2>&1 || rc=$?
         [ "$rc" = 0 ] || echo "  op=$op stages${thread:+ thread=$thread}: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
         tee -a "$run/report.txt" <"$run/stages.txt"
         rm -f "$run/stages.txt"
     done
 }
 
-# opprofile_summary <per-op.tsv>: each operation's instructions for P and W, W over P, and net: for the op role
+# opprofile_summary <per-op.tsv>: each operation's instructions for P (B in a pair) and W, W over it, and net: for the op role
 # its figure less the paced loop's (op=none, of the same arm), or the figure itself for an operation that runs no
 # loop (declare-recv), for the peer role the larger run past the idle run.
 opprofile_summary() {
-    python3 -I - "$1" <<'PY'
+    python3 -I - "$1" "${OPPROF_ARMS[0]}" <<'PY'
 import sys
 
 rows = {}
+A = sys.argv[2]
 for line in open(sys.argv[1], encoding="utf-8"):
     op, arm, role, per, net = line.rstrip("\n").split("\t")
     rows[(op, role, arm)] = (float(per), None if net == "-" else float(net))
-loop = {arm: rows[("none", "op", arm)][0] if ("none", "op", arm) in rows else None for arm in "PW"}
+loop = {arm: rows[("none", "op", arm)][0] if ("none", "op", arm) in rows else None for arm in (A, "W")}
 # The operations op_probe does without the paced loop, so nothing of the loop's is in their figure.
 UNPACED = {"declare-recv"}
 
@@ -2974,12 +3325,12 @@ def ratio(a, b, width):
 
 print("  summary, Ir per operation (net: the op role less the paced loop, op=none, of the same arm, declare-recv")
 print("  running none; the peer role the larger run past the idle run of the same window):")
-print(f"    {'operation':<16} {'role':<5} {'P':>12} {'W':>12} {'W/P':>7} {'P net':>12} {'W net':>12} {'W/P net':>8}")
+print(f"    {'operation':<16} {'role':<5} {A:>12} {'W':>12} {'W/' + A:>7} {A + ' net':>12} {'W net':>12} {'W/' + A + ' net':>8}")
 for op, role in sorted({(op, role) for op, role, _ in rows}):
     if op == "none":
         continue
     per, net = {}, {}
-    for arm in "PW":
+    for arm in (A, "W"):
         value, over_idle = rows.get((op, role, arm), (None, None))
         per[arm] = value
         if role == "op" and op in UNPACED:
@@ -2988,8 +3339,8 @@ for op, role in sorted({(op, role) for op, role, _ in rows}):
             net[arm] = value - loop[arm] if value is not None and loop[arm] is not None else None
         else:
             net[arm] = over_idle
-    print(f"    {op:<16} {role:<5} {show(per['P'], 12)} {show(per['W'], 12)} {ratio(per['P'], per['W'], 7)} "
-          f"{show(net['P'], 12)} {show(net['W'], 12)} {ratio(net['P'], net['W'], 8)}")
+    print(f"    {op:<16} {role:<5} {show(per[A], 12)} {show(per['W'], 12)} {ratio(per[A], per['W'], 7)} "
+          f"{show(net[A], 12)} {show(net['W'], 12)} {ratio(net[A], net['W'], 8)}")
 PY
 }
 
@@ -3033,6 +3384,7 @@ opprofile() {
     bench_keep_last opprofile "$run"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
+    : >"$run/waits.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3052,6 +3404,13 @@ opprofile() {
             echo "machine=any (opcount: a run whose count ended past its time tried again)"
         else
             echo "machine=held alone (opprofile)"
+        fi
+        echo "arms=${OPPROF_ARMS[*]}"
+        if [ -n "$OPPROF_BASE" ]; then
+            echo "base=$OPPROF_BASE"
+            echo "wz_base=$(tr '\n' ' ' <"$opcount_base_dir/build.txt")"
+            echo "sha256 op_probe_B=$(sha256sum "$out/bin/op_probe_B" 2>/dev/null | cut -d ' ' -f 1)"
+            echo "sha256 lib-B/libwz_capi_pico.so=$(sha256sum "$opcount_base_dir/lib-B/libwz_capi_pico.so" 2>/dev/null | cut -d ' ' -f 1)"
         fi
         for bin in "$out/bin/op_probe_P" "$out/bin/op_probe_W" "$pico_lib/libzenohpico.so" \
             "$wz_bench_lib/libwz_capi_pico.so"; do
@@ -3078,7 +3437,7 @@ opprofile() {
         counts=("$base" "$count")
         # The queryable's idle run: the same window with no query in it.
         [ "$op" = get ] && counts=(0 "$base" "$count")
-        for variant in P W; do
+        for variant in "${OPPROF_ARMS[@]}"; do
             for n in "${counts[@]}"; do
                 opprofile_trial "$op" "$variant" "$n" "$size" "$seconds" "$guard" "$run/$op-$variant-$n"
             done
@@ -3090,10 +3449,10 @@ opprofile() {
         opprofile_queryable_alone "$op" || opprofile_stages "$op" "$base" "$count" "$run"
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -3592,22 +3951,25 @@ perf_external_arm() {
 # (wz_config.py --pico-config-h) in place of the vendored default one, as scripts/pico-c-program.sh compiles a
 # program. Against the vendored header a program allocates the option structs of another arm.
 perf_wz_arm() {
-    local dir="$1" arm="$2" features="$3" report inc args
+    local dir="$1" arm="$2" features="$3" report inc args why
     args="$(wz_cargo_args "$features")" \
         || perf_fail "arm $arm has no build on the $wz_engine engine (wz_config.py --bench-cargo-args $wz_engine '$features')"
     report="$dir/build-wz-$arm.json"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
-    (cd crates && cargo build "${wz_pico_args[@]}" --message-format=json-render-diagnostics -p zenoh-pico-sys \
-        -p wz-capi-pico-lib $args) >"$report" 2>"$dir/build-wz-$arm.log" \
+    (cd crates && env ${wz_limits[@]+"${wz_limits[@]}"} cargo build "${wz_pico_args[@]}" \
+        --message-format=json-render-diagnostics -p zenoh-pico-sys -p wz-capi-pico-lib $args) >"$report" \
+        2>"$dir/build-wz-$arm.log" \
         || perf_fail_log "$dir/build-wz-$arm.log" "wz-capi-pico-lib for arm $arm did not build (see $dir/build-wz-$arm.log)"
     inc="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pico-sys-include "$report")" \
         || perf_fail "the build of arm $arm named no single pico header arm"
     rm -rf "$dir/include-$arm" "$dir/lib-$arm"
     mkdir -p "$dir/include-$arm" "$dir/lib-$arm"
     cp -R "$inc"/. "$dir/include-$arm"/ || perf_fail "the pico headers of arm $arm did not copy"
-    python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" ${features:+"$features"} \
-        >"$dir/include-$arm/zenoh-pico/config.h" \
+    env ${wz_limits[@]+"${wz_limits[@]}"} python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" \
+        ${features:+"$features"} >"$dir/include-$arm/zenoh-pico/config.h" \
         || perf_fail "the config.h of arm $arm did not render (wz_config.py --bench-config-h $wz_engine '$features')"
+    why="$(limits_header_refusal "$dir/include-$arm/zenoh-pico/config.h")"
+    [ -z "$why" ] || perf_fail "$why"
     cp "$wz_pico_lib/libwz_capi_pico.so" "$dir/lib-$arm/" || perf_fail "the library of arm $arm did not copy"
 }
 
@@ -3645,11 +4007,13 @@ stamped_stdlib() {
 # of that form, its library in <dir>/lib-<arm> and its headers in <dir>/include-<arm> (perf_matrix.py wz-arm, which
 # prints why when it builds nothing).
 perf_matrix_wz_arm() {
-    local dir="$1" arm="$2" features="$3"
+    local dir="$1" arm="$2" features="$3" why
     shift 3
     python3 -I "$root/scripts/host-bench/perf_matrix.py" wz-arm --out "$dir" --arm "$arm" --engine "$wz_engine" \
         --stdlib "$wz_stdlib" ${features:+--features "$features"} "$@" \
         || perf_fail "arm $arm was not built (perf_matrix.py wz-arm said why above)"
+    why="$(limits_header_refusal "$dir/include-$arm/zenoh-pico/config.h")"
+    [ -z "$why" ] || perf_fail "arm $arm: $why"
 }
 
 # perf_frame_pointers: 1 while the arms and their probes are built with frame pointers in every frame (perf_build), the
@@ -4493,6 +4857,21 @@ selftest_group_ops() {
     selftest_check "opprofile_read_task: over tcp zenoh-pico's read is its unicast task" "$held" \
         _zp_unicast_read_task_fn/_zp_unicast_read_task_fn
 }
+# What opprofile does for arm B of a pair (THE PAIR OF COUNTS): arm W's names, and the summary over it.
+selftest_pair_arm() {
+    local tsv="$1" what
+    for what in executor_fn:turn thread_turn declare_fns; do
+        case "$what" in
+            executor_fn:turn) selftest_check "opprofile_executor_fn: arm B turns as arm W" \
+                "$(opprofile_executor_fn turn B)" "$(opprofile_executor_fn turn W)" ;;
+            *) selftest_check "opprofile_$what: arm B is read by arm W's names" "$("opprofile_$what" B)" "$("opprofile_$what" W)" ;;
+        esac
+    done
+    printf 'put\tB\top\t1100.0\t-\nput\tW\top\t1650.0\t-\nnone\tB\top\t100.0\t-\nnone\tW\top\t150.0\t-\n' >"$tsv"
+    selftest_check "opprofile_summary: a pair reads W over B" \
+        "$(OPPROF_ARMS=(B W); opprofile_summary "$tsv" | awk '$1 == "put" { print $3, $4, $5, $6, $7, $8 }')" \
+        "1100.0 1650.0 1.50 1000.0 1500.0 1.50"
+}
 selftest() {
     local dir port held p q
     selftest_failed=0
@@ -4544,6 +4923,19 @@ selftest() {
         "$held" "42/"
     selftest_check "opprofile_calls: a function's calls are summed over a run's threads kept apart" \
         "$(PICO_CMP_SEPARATE_THREADS=1 opprofile_calls "$dir/threads" recv)" 3
+    for n in 10 14; do
+        printf '%s\n' 'events: Ir' "summary: $((100 * n + 30))" 'fn=(1) pump' "0 $((90 * n + 10))" \
+            'cfn=(2) wz_runtime_posix::net::poll_on' "calls=$((n / 2)) 0" "0 $((10 * n + 20))" 'fn=(2)' \
+            "0 $((10 * n + 20))" >"$dir/waits-$n.callgrind"
+    done
+    held="$(opprofile_waits get W op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
+    selftest_check "opprofile_waits: an operation outside its waits, its waits and one of them" \
+        "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
+    held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
+    selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
+    held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
+    selftest_check "opprofile_waits: a run that does not read is said and leaves no row" \
+        "$held/$(wc -l <"$dir/waits.tsv")" "  op=get arm=W role=op: its waits were not read, so it has no row in waits.tsv/1"
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
     selftest_check "bench_said reads a program's own last line past valgrind's" \
         "$(bench_said "$dir/said")" "op_probe op=get done=3"
@@ -4593,11 +4985,12 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     selftest_check "bench_heard: on a group a ready line is not a member heard" "$held" \
         "1 count_sub ended before it heard a member of the group"
     selftest_group_ops
+    selftest_pair_arm "$dir/pair.tsv"
     bench_transport="$q"
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
     held=""
-    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_FIRST_LINK \
+    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS PICO_CMP_FIRST_LINK \
         PICO_CMP_PACKAGE_PROFILE PICO_CMP_PACKAGE_PROFILE_FILE PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
         [ "$(unset "$p"; bench_tree_stamp)" != "$(export "$p=other"; bench_tree_stamp)" ] || held="$held $p"
     done
@@ -4746,13 +5139,35 @@ time.sleep(30)' "$port" &
         "2000.000 instructions 200.000 syscalls:sys_enter_futex 100.000 syscalls:sys_enter_sendto "
     printf '%s\n' '      200.000  syscalls:sys_enter_futex' '        1.000  a' >"$dir/P.rows"
     printf '%s\n' '      300.000  syscalls:sys_enter_futex' '        2.000  b' >"$dir/W.rows"
-    selftest_check "rtt_tool_join: one line a name, P's then W's then W past P, a name a side lacks is 0 there" \
-        "$(rtt_tool_join "$dir/P.rows" "$dir/W.rows" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
+    selftest_check "tool_join: one line a name, P's then W's then W past P, a name a side lacks is 0 there" \
+        "$(tool_join "$dir/P.rows" "$dir/W.rows" "per round trip" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
         "syscalls:sys_enter_futex 200.000 300.000 100.000 a 1.000 0.000 -1.000 b 0.000 2.000 2.000 "
     : >"$dir/none.rows"
-    selftest_check "rtt_tool_join: a side with no rows is 0 in every line, not the other side's rows" \
-        "$(rtt_tool_join "$dir/none.rows" "$dir/W.rows" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
+    selftest_check "tool_join: a side with no rows is 0 in every line, not the other side's rows" \
+        "$(tool_join "$dir/none.rows" "$dir/W.rows" "per round trip" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
         "syscalls:sys_enter_futex 0.000 300.000 300.000 b 0.000 2.000 2.000 "
+    selftest_check "tool_join: the head names the unit the rows are per" \
+        "$(tool_join "$dir/P.rows" "$dir/W.rows" "per delivered message" | awk 'NR == 1 { print $1, $2, $3 }')" \
+        "per delivered message"
+    selftest_check "tool_rows: the upper table past the lower over the units between them" \
+        "$(tool_rows perfstat "$dir/lo.perfstat" "$dir/hi.perfstat" 10 "pub W" | awk '{ printf "%s %s ", $1, $2 }')" \
+        "2000.000 instructions 200.000 syscalls:sys_enter_futex 100.000 syscalls:sys_enter_sendto "
+    selftest_check "tool_rows: a run with no table, or no unit past the smaller run, is refused" \
+        "$(tool_rows perfstat "$dir/lo.perfstat" "$dir/absent.perfstat" 10 "pub W" 2>&1; echo "rc=$?")/$(tool_rows perfstat "$dir/lo.perfstat" "$dir/hi.perfstat" 0 "pub W" 2>&1; echo "rc=$?")" \
+        "  pub W: NOT-MEASURED, perfstat left no table $dir/absent.perfstat
+rc=2/  pub W: NOT-MEASURED, the larger run made 0 past the smaller, nothing to divide by
+rc=2"
+    held=""
+    for p in "strace 1 2:" "perfstat 0 5:" "perf 1 2:is not perfstat or strace" "strace x 2:is not a whole number" \
+        "strace 1 y:is not a whole number" "strace 5 5:is not above" "strace 6 5:is not above"; do
+        read -r -a w <<<"${p%%:*}"
+        case "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" in
+            *"${p#*:}"*) [ -n "${p#*:}" ] || [ -z "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" ] || held="$held ${p%%:*}" ;;
+            *) held="$held ${p%%:*}" ;;
+        esac
+    done
+    selftest_check "tool_refusal: a tool that is not perfstat or strace, a length that is no whole number, and a larger run that is not larger are refused" \
+        "$held" ""
     if command -v pkill >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1; then
         sh -c 'sleep 30; echo "table written"' >"$dir/tool" &
         p=$!
@@ -4796,7 +5211,7 @@ time.sleep(30)' "$port" &
         "$(callgrind_call_table "$dir/idle.callgrind" "$dir/hi.callgrind" 10 0 1 | awk 'NR == 2 { print $1, $2, $3 }')" \
         "3.000 - look"
     selftest_check "package_arm_refusal: a registered profile names the package arm" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
     selftest_check "package_read: no variable names no package, and a registered profile is named and said by its id" \
         "$(unset PICO_CMP_PACKAGE_PROFILE PICO_CMP_PACKAGE_PROFILE_FILE; package_read; echo "${#package_named[@]}$package_profile$package_why")/$(unset PICO_CMP_PACKAGE_PROFILE_FILE; PICO_CMP_PACKAGE_PROFILE=host-peer; package_read; echo "${package_named[*]}/$package_profile/$package_said/$package_why")" \
         "0/--profile host-peer/host-peer/host-peer/"
@@ -4826,17 +5241,33 @@ time.sleep(30)' "$port" &
     selftest_check "bench_tree_stamp: a profile file of other content names another build" \
         "$([ "$held" != "$(PICO_CMP_PACKAGE_PROFILE_FILE="$dir/pkg-bench.conf"; bench_tree_stamp)" ] && echo another)" another
     selftest_check "package_arm_refusal: a level of the shipped arm beside it is refused" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
     selftest_check "package_arm_refusal: a capability turned on in the shipped arm beside it is refused" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_LIMITS; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
     printf 'prepared-group-puts\n' >"$dir/turned-on"
     selftest_check "shipped_turn_on_refusal: an arm built with what is asked stands; another, or none recorded, is refused" \
         "$(PICO_CMP_WZ_TURN_ON=prepared-group-puts shipped_turn_on_refusal "$dir")/$(unset PICO_CMP_WZ_TURN_ON; shipped_turn_on_refusal "$dir")/$(rm -f "$dir/turned-on"; shipped_turn_on_refusal "$dir")" \
         "/PICO_CMP_WZ_TURN_ON='', and the shipped wz arm under $dir was built with 'prepared-group-puts' turned on/the shipped wz arm under $dir records no capability it turned on"
+    selftest_check "package_arm_refusal: limits stated over the shipped arm beside it are refused" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; PICO_CMP_WZ_LIMITS=LINK_TX_BATCHES=8 package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+    # The fault the door closes: a header rendered without the stated value states the preset's, and is refused.
+    printf '%s\n' '#define ZEXT_LIMIT_LINK_TX_BATCHES 8' '#define ZEXT_LIMIT_LINK_RX_BATCHES 1' \
+        '#define ZEXT_LIMIT_MAX_PEERS 0 /* 0: no bound */' >"$dir/limits.h"
+    selftest_check "limits_header_refusal: a header that states each stated limit at its value stands, one that states another is refused, and none stated asks nothing" \
+        "$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=8 WZ_LIMIT_MAX_PEERS=0); limits_header_refusal "$dir/limits.h")/$(wz_limits=(WZ_LIMIT_LINK_RX_BATCHES=8); limits_header_refusal "$dir/limits.h")/$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=80); limits_header_refusal "$dir/limits.h")/$(wz_limits=(); limits_header_refusal "$dir/absent.h")" \
+        "/$dir/limits.h does not state ZEXT_LIMIT_LINK_RX_BATCHES 8, which PICO_CMP_WZ_LIMITS states/$dir/limits.h does not state ZEXT_LIMIT_LINK_TX_BATCHES 80, which PICO_CMP_WZ_LIMITS states/"
+    printf '%s\n' 'WZ_LIMIT_LINK_TX_BATCHES=8' >"$dir/built-limits"
+    selftest_check "built_limits_refusal: a build of the stated limits stands; another, or none recorded, is refused" \
+        "$(wz_limits_said=WZ_LIMIT_LINK_TX_BATCHES=8; built_limits_refusal "$dir/built-limits" "the build")/$(wz_limits_said=""; built_limits_refusal "$dir/built-limits" "the build")/$(built_limits_refusal "$dir/absent-limits" "the build")" \
+        "/PICO_CMP_WZ_LIMITS states '', and the build was built under 'WZ_LIMIT_LINK_TX_BATCHES=8'/the build records no limits it was built under ($dir/absent-limits)"
+    selftest_check "wz_limits_refusal: the modes that build the pico library's wz arms take stated limits, the others refuse them" \
+        "$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=8); for m in thr perf opcount "parity pico" "parity c" nodrop-c perf-arms; do read -r -a w <<<"$m"; [ -n "$(wz_limits_refusal "${w[@]}")" ] && printf '%s,' "$m"; done)/$(wz_limits=(); wz_limits_refusal nodrop-c)" \
+        "parity c,nodrop-c,perf-arms,/"
     selftest_check "package_arm_refusal: the shipped arm's first link beside it is refused" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
         "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile host-peer-ext-admin's package"
     printf '%s\n' "   Compiling wz-capi-pico v0.0.0" "warning: unused import" \
         "error: unexpected \`cfg\` condition value: \`gone\`" "  --> crates/wz-capi-pico/src/capability.rs:42:1" \
@@ -4882,7 +5313,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | opcount-pair COMMIT [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

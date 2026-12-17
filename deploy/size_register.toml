@@ -18,9 +18,9 @@ about = "a handshake longer than the link's buffer read through, extensions pass
 id = "scouting"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["\\bz_scout\\b", "scout::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::"]
+wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::"]
 pico = ["scout", "_z_hello"]
-about = "scouting and the open's lookup of a node: the windows, the Hello tables, the multicast sockets"
+about = "scouting and the open's lookup of a node: the stepped scout's port, the windows, the Hello tables, the multicast sockets"
 
 [[family]]
 id = "interfaces"
@@ -2565,6 +2565,21 @@ after = ["kx-M1"]
 deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
 [[step]]
+id = "KH-1"
+title = "a declared key held by one count, taken and given back at its row"
+design = "docs/size/steps/key-hold-one-life.md"
+section = "5"
+status = "branch"
+branch = "edge-kh1m"
+change = "I8b2b977ebe4611c08fbb25a488547e781d5c0515"
+families = ["doors", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "edge-doors"
+estimate = [250, 450]
+measured = ["pico-client-coop-nostd=-336", "pico-api-coop-nostd=-368"]
+deletes = ["KeyHolds::retain_keyexpr", "Session::retain_keyexpr", "SessionTables::undeclare_keyexpr", "KeyHold::placed_at", "hold_shared", "HoldRefused"]
+
+[[step]]
 id = "rx-route"
 title = "a peer's sample handed by its key's route, not the walk of every row"
 design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
@@ -2695,7 +2710,7 @@ section = "11"
 status = "not-started"
 families = ["doors"]
 cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
-owner = "unowned"
+owner = "edge-doors"
 
 [[step]]
 id = "left-advanced"
@@ -2882,7 +2897,7 @@ section = "3"
 status = "not-started"
 families = ["heap"]
 cases = ["*"]
-owner = "unowned"
+owner = "ww-heap"
 
 [[step]]
 id = "left-text"
@@ -2892,7 +2907,7 @@ section = "3"
 status = "not-started"
 families = ["text"]
 cases = ["*"]
-owner = "unowned"
+owner = "ws-text-scout"
 
 [[step]]
 id = "left-reread"
@@ -2903,6 +2918,230 @@ status = "not-started"
 families = ["sieve", "multicast"]
 cases = ["*"]
 owner = "unowned"
+
+[[step]]
+id = "WP-1"
+title = "the peer's read one read over the face table, its second table and walks gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.1"
+status = "not-started"
+families = ["read-turn", "peers", "lease", "rest"]
+cases = ["pico-peer-coop"]
+owner = "l3-readturn-1215"
+estimate = [9000, 15000]
+deletes = ["Session::session_turn", "PumpRows::hold_face", "PumpRows::any_awake", "Session::walk_dues", "AddedFaces::dial_besides", "DirectFace::step_look", "DirectFace::begin_look"]
+
+[[step]]
+id = "WP-2"
+title = "a listen endpoint a row the one open writes, its own port walk gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.2"
+status = "not-started"
+families = ["open-close", "peers", "links"]
+cases = ["pico-peer-coop"]
+owner = "session-open-1215"
+estimate = [1900, 3500]
+deletes = ["LinkPlan::open_ports", "LinkPlan::port_refused", "TransportState::listen_row", "Session::open_besides", "Ports::settle"]
+
+[[step]]
+id = "WP-3"
+title = "what a face's peer declared held by the session's relations, keyed by face"
+design = "docs/size/win-design/win-peer.md"
+section = "5.3"
+status = "not-started"
+families = ["declare", "rest"]
+cases = ["pico-peer-coop"]
+owner = "pp-wait"
+estimate = [1500, 4000]
+
+[[step]]
+id = "WP-4"
+title = "the put to many faces the put to one: one plan, one leg a row"
+design = "docs/size/win-design/win-peer.md"
+section = "5.4"
+status = "not-started"
+families = ["publish-tx", "rest"]
+cases = ["pico-peer-coop"]
+owner = "perf-tx-struct-1215"
+estimate = [1500, 2900]
+deletes = ["Session::put_on_links", "Session::wait_links_room", "Session::send_by_passes"]
+
+[[step]]
+id = "WP-5"
+title = "a new face told by the one writer of what a face is owed"
+design = "docs/size/win-design/win-peer.md"
+section = "5.5"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["pico-peer-coop"]
+owner = "l3-sessions-1215"
+estimate = [400, 900]
+deletes = ["at_once::tell_rows"]
+
+[[step]]
+id = "WP-6"
+title = "an endpoint read once into its row, its text written from the address"
+design = "docs/size/win-design/win-peer.md"
+section = "5.7"
+status = "not-started"
+families = ["text"]
+cases = ["pico-peer-coop"]
+owner = "link-words"
+estimate = [400, 900]
+after = ["WS-2"]
+deletes = ["address_text::read_socket_addr", "Session::dialled_text"]
+
+[[step]]
+id = "WP-7"
+title = "the standing wait set kept by the host's own readiness set where it has one"
+design = "docs/size/win-design/win-peer.md"
+section = "6"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-peer-coop"]
+owner = "pp-wait"
+estimate = [0, 500]
+after = ["WP-1"]
+deletes = ["net::poll_on"]
+
+[[step]]
+id = "WP-8"
+title = "the open's look the dial of the face table's first row, its own holding gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.8"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "win-peer"
+estimate = [300, 700]
+after = ["WP-1"]
+deletes = ["lookup_place", "cell_holding", "PlaceHolder::over", "LookPlace::placed", "ArenaPlan::lay_lookup"]
+
+[[step]]
+id = "WP-9"
+title = "a Hello decoded once into its row, the door and the look handed the row"
+design = "docs/size/win-design/win-peer.md"
+section = "5.9"
+status = "not-started"
+families = ["scouting"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "win-peer"
+estimate = [500, 1000]
+after = ["WP-8"]
+deletes = ["TableHello::read_each", "TableHello::read", "Marks::stage_at", "lend_hello", "locator_bytes"]
+
+[[step]]
+id = "WW-E"
+title = "one transport chart: a link and its session one machine, its deadlines its states"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["transport", "platform", "peers"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [3200, 5390]
+deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "SessionActionsBinding", "HandshakeDeadlineTracker", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial"]
+
+[[step]]
+id = "WW-R1"
+title = "the life stepped by what meets it, never looked at: no look a row"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [5000, 7500]
+deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
+after = ["WW-E"]
+
+[[step]]
+id = "WW-R2"
+title = "the reader the row's only writer: no try and no debt of a face's place"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [1000, 2000]
+deletes = ["Session::owe_placing", "FaceSite::empty_or_next"]
+
+[[step]]
+id = "WW-U"
+title = "one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers"
+design = "docs/size/win-design/win-wire.md"
+section = "5.1"
+status = "not-started"
+families = ["transport", "inbound", "read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [500, 1500]
+deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with", "LinkRx::take_held", "LinkRx::serve"]
+after = ["WW-L"]
+
+[[step]]
+id = "WW-L"
+title = "one link flow: a stream's and a datagram's link one body, the framing its data"
+design = "docs/size/win-design/win-wire.md"
+section = "5.1"
+status = "not-started"
+families = ["links", "read-turn", "publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [800, 2000]
+deletes = ["DatagramFlow", "LinkBody::Datagram", "LinkPlace::stream", "LinkPlace::datagram"]
+
+[[step]]
+id = "WW-RL"
+title = "one row through the three layers: the runtime's, the core's and the engine's"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "folded"
+into = ["WW-U"]
+families = ["read-turn", "peers", "inbound", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [1000, 2000]
+deletes = ["FaceRx", "EventSink", "SessionDatagramLink", "LinkWaits"]
+after = ["WW-U", "WW-L"]
+
+[[step]]
+id = "WW-ROW"
+title = "the transport is the row: one record a link, written once, its layers' views gone"
+design = "docs/size/win-design/win-wire.md"
+section = "5.2"
+status = "not-started"
+families = ["peers", "read-turn", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [2500, 4500]
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced"]
+after = ["WW-L", "WW-U"]
+
+[[step]]
+id = "WW-S"
+title = "a scout a group row's read, with no port of its own"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [800, 1500]
+deletes = ["scout_port::open", "scout_port::drain", "ScoutMembers::open_asker"]
+
+[[step]]
+id = "WW-H"
+title = "one store of blocks: every fixed place a chunk of one table, one count head"
+design = "docs/size/win-design/win-wire.md"
+section = "7"
+status = "not-started"
+families = ["heap", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [2800, 4300]
+deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "object_slot::Lender", "process_pool::Reserved", "image::take_block", "image::take_tail"]
 
 [[step]]
 id = "WS-1"
@@ -3081,6 +3320,10 @@ path = "docs/size/steps/heap-native.md"
 about = "Migration lane heap-native: the storage policy is the storage shape"
 
 [[document]]
+path = "docs/size/steps/key-hold-one-life.md"
+about = "A declared key's life: one count, taken and given back at its row"
+
+[[document]]
 path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
@@ -3211,6 +3454,14 @@ about = "Windows I/O structure: the data path that wins every Windows cell"
 [[document]]
 path = "docs/size/win-budget/windows-verdict-2026-11-25.md"
 about = "what the Windows rows measured, x86 against x64, and the same-feature rows"
+
+[[document]]
+path = "docs/size/win-design/win-peer.md"
+about = "The peer image by job against zenoh-pico's, the peer step as the accept alone (win-peer)"
+
+[[document]]
+path = "docs/size/win-design/win-wire.md"
+about = "the wire layers by job against the reference, each job over its bound won by a structure that deletes"
 
 [[document]]
 path = "docs/size/win-design/win-sessions.md"

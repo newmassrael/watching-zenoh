@@ -27,6 +27,8 @@ use core::ptr::NonNull;
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::zeroed_bytes;
+#[cfg(feature = "fragment-pacing")]
+use wz_session_core::fragment_pacing::FragmentPacer;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_place::{PlaceOffer, PlaceWire, Waited};
 
@@ -159,9 +161,21 @@ unsafe fn send_lent<T: GroupTransport>(at: NonNull<()>, datagram: &[u8]) {
 
 /// A group's socket as its send place reaches it: the port it reaches the socket by (`L`) and
 /// the host's wait for the socket's room (`P`).
+///
+/// A driver that paces the group's fragments (`datagram-fragment-pacing`) refuses a fragment
+/// whose gap has not passed on the host's clock as a socket with no room refuses it: the send
+/// place keeps it and offers it again (`multicast-send-hold`), or its sender waits out the gap
+/// in the host's hold (`GroupTxPace::hold_for`). The place is the group's writer queue, one
+/// batch long, so a sender waits only while it holds that fragment.
 pub struct GroupLinkDriver<L, P> {
     port: L,
     pace: P,
+    /// The pacer as the last datagram the socket took left it.
+    #[cfg(feature = "fragment-pacing")]
+    pacer: Cell<Option<FragmentPacer>>,
+    /// When the fragment the driver last refused for its pacing may leave, until one leaves.
+    #[cfg(feature = "fragment-pacing")]
+    due_us: Cell<Option<u64>>,
 }
 
 /// The driver of a group whose face shares its transport, on the heap: what the group's transmit
@@ -176,7 +190,21 @@ pub type GroupDriver<T, P> = GroupLinkDriver<GroupSender<T>, P>;
 impl<L, P> GroupLinkDriver<L, P> {
     /// The driver that reaches the socket by `port` and waits on its room with `pace`.
     pub const fn over(port: L, pace: P) -> Self {
-        Self { port, pace }
+        Self {
+            port,
+            pace,
+            #[cfg(feature = "fragment-pacing")]
+            pacer: Cell::new(None),
+            #[cfg(feature = "fragment-pacing")]
+            due_us: Cell::new(None),
+        }
+    }
+
+    /// Pace the group's fragments with `pacer` from now on, as the session's
+    /// `datagram-fragment-pacing` policy says.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn pace_fragments(&self, pacer: FragmentPacer) {
+        self.pacer.set(Some(pacer));
     }
 
     /// The port the driver reaches the socket by.
@@ -195,15 +223,67 @@ impl<L, P> GroupLinkDriver<L, P> {
 // the place goes on and its holder counts the loss.
 impl<L: GroupPort, P: GroupTxPace> PlaceWire for GroupLinkDriver<L, P> {
     fn offer(&self, datagram: &[u8], _priority: Priority, _reliable: bool) -> PlaceOffer {
-        match self.port.send_now(datagram) {
+        // The pacer is asked on a copy, kept only once the socket took the datagram: a fragment
+        // refused, by the gap or by the socket, is asked again as the same fragment.
+        #[cfg(feature = "fragment-pacing")]
+        let paced = match self.pacer.get() {
+            Some(mut pacer) => {
+                let now_us = self.pace.now_us();
+                let wait_us = pacer.wait_before(datagram, now_us);
+                if wait_us != 0 {
+                    self.due_us.set(Some(now_us.saturating_add(wait_us)));
+                    return PlaceOffer::Full;
+                }
+                // The due is that of the last refusal alone: a socket's own refusal has none.
+                self.due_us.set(None);
+                Some((pacer, now_us))
+            }
+            None => None,
+        };
+        let offered = match self.port.send_now(datagram) {
             Some(GroupSend::Sent) => PlaceOffer::Sent,
             Some(GroupSend::Full) => PlaceOffer::Full,
             Some(GroupSend::Failed | GroupSend::Lost) => PlaceOffer::Failed,
             None => PlaceOffer::Closed,
+        };
+        #[cfg(feature = "fragment-pacing")]
+        if let (PlaceOffer::Sent, Some((mut pacer, now_us))) = (offered, paced) {
+            pacer.wrote(now_us);
+            self.pacer.set(Some(pacer));
         }
+        offered
     }
 
     fn wait_room(&self, wait_us: u64) -> Waited {
+        // A fragment refused for its gap is waited out in the host's hold, not on the socket,
+        // which has room and would answer at once; one whose gap has passed is offered again.
+        #[cfg(feature = "fragment-pacing")]
+        if let Some(due_us) = self.due_us.get() {
+            let left_us = due_us.saturating_sub(self.pace.now_us());
+            if left_us == 0 {
+                return Waited {
+                    room: true,
+                    waited_us: 0,
+                };
+            }
+            let (held, took_us) = self.pace.hold_for(left_us.min(wait_us));
+            if !held {
+                // A host that cannot hold has no wait for a gap, and a send that blocks would
+                // spin on a socket that has room. Such a host paces nothing from here on: the
+                // open refuses the policy over groups that cannot hold (`GroupJoiner::HOLDS`),
+                // so only a holder the open did not judge comes here.
+                self.pacer.set(None);
+                self.due_us.set(None);
+                return Waited {
+                    room: true,
+                    waited_us: 0,
+                };
+            }
+            return Waited {
+                room: took_us >= left_us,
+                waited_us: took_us.min(wait_us),
+            };
+        }
         let started = self.pace.now_us();
         self.pace.pass();
         let room = self.pace.wait_writable(wait_us);
@@ -215,6 +295,11 @@ impl<L: GroupPort, P: GroupTxPace> PlaceWire for GroupLinkDriver<L, P> {
 
     fn ended(&self) -> bool {
         self.pace.ended()
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        self.due_us.get()
     }
 }
 
@@ -270,7 +355,8 @@ mod tests {
     }
 
     /// A host whose clock moves by `step` at each wait, which frees the socket's room when
-    /// `frees`, and whose session ended when `ended`; its passes and waits counted.
+    /// `frees`, and whose session ended when `ended`; its passes and waits counted. Where it
+    /// `holds`, a hold takes what it is asked on its clock, each hold noted.
     #[derive(Default)]
     struct Host {
         now: Cell<u64>,
@@ -279,6 +365,10 @@ mod tests {
         ended: bool,
         passes: Cell<u32>,
         waits: Cell<u32>,
+        #[cfg(feature = "fragment-pacing")]
+        holds: bool,
+        #[cfg(feature = "fragment-pacing")]
+        held: core::cell::RefCell<Vec<u64>>,
     }
 
     impl GroupTxPace for Host {
@@ -298,6 +388,16 @@ mod tests {
 
         fn ended(&self) -> bool {
             self.ended
+        }
+
+        #[cfg(feature = "fragment-pacing")]
+        fn hold_for(&self, wait_us: u64) -> (bool, u64) {
+            if !self.holds {
+                return (false, 0);
+            }
+            self.held.borrow_mut().push(wait_us);
+            self.now.set(self.now.get() + wait_us);
+            (true, wait_us)
         }
     }
 
@@ -391,5 +491,140 @@ mod tests {
         );
         assert!(ended.ended());
         assert!(!ended.wait_room(5).room);
+    }
+
+    /// The driver of a group that paces its fragments, `burst` back to back then `gap_us`, over
+    /// `host`, its clock at 10 000 us.
+    #[cfg(feature = "fragment-pacing")]
+    fn paced(host: Host, burst: u32, gap_us: u64) -> GroupLinkDriver<LentPort, Host> {
+        let driver = GroupLinkDriver::over(LentPort::new(), host);
+        driver.pace_fragments(wz_session_core::fragment_pacing::FragmentPacer::new(
+            burst, gap_us,
+        ));
+        driver.pace().now.set(10_000);
+        driver
+    }
+
+    /// The header of a transport Fragment, and of a Frame.
+    #[cfg(feature = "fragment-pacing")]
+    const FRAGMENT: u8 = 0x06;
+    #[cfg(feature = "fragment-pacing")]
+    const FRAME: u8 = 0x05;
+
+    /// A paced driver offers a burst of fragments to the socket back to back and refuses the next
+    /// as a full socket would, nothing sent, until the gap has passed on the host's clock since
+    /// the last write, telling when; a datagram that is not a fragment is never refused. Turned
+    /// red by a driver that sends a fragment whose wait is not spent (`PlaceWire::offer`'s test
+    /// of the pacer), or one that keeps the pacer of a datagram the socket did not take.
+    #[cfg(feature = "fragment-pacing")]
+    #[test]
+    fn a_paced_driver_refuses_a_fragment_past_its_burst_until_the_gap() {
+        let driver = paced(Host::default(), 2, 1_000);
+        let mut wire = Wire::default();
+        let offer = |wire: &mut Wire, datagram: [u8; 2]| {
+            driver
+                .port()
+                .lend(wire, || driver.offer(&datagram, Priority::DEFAULT, true))
+        };
+        assert_eq!(offer(&mut wire, [FRAGMENT, 1]), PlaceOffer::Sent);
+        assert_eq!(offer(&mut wire, [FRAGMENT, 2]), PlaceOffer::Sent);
+        assert_eq!(
+            offer(&mut wire, [FRAME, 9]),
+            PlaceOffer::Sent,
+            "never refused"
+        );
+        assert_eq!(
+            offer(&mut wire, [FRAGMENT, 3]),
+            PlaceOffer::Sent,
+            "a frame ended the run"
+        );
+        assert_eq!(offer(&mut wire, [FRAGMENT, 4]), PlaceOffer::Sent);
+        assert_eq!(
+            offer(&mut wire, [FRAGMENT, 5]),
+            PlaceOffer::Full,
+            "past the burst"
+        );
+        assert_eq!(driver.paced_due_us(), Some(11_000));
+        driver.pace().now.set(10_999);
+        assert_eq!(
+            offer(&mut wire, [FRAGMENT, 5]),
+            PlaceOffer::Full,
+            "a microsecond early"
+        );
+        driver.pace().now.set(11_000);
+        assert_eq!(
+            offer(&mut wire, [FRAGMENT, 5]),
+            PlaceOffer::Sent,
+            "at its due"
+        );
+        assert_eq!(driver.paced_due_us(), None);
+        let tags: Vec<u8> = wire.seen.iter().map(|datagram| datagram[1]).collect();
+        assert_eq!(tags, [1, 2, 9, 3, 4, 5]);
+    }
+
+    /// A wait for room behind a fragment refused for its gap is the host's hold to the due, not a
+    /// wait on the socket: answered with room once the hold took the rest of the gap, without
+    /// room past the wait allowed; once the gap has passed it answers room at once. A host that
+    /// cannot hold is answered room at once and paced no more, the fragment leaving at its next
+    /// offer, so a send that blocks does not spin. Turned red by a wait on the socket's room for
+    /// a gap (`PlaceWire::wait_room`), one that answers room before the due, or a host that
+    /// cannot hold left refused.
+    #[cfg(feature = "fragment-pacing")]
+    #[test]
+    fn a_paced_driver_waits_out_the_gap_in_the_hosts_hold() {
+        let refused = |host: Host| {
+            let driver = paced(host, 1, 1_000);
+            let mut wire = Wire::default();
+            for (tag, offered) in [(1, PlaceOffer::Sent), (2, PlaceOffer::Full)] {
+                let got = driver.port().lend(&mut wire, || {
+                    driver.offer(&[FRAGMENT, tag], Priority::DEFAULT, true)
+                });
+                assert_eq!(got, offered);
+            }
+            driver
+        };
+        let holding = || Host {
+            holds: true,
+            ..Host::default()
+        };
+
+        let driver = refused(holding());
+        let short = driver.wait_room(400);
+        assert_eq!(
+            (short.room, short.waited_us),
+            (false, 400),
+            "past the wait allowed"
+        );
+        let rest = driver.wait_room(5_000);
+        assert_eq!(
+            (rest.room, rest.waited_us),
+            (true, 600),
+            "the rest of the gap"
+        );
+        assert_eq!(*driver.pace().held.borrow(), [400, 600]);
+        assert_eq!(driver.pace().waits.get(), 0, "the socket was not waited on");
+        let due = driver.wait_room(5_000);
+        assert_eq!(
+            (due.room, due.waited_us),
+            (true, 0),
+            "due: offered again at once"
+        );
+
+        let driver = refused(Host::default());
+        let none = driver.wait_room(5_000);
+        assert_eq!(
+            (none.room, none.waited_us),
+            (true, 0),
+            "a host that cannot hold"
+        );
+        assert_eq!(driver.paced_due_us(), None);
+        let mut wire = Wire::default();
+        for tag in [2, 3] {
+            let got = driver.port().lend(&mut wire, || {
+                driver.offer(&[FRAGMENT, tag], Priority::DEFAULT, true)
+            });
+            assert_eq!(got, PlaceOffer::Sent, "paced no more");
+        }
+        assert_eq!(driver.pace().waits.get(), 0, "the socket was not waited on");
     }
 }

@@ -83,8 +83,10 @@ THEOREM RefStepRelease == ASSUME IndInv, RefInv, NEW L \in Links, Release(L) PRO
       BY <2>0, <2>4, <1>1 DEF Release, RelM, RelCd, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
     <3>. QED
       BY <3>1
+  <2>5. m[j] \in {"Opening", "Open", "Blocked"} \/ m[j] \in Ended
+    BY <1>1 DEF Ended
   <2>. QED
-    BY <1>1, <2>1, <2>2, <2>3, <2>4
+    BY <2>1, <2>2, <2>3, <2>4, <2>5
 <1>4. /\ \A j \in Links : AbsSt[j] = StOf(j) /\ AbsCall[j] = CallOf(j)
       /\ \A j \in Links : AbsDrainOwed[j] = DrainOwedOf(j)
       /\ \A j \in Links : AbsSt'[j] = StOf(j)' /\ AbsDrainOwed'[j] = DrainOwedOf(j)'

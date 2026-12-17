@@ -584,7 +584,7 @@ mod tests {
 
     impl SessionDatagramLink for Dropping {
         fn service(&self) {}
-        fn service_within(&self, _max_wait_ms: u64) {}
+        fn service_within(&self, _max_wait_us: u64) {}
         fn uses_wake_budget(&self) -> bool {
             false
         }

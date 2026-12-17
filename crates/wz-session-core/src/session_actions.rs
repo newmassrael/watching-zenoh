@@ -595,6 +595,10 @@ const SYNC_BEGUN: u8 = 2;
 /// `SessionLinkActions::peer_sync_bits`: a quiet window settled the sync as empty.
 #[cfg(feature = "alloc")]
 const SYNC_QUIET: u8 = 4;
+/// `SessionLinkActions::peer_sync_bits`: the peer's Init said it is no peer (a router or a
+/// client), whose initial declarations are not a peer's to sync.
+#[cfg(feature = "alloc")]
+const SYNC_NOT_PEER: u8 = 8;
 
 /// The longest establishment answer a `session-slot` session holds for
 /// `handshake-stray-message = ignore-and-replay`: an InitAck with the widest cookie this node
@@ -1065,7 +1069,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// [`SYNC_ACCEPTED`] this node answered the link's InitSyn (it accepted the link, where a
     /// dialled one sent it), [`SYNC_BEGUN`] the peer sent a declaration of its initial interest,
     /// [`SYNC_QUIET`] a quiet window passed on an accepted link whose peer began none, which
-    /// settles the sync as one with nothing in it. Reset with the flag above.
+    /// settles the sync as one with nothing in it, [`SYNC_NOT_PEER`] the peer's Init said it is no
+    /// peer. Read under no lock, so the lease's wake reads the watch with the stamps alone. Reset
+    /// with the flag above.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
     /// What this session transmits with: the conduits its sends are framed in, whose locks are
@@ -5733,6 +5739,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             own: &self.link.tx,
             #[cfg(feature = "transport-multilink")]
             links: &self.links,
+            #[cfg(feature = "fragment-pacing")]
+            pacing: self
+                .link
+                .tx
+                .is_paced()
+                .then_some(crate::transport_tx::RoutePacing {
+                    clock: &self.clock,
+                    state: &self.link,
+                }),
         }
     }
 
@@ -6090,6 +6105,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // each inlined the encode and the hand-over whole.
     #[inline(never)]
     fn hand_close(&self, reason: u8, message: crate::transport_tx::Unframed) {
+        // Closed before the Close is handed over and not once the link goes: between the two the
+        // link drains, and a message sent then would leave behind the Close, to a peer that let
+        // the link go as it read it. An aggregate's sends go over the links that stand.
+        self.link.tx.transport_available.close();
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
@@ -6352,6 +6371,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             link.shape_tx_queue(shape);
             link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
             link.set_lease(self.adopted_lease_ms());
+            // The link paces only under the policy, and only a link that paces by the time it is
+            // told says it does.
+            #[cfg(feature = "fragment-pacing")]
+            self.link.tx.set_paced(
+                self.params.policy.datagram_fragment_pacing()
+                    && link.pace_fragments(crate::fragment_pacing::FragmentPacer::of_limits(
+                        &self.params.limits,
+                    )),
+            );
         }
     }
 
@@ -7578,6 +7606,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.inbound_peer_zid = zid;
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
+            #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
+            self.note_peer_role(whatami);
             // The node the cookie names is answered by its statement again, as at its InitSyn;
             // a release lets go of it with the zid.
             #[cfg(feature = "link-settings")]
@@ -10031,7 +10061,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Everything the OpenAck its step awaits does to the initiator: the session takes the
     /// acceptor's `initial_sn`, its lease and its bound. The mirror of [`Self::admit_open_syn`],
     /// and applied only once the machine's step has taken the message
-    /// (`drive::judge_handshake_step`), since a replay after `Established` applied as it is read
+    /// ([`crate::link_step`]), since a replay after `Established` applied as it is read
     /// resets the RX SN baseline. The initiator's caps come off the InitAck and are held, so its
     /// seed has nothing to wait for but admission.
     ///
@@ -10116,19 +10146,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         facts: &crate::inbound::ControlFacts<'_>,
         receipt: X,
     ) {
-        // Under `handshake-stray-message = ignore` an Init or Open that reaches an established
-        // session belongs to an establishment that is over: it records no handshake fact and is
-        // no sign of the peer's life, so it neither overwrites what the session negotiated nor
-        // keeps a silent peer's lease alive. The dispatch drops it after this.
-        #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-        if facts.handshake_message().is_some()
-            && crate::handshake_stray::established_drops_silently(
-                self.params.policy.handshake_stray_message(),
-            )
-            && self.is_established()
-        {
-            return;
-        }
         match facts {
             // An Init's facts are the admission's (`Self::admit_init`), recorded once the session's
             // step has taken the message, so an Init the step drops takes nothing.
@@ -10219,6 +10236,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Init (a face may be opened from either side); the routing boundary maps wire -> the
         // graph's API-form role. The gossip-policy prerequisite ("F1").
         f.handshake.peer_whatami = Some(init.whatami);
+        #[cfg(feature = "alloc")]
+        self.note_peer_role(Some(init.whatami));
         // An InitAck's cookie, echoed on the OpenSyn.
         if let Some(cookie) = init.cookie.filter(|_| init.is_ack) {
             crate::session_init_params::store_session_bytes(
@@ -12106,8 +12125,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
     /// so since, and nothing in a build whose links' places keep no batch.
     pub fn offer_kept(&self) {
+        #[cfg(feature = "fragment-pacing")]
+        self.pace_link();
         #[cfg(wz_link_keeps)]
         self.route().offer_kept();
+    }
+
+    /// Tell the link the time, where it paces its fragments
+    /// ([`crate::link::BoxedLinkDriver::pace_to`]): it writes what it keeps that has come due. What
+    /// each turn of the drive does before it offers its kept batches, and the link's timers at its
+    /// due.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn pace_link(&self) {
+        if !self.link.tx.is_paced() {
+            return;
+        }
+        if let Some(link) = self.link.tx.hold() {
+            link.pace_to(self.clock.now_monotonic_us());
+        }
+    }
+
+    /// When the first frame the link keeps for its pacing is due, in the session's milliseconds
+    /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
+    /// link does not pace.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn link_pace_due_ms(&self) -> Option<u64> {
+        if !self.link.tx.is_paced() {
+            return None;
+        }
+        let due_us = self.link.tx.hold()?.paced_due_us()?;
+        Some(due_us.div_ceil(1_000))
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body
@@ -19696,6 +19743,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Note the role the peer's Init stated (`None`: none yet) where the sync's readers take it
+    /// under no lock, beside the fact the handshake keeps under the facts' lock.
+    #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
+    fn note_peer_role(&self, whatami: Option<u8>) {
+        use core::sync::atomic::Ordering;
+        if whatami.is_some_and(|said| said != crate::WhatAmI::Peer.to_wire()) {
+            self.peer_sync_bits
+                .fetch_or(SYNC_NOT_PEER, Ordering::AcqRel);
+        } else {
+            self.peer_sync_bits
+                .fetch_and(!SYNC_NOT_PEER, Ordering::AcqRel);
+        }
+    }
+
     /// Whether this node accepted the link, as the establishment it ran says
     /// (`note_link_role`); `false` for a dialled link and before an establishment.
     #[cfg(feature = "alloc")]
@@ -19733,10 +19794,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if bits & SYNC_QUIET != 0 {
                 return true;
             }
-            let peer = crate::WhatAmI::Peer.to_wire();
-            if bits & SYNC_ACCEPTED == 0
-                && self.peer_whatami_wire().is_some_and(|said| said != peer)
-            {
+            if bits & SYNC_ACCEPTED == 0 && bits & SYNC_NOT_PEER != 0 {
                 return true;
             }
         }

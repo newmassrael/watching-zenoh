@@ -1199,6 +1199,35 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
+    /// Pace the fragments the link writes as `pacer` says, the `datagram-fragment-pacing`
+    /// policy of its established session being on: whether the link does. A link that does keeps
+    /// a fragment that is not due yet in its own queue, behind which every later frame waits, and
+    /// writes it once the session tells it a time at or past its due ([`Self::pace_to`]); a
+    /// sender waits only while that queue is full. The default paces nothing: a link whose writer
+    /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
+    /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_fragments(&self, pacer: crate::fragment_pacing::FragmentPacer) -> bool {
+        let _ = pacer;
+        false
+    }
+
+    /// The session's clock reads `now_us` (microseconds): a link that paces its fragments
+    /// writes what of its queue has come due by then, and judges the frames handed to it and the
+    /// room asked of it after this call at that time.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_to(&self, now_us: u64) {
+        let _ = now_us;
+    }
+
+    /// When the first frame a link that paces its fragments keeps is due, on the session's clock
+    /// in microseconds: `None` where it keeps none, or where what it keeps waits behind a frame
+    /// its session has not handed it yet, whose hand-over tells the link the time.
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        None
+    }
+
     /// Give the link's receive memory the pool its established session keeps
     /// ([`RxPoolShape`]), told beside [`Self::shape_tx_queue`]: upstream makes a link's pool when
     /// its receive task starts on the established transport. A driver whose receive memory is
@@ -1807,6 +1836,23 @@ pub trait BoxedLinkDriver {
     ) -> LinkSendOutcome {
         let grant = record.lent.grant;
         self.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
+    }
+
+    /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
+    /// batches behind it: a link whose ring holds several batches leaves it there unwritten while
+    /// it has room for another, and writes what it holds in one write once it has not, or once a
+    /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
+    ///
+    /// The default commits the record as any other, written as the link writes every frame.
+    #[cfg(wz_link_parks)]
+    fn ring_park(
+        &self,
+        record: RingRecord,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> LinkSendOutcome {
+        self.ring_commit(record, len, reliability, priority)
     }
 
     /// Give `record` back unwritten: the batch was let go, or the session is unwinding.
@@ -3710,22 +3756,27 @@ pub enum LostCause {
     /// as for a read that failed.
     Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
-    /// names the kind and its own number (`zext_transport_failed`).
+    /// names the kind and its own number (`zext_transport_failed`), or which says the link closed
+    /// or a send on it failed, told with the kind of the event. The statement ends the link on that
+    /// stack, which takes no more bytes over it.
     Stated(LinkCause),
 }
 
 impl LostCause {
     /// Whether this end let go of the link while it could still write to it, so the session's
     /// `loss-close` policy may have a Close written first: a link the peer ended, whose read or
-    /// send failed, whose read met a unit it cannot read, or that the stack said went, and not one
-    /// the network reset, which takes no more bytes, nor one this side tore down for a cause of
-    /// its own (a certificate's deadline, a frame it refused, a close that gave up), which upstream
-    /// ends with nothing written.
+    /// send failed, or whose read met a unit it cannot read, and not one the network reset, nor one
+    /// its stack said went (`Self::Stated`), neither of which takes more bytes, nor one this side
+    /// tore down for a cause of its own (a certificate's deadline, a frame it refused, a close that
+    /// gave up), which upstream ends with nothing written.
     pub fn may_tell_peer(self) -> bool {
         match self {
-            Self::PeerClosed | Self::Timeout | Self::OsError(_) | Self::Stated(_) => {
+            Self::PeerClosed | Self::Timeout | Self::OsError(_) => {
                 self.link_cause().kind != LinkCauseKind::Reset
             }
+            // The stack ended the link as it said so, whatever the kind: a Close staged for it has
+            // no link to go over, and the session would stand closing on it.
+            Self::Stated(_) => false,
             // zenoh-pico's read task fails on such a unit as on any read that fails, so the
             // policy decides for it as it decides for those.
             Self::Unreadable => true,
@@ -3963,6 +4014,28 @@ mod tests {
         assert!(
             !LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)).may_tell_peer(),
             "CONTROL: a reset link takes no bytes"
+        );
+    }
+
+    /// A link its stack said went is ended on that stack, so no Close is owed over it whatever
+    /// kind the stack named, while the same kind read off a link this end still holds may tell.
+    /// Turned red by `LostCause::may_tell_peer` judging a stated end by its kind, which stages a
+    /// Close on a link the program already ended and keeps its session closing past the step.
+    #[test]
+    fn a_link_its_stack_said_went_tells_its_peer_nothing() {
+        for kind in LinkCauseKind::ALL {
+            assert!(
+                !LostCause::Stated(LinkCause::new(kind, 5)).may_tell_peer(),
+                "{kind:?}"
+            );
+        }
+        assert!(
+            LostCause::Timeout.may_tell_peer(),
+            "CONTROL: a timeout read here"
+        );
+        assert!(
+            LostCause::PeerClosed.may_tell_peer(),
+            "CONTROL: a peer's end read here"
         );
     }
 

@@ -306,6 +306,15 @@ impl PlannedOpen {
                 feature: "region-name",
             }));
         }
+        // Fragments paced by a build that paces none would leave back to back, and nothing would
+        // say so.
+        #[cfg(not(feature = "fragment-pacing"))]
+        if plan.session_policy.datagram_fragment_pacing() {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "datagram-fragment-pacing",
+                feature: "fragment-pacing",
+            }));
+        }
         // A count of links to one peer above one runs the multilink extension, which a build without
         // it cannot offer: the session would hold one link where the document asked for more, and
         // nothing would say so.
@@ -2024,6 +2033,52 @@ mod tests {
         );
         // No group is joined, so the key governs nothing.
         assert!(plan(&stated(""), Some("peer"), &[]).is_ok());
+    }
+
+    /// A build without `fragment-pacing` refuses a document that turns `datagram-fragment-pacing`
+    /// on, naming the feature, and opens one that leaves it off, as upstream's. Turned red by a
+    /// factory that opens a session whose fragments would leave back to back under a policy that
+    /// asked for a gap after each burst.
+    #[cfg(not(feature = "fragment-pacing"))]
+    #[test]
+    fn a_build_without_fragment_pacing_refuses_the_policy_on() {
+        let made = |pacing: &str| {
+            PlannedOpen::of(
+                plan(
+                    &format!(
+                        r#"{{ mode: "client", zext: {{ policies: {{ "datagram-fragment-pacing": "{pacing}" }} }} }}"#
+                    ),
+                    Some("client"),
+                    ROUTER,
+                )
+                .expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert!(made("off").is_ok());
+        assert_eq!(
+            made("on").err(),
+            Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "datagram-fragment-pacing",
+                feature: "fragment-pacing",
+            }))
+        );
+    }
+
+    /// A build with `fragment-pacing` opens a document that turns `datagram-fragment-pacing` on,
+    /// the policy carried into the session's. Turned red by a factory that refuses the policy in a
+    /// build that paces.
+    #[cfg(feature = "fragment-pacing")]
+    #[test]
+    fn the_fragment_pacing_policy_on_reaches_the_open() {
+        let plan = plan(
+            r#"{ mode: "client", zext: { policies: { "datagram-fragment-pacing": "on" } } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .expect("a document the reader reads");
+        assert!(plan.session_policy.datagram_fragment_pacing());
+        assert!(PlannedOpen::of(plan, choices()).is_ok());
     }
 
     /// A build without `admin-space` refuses a document that enables the admin space, naming the

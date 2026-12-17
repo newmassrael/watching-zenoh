@@ -1026,12 +1026,14 @@ macro_rules! impl_closure_doors {
         /// Zero an owned closure (pico `z_internal_closure_*_null`).
         #[no_mangle]
         pub unsafe extern "C" fn $null(closure: *mut $Owned) {
+            $crate::abi::owned_row!(null $Owned, $null, facts || $crate::abi::CLOSURE);
             $crate::abi::obj_null(closure.cast(), $crate::abi::CLOSURE);
         }
 
         /// `true` iff the closure holds a callback (pico `z_internal_closure_*_check`).
         #[no_mangle]
         pub unsafe extern "C" fn $check(closure: *const $Owned) -> bool {
+            $crate::abi::owned_row!(check $Owned, $check, facts || $crate::abi::CLOSURE);
             $crate::abi::closure_check(closure.cast())
         }
 
@@ -1054,8 +1056,9 @@ pub(crate) use impl_closure_doors;
 /// Enter a door into the registry the gravestone test walks (`crate::owned_rows`), from the body of
 /// the door itself, so the row is compiled where the door is and under its `cfg`: `take` for a door
 /// that moves a value of `$Owned` into a block of its own (pico `z_*_take`), `drop` for one that
-/// lets the value go (pico `z_*_drop`, `z_undeclare_*`), `facts` for the type itself, which its
-/// facts' family enters. The type's facts are its `facts()`, or the `facts` given for a type whose
+/// lets the value go (pico `z_*_drop`, `z_undeclare_*`), `null` for one that writes the gravestone
+/// (pico `z_internal_*_null`), `check` for one that says whether the block holds a value (pico
+/// `z_internal_*_check`), `facts` for the type itself, which its facts' family enters. The type's facts are its `facts()`, or the `facts` given for a type whose
 /// owned form is not a type of this crate (a closure, a host's mutex); `live` writes a live value
 /// for a type whose door reads its value before the rule's body does. A test build's alone: the
 /// library has no registry.
@@ -1115,6 +1118,30 @@ macro_rules! owned_row {
                 },
             ),
             $crate::abi::owned_row!(@live $($live)?),
+        ));
+    };
+    (null $Owned:ty, $door:path $(, facts $facts:expr)? $(,)?) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            $crate::abi::owned_row!(@facts $Owned $(, $facts)?),
+            $crate::owned_rows::Door::Null(::core::stringify!($door), |obj: *mut u8| {
+                // SAFETY: the test hands the door a block of the type, or a null pointer.
+                unsafe {
+                    $door(obj.cast());
+                }
+            }),
+            ::core::option::Option::None,
+        ));
+    };
+    (check $Owned:ty, $door:path $(, facts $facts:expr)? $(,)?) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            $crate::abi::owned_row!(@facts $Owned $(, $facts)?),
+            $crate::owned_rows::Door::Check(::core::stringify!($door), |obj: *const u8| {
+                // SAFETY: the test hands the door a block of the type, or a null pointer.
+                unsafe { $door(obj.cast()) }
+            }),
+            ::core::option::Option::None,
         ));
     };
     (drop $Owned:ty, $door:path $(, facts $facts:expr)? $(, live $live:expr)?) => {
@@ -1190,6 +1217,7 @@ macro_rules! impl_owned_family {
         /// Zero the owned struct in place (pico `z_internal_*_null`).
         #[no_mangle]
         pub unsafe extern "C" fn $null(obj: *mut $Owned) {
+            $crate::abi::owned_row!(null $Owned, $null);
             $crate::abi::obj_null(obj.cast(), <$Owned>::facts());
         }
 
@@ -1197,6 +1225,7 @@ macro_rules! impl_owned_family {
         /// (pico `z_internal_*_check`).
         #[no_mangle]
         pub unsafe extern "C" fn $check(obj: *const $Owned) -> bool {
+            $crate::abi::owned_row!(check $Owned, $check);
             $crate::abi::obj_check(obj.cast())
         }
 
@@ -1502,6 +1531,7 @@ macro_rules! impl_boxed_element {
         /// Zero the owned struct in place (pico `z_internal_*_null`).
         #[no_mangle]
         pub unsafe extern "C" fn $null(obj: *mut $Owned) {
+            $crate::abi::owned_row!(null $Owned, $null);
             $crate::abi::obj_null(obj.cast(), <$Owned>::facts());
         }
 
@@ -1509,6 +1539,7 @@ macro_rules! impl_boxed_element {
         /// (pico `z_internal_*_check`).
         #[no_mangle]
         pub unsafe extern "C" fn $check(obj: *const $Owned) -> bool {
+            $crate::abi::owned_row!(check $Owned, $check);
             $crate::abi::obj_check(obj.cast())
         }
 
@@ -1912,6 +1943,29 @@ mod tests {
     }
 
     crate::abi::impl_type_facts!(RetireBlockOwned, block retire_closed);
+
+    /// The null and check doors of the retire rows' types, as a family gives its own, so the
+    /// registry's walk holds these types to the rule as it holds every family's.
+    macro_rules! retire_null_check {
+        ($Owned:ty, $null:ident, $check:ident) => {
+            unsafe fn $null(obj: *mut $Owned) {
+                crate::abi::owned_row!(null $Owned, $null);
+                crate::abi::obj_null(obj.cast(), <$Owned>::facts());
+            }
+
+            unsafe fn $check(obj: *const $Owned) -> bool {
+                crate::abi::owned_row!(check $Owned, $check);
+                crate::abi::obj_check(obj.cast())
+            }
+        };
+    }
+
+    retire_null_check!(RetireOwned, wz_test_retire_null, wz_test_retire_check);
+    retire_null_check!(
+        RetireBlockOwned,
+        wz_test_retire_block_null,
+        wz_test_retire_block_check
+    );
 
     crate::abi::retire_doors! {
         /// An undeclaration row of the test's type.

@@ -854,6 +854,7 @@ pub unsafe extern "C" fn z_keyexpr_drop(this_: *mut z_moved_keyexpr_t) {
         drop z_owned_keyexpr_t,
         z_moved_keyexpr_t,
         z_internal_keyexpr_null,
+        z_internal_keyexpr_check,
         z_keyexpr_drop,
     );
     // SAFETY: the caller's contract; a live handle that is no view's alias is a leaked

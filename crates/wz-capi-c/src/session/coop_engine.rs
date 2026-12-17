@@ -8423,7 +8423,7 @@ mod tests {
     }
 
     /// The switch doors' statements on this engine, on sessions whose document turns their
-    /// policies on: a put limited to the client's dialled link (slot 0) reaches the peer and one
+    /// policies on: a put limited to the client's one connect row reaches the peer and one
     /// limited to a slot the client has no link at reaches nobody; a put stating a retry, and one
     /// stating the all-or-none form, are each sent once where the form of the build carries them
     /// out (`wz_capi_coop::CARRIES_ADMISSION_RETRY`, `wz_capi_coop::CARRIES_ATOMIC_TX`, asserted
@@ -8500,8 +8500,13 @@ mod tests {
             let mut stated: wz_capi_c_publish_ext_t = std::mem::zeroed();
             wz_capi_c_publish_ext_default(&mut stated);
 
+            let connect_row = |row| {
+                1u64 << wz_session_core::link_restriction::LinkSlot::dial(row)
+                    .expect("a connect row of the build")
+                    .get()
+            };
             let dialled = wz_capi_c_publish_ext_t {
-                link_mask: 0b1,
+                link_mask: connect_row(0),
                 ..stated
             };
             assert!(
@@ -8509,8 +8514,9 @@ mod tests {
                 "a put limited to the dialled link reached the peer"
             );
             let settle = || std::thread::sleep(std::time::Duration::from_millis(200));
+            // The client lists one endpoint: its second connect row is no link of it.
             let no_link = wz_capi_c_publish_ext_t {
-                link_mask: 0b10,
+                link_mask: connect_row(1),
                 ..stated
             };
             let atomic = wz_capi_c_publish_ext_t {
@@ -8712,7 +8718,11 @@ mod tests {
         // admitted.
         let policies =
             r#"{ policies: { "entity-link-restriction": "on", "targeted-query": "on" } }"#;
-        let one_link = LinkRestriction::only([1]).expect("one slot");
+        let one_link =
+            LinkRestriction::only([wz_session_core::link_restriction::LinkSlot::listener(0)
+                .expect("a listen row of the build")
+                .get()])
+            .expect("one slot");
         let links = PublishStatement {
             links: one_link,
             ..PublishStatement::default()
