@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement WW-P ends at step 1: steps 2 and 3 are withdrawn as read in the linked images.
+'''
+changes = '''
+- one-give-of-objects.md section 7: the boxed end bodies are not linked in any image and the lent branch folds per door in client and peer, so steps 2 and 3 delete nothing; what remains in the three owners is their callers' use.
+- WW-P folded into WW-P1; WW-P2 and WW-P3 withdrawn with reasons.
+'''
+verification = '''
+- size_register --check, static gates and merge_keeps_parents rc0; documents only.
+- Kind: structural replacement WW-P, closing record.
+'''
+carry = '''
+- The heap cell's next structure is read in the session store.
+'''
