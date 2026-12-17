@@ -861,8 +861,9 @@ mod tests {
                 // expression.
                 if id == "tls-empty-roots-refused" {
                     assert!(!opened.tls_empty_roots_refused());
-                } else if id == "key-declaration-demand" {
-                    assert!(!cfg!(feature = "keyexpr-declare-on-interest"), "{id}");
+                } else if id == "key-declaration-demand"
+                    && !cfg!(feature = "keyexpr-declare-on-interest")
+                {
                     assert_eq!(
                         opened.key_declaration_demand(),
                         wz_session_core::policy::KeyDeclarationDemand::EveryLink
@@ -871,7 +872,8 @@ mod tests {
                     assert!(
                         ZENOH_SESSION_RULES.contains(&id) && !cfg!(feature = "zenoh-session-rules"),
                         "{id}: a row is missing only for a rule of zenoh's session in a build \
-                         without them"
+                         without them, and for key-declaration-demand in a build without \
+                         keyexpr-declare-on-interest"
                     );
                 }
                 continue;
