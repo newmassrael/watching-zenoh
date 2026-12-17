@@ -64,7 +64,7 @@ use crate::RowPolicy;
 use wz_runtime_coop::kept::SharedClaim;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::KeyUnkept;
-use wz_session_core::bounded::{KeyBacking, LendRefused};
+use wz_session_core::bounded::{left_empty, KeyBacking, LendRefused};
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -108,7 +108,7 @@ use wz_session_core::row_callback::{
 // other threads.
 #[cfg(all(feature = "push", not(any(wz_send_lock, wz_one_link))))]
 use wz_session_core::row_callback::ThreadForm;
-use wz_session_core::session_state::{MatchingRead, SessionParts};
+use wz_session_core::session_state::SessionParts;
 use wz_session_core::session_tables::own_key::{
     KeyNamed, KeyNaming, KeyStated, KeyTold, NameAsk, RefusedAt, RetractAs, RowAsk, StatedNaming,
     Unnamed,
@@ -15533,8 +15533,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waits: rooms.waits().clone(),
         };
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state
-        // that stays there, and so is each of its fields, its transport's and its session's: each
-        // the lend did not write (`lend_session`) is written once below, in the order its makers need (the config and the policy read before
+        // that stays there and zero in every byte as the take left it, and so is each of its
+        // fields, its transport's and its session's: each the lend did not write (`lend_session`)
+        // is written once below, or left as zero where its type is empty there (`left_empty`), in the order its makers need (the config and the policy read before
         // they are moved), and nothing reads the state before it is whole. The parts the lend wrote
         // are read where they lie: the table of faces.
         unsafe {
@@ -15659,7 +15660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "shared-key-ids"))]
             addr_of_mut!((*at).key_ids).write(());
             addr_of_mut!((*at).local_requests).write(());
-            addr_of_mut!((*at).matching).write(MatchingRead::default());
+            left_empty(addr_of_mut!((*at).matching));
             addr_of_mut!((*at).replay_pacing)
                 .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
             #[cfg(not(feature = "queryable"))]
@@ -15694,12 +15695,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|_| face_stats::FaceStats::new()),
             );
             #[cfg(feature = "link-facts")]
-            addr_of_mut!((*at).engine.links_lost).write(0);
+            left_empty(addr_of_mut!((*at).engine.links_lost));
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
             #[cfg(feature = "link-loss-detail")]
-            addr_of_mut!((*at).engine.declared_links_lost).write(0);
+            left_empty(addr_of_mut!((*at).engine.declared_links_lost));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_redial_ms).write(NonZeroU64::new(
                 config.limits.multicast_reopen_interval_ms() as u64,
@@ -15715,17 +15716,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-sets")]
             addr_of_mut!((*at).engine.peer_slots).write(&[]);
             #[cfg(feature = "entity-link-rules")]
-            addr_of_mut!((*at).engine.peer_table).write(0);
+            left_empty(addr_of_mut!((*at).engine.peer_table));
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
-            addr_of_mut!((*at).engine.released).write(false);
-            addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
-            addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
-            addr_of_mut!((*at).engine.standing).write(FacesStanding::NONE);
-            addr_of_mut!((*at).engine.transport_stood).write(false);
+            left_empty(addr_of_mut!((*at).engine.released));
+            left_empty(addr_of_mut!((*at).engine.replays_under_way));
+            left_empty(addr_of_mut!((*at).engine.lives));
+            left_empty(addr_of_mut!((*at).engine.standing));
+            left_empty(addr_of_mut!((*at).engine.transport_stood));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
-            addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
+            left_empty(addr_of_mut!((*at).engine.seat));
             #[cfg(feature = "lease-beside-read")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
@@ -15739,26 +15740,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
-            addr_of_mut!((*at).engine.let_go_runs).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.let_go_runs));
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).engine.due_left).write(core::cell::Cell::new(None));
             #[cfg(all(
                 test,
                 all(feature = "threads", any(feature = "listen", feature = "group"))
             ))]
-            addr_of_mut!((*at).engine.due_readings).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.due_readings));
             #[cfg(test)]
-            addr_of_mut!((*at).engine.services).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.services));
             #[cfg(test)]
-            addr_of_mut!((*at).engine.clock_reads).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.clock_reads));
             #[cfg(test)]
-            addr_of_mut!((*at).engine.link_polls).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.link_polls));
             #[cfg(test)]
-            addr_of_mut!((*at).engine.links_let_go).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.links_let_go));
             #[cfg(test)]
-            addr_of_mut!((*at).engine.filter_rows).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.filter_rows));
             #[cfg(all(test, feature = "std"))]
-            addr_of_mut!((*at).engine.plan_links).write(core::cell::Cell::new(0));
+            left_empty(addr_of_mut!((*at).engine.plan_links));
             #[cfg(all(
                 test,
                 feature = "std",
@@ -15766,7 +15767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "app-transport",
                 not(feature = "threads")
             ))]
-            addr_of_mut!((*at).engine.group_places_made).write(0);
+            left_empty(addr_of_mut!((*at).engine.group_places_made));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).engine.tickers).write(Tickers::reserved(caps::MAX_TICKERS));
             addr_of_mut!((*at).engine.session_time).write(session_time);
@@ -15783,8 +15784,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         };
         // Each field of the state, of its transport and of its session is written above or by the
-        // lend (`lend_session`), one statement each: a field added to any of them and not in one
-        // of the two fails this pattern.
+        // lend (`lend_session`), or left as the take zeroed it where its type is empty at zero
+        // (`left_empty`), one statement each: a field added to any of them and not in one of the
+        // two fails this pattern.
         let _every_field_is_written = |core: &EngineState<L, C, Abi>| {
             let SessionState {
                 engine:

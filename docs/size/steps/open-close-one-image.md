@@ -673,7 +673,30 @@ before it takes its cell of the heap, as zenoh-pico's `z_open` checks its zid be
 its session or reads a locator (`src/api/api.c`): a config refused at its zid and at its memory
 or its texts is refused at its zid in both.
 
-## 7. Folds and owners
+### 6.2 The open's writes of an empty value read to the line (2026-12-17)
+
+Read in `Session::assemble`'s write of the engine's state and in the lend's writes
+(`engine/open/region.rs`, `engine/open/on_use.rs`) at `c657ab02ae`. The take zeroes the
+image's head, the engine's place with it (`image::take_block`), so a field whose empty value is
+all zero bytes holds it before the open writes anything.
+
+- **Left as the take zeroed it** (`bounded::left_empty`, each type `ZeroEmpty`): `released`,
+  `transport_stood` (`bool`); `peer_table`, `links_lost`, `declared_links_lost`,
+  `group_places_made` (integers); the test counters (`Cell<usize>`); `replays_under_way`
+  (`ReplaysUnderWay`, `u16`s), `lives` (`LifeCensus`), `standing` (`FacesStanding`),
+  `seat` (`SeatMark`, a flag and counts), `matching` (`MatchingRead`, two counts) and the
+  lend's `departed` (`Departed`). Each type states its zero is its empty value, with a test that
+  a zeroed value reads as the empty one.
+- **Written still**: a field whose empty value is an `Option` the language does not fix at zero
+  bytes (`ended_by`, `verdicts_at`, `plans_at`, `let_go_at`, `due_left`, `key_set`,
+  `routed_matches`, `paced_wake`, `face_stats`), one whose empty value is not zero
+  (`router_tick_us` at `u64::MAX`, `peer_slots` an empty slice, `Ledger::new`,
+  `Tickers::reserved`), and the units (`router`, `entities`, `local_requests`, and
+  `watchers`, `key_ids`, `plane` where their feature is off), which write no byte.
+- **The pattern stays**: `_every_field_is_written` names every field, so a field added and
+  neither written nor left does not compile.
+
+
 
 Decided by the main session (2026-12-17):
 

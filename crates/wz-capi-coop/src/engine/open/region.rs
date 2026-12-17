@@ -349,7 +349,6 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
     let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
-    let departed = registry::Departed::new();
     let TransportTables {
         links: records,
         #[cfg(feature = "group")]
@@ -414,7 +413,7 @@ pub(in crate::engine) fn lend_session<
         #[cfg(wz_face_spans)]
         sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)));
         addr_of_mut!((*core).app).write(app);
-        addr_of_mut!((*core).departed).write(departed);
+        left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);
         addr_of_mut!((*core).gets).write(GetsStore::default());

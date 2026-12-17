@@ -224,7 +224,7 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let departed = super::super::Departed::new();
+        let departed = super::super::Departed::default();
         let sets = super::super::Sets::counted(keys, &peers, limits);
         (app, departed, sets)
     }

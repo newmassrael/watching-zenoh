@@ -208,7 +208,6 @@ pub(in crate::engine) fn lend_session<
             resolve_limits(config),
         )?;
     }
-    let departed = registry::Departed::new();
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.session().kind_rows());
     let TransportTables {
@@ -244,7 +243,7 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*core).faces)),
             plan.peers().sets(),
         );
-        addr_of_mut!((*core).departed).write(departed);
+        left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);
         addr_of_mut!((*core).gets).write(GetsStore::default());

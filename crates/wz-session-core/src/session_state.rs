@@ -242,6 +242,10 @@ pub struct MatchingRead {
     at: Cell<u64>,
 }
 
+// SAFETY: a count of no write and a reading at zero are all zero bytes, its default, and hold
+// nothing.
+unsafe impl crate::bounded::ZeroEmpty for MatchingRead {}
+
 impl MatchingRead {
     /// A face's peer tables may be written from here on, or a face came or went.
     pub fn wrote(&self) {
@@ -277,6 +281,19 @@ mod tests {
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
     use core::cell::RefCell;
     use core::ptr::NonNull;
+
+    /// The matching read an open leaves as its zeroed image holds it reads no write and has not
+    /// moved since its listeners were read at none. Turned red by a read whose empty value is not
+    /// all zero bytes.
+    #[test]
+    fn a_zeroed_matching_read_reads_no_write() {
+        // SAFETY: the read is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: MatchingRead = unsafe { core::mem::zeroed() };
+        let made = MatchingRead::default();
+        assert_eq!(zeroed.written(), made.written());
+        assert_eq!(zeroed.written(), 0);
+        assert!(!zeroed.moved(0));
+    }
 
     /// Rows that hold no callback, of no optional kind.
     enum NoCallbacks {}

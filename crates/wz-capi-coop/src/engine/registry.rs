@@ -318,6 +318,7 @@ impl Sets {
 /// changes of what the lost links' tokens owe that move no other count. What a face that went
 /// still owes the liveliness subscribers is its set's, which its place keeps until every token is
 /// retracted. The session's state holds it as its departed part (`SessionParts::Departed`).
+#[derive(Default)]
 pub(super) struct Departed {
     /// The changes of what the lost links' tokens still owe the liveliness subscribers
     /// (`FaceSets::retracting`) that move no other count: a link's loss and each retraction
@@ -330,19 +331,10 @@ pub(super) struct Departed {
     retractions_moved: u32,
 }
 
-impl Departed {
-    /// What a session keeps before any face went: no change counted.
-    pub(super) const fn new() -> Self {
-        Self {
-            #[cfg(all(
-                feature = "liveliness",
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
-            retractions_moved: 0,
-        }
-    }
+// SAFETY: no change counted is all zero bytes, and holds nothing.
+unsafe impl wz_session_core::bounded::ZeroEmpty for Departed {}
 
+impl Departed {
     /// The count of the changes of what the lost links' tokens owe that move no other count.
     #[cfg(all(
         feature = "liveliness",
@@ -407,6 +399,25 @@ impl Departed {
             matching.wrote();
         }
         taken
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "liveliness",
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+))]
+mod departed_tests {
+    use super::Departed;
+
+    /// The departed part an open leaves as its zeroed image holds it counts no change. Turned red
+    /// by a part whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_departed_part_counts_no_change() {
+        // SAFETY: the part is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: Departed = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.retractions_moved(), 0);
     }
 }
 
@@ -3848,7 +3859,7 @@ mod tests {
             sets.write_face_table(NonNull::from(&mut table).cast::<FaceTable<()>>());
             super::test_faces::state_of(
                 app,
-                Departed::new(),
+                Departed::default(),
                 table.assume_init(),
                 keys,
                 Default::default(),

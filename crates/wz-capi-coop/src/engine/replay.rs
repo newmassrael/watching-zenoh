@@ -352,8 +352,13 @@ pub(super) struct Replay {
 /// pace, whose replays wait on no time.
 pub(super) struct ReplaysUnderWay([u16; ReplayPacing::REACHABLE as usize]);
 
+// SAFETY: no replay under way at any pace is all zero bytes, `Self::NONE`, and holds nothing.
+unsafe impl wz_session_core::bounded::ZeroEmpty for ReplaysUnderWay {}
+
 impl ReplaysUnderWay {
-    /// No replay under way: a session's at its open.
+    /// No replay under way: a session's at its open, which leaves it zero (`ZeroEmpty`), and a
+    /// router's once it quiets every replay.
+    #[cfg(any(test, feature = "router"))]
     pub(super) const NONE: Self = Self([0; ReplayPacing::REACHABLE as usize]);
 
     fn begun(&mut self) {
@@ -3249,6 +3254,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The count an open leaves as its zeroed image holds it is the count of no replay under way.
+    /// Turned red by a count whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_count_holds_no_replay_under_way() {
+        // SAFETY: the count is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: ReplaysUnderWay = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.0, ReplaysUnderWay::NONE.0);
+    }
 
     /// A replay counts itself under way once as it begins, however often it is begun again, and
     /// no longer as it finishes or its link goes; one that is not under way takes nothing off the
