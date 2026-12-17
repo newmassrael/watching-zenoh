@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement L3-1 (b), step 4: the tables decide a filter's Interest; the take reads no group scope policy.
+'''
+changes = '''
+- RowAsk::WriteFilter carries a name and an Asking rule; tables.declare decides the row's Interest and Made::interest answers the group's name.
+- Deleted old bodies: RowAsk routed and named, the engine's asks, entity_table, has_router_peer's own body.
+'''
+verification = '''
+- session_tables 247, held_keys 28, group forms 20 and 9 passed; clippy three forms rc0; static gates rc0.
+- Kind: structural replacement L3-1 (b), step 4; measured nostd +1564 pdef +1784 api +1772 RAM 0, recorded in the register row.
+'''
+carry = '''
+- next step moves router hosting, liveliness history and aggregate reads onto Made.
+'''
