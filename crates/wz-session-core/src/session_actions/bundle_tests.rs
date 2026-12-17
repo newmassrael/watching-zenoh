@@ -3035,13 +3035,12 @@ mod egress_gate {
         let snapshot = |key: &str| actions.send_interest_liveliness_get(12, 0, Some(key));
         /// A send of the session that asks its egress gate, by the key it sends on.
         type KeySend<'a> = &'a dyn Fn(&str) -> Result<(), SendWireError>;
-        let mut sends: Vec<(&str, KeySend<'_>)> = Vec::new();
         #[cfg(all(feature = "request-query", feature = "storage-profile"))]
-        sends.push(("query", &query));
-        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
-        sends.push(("owned query", &owned_query));
-        sends.push(("liveliness get", &snapshot));
-        for (name, send) in sends {
+        let queries: [(&str, KeySend<'_>); 2] = [("query", &query), ("owned query", &owned_query)];
+        #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+        let queries: [(&str, KeySend<'_>); 0] = [];
+        let liveliness: KeySend<'_> = &snapshot;
+        for (name, send) in queries.into_iter().chain([("liveliness get", liveliness)]) {
             let before = written(&link);
             assert_eq!(send("lab/open/a"), Ok(()), "CONTROL {name}: admitted");
             assert!(written(&link) > before, "CONTROL {name}: written");
