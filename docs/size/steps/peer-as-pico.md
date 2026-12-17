@@ -179,6 +179,28 @@ Two rules keep it exact:
 - A given-back block goes back to its class, so a face that goes frees its set's blocks for the
   next face, as the region's pools do today.
 
+**The census of the blocks.** A session of the on-use policy in the simulated world, filled
+key by key and subscriber by subscriber to its counts
+(`tests::on_use::print_the_blocks_of_each_layout_a_session_on_use_takes`, the default features
+with `tables-on-use`), takes 32 layouts at its open, each of one size. Four takes have no class
+a plan can state yet:
+
+- each key is a block of its own sized by its text (31 to 33 B here), until one key space holds
+  them;
+- the tables of pages grow a page at a time (64 to 4,096 B for the keys, 432 to 3,456 B for the
+  subscribers), until a table in the pool's form takes its count's rows at its first row;
+- each declaration takes a copy of its key's text and gives it back inside the same call;
+- each subscriber's sink is a block of the program's, outside the pool.
+
+The two blocks of 131,070 B are the simulated world's datagram end, not the session's: its
+transmit region of `SESSION_TX_SLOTS` (2) slots of `DEFAULT_LINK_MTU` (65,535)
+(`crates/wz-capi-coop/src/tests/sim.rs` @ `tx: TxRegion::heap(SESSION_TX_SLOTS, DEFAULT_LINK_MTU),`).
+They are outside the area. The session's own link buffers are a read buffer of its batch and a
+write buffer of the smaller of the batch and the link's MTU. zenoh-pico's transport holds the
+same two buffers (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+`size_t zbuf_size = param->_batch_size;`, line 49, and `size_t wbuf_size = mtu;`, line 48),
+so this is the same contract and also outside the area.
+
 **The steps.** The four images (`pico-client-coop-nostd`, `pico-client-coop-nostd-on-use`,
 `pico-peer-coop`, `pico-api-coop-nostd`) are judged at each step.
 
