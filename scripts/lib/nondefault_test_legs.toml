@@ -5818,6 +5818,16 @@
 "wz-cdylib-runtime:panic_report_tests:::cc4a4475" = "wz-cdylib-runtime|hook|panic_report_tests::|"
 "wz-cdylib-runtime:panic_report_tests:::cc4a4475 panic-report-formatted" = ""
 
+# A Request in a build that reads no Query body (`request-query` off, which the package's defaults
+# turn on): the Query arm and the catch-all are crossed by their framing and held as their tag and
+# their bytes, written back unchanged, and a Put after one is read whole.
+"wz-codecs:crossed_query:::51edde6e" = "wz-codecs|hook|crossed_query::|"
+"wz-codecs:crossed_query:::51edde6e -default" = ""
+"wz-codecs:crossed_query:::51edde6e alloc" = ""
+"wz-codecs:crossed_query:::51edde6e codec-frame" = ""
+"wz-codecs:crossed_query:::51edde6e codec-request" = ""
+"wz-codecs:crossed_query:::51edde6e request-put-del" = ""
+
 # The rules of the advanced plane that no runtime owns (the `@adv` grammar, the `_time` selector,
 # the cache ring and its answer, the publisher's composite). `transport-shm` makes a cached
 # sample hold a buffer of shared memory and a recovery reply send its descriptor again, and
@@ -7573,6 +7583,17 @@
 "wz-session-core:connect_endpoints:::14392e7c connect-endpoints" = ""
 "wz-session-core:credential_identity::tests:::494c216b" = "wz-session-core|hook|credential_identity::tests::|"
 "wz-session-core:credential_identity::tests:::494c216b sha256-compact" = ""
+
+# A session core that reads no Query body (`request-query` off): a Request whose body was crossed
+# owes no Final, held owned or read where it lies (`query::crossed_body`,
+# `query::in_place::crossed_body`).
+"wz-session-core:crossed_body:::b22c9dba" = "wz-session-core|hook|crossed_body::|"
+"wz-session-core:crossed_body:::b22c9dba -default" = ""
+"wz-session-core:crossed_body:::b22c9dba alloc" = ""
+"wz-session-core:crossed_body:::b22c9dba codec-frame" = ""
+"wz-session-core:crossed_body:::b22c9dba codec-request" = ""
+"wz-session-core:crossed_body:::b22c9dba request-put-del" = ""
+"wz-session-core:crossed_body:::b22c9dba storage-profile" = ""
 "wz-session-core:decl_sink:::30a94b8c" = "wz-session-core|hook|decl_sink::|"
 "wz-session-core:decl_sink:::30a94b8c declarations-synced-event" = ""
 
@@ -8015,6 +8036,16 @@
 "wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-frame" = ""
 "wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-push" = ""
 "wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de rx-control" = ""
+
+# The same build's Request reader: a crossed Query is read past to the record's end and its
+# verdict is the envelope chain's, then unjudged.
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba" = "wz-session-core|hook|network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged|"
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba -default" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba alloc" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba codec-frame" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba codec-request" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba request-put-del" = ""
+"wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba storage-profile" = ""
 
 # The group session's core with the three declaration planes and no Put body op
 # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
