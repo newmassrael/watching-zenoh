@@ -24,7 +24,10 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod block;
 pub mod pool;
+
+pub use block::Block;
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
@@ -155,8 +158,8 @@ mod pool_tests {
             "the class has no third"
         );
         assert!(
-            take_block(Layout::from_size_align(32, 8).expect("a layout"), false).is_none(),
-            "no class of 32 bytes"
+            take_block(Layout::from_size_align(65, 8).expect("a layout"), false).is_none(),
+            "no class holds 65 bytes"
         );
         // SAFETY: each taken for `layout` above and given back once.
         unsafe {
@@ -168,6 +171,12 @@ mod pool_tests {
             .alloc(layout)
             .expect("the allocator's entry is the same body");
         assert_eq!(again, second, "the block given back last is lent first");
+        let Ok(owned) = Block::try_new([7u8; 64]) else {
+            panic!("the class has its other block");
+        };
+        assert_eq!(pool::POOL.out(0), 2, "a value's block is the pool's too");
+        drop(owned);
+        assert_eq!(pool::POOL.out(0), 1, "and goes back to it with the value");
         // SAFETY: taken above for `layout`, given back once.
         unsafe { GlobalHeap.dealloc(again, layout) };
     }

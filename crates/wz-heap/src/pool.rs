@@ -5,11 +5,13 @@
 //! memory: what [`crate::take_block`] answers from in a build of `block-pool`, in place of the
 //! global heap (`POOL`).
 //!
-//! A class holds blocks of one size and alignment, as many as its [`ClassSpec`] counts. A take is
-//! answered by the first class whose size is the layout's and whose alignment holds the layout's,
-//! from its list of given-back blocks or else from its next block never taken; a class with none
-//! left refuses it, and so does a layout no class has. A block given back goes to the list of the
-//! class whose blocks hold it, so a class never lends another's. Nothing is split or joined, so
+//! A class holds blocks of one size and alignment, as many as its [`ClassSpec`] counts, and the
+//! classes are laid out from the smallest. A take is answered by the smallest class whose blocks
+//! hold the layout, from its list of given-back blocks or else from its next block never taken; a
+//! class with none left refuses it, as does a layout no class holds, and no take passes on to a
+//! larger class, so a table that lowers its count below the build's takes the block of the build's
+//! count and no other table's. A block given back goes to the list of the class whose blocks hold
+//! it, so a class never lends another's. Nothing is split or joined, so
 //! nothing fragments: the classes and their counts are what the build states, and the pool's bytes
 //! are [`pool_bytes`] of them (Bonwick, "The Slab Allocator", USENIX 1994, a cache of one object
 //! size each).
@@ -64,9 +66,9 @@ impl ClassSpec {
         size.div_ceil(align) * align
     }
 
-    /// Whether a block of this class answers a take of `layout`.
+    /// Whether a block of this class holds a take of `layout`.
     fn answers(&self, layout: Layout) -> bool {
-        self.size == layout.size() && self.block_align() >= layout.align()
+        self.size >= layout.size() && self.block_align() >= layout.align()
     }
 }
 
@@ -213,14 +215,15 @@ impl BlockPool {
         }
     }
 
-    /// Lay `classes` out in the span of `bytes` at `memory`, and say whether they were: a span
-    /// shorter than [`pool_bytes`] of them lays out nothing, and a pool laid out once keeps its
-    /// span.
+    /// Lay `classes` out in the span of `bytes` at `memory`, and say whether they were: classes not
+    /// ordered from the smallest, or a span shorter than [`pool_bytes`] of them, lay out nothing,
+    /// and a pool laid out once keeps its span.
     ///
     /// # Safety
     /// The span is the pool's alone for as long as the pool is taken from, readable and writable.
     pub unsafe fn lay(&self, classes: &[ClassSpec], memory: NonNull<u8>, bytes: usize) -> bool {
-        if bytes < pool_bytes(classes) {
+        let ordered = classes.windows(2).all(|pair| pair[0].size <= pair[1].size);
+        if !ordered || bytes < pool_bytes(classes) {
             return false;
         }
         self.lock.with(|| {
@@ -272,8 +275,8 @@ impl BlockPool {
         })
     }
 
-    /// A block of `layout`, zero where `zeroed` says; `None` where no class answers the layout
-    /// or its class has no block left, which takes nothing.
+    /// A block of `layout`, zero where `zeroed` says, of the smallest class that holds it; `None`
+    /// where no class holds the layout or that class has no block left, which takes nothing.
     pub fn take(&self, layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
         let block = self.with_classes(|classes| {
             classes
@@ -295,18 +298,19 @@ impl BlockPool {
     /// nothing after.
     pub unsafe fn give(&self, at: NonNull<u8>, layout: Layout) {
         self.with_classes(|classes| {
-            let class = classes.iter_mut().find(|class| class.holds(at.as_ptr()));
+            let lent_by = classes.iter().position(|class| class.holds(at.as_ptr()));
             debug_assert!(
-                class.is_some(),
+                lent_by.is_some(),
                 "a block given back to a pool that did not lend it"
             );
-            let Some(class) = class else {
+            debug_assert_eq!(
+                lent_by,
+                classes.iter().position(|class| class.spec.answers(layout)),
+                "a block given back by a layout of another class"
+            );
+            let Some(class) = lent_by.and_then(|index| classes.get_mut(index)) else {
                 return;
             };
-            debug_assert!(
-                class.spec.answers(layout),
-                "a block given back by a layout its class does not answer"
-            );
             debug_assert_eq!(
                 (at.as_ptr() as usize - class.start as usize) % class.spec.stride(),
                 0,
@@ -334,13 +338,13 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    /// The classes of a plan of three sessions, each of a column of eight rows of 24 bytes, two
-    /// keys of 40 and one place of 4 bytes.
+    /// The classes of a plan of three sessions, each of one place of 4 bytes, two of 40 and a
+    /// column of eight rows of 24 bytes, from the smallest.
     const SESSIONS: usize = 3;
     const CLASSES: [ClassSpec; 3] = [
-        ClassSpec::new(8 * 24, 8, SESSIONS),
-        ClassSpec::new(40, 8, 2 * SESSIONS),
         ClassSpec::new(4, 4, SESSIONS),
+        ClassSpec::new(40, 8, 2 * SESSIONS),
+        ClassSpec::new(8 * 24, 8, SESSIONS),
     ];
 
     fn laid() -> (BlockPool, Vec<u8>) {
@@ -411,13 +415,60 @@ mod tests {
         let bytes = unsafe { core::slice::from_raw_parts(again.as_ptr(), 40) };
         assert!(bytes.iter().all(|byte| *byte == 0), "zeroed where asked");
         assert!(
-            pool.take(layout(41, 8), false).is_none(),
-            "no class of 41 bytes"
+            pool.take(layout(8 * 24 + 1, 8), false).is_none(),
+            "no class holds a byte past the largest"
         );
         assert!(
             pool.take(layout(40, 64), false).is_none(),
-            "nor of that alignment"
+            "nor that alignment"
         );
+    }
+
+    /// A layout below a class's size takes a block of the smallest class that holds it, as a
+    /// column of a count lowered below the build's takes its build's block; a take past that
+    /// class's blocks is refused and takes none of a larger class's. Turned red by a take answered
+    /// only at its exact size, or by one that passes on to a larger class.
+    #[test]
+    fn a_smaller_layout_takes_its_smallest_class_and_no_larger() {
+        let (pool, _memory) = laid();
+        let lowered = layout(5 * 24, 8);
+        for _ in 0..SESSIONS {
+            let at = pool.take(lowered, false).expect("a column's block");
+            // SAFETY: the block is a whole block of the column class, 192 bytes, the test's.
+            unsafe { at.as_ptr().write_bytes(0x5a, 8 * 24) };
+        }
+        assert_eq!(pool.out(2), SESSIONS, "every block of the column class out");
+        let small = layout(24, 8);
+        for _ in 0..2 * SESSIONS {
+            pool.take(small, false)
+                .expect("a block of the 40-byte class");
+        }
+        assert_eq!(pool.out(1), 2 * SESSIONS, "the 40-byte class answered them");
+        assert!(
+            pool.take(small, false).is_none(),
+            "its class has no block left"
+        );
+        assert_eq!(pool.out(2), SESSIONS, "and no larger class lent one");
+        assert!(
+            pool.take(lowered, false).is_none(),
+            "the column class has none either"
+        );
+    }
+
+    /// Classes not ordered from the smallest lay out nothing: a take would meet a larger class
+    /// before the one that holds it. Turned red by `lay` accepting them.
+    #[test]
+    fn classes_not_ordered_from_the_smallest_lay_out_nothing() {
+        let pool = BlockPool::new();
+        let unordered = [CLASSES[1], CLASSES[0]];
+        let mut memory = vec![0u8; pool_bytes(&unordered)];
+        let at = NonNull::new(memory.as_mut_ptr()).expect("a span");
+        // SAFETY: the span is the pool's for the test.
+        assert!(
+            !unsafe { pool.lay(&unordered, at, memory.len()) },
+            "unordered"
+        );
+        assert!(pool.take(layout(4, 4), false).is_none(), "nothing lent");
     }
 
     /// A block given back by a layout of another class fails at once in a build with debug
@@ -425,7 +476,7 @@ mod tests {
     /// give-back that files a block by the layout it is handed and not by where it lies.
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "a block given back by a layout its class does not answer")]
+    #[should_panic(expected = "a block given back by a layout of another class")]
     fn a_block_given_back_by_another_classs_layout_fails() {
         let (pool, _memory) = laid();
         let at = pool.take(layout(4, 4), false).expect("a place");
