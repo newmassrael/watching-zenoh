@@ -871,3 +871,59 @@ fn a_kept_copy_asks_its_session_whether_it_closed() {
     }
     answering.end();
 }
+
+/// A refused escape gives back what it took: the query's place and its copies go back at the
+/// refusal, so refusals past any pool's size leave the next escape its place and its room. Each
+/// refused one is the escape of a copy of the asked query whose route names a session gone, which
+/// refuses its keep as a closed one. The CONTROL is the escape of the asked query itself, granted
+/// after them. Turned red by a refusal of `clone_query_marshal` that keeps the place or a copy.
+#[test]
+fn refused_escapes_leave_the_next_one_its_place() {
+    let answering = Answering::open(c"demo/kept/again");
+    let mut refused = Vec::new();
+    let mut granted = crate::result::Z_ERR_GENERIC;
+    answering.ask(c"", &mut |query| {
+        // SAFETY: the query the callback was handed is the marshal its dispatch lent, read for the
+        // call; the copy routed to no session is this frame's, bound where it lies.
+        unsafe {
+            let asked = &*query.cast::<QueryMarshal>();
+            let record = QueryRef {
+                payload: Some(b"p"),
+                attachment: Some(b"a"),
+                ..QueryRef::new(
+                    7,
+                    asked.key_text(),
+                    wz_session_core::sample::QosLevel::DEFAULT,
+                )
+            };
+            let mut gone = QueryMarshal::new(&record);
+            gone.call = Some(Route {
+                session: EngineHandle::vacant(),
+                row: QueryRow {
+                    generation: 1,
+                    rid: 7,
+                },
+            });
+            gone.bind();
+            for _ in 0..256 {
+                let mut owned: z_owned_query_t = core::mem::zeroed();
+                refused.push(z_query_clone(&mut owned, core::ptr::from_ref(&gone).cast()));
+            }
+            let mut owned: z_owned_query_t = core::mem::zeroed();
+            granted = keep(query, &mut owned);
+            if granted == Z_OK {
+                z_query_drop(z_query_move(&mut owned));
+            }
+        }
+    });
+    answering.end();
+    assert!(
+        refused.iter().all(|&code| code == Z_ERR_SESSION_CLOSED),
+        "{refused:?}"
+    );
+    assert_eq!(refused.len(), 256);
+    assert_eq!(
+        granted, Z_OK,
+        "CONTROL: each refusal gave its place and its copies back"
+    );
+}

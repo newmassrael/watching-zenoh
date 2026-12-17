@@ -1472,12 +1472,12 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
         !engine.peer_identities().is_empty()
     });
     let held = kept.lock().unwrap().take().expect("the kept query");
-    let answered = engine.answer_query(held, "demo/stale/a", &mut |out| {
-        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
-            "demo/stale/a",
-            b"late",
-        ));
-    });
+    let answered = engine.reply_query(
+        held,
+        "demo/stale/a",
+        &wz_session_core::query_sink::AnswerParts::keyed("demo/stale/a", b"late").into(),
+        wz_session_core::query_sink::ReplyFrom::default(),
+    );
     assert_eq!(answered, Ok(()), "a kept query is answered, on no link");
     engine.release_query(held);
     step_for(&engine, Duration::from_millis(200));

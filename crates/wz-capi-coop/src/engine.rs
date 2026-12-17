@@ -24641,21 +24641,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.entity_call_ended(unsafe { finish(call) });
     }
 
-    /// The session's [`SessionApi::answer_query`].
-    #[cfg(feature = "queryable")]
-    pub(crate) fn answer_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) -> Result<(), ReplyError> {
-        match self.reply_row(row, query_key, write) {
-            // A closed session answers nothing and refuses nothing.
-            Ok(()) | Err(None) => Ok(()),
-            Err(Some(refused)) => Err(refused),
-        }
-    }
-
     /// The session's [`SessionApi::keep_query`].
     #[cfg(feature = "queryable")]
     pub(crate) fn keep_query(
@@ -25737,13 +25722,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "queryable")]
     #[inline(always)]
-    fn answer_query(
+    fn reply_query(
         &self,
         row: wz_capi_port::QueryRow,
         query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        Session::answer_query(self, row, query_key, write)
+        Session::reply_query(self, row, query_key, answer, from)
     }
 
     #[cfg(feature = "queryable")]

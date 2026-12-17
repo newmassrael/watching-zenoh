@@ -15,8 +15,7 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{
-    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
-    SessionApi, WireKey,
+    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
@@ -78,7 +77,12 @@ fn reply_own(
     payload: &[u8],
 ) -> Result<(), ReplyError> {
     let key = query.keyexpr;
-    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
+    engine.reply_query(
+        row,
+        key,
+        &AnswerParts::keyed(key, payload).into(),
+        wz_session_core::query_sink::ReplyFrom::default(),
+    )
 }
 
 /// A queryable that answers each query with `payload`, on the query's own key.
@@ -478,6 +482,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
                 held,
                 "demo/lq/a",
                 &AnswerParts::keyed("demo/lq/a", b"later").into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("a reply on the query's own key");
         {
@@ -1172,6 +1177,7 @@ fn a_gets_end_beside_its_running_reply_lets_the_row_go_with_the_last_call() {
                     held,
                     "demo/lq/a",
                     &AnswerParts::keyed("demo/lq/a", b"racing").into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
                 )
             });
             runs.recv().expect("CONTROL: the reply's call runs");
@@ -1367,6 +1373,7 @@ fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
                                         held,
                                         "demo/lq/a",
                                         &AnswerParts::keyed("demo/lq/a", b"inside").into(),
+                                        wz_session_core::query_sink::ReplyFrom::default(),
                                     ));
                                 }
                             },

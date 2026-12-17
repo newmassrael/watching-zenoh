@@ -8494,7 +8494,7 @@ mod multicast_face_tests {
                 let session = session
                     .upgrade()
                     .expect("the session outlives the calls of its queryables");
-                wz_capi_port::SessionApi::answer_query(
+                wz_capi_port::answer_query(
                     &*session,
                     row,
                     query.keyexpr,

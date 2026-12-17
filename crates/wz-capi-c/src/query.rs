@@ -25,7 +25,7 @@
 //! The engine's keep of the query carries both (R2953): it is taken by the row the engine handed
 //! the callback ([`wz_capi_port::SessionApi::keep_query`]), answered on the query's own route — the wire for
 //! a query a peer asked, this session's own pending GET for one it asked of itself — by the row
-//! of the keep ([`wz_capi_port::SessionApi::answer_query`]), and released by
+//! of the keep ([`wz_capi_port::SessionApi::reply_query`]), and released by
 //! [`wz_capi_port::SessionApi::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
 //! which runs in the handler job the dispatch's terminator job runs after; that is what makes it
 //! visible to the job it must suppress. Each escape is its own keep: a callback that pushes the

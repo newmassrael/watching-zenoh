@@ -778,25 +778,29 @@ impl wz_capi_port::SessionApi for SharedSession {
     // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
     // itself, so the caller's is not read.
     #[cfg(feature = "queryable")]
-    fn answer_query(
+    fn reply_query(
         &self,
         row: wz_capi_port::QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
         if SharedSession::is_closed(self) {
             return Ok(());
         }
         let engine = Arc::as_ptr(&self.kept_queries) as usize;
-        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
-            return Ok(());
+        if let Some(staged) =
+            wz_capi_port::answering::reply(engine, row, |out| answer.write_as(from, out))
+        {
+            return staged;
         }
         let kept = self
             .kept_queries
             .get(row)
             .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(|out| write(out));
-        Ok(())
+        let mut staged = Ok(());
+        kept.held.reply(|out| staged = answer.write_as(from, out));
+        staged
     }
 
     #[cfg(feature = "queryable")]

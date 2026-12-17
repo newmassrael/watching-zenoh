@@ -202,7 +202,7 @@ fn a_namespaced_get_asks_under_its_namespace_and_reads_its_reply_bare() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace() {
-    use wz_capi_port::{QueryableSink, SessionApi};
+    use wz_capi_port::QueryableSink;
     use wz_session_core::query_sink::AnswerParts;
 
     each_seed(|seed| {
@@ -226,7 +226,12 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                         into.lock().unwrap().push(key.to_owned());
                         let engine = session.upgrade().expect("the session answering its query");
                         engine
-                            .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
+                            .reply_query(
+                                row,
+                                key,
+                                &AnswerParts::keyed(key, b"one").into(),
+                                wz_session_core::query_sink::ReplyFrom::default(),
+                            )
                             .expect("a reply on the query's own key");
                     }),
                 ),

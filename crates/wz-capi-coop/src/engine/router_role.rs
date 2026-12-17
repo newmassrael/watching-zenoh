@@ -1776,32 +1776,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Write one reply to the query the router handed that `rid` names, by `write` into a
-    /// responder built as the router's handler's was, which routes it to the face that asked.
-    /// `Err(None)` for a query the router no longer answers (its querier gone, or its time out);
-    /// `Err(Some(ReplyError::NoQuery))` for one neither handed to a callback running now nor kept.
+    /// Write one reply to the query the router handed that `rid` names, staged from `answer` as
+    /// `from` names it into a responder built as the router's handler's was, which routes it to
+    /// the face that asked. Nothing, refusing nothing, for a query the router no longer answers
+    /// (its querier gone, or its time out); [`ReplyError::NoQuery`] for one neither handed to a
+    /// callback running now nor kept.
     #[cfg(feature = "queryable")]
-    pub(super) fn reply_routed<R>(
+    pub(super) fn reply_routed(
         &self,
         rid: wz_session_core::wire_id::RequestId,
-        write: impl FnOnce(&mut dyn ReplyOut) -> R,
-    ) -> Result<R, Option<ReplyError>> {
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
+    ) -> Result<(), ReplyError> {
         let reply = self
             .router
             .get()
             .and_then(|role| role.local.answer_reply(rid));
         let Some(reply) = reply else {
-            return Err(Some(ReplyError::NoQuery));
+            return Err(ReplyError::NoQuery);
         };
-        let mut write = Some(write);
-        let mut written = None;
+        let mut staged = Ok(());
         // Out of the list's lock: the reply is routed, which takes the router's tables.
-        reply(&mut |out: &mut dyn ReplyOut| {
-            if let Some(write) = write.take() {
-                written = Some(write(out));
-            }
-        });
-        written.ok_or(None)
+        reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
+        staged
     }
 
     /// Let go of what `release` names of the query the router handed that `rid` names: its

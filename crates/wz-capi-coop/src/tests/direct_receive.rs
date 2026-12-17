@@ -177,14 +177,17 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                             seen.lock().unwrap().push((which, free));
                             if let Some(engine) = engine {
                                 engine
-                                    .answer_query(row, query.keyexpr, &mut |out| {
-                                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    .reply_query(
+                                        row,
+                                        query.keyexpr,
+                                        &wz_session_core::query_sink::AnswerParts::keyed(
                                             query.keyexpr,
                                             b"r",
-                                        ))
-                                        .expect("a reply on the query's own key");
-                                    })
-                                    .expect("the query has a route");
+                                        )
+                                        .into(),
+                                        wz_session_core::query_sink::ReplyFrom::default(),
+                                    )
+                                    .expect("the query has a route and its own key");
                             }
                         }),
                     ),
