@@ -1130,7 +1130,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "loss-close",
         "WZ_POLICY_LOSS_CLOSE",
-        &["client-sessions", "never"],
+        &["client-sessions", "never", "every-session"],
         "client-sessions",
     ),
     (

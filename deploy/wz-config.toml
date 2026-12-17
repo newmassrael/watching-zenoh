@@ -11508,7 +11508,7 @@ zenoh-pico = "off"
 id = "loss-close"
 kind = "choice"
 kconfig = "WZ_POLICY_LOSS_CLOSE"
-choices = ["client-sessions", "never"]
+choices = ["client-sessions", "never", "every-session"]
 default = "client-sessions"
 upstream = "zenoh-pico's client closes its transport with a Close carrying EXPIRED on every failure its lease task reads, the lease's expiry, a keepalive it could not send and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer lets an expired peer go with nothing sent (the same file @ `_Z_INFO(\"Deleting peer because it has expired after %zums\", ztu->_common._lease);`). zenoh closes a failed link with nothing on the wire (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`)."
 scope = "session"
@@ -11524,7 +11524,9 @@ sent a Close.
 client-sessions: a client writes a Close with the reason EXPIRED before it lets
 the link go, as zenoh-pico's client does, so the peer ends the link at once
 rather than at its own lease; a peer or a router writes nothing, as
-zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+zenoh-pico's peer. every-session: every session writes that Close, a peer's
+and a router's too, so the node at the other end of any link learns at once
+that it ended. never: no session writes anything, as zenoh's. A link the
 network reset is let go of with nothing written whatever the value. The Close
 is code a build with the lease-expiry-close capability carries; a build
 without it writes nothing whatever the value.

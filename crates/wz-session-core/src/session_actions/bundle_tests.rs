@@ -12859,8 +12859,8 @@ mod unframed_door {
 }
 
 /// A lease that expires on an established session, run through the session's own timers. Where the
-/// preset tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) the machine leaves
-/// for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's
+/// build tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) and the session's
+/// `loss-close` owes it the Close, the machine leaves for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's
 /// receive task does) it ends the session as a lost link does and hands the link nothing. Both leave
 /// Established through the same exit, the lease and the keep-alive stopped.
 #[cfg(all(
@@ -13055,6 +13055,45 @@ mod lease_expiry {
         );
     }
 
+    /// A peer's session tells the end of its lease with one Close carrying EXPIRED under
+    /// `every-session`, and under the default `client-sessions` lets the link go with nothing
+    /// written, as zenoh-pico's peer. Turned red by `SessionInitParams::loss_tells_peer`
+    /// answering for a client's session alone.
+    #[cfg(feature = "lease-expiry-close")]
+    #[test]
+    fn a_peers_expired_lease_closes_once_under_every_session() {
+        use crate::close_reason::CloseReason;
+        use wz_codecs::wire_const::T_MID_CLOSE;
+
+        let (actions, link, mut engine) = established_as(WhatAmI::Peer, LossClose::EverySession)
+            .expect("CONTROL: a build that carries the lease's Close holds every-session");
+        let frames = expire(&actions, &link, &mut engine);
+        let closes = frames
+            .iter()
+            .filter(|frame| frame.first().map(|header| header & 0x1f) == Some(T_MID_CLOSE))
+            .count();
+        assert_eq!(
+            (frames.len(), closes),
+            (1, 1),
+            "one frame, a Close: {frames:?}"
+        );
+        assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
+        assert!(
+            engine.get_current_state() == S::Closing,
+            "the Close leaves before the link is let go"
+        );
+
+        let (actions, link, mut engine) = established_as(WhatAmI::Peer, LossClose::ClientSessions)
+            .expect("CONTROL: every build holds client-sessions");
+        let frames = expire(&actions, &link, &mut engine);
+        assert!(frames.is_empty(), "nothing on the wire: {frames:?}");
+        assert_eq!(actions.close_reason(), None, "no reason was staged");
+        assert!(
+            engine.is_in_final_state(),
+            "a peer's expiry under the default ends the session at once"
+        );
+    }
+
     /// An expiry that owes the peer no Close ends the session as a lost link does: no frame is
     /// handed to the link, no reason is staged, and the link is let go at once. That is a peer's
     /// session under any `loss-close`, as zenoh-pico's peer lets an expired peer go, a client's
@@ -13070,10 +13109,12 @@ mod lease_expiry {
             (WhatAmI::Peer, LossClose::Never),
             (WhatAmI::Client, LossClose::Never),
             (WhatAmI::Client, LossClose::ClientSessions),
+            (WhatAmI::Peer, LossClose::EverySession),
+            (WhatAmI::Client, LossClose::EverySession),
         ] {
             let owes_close = crate::close_reason::LEASE_EXPIRY_CLOSES
-                && role == WhatAmI::Client
-                && loss_close == LossClose::ClientSessions;
+                && (loss_close == LossClose::EverySession
+                    || role == WhatAmI::Client && loss_close == LossClose::ClientSessions);
             if owes_close {
                 continue;
             }

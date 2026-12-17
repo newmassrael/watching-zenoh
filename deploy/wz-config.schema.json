@@ -864,7 +864,8 @@
               "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close.",
               "enum": [
                 "client-sessions",
-                "never"
+                "never",
+                "every-session"
               ],
               "default": "client-sessions",
               "x-zext-scope": "session",

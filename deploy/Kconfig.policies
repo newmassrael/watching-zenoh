@@ -2899,7 +2899,9 @@ choice WZ_POLICY_LOSS_CLOSE
 	  client-sessions: a client writes a Close with the reason EXPIRED before it lets
 	  the link go, as zenoh-pico's client does, so the peer ends the link at once
 	  rather than at its own lease; a peer or a router writes nothing, as
-	  zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+	  zenoh-pico's peer. every-session: every session writes that Close, a peer's
+	  and a router's too, so the node at the other end of any link learns at once
+	  that it ended. never: no session writes anything, as zenoh's. A link the
 	  network reset is let go of with nothing written whatever the value. The Close
 	  is code a build with the lease-expiry-close capability carries; a build
 	  without it writes nothing whatever the value.
@@ -2920,6 +2922,9 @@ config WZ_POLICY_LOSS_CLOSE_CLIENT_SESSIONS
 config WZ_POLICY_LOSS_CLOSE_NEVER
 	bool "never"
 
+config WZ_POLICY_LOSS_CLOSE_EVERY_SESSION
+	bool "every-session"
+
 endchoice
 
 config WZ_POLICY_LOSS_CLOSE_ALLOWS_CLIENT_SESSIONS
@@ -2935,6 +2940,14 @@ config WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER
 	default y
 	help
 	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOSS_CLOSE_ALLOWS_EVERY_SESSION
+	bool "loss-close allows every-session" if !WZ_POLICY_LOSS_CLOSE_EVERY_SESSION
+	default y
+	help
+	  Whether `every-session` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

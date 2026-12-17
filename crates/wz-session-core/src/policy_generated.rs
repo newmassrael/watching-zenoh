@@ -1745,10 +1745,12 @@ impl Default for Reconnect {
 /// it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a
 /// Close. client-sessions: a client writes a Close with the reason EXPIRED before it lets
 /// the link go, as zenoh-pico's client does, so the peer ends the link at once rather than
-/// at its own lease; a peer or a router writes nothing, as zenoh-pico's peer. never: no
-/// session writes anything, as zenoh's. A link the network reset is let go of with nothing
-/// written whatever the value. The Close is code a build with the lease-expiry-close
-/// capability carries; a build without it writes nothing whatever the value.
+/// at its own lease; a peer or a router writes nothing, as zenoh-pico's peer.
+/// every-session: every session writes that Close, a peer's and a router's too, so the node
+/// at the other end of any link learns at once that it ended. never: no session writes
+/// anything, as zenoh's. A link the network reset is let go of with nothing written
+/// whatever the value. The Close is code a build with the lease-expiry-close capability
+/// carries; a build without it writes nothing whatever the value.
 /// Upstream: zenoh-pico's client closes its transport with a Close carrying EXPIRED on
 /// every failure its lease task reads, the lease's expiry, a keepalive it could not send
 /// and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
@@ -1763,6 +1765,8 @@ pub enum LossClose {
     ClientSessions,
     /// `never`.
     Never,
+    /// `every-session`.
+    EverySession,
 }
 
 impl LossClose {
@@ -1771,11 +1775,12 @@ impl LossClose {
         match self {
             Self::ClientSessions => "client-sessions",
             Self::Never => "never",
+            Self::EverySession => "every-session",
         }
     }
 
-    const CHOICES: [&str; 2] = ["client-sessions", "never"];
-    const ALL: [Self; 2] = [Self::ClientSessions, Self::Never];
+    const CHOICES: [&str; 3] = ["client-sessions", "never", "every-session"];
+    const ALL: [Self; 3] = [Self::ClientSessions, Self::Never, Self::EverySession];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LOSS_CLOSE");
@@ -12630,13 +12635,14 @@ type LossCloseBound = Bound<LossClose, { LossClose::HELD }>;
 
 impl PolicyValue for LossClose {
     const POLICY: &'static str = "loss-close";
-    const ALL: &'static [Self] = &[Self::ClientSessions, Self::Never];
-    const IDS: &'static [&'static str] = &["client-sessions", "never"];
-    const NAMES: &'static str = "loss-close\0client-sessions\0never";
+    const ALL: &'static [Self] = &[Self::ClientSessions, Self::Never, Self::EverySession];
+    const IDS: &'static [&'static str] = &["client-sessions", "never", "every-session"];
+    const NAMES: &'static str = "loss-close\0client-sessions\0never\0every-session";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_CLIENT_SESSIONS"),
             option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER"),
+            option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_EVERY_SESSION"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
