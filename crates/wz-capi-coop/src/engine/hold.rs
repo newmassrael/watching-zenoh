@@ -16,6 +16,7 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(any(feature = "engine-rows", test))]
 use wz_capi_port::EngineHolder;
+use wz_own::RetiresFirst;
 use wz_runtime_coop::kept::{Shared, SharedWeak};
 
 #[cfg(any(feature = "engine-rows", test))]
@@ -231,6 +232,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn hold_at(engine: core::ptr::NonNull<Session<L, C, Abi>>) -> Option<Self> {
         // SAFETY: the caller's, which is the inherent body's.
         unsafe { Self::hold_at(engine) }
+    }
+}
+
+/// What lies in the session's own places and names the engine without counting it
+/// (`wz_own::Under`) is retired by the engine's last holder, with no holder left and the engine
+/// whole, before the engine goes (invariant I12 of docs/design/own-kernel.md): the session closed
+/// first, which lets go of the rows of its declarations and the watchers of its faces, and then
+/// each object of the ABI's places that an owner still held, by the body its owner's release runs.
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> RetiresFirst
+    for Session<L, C, Abi>
+{
+    fn retire_children(&self) {
+        // A session closed already is closed again, which finds nothing more to let go of.
+        self.close();
+        while let Some(orphan) =
+            self.with_places((), <Abi::Places as wz_capi_port::AbiPlaces>::take_orphan)
+        {
+            orphan.retire();
+        }
     }
 }
 

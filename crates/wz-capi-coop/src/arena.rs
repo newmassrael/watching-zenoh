@@ -4980,7 +4980,7 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], crate::image::NoChildren>(
             0,
             bytes,
             #[cfg(wz_rows_late)]
