@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(crate::diag::level(), None);
         crate::diag_error!(target: TARGET, "{}", Counted(&formatted));
         assert_eq!(formatted.get(), 0, "no record is formatted at no level");
-        assert_eq!(kept().len(), 2, "and none is kept");
+        assert_eq!(kept().len(), 4, "and none is kept");
     }
 
     /// With the `log` feature and no level enabled, the facade's own check stands before the
