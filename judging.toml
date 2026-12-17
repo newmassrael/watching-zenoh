@@ -1,5 +1,10 @@
 value = "abd85582c66eec012980601236b4fd54101fadea"
-at = 1797520498
+at = 1797520738
+
+[[prefixes]]
+items = [2597, 2598, 2599, 2600]
+verdict = "derive-failed"
+said = "an action of wz-config-write abi-file file-round size-view regen-codegen failed (status 1); the account says which"
 
 [[prefixes]]
 items = [2597, 2598, 2599, 2600, 2601, 2602, 2603, 2604]
