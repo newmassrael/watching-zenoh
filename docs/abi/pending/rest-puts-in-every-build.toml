@@ -1,0 +1,11 @@
+summary = '''
+A publisher's plain put on a link at rest is written into the bytes the link lends and handed over in
+one step in every build whose links do not run the multilink extension (transport-multilink), by the
+one send every put makes: the capability rest-puts is held there, `ZEXT_FEATURE_REST_PUTS` is 1
+and `zext_capability_present` answers true for it. A build with multilink, whose links each keep
+their own ring, has it off as before. What reaches the peer is what it was. No door and no layout
+changes, and the capability has no policy: there is no difference in what a session sends or
+answers for one to choose.
+'''
+change = "addition"
+turns_on = ["rest-puts"]
