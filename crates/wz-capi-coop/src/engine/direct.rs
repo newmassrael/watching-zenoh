@@ -14238,13 +14238,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Take the connections that wait on the ports the session listens on, the ports `found` names
-    /// first (`FoundPorts`), each as a face of its own: the face table's first free place picked,
-    /// and its read's row made, under the session's lock (`Self::place_to_take`), then the face
-    /// taken in that place and its link's session made there under one hold (`Self::take_link`).
-    /// Called with no face's slot held. A connection the session has no room for is closed, told
-    /// why first under the session's `link-refusal` policy (`AddedFaces::take_face`); none is
-    /// taken while the handshakes under way are as many as the session takes at once, and those
-    /// wait on their port (`AddedFaces::hold_ports_while_handshaking`). The ports whose time to be listened on again
+    /// first (`FoundPorts`), each as a face of its own: a free row of the face table under the
+    /// session's lock (`AddedFaces::take_face`), then the link's session made in that row's place
+    /// (`Self::take_link`). Called with no face's slot held. A connection the session has no room
+    /// for is closed, told why first under the session's `link-refusal` policy
+    /// (`refuse_with_reason`); none is taken while the handshakes under way are as many as the
+    /// session takes at once, and those wait on their port
+    /// (`AddedFaces::hold_ports_while_handshaking`). The ports whose time to be listened on again
     /// came are listened on first (`LinkPlan::listen_again`). A port whose open under way was refused
     /// is judged as the open judges one (`LinkPlan::port_refused`), held or not: `Err` when that ends
     /// the session, which a handle reads closed from then on.
@@ -14255,7 +14255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         'take: loop {
             // The link a port takes is written here once, and placed from here (`Self::take_link`).
             let mut opened = None;
-            let (endpoint, row, at) = {
+            let (endpoint, at) = {
                 let Some(mut held) = self.live() else {
                     return Ok(());
                 };
@@ -14302,76 +14302,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                     }
                 };
-                (
-                    endpoint.map(DialEndpoint::Port),
-                    row,
-                    self.place_to_take(core),
-                )
+                // `accept_at` answers a link only once it is written.
+                let Some(link) = opened.as_ref() else {
+                    continue;
+                };
+                // Where the tables take their memory on use, the face's row is made at its place's
+                // first face, before the place takes it: a link the allocator has no room for is
+                // refused as one past `max_faces` is.
+                match core.take_face(row, |core, at| self.make_row(core, at)) {
+                    Ok(at) => (endpoint.map(DialEndpoint::Port), at),
+                    Err(faces_added::Untaken::Full)
+                        if core.engine.policy.link_refusal()
+                            == wz_session_core::policy::LinkRefusal::CloseWithReason =>
+                    {
+                        refuse_with_reason(link);
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
             };
-            // `accept_at` answers a link only once it is written.
             if let Some(opened) = opened {
-                self.take_link(at, row, opened, endpoint);
+                self.take_link(at, opened, endpoint);
             }
         }
     }
 
-    /// The face table's first free place for a link taken off a port, its read's row made: that
-    /// row holds the face's read slot, the first of the face's locks, which the take holds before
-    /// the session's (`Self::take_link`). `None` where every place is held, or where the tables
-    /// take their memory on use and the allocator has no room for the row.
-    #[cfg(feature = "listen")]
-    fn place_to_take(&self, core: &EngineState<L, C, Abi>) -> Option<usize> {
-        core.faces
-            .first_free_place()
-            .filter(|&at| self.make_row(core, at))
-    }
-
-    /// Take `opened`, a link taken off the port in row `port` for `endpoint`, as a face of its
-    /// own at `at`, the place `Self::place_to_take` gave: the face's read slot taken first, then
-    /// its send place, then the session's lock once, under which the face is taken
-    /// (`AddedFaces::take_face`), its link's session made in its place in the acceptor's role and
-    /// its life begun as a taken link's, its handshake run by the face's read from here on and
-    /// given up at its deadline. A place another face took between the walk's hold and this one
-    /// is passed for the next free one. No place, and a refused take, close the link (told why
-    /// first where the take says so); a link whose session is not made takes the face out again.
+    /// Make the session of `opened`, a link taken on a port for `endpoint`, in the place of the
+    /// face the face table gave the row `at`, in the acceptor's role: the face's read slot taken
+    /// first, then its send place, then the session's lock, and the face's life begun as a taken link's, its handshake run by
+    /// the face's read from here on and given up at its deadline. The face's read slot is taken in
+    /// the reader's seat, which the read that takes the link sits in. A row with no place and a
+    /// link whose session is not made take the face out again, the link closed unread.
     #[cfg(feature = "listen")]
     fn take_link(
         &self,
-        mut at: Option<usize>,
-        port: usize,
+        at: usize,
         opened: OpenedLink<L::Pump, LinkCount>,
         endpoint: Option<DialEndpoint>,
     ) {
-        loop {
-            let Some(face) = at.and_then(|at| self.direct.get(at)) else {
-                // Refused as a take with no place, under the hold its count needs.
-                if let Some(mut live) = self.live() {
-                    live.0.take_face(None, port, &opened);
-                }
-                return;
-            };
-            let mut held = face.hold_slot();
-            let slot = &mut held.0;
-            // Taken before the session's lock, waiting for a send that holds it: the placing below
-            // lets the row's last link go and puts the taken link in under this hold, with no try.
-            #[cfg(all(test, feature = "std", wz_place_waits))]
-            self.takes.before_placing_wait();
-            #[cfg(wz_send_lock)]
-            let _send = self.send_held();
-            #[cfg(wz_place_waits)]
-            let mut placing = face.site.hold_for_placing();
+        let Some(face) = self.direct.get(at) else {
+            self.drop_taken(at);
+            return;
+        };
+        let mut held = face.hold_slot();
+        let slot = &mut held.0;
+        // Taken before the session's lock, waiting for a send that holds it: the placing below lets
+        // the row's last link go and puts the taken link in under this hold, with no try.
+        #[cfg(all(test, feature = "std", wz_place_waits))]
+        self.takes.before_placing_wait();
+        #[cfg(wz_send_lock)]
+        let _send = self.send_held();
+        #[cfg(wz_place_waits)]
+        let mut placing = face.site.hold_for_placing();
+        {
             let Some(mut live) = self.live() else {
                 return;
             };
             let core = &mut live.0;
-            let place = face.at();
-            if core.faces.kind(place).is_some() {
-                at = self.place_to_take(core);
-                continue;
-            }
-            if !core.take_face(Some(place), port, &opened) {
-                return;
-            }
             // The row's last link goes first, its parts let go of under the hold.
             face.drop_recorded_link(
                 core,
@@ -14394,14 +14381,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if placed.is_ok() {
                 #[cfg(all(test, wz_owners))]
                 self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
-                self.direct.hold_face(place, true);
+                self.direct.hold_face(at, true);
                 let now_us = core.now_us();
-                if let Some(taken) = core.faces.get_mut(place) {
+                if let Some(place) = core.faces.get_mut(at) {
                     // A taken link's handshake asks for nothing of the session: its answer is
                     // when the life is next to be looked at.
                     self.arm_life(
                         face,
-                        taken
+                        place
                             .row
                             .life
                             .input(LinkInput::Taken, now_us, &mut core.engine.lives)
@@ -14410,9 +14397,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     );
                 }
             } else {
-                core.remove_face(place);
+                core.remove_face(at);
             }
-            return;
+        }
+    }
+
+    /// Take out the face at `at` the face table gave a connection whose place was not reached.
+    #[cfg(feature = "listen")]
+    fn drop_taken(&self, at: usize) {
+        if let Some(mut live) = self.live() {
+            let core = &mut live.0;
+            core.remove_face(at);
         }
     }
 
@@ -17808,7 +17803,7 @@ mod hold_tests {
 /// in place of its answer. What the peer sent first is read away before, so that the link ends
 /// with the Close readable and not with the reset a socket closed over unread bytes answers with.
 #[cfg(feature = "listen")]
-pub(super) fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKind>(
+fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &OpenedLink<P, N>,
 ) {
     use wz_session_core::link::BoxedLinkDriver as _;
