@@ -886,6 +886,19 @@ of `deploy/upstream_parity.json` takes `rows` from `rows.json` unchanged and its
   derivation (M2) takes the planes the wz image actually links, read from the image's own
   declaration, and the pico image is built with exactly those. Single-threaded and
   multi-threaded pico are both measured and the stronger one is the reference.
+- A `udp/` unicast endpoint's `#iface=` is a key of the zenoh-pico preset's contract that wz does
+  not carry yet. zenoh-pico reads it with the link's other keys and places the link's socket on
+  that interface when it opens the link
+  (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+  `const char *iface = _z_str_intmap_get(&self->_endpoint._config, UDP_CONFIG_IFACE_KEY);`,
+  `vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+  `_Z_SET_IF_OK(ret, _z_udp_posix_configure_interface(*sock, endpoint, iface));`), and answers
+  `_Z_ERR_TRANSPORT_OPEN_FAILED` only where that fails. The engine refuses every such endpoint
+  (`crates/wz-runtime-coop/src/locator_text.rs` @
+  `if read.words.get(LinkKey::Iface).is_some() {`), and `z_open` answers it with the same code
+  for an interface that exists. It is a required feature of the preset: an image that leaves it
+  off stays at 0 bytes, and the test that pays it opens a `udp/` link on a named interface and
+  reads that the link's datagrams leave by it.
 
 ## 7. Where a preset departs from its original by decision
 

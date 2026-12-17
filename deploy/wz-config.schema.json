@@ -912,7 +912,8 @@
               "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close.",
               "enum": [
                 "client-sessions",
-                "never"
+                "never",
+                "every-session"
               ],
               "default": "client-sessions",
               "x-zext-scope": "session",
@@ -1120,6 +1121,18 @@
               ],
               "default": "implied",
               "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "router-declared-key": {
+              "description": "The text under which a node that routes for others holds a declaration it received on a key not in canon form, and passes it on to its other links.",
+              "enum": [
+                "as-given",
+                "canon"
+              ],
+              "default": "as-given",
+              "x-zext-scope": "runtime",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
@@ -1364,6 +1377,42 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
+            },
+            "peer-asks-peers-entities": {
+              "description": "Whether a peer session asks the other peers it links to, beside a router, for their subscribers and queryables: the Interest of a write filter, a matching listener or a querier.",
+              "enum": [
+                "never",
+                "when-a-router"
+              ],
+              "default": "when-a-router",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "peer-ends-asks-on-peers": {
+              "description": "Whether a peer session ends on the other peers it links to the Interests it asked them: a liveliness subscriber's, which asks for the tokens to come, and any other that asks for what is declared later.",
+              "enum": [
+                "never",
+                "always"
+              ],
+              "default": "always",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "keep-alive-pace": {
+              "description": "When a link sends a KeepAlive to keep its peer's lease of it.",
+              "enum": [
+                "tick",
+                "after-last-send"
+              ],
+              "default": "tick",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             }
           },
           "additionalProperties": false

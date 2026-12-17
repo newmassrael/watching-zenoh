@@ -12,7 +12,7 @@
 
 use core::net::SocketAddr;
 
-use crate::address_text::read_port;
+use crate::address_text::{cut_host_port, read_port};
 use crate::locator_grammar::{
     read_link_config, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule,
     UnknownKey, TLS_MATERIAL,
@@ -209,26 +209,34 @@ impl<'a> EndpointView<'a> {
     /// written in digits alone, for a listener whose port the system chooses: it names nothing a
     /// dial reaches. `None` for any other text.
     ///
-    /// The one cut of a host from its port, for the door that judges an endpoint and every reader
-    /// that hands its host on: out of line, where inlined each carried the cut and the port's
-    /// reader.
-    #[inline(never)]
+    /// The host and the port of [`Self::address_parts`], for the door that judges an endpoint and
+    /// every reader that hands its host on.
+    #[inline]
     pub fn host_port(&self) -> Option<(&'a str, u16)> {
+        self.address_parts().map(|(host, _, port)| (host, port))
+    }
+
+    /// The host, whether it was written in brackets, and the port of an address, read as
+    /// [`Self::host_port`] says: the one reading of an endpoint's host and port, for the door that
+    /// judges an endpoint and for the engine's reader of the socket address it names, so the two
+    /// take the same texts. The host is cut from its port by the image's one cut
+    /// ([`crate::address_text::cut_host_port`]); out of line, where inlined each reader carried
+    /// the port's rule.
+    #[inline(never)]
+    pub fn address_parts(&self) -> Option<(&'a str, bool, u16)> {
         let address = self.address;
-        let colon = address.bytes().rposition(|byte| byte == b':')?;
-        let host = address.get(..colon)?;
-        let host = host
-            .strip_prefix('[')
-            .and_then(|inner| inner.strip_suffix(']'))
-            .unwrap_or(host);
-        let written = address.as_bytes().get(colon.wrapping_add(1)..)?;
+        let (host, bracketed, written) = cut_host_port(address.as_bytes())?;
+        // The host opens the address, or the byte after its bracket.
+        let from = usize::from(bracketed);
+        let host = address.get(from..from.wrapping_add(host.len()))?;
         let digits = if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::Stop) {
             past_strtouls_lead(written)
         } else {
             written
         };
         let port = read_port(digits)?;
-        (!host.is_empty() && (port != 0 || digits.len() == written.len())).then_some((host, port))
+        (!host.is_empty() && (port != 0 || digits.len() == written.len()))
+            .then_some((host, bracketed, port))
     }
 
     /// The text the endpoint read is written back as: its locator, its metadata after a `?` and
@@ -762,6 +770,19 @@ mod tests {
         ] {
             assert_eq!(host_port(none), None, "{none}");
         }
+    }
+
+    /// An address's parts tell whether its host was written in brackets, which the reader of a
+    /// socket address tells the family by. Turned red by a host whose brackets are told where they
+    /// were not both written.
+    #[test]
+    fn an_addresses_parts_tell_a_host_written_in_brackets() {
+        let parts = |text| read_endpoint(text).address_parts();
+        assert_eq!(parts("tcp/[::1]:7447"), Some(("::1", true, 7447)));
+        assert_eq!(parts("tcp/1.2.3.4:7447"), Some(("1.2.3.4", false, 7447)));
+        assert_eq!(parts("tcp/[:7447"), Some(("[", false, 7447)));
+        assert_eq!(parts("tcp/::1]:7447"), Some(("::1]", false, 7447)));
+        assert_eq!(parts("tcp/[]:7447"), None);
     }
 
     /// Under zenoh-pico's rule a port is read as its `strtoul` reads it, white space and one `+`

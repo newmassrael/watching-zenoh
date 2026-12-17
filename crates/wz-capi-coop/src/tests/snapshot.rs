@@ -440,9 +440,9 @@ fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
     });
 }
 
-/// A snapshot is asked under the Interest id its row names (`snapshot_interest_of`), in the range
-/// no other Interest of the session takes, and not under one its link's counter hands out: a
-/// session that has spent every counted id still asks its face. The CONTROL is the same ask before
+/// A snapshot is asked under the Interest id its row holds (`SessionTables::snapshot_interest`),
+/// drawn from the session's entity ids, and not under one its link's counter hands out: a session
+/// that has spent every id its links count still asks its face. The CONTROL is the same ask before
 /// the ids are spent. Turned red by a snapshot's leg that takes its id from the link's counter
 /// (`alloc_next_interest_id`), which a spent counter refuses.
 #[test]

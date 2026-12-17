@@ -56,7 +56,7 @@ use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
 use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
 
-use crate::ext_admit::{ChainAdmission, ExtCarrier, ScoutingExtRule};
+use crate::ext_admit::{ChainAdmission, ScoutingExtRule};
 use crate::lent_layout::Layout;
 use crate::link::LostCause;
 pub use crate::scout_initiator::hello_advances_window;
@@ -294,10 +294,10 @@ pub fn decode_scouted_hello_by(
 }
 
 /// The role the Hello `bytes` hold names, the Hello read into `view`, the caller's own, as a
-/// participant reads it: each entry of its chain shown to the chain admission as the read decodes
-/// it by `rules`, and the message refused where `rule` refuses the verdict. A view handed back by
-/// value was moved twice on its way to the caller. `None` for bytes that are no well-formed Hello, whose chain
-/// `rule` refuses, or whose role bits name no role, as zenoh's decoder refuses them
+/// participant reads it: its chain judged as the read decodes it by `rules`, an unknown mandatory
+/// entry of it refused or read past as `rule` says. A view handed back by value was moved twice on
+/// its way to the caller. `None` for bytes that are no well-formed Hello, whose chain the read
+/// refuses, or whose role bits name no role, as zenoh's decoder refuses them
 /// (`commons/zenoh-codec/src/scouting/hello.rs` @ `_ => return Err(DidntRead),`). The one read of a
 /// Hello for both forms a window keeps it in, and the one hook its chain is shown to, which the
 /// session's control reads show theirs to as well.
@@ -308,11 +308,8 @@ fn read_hello<'a>(
     rules: crate::ext_admit::ChainRules,
     view: &mut ScoutingHelloView<'a>,
 ) -> Option<WhatAmI> {
-    let mut hook = ChainAdmission::new(rules, ExtCarrier::Scouting(wire_const::S_MID_HELLO));
+    let mut hook = ChainAdmission::scouting(rules, rule, wire_const::S_MID_HELLO);
     ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), view, &mut hook).ok()?;
-    if rule.refuses(hook.verdict()) {
-        return None;
-    }
     WhatAmI::from_wire(view.body.cbyte)
 }
 

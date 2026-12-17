@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A cache's samples as chains of fixed chunks of a pool
-//! ([`ChunkPool`](wz_session_core::chunks::ChunkPool)), each cache a queue of
+//! ([`ChunkPool`](wz_heap::chunks::ChunkPool)), each cache a queue of
 //! its own: what a session's caches keep in the pool its open lays, and what a cache over bytes
 //! a program lent keeps in a pool of those bytes.
 //!
 //! A cache's queue lies in one chunk, taken when the cache is declared: the first and the last of
 //! its samples, how many it keeps and how many puts it admitted that are not kept yet. A sample is
-//! a chain ([`ChunkPool::take_chain`](wz_session_core::chunks::ChunkPool::take_chain)). Its first chunk holds, after the table's link, the link
+//! a chain ([`ChunkPool::take_chain`](wz_heap::chunks::ChunkPool::take_chain)). Its first chunk holds, after the table's link, the link
 //! to the next sample of its queue and the sample's fixed header; its encoding schema, payload and
 //! attachment follow as one stream across the chain. The key is not kept: every sample of a cache
 //! is on its publisher's key, which the answer is handed.
@@ -23,13 +23,13 @@
 
 use core::ptr::NonNull;
 
+use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::byte_run::{ChainRun, RunRef};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::cache_chunk::SAMPLE_SHARED as S_SHARED;
 pub(crate) use wz_session_core::cache_chunk::{CacheTable, ALIGN, CHUNK_BYTES, SAMPLE_HEAD_BYTES};
 use wz_session_core::cache_chunk::{SAMPLE_HEAD as S_SAMPLE, SAMPLE_NEXT as S_NEXT};
-use wz_session_core::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{SourceInfo, TimestampHint};

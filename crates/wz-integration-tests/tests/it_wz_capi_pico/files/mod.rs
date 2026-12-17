@@ -5,5 +5,6 @@
 //! file of `files/` is named here by hand, in order.
 
 mod close_frame_on_teardown;
+mod noncanon_keys_through_zenohd;
 mod pico_pure_function_oracle;
 mod wz_matching_purge_on_pico_vanish;

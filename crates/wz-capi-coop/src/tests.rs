@@ -635,6 +635,39 @@ fn entity_change(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> Option<&'
     })
 }
 
+/// What an Interest asks, as its peer reads it: whether it asks for what is declared now, whether
+/// for what is declared later, and its options byte, whose bits
+/// `wz_session_core::interest_build::InterestKinds` names.
+#[cfg(feature = "listen")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InterestShape {
+    current: bool,
+    future: bool,
+    options: u8,
+}
+
+/// The shape of the Interest whose arm is `arm`, `None` for a Final, which carries no arm.
+#[cfg(feature = "listen")]
+fn interest_shape(
+    arm: &Option<
+        wz_codecs::interest::InterestHeaderCOrF<wz_codecs::interest_body::InterestBodyView<'_>>,
+    >,
+) -> Option<InterestShape> {
+    use wz_codecs::interest::InterestHeaderCOrF as Arm;
+    arm.as_ref().map(|arm| {
+        let (current, future, body) = match arm {
+            Arm::C { body } => (true, false, body),
+            Arm::CF { body } => (true, true, body),
+            Arm::F { body } => (false, true, body),
+        };
+        InterestShape {
+            current,
+            future,
+            options: body.header,
+        }
+    })
+}
+
 /// What reached the router.
 #[derive(Default)]
 struct Seen {
@@ -698,6 +731,10 @@ struct Seen {
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
+    /// The shape of each Interest the router was sent, in the order they arrived, `None` for a
+    /// Final (`tests::wire_legality` reads which of them the stand-in's role refuses).
+    #[cfg(feature = "listen")]
+    interest_shapes: Vec<Option<InterestShape>>,
     /// Each message the router was sent that names a key, in the order they arrived, with the id
     /// it names the key by (0 for a whole key; a key expression declaration's own id): what a
     /// link under `on-use` declares and when (`tests::declare_on_use` reads it).
@@ -1306,7 +1343,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: node.role,
@@ -1494,6 +1530,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(interest) = record.interest() {
                         seen.interests += 1;
                         seen.interest_ids.push(interest.interest_id);
+                        #[cfg(feature = "listen")]
+                        seen.interest_shapes
+                            .push(interest_shape(&interest.header_c_or_f));
                         #[cfg(feature = "open-plan")]
                         match wz_session_core::interest_build::interest_body(
                             &interest.header_c_or_f,
@@ -7833,6 +7872,9 @@ mod held_close;
 // The keep-alives of a session sent beside its read.
 #[cfg(all(feature = "push", feature = "lease-beside-read"))]
 mod lease_turn;
+// The timers of a transport row as the wire shows them, for every preset's rule.
+#[cfg(feature = "push")]
+mod row_timers;
 // The keep-alives of a path's links sent by its lease task.
 #[cfg(feature = "link-tasks")]
 mod path_lease;
@@ -8145,6 +8187,9 @@ mod south_interest;
     wz_face_places
 ))]
 mod link_interest_host;
+// What a peer sends the remote of each link, held against what upstream's routing takes from it.
+#[cfg(feature = "listen")]
+mod wire_legality;
 // A client's put on a key it declared, retracted and closed on at once, as zenoh-pico's z_put.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod declared_put;
@@ -8374,6 +8419,9 @@ pub(crate) use sim::beside_a_retry_pause;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
+// What the ids of a session's Interests cost on the wire, read off a stream's bytes.
+#[cfg(all(feature = "liveliness-get", feature = "listen", feature = "push"))]
+mod interest_ids;
 // The registry of the session's transports its admin space reads.
 #[cfg(all(
     feature = "push",

@@ -40,21 +40,20 @@ loader and its unwinder, which the device images these libraries stand for do no
 
 ## The receipt
 
-What one build of an image prints and `scripts/size-verdict.sh` keeps: one `RSEC <line>` for each
+What one build of an image prints, which bx keeps as the product of the image's action
+(scripts/lib/size_image.py) and `scripts/size-verdict.sh` keeps here: one `RSEC <line>` for each
 line of `readelf -SW` of the library, one `SYM <size> <kind> <name>` for each defined symbol of
 `nm -S -C --defined-only` (kinds tTrRdDbB), and `FP <key> <value>` lines, the fingerprint of the
 machine that built it. The section lines are kept as readelf writes them and read here, so the
 program a build runs, which is the measured tree's, holds no reader of its own. Its first two lines
-are `HOST <alias>`, the machine bx placed the build on (`.` for this one, `-` when bx named none),
-which nothing reads, and `TOOLCHAIN <fingerprint>`, what bx calls the set of system tools that machine
-held as the build started (bx docs/rfc/0078, 4.10; `-` when bx recorded none), which says what the
-receipt's fingerprint can be built under again.
+are the verdict's: `HOST <alias>`, the machine bx placed the build on (`-` when bx named none), which
+nothing reads, and `TOOLCHAIN <fingerprint>`, what bx calls the set of system tools the build was
+bound to (bx docs/rfc/0078, 4.10; `-` when the verdict bound none).
 
 A receipt is kept under `<receipts>/<tree>/<image>.r3.<key>` (`keep`), `<key>` the digest of its
 fingerprint (`fingerprint_key`): one tree has a receipt for each fingerprint it was built under,
-and a build under a new one replaces none. A receipt of the older name `<image>.r3` is read as one
-more receipt of its tree, of the fingerprint it holds. One with no `TOOLCHAIN` line, of before bx
-recorded it, compares as any other and says nothing of how to build its fingerprint again.
+and a build under a new one replaces none. The receipts are the verdict's record of what it read;
+what is built again is bx's to say, by the product's key.
 
 ## A capability turned on
 
@@ -86,51 +85,26 @@ digest of the library's `.comment`, where its compiler and linker name themselve
 whose fingerprints differ in any line are not compared: exit 2, with the lines that differ. One
 line is of the base alone, `lints` (see "A base a new compiler would refuse").
 
-## A pair is chosen, or built, under one fingerprint
+## One toolchain for every image of a verdict
 
 A size does not move with a machine's load, so what a pair needs is one set of tools and never one
-machine. bx has that need: a run given `--toolchain <fingerprint>` goes only to a machine that holds
-that set of system tools, which bx chooses and asks again as the run starts. The compiler is the
-tree's, so bx's fingerprint of the system tools and the tree give the image's. The fleet holds its
-tools at one revision (bx docs/rfc/0078, 4.11), but a machine can be behind the pin or out of it (on
-2026-12-13 two carried `cc (Ubuntu 13.3.0-6ubuntu2~24.04.1)` and `~24.04.2`, with other start
-files), so the base and the head a verdict asks for can have been built under two fingerprints, and
-a verdict that only reads the receipt of each tree stalls. `plan` decides the next step of one image
-from every receipt of the two trees:
-
-- a fingerprint both trees have a receipt under: compare that pair (the pair whose older receipt
-  is newest, when there are several);
-- else build the side that lacks one under the fingerprint of the newest receipt of the other side:
-  under the toolchain that receipt says, then each other one a receipt of the image under that
-  fingerprint says, of any tree. One a build of this verdict was already sent to for that side is
-  not asked again. The fingerprint of the newest receipt is the one the fleet built last, so it is
-  tried first; then each older one;
-- else, when no toolchain is left for any fingerprint (no machine holds it now, or the receipts are
-  of before bx recorded one), build one side where bx places it, once per side: the next step then
-  builds the other side again under the toolchain that build recorded, and keeps it as one more
-  receipt, so a base is built again once when the fleet's tools move;
-- else nothing can be built that would pair: exit 2, naming each fingerprint the verdict looked
-  for, the tools it holds and why nothing was built under it.
-
-No machine is named to bx, and no reason to name one is given: where a run goes is bx's to say. The
-receipt a build leaves is what proves its fingerprint: a build that came back under another, its
-toolchain the one asked for or not, is one more receipt, never compared with a receipt of another
-fingerprint.
+machine. bx keys every product by the set of system tools it is bound to, and a call that names
+none is bound to the one most of the fleet holds (bx docs/rfc/0078, 4.10). The verdict asks that
+one once (`bx --explain-toolchain`) and binds each of its builds to it (`BX_TOOLCHAIN`), so a base
+and a head are built under one, wherever bx places each: on 2026-12-13 two machines carried `cc
+(Ubuntu 13.3.0-6ubuntu2~24.04.1)` and `~24.04.2`, with other start files, and a pair of one of each
+does not compare. The compiler is the tree's (`rust-toolchain.toml`), and the receipt's fingerprint
+is still what proves a pair: a pair whose lines differ is exit 2, as above.
 
 ## A landing that moves the toolchain
 
 The compiler is the tree's, not the machine's: `rust-toolchain.toml` names it, and the fingerprint's
-`rustc` lines (`rustc -vV`, run in the tree) say which one a build used. So the base built by the
-head's toolchain is one more receipt of the base's tree, under its own fingerprint, and no other
-key is needed: two channels that name one compiler build one image under one key, and two that do
-not are two keys. What the fingerprint cannot say is how to build a side under it: a build gives
-the base the head's compiler only when the base is built with the head's `rust-toolchain.toml`.
-When the two name other channels (`plan --toolchain-moved`), every base is built with the head's
-(`scripts/size-verdict.sh`), so the head is judged against the base under its own compiler and the
-verdict judges the change of the code; a base receipt is never wanted for the head, whose compiler
-is its own, so a head is not built to a fingerprint it cannot have. The base built by its own
-compiler gives the toolchain's share (`share`): one line of each image, the flash and RAM the
-compiler moved, which the landing's record keeps and nothing judges.
+`rustc` lines (`rustc -vV`, run in the tree) say which one a build used. When the base and the head
+name other channels, every base of the verdict is built with the head's `rust-toolchain.toml` (the
+action's `toolchain` source), so the head is judged against the base under its own compiler and the
+verdict judges the change of the code. The base built by its own compiler gives the toolchain's
+share (`share`): one line of each image, the flash and RAM the compiler moved, which the landing's
+record keeps and nothing judges.
 
 ## A base a new compiler would refuse
 
@@ -138,8 +112,8 @@ wz's workspace denies every warning, and a newer compiler warns of code an older
 of a landing that moves the toolchain then does not compile by the head's, whatever it weighs
 (rust 1.100 deprecated `fetch_update`, which a base of 1.97 calls). So a base built by the head's
 toolchain is built with the lints its workspace denies or forbids brought down to warnings
-(`warned`), in the manifest of the base worktree for that build alone. A lint level is no argument
-of code generation, and the same tree built both ways has the same sections and the same symbols.
+(scripts/lib/size_image.py). A lint level is no argument of code generation, and the same tree built
+both ways has the same sections and the same symbols.
 
 The build is said in its receipt: `FP lints warned`. So it is a receipt of its own beside one of the
 same tree with its lints held, and it stands for a base alone (`stands_for`): it compares with a
@@ -152,32 +126,23 @@ hold as the landing's own build holds them. The head is always built as its tree
   write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
   neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read or the two were
   built by machines of different fingerprints.
-- `plan --receipts DIR --image I [--tried SIDE@TOOLCHAIN[=WHY]]... BASE HEAD`: the next step of the
-  verdict of one image between the trees BASE and HEAD, one tab-separated line: `compare <base
-  receipt> <head receipt>` or `build <side> <toolchain|-> <why>` (`-`: under whichever toolchain bx
-  places it); exit 2 with the fingerprints looked for and why when no pair can be built. `--tried`
-  names each build this verdict already sent, with why when bx placed nothing under it.
-  `--toolchain-moved`: the two trees name other toolchains, and every base is built with the head's.
 - `common --receipts DIR --image I --base-tree T --head-tree T BASE HEAD`: from the receipts of two
-  whole images, one tab-separated line: `same`, or `split <image> <capabilities>`, the name the pair
-  of the common capabilities is kept under and those capabilities, comma-separated. A side that has
-  no other capability is that pair's receipt already, and is kept under that name too.
+  whole images, one tab-separated line: `same`, or `split <image> <capabilities> <base> <head>`, the
+  name the pair of the common capabilities is kept under, those capabilities, comma-separated, and
+  for each side the receipt of that pair when its whole image is it already (a side that has no
+  other capability, kept under that name too), else `-`: that side's DLL of them is to be built.
 - `value --label L --rows FILE BASE COMMON HEAD`: hold the rows of FILE to what HEAD holds over
   COMMON, the head built with the capabilities it shares with BASE (HEAD itself when it turned none
   on); exit 0 when they state it, 1 on a finding, 2 when a file cannot be read.
 - `keep --receipts DIR --tree T --image I FILE`: keep FILE, one build's receipt, under the key of
   its fingerprint, and print where.
-- `share --receipts DIR --image I [--built] BASE JUDGED`: the toolchain's share
-  of one image: from JUDGED, the base's receipt under the head's toolchain, and a receipt of the tree
-  BASE whose fingerprint differs from it in the toolchain's lines alone (`TOOLCHAIN_KEYS`), one
-  tab-separated line: `share <line>`, or `build <toolchain|-> <why>` to build the base by its own
-  compiler under the system tools JUDGED was built with (`-`: those bx places it on), or, with `--built` (that build was
-  made), `none <why>`; exit 2 when a receipt cannot be read.
-- `warned`: the workspace manifest on stdin, printed with the lints it denies or forbids brought
-  down to warnings.
+- `share OWN JUDGED`: the toolchain's share of one image, from OWN, the base's receipt by its own
+  compiler, and JUDGED, its receipt by the head's: one tab-separated line, `share <line>`, or `none
+  <why>` when the two differ in more than the toolchain's lines (`TOOLCHAIN_KEYS`); exit 2 when a
+  receipt cannot be read.
 - `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them,
-  the plans of synthetic stores of receipts, and verdicts of `scripts/size-verdict.sh` itself over a
-  repository and a bx of its own.
+  the receipts kept, and verdicts of `scripts/size-verdict.sh` itself over a repository and a bx of
+  its own that makes each product from the commit it is given.
 """
 
 from __future__ import annotations
@@ -194,7 +159,6 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
@@ -220,10 +184,6 @@ SYMBOL_KINDS = frozenset("tTrRdDbB")
 SHOWN = 5
 #: The form of a receipt, in its file name: a receipt of another form is never read.
 FORM = "r3"
-#: The two trees of a verdict, in the order a plan tries to build them when neither names a toolchain.
-SIDES = ("base", "head")
-#: The fingerprint's keys a plan that ends names a fingerprint by.
-NAMED = ("cc", "ld", "ld.bfd", "rustc")
 #: What bx names a set of system tools by (bx docs/rfc/0078, 4.10).
 TOOLCHAIN = re.compile(r"[0-9a-f]{16}")
 #: The fingerprint's lines a toolchain move changes: the compiler, and the digest of the library's
@@ -231,11 +191,9 @@ TOOLCHAIN = re.compile(r"[0-9a-f]{16}")
 TOOLCHAIN_KEYS = frozenset(("rustc", "comment"))
 
 
-#: The fingerprint's line of a base built with its denied lints brought down to warnings, and its value.
-LINTS_KEY, LINTS_WARNED = "lints", "warned"
-#: The header of a manifest's table, and one that states lint levels.
-_TABLE = re.compile(r"^\s*\[")
-_LINT_TABLE = re.compile(r"^\s*\[(?:workspace\.)?lints[.\]]")
+#: The fingerprint's line of a base built with its denied lints brought down to warnings
+#: (scripts/lib/size_image.py).
+LINTS_KEY = "lints"
 
 
 class Unreadable(Exception):
@@ -387,18 +345,6 @@ def unlike(base: Receipt, head: Receipt) -> list[str]:
                               else base.fingerprint.get(k) != head.fingerprint.get(k))]
 
 
-def warned(manifest: str) -> str:
-    """`manifest` with every lint its lint tables deny or forbid brought down to a warning."""
-    out, lints = [], False
-    for line in manifest.splitlines(keepends=True):
-        if _TABLE.match(line):
-            lints = _LINT_TABLE.match(line) is not None
-        elif lints and not line.lstrip().startswith("#"):
-            line = re.sub(r'"(?:deny|forbid)"', '"warn"', line)
-        out.append(line)
-    return "".join(out)
-
-
 def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
     """Whether the image grew, and the lines that say so."""
     def moves(names: tuple[str, ...]) -> str:
@@ -457,13 +403,12 @@ def common_main(args: argparse.Namespace) -> int:
         if not both:
             raise Unreadable(f"{args.base} and {args.head} share no capability, so no pair of them compares")
         name = common_name(args.image, both)
-        for tree, path, receipt in ((args.base_tree, args.base, base), (args.head_tree, args.head, head)):
-            if receipt.capabilities == frozenset(both):
-                keep(args.receipts, tree, name, path)
+        at = [str(keep(args.receipts, tree, name, path)) if receipt.capabilities == frozenset(both) else "-"
+              for tree, path, receipt in ((args.base_tree, args.base, base), (args.head_tree, args.head, head))]
     except (OSError, Unreadable) as err:
         print(f"size-verdict: {err}", file=sys.stderr)
         return 2
-    print(f"split\t{name}\t{','.join(both)}")
+    print("\t".join(["split", name, ",".join(both), *at]))
     return 0
 
 
@@ -555,68 +500,6 @@ def fingerprint_key(fingerprint: dict[str, list[str]]) -> str:
     return hashlib.sha256(canon.encode()).hexdigest()[:16]
 
 
-def kept_name(image: str) -> re.Pattern[str]:
-    """The file name of a receipt of `image` kept under a key, the key its group."""
-    return re.compile(rf"{re.escape(image)}\.{FORM}\.([0-9a-f]{{16}})")
-
-
-class Kept(NamedTuple):
-    """One receipt of a tree: where it lies, its key, the toolchain bx built it under, when."""
-    path: Path
-    key: str
-    toolchain: str | None
-    mtime: float
-    fingerprint: dict[str, list[str]]
-
-
-def kept(receipts: Path, tree: str, image: str, notes: list[str]) -> list[Kept]:
-    """Every receipt of `tree` for `image` that reads, one for each fingerprint, newest first. A
-    receipt that does not read, or whose name holds another key than its fingerprint's, is said in
-    `notes` and passed over: it is built again."""
-    folder = receipts / tree
-    named = kept_name(image)
-    found: dict[str, Kept] = {}
-    paths = sorted(p for p in folder.glob(f"{image}.{FORM}.*") if named.fullmatch(p.name))
-    legacy = folder / f"{image}.{FORM}"
-    for path in paths + ([legacy] if legacy.is_file() else []):
-        try:
-            got = Receipt(path.read_text(), str(path))
-            mtime = path.stat().st_mtime
-        except (OSError, Unreadable) as err:
-            notes.append(f"passed over: {err}")
-            continue
-        key = fingerprint_key(got.fingerprint)
-        m = named.fullmatch(path.name)
-        if m and m.group(1) != key:
-            notes.append(f"passed over: {path} holds the fingerprint {key}, not the one of its name")
-            continue
-        if key not in found:
-            found[key] = Kept(path, key, got.toolchain, mtime, dict(got.fingerprint))
-    return sorted(found.values(), key=lambda k: (-k.mtime, k.key))
-
-
-def toolchains(receipts: Path, image: str) -> dict[str, list[str]]:
-    """For each key, the toolchains bx built a receipt of `image` under that key with, of any tree,
-    the newest first. Only a receipt's first two lines are read: its `HOST` and its `TOOLCHAIN`."""
-    named = kept_name(image)
-    seen: dict[str, list[tuple[float, str]]] = defaultdict(list)
-    for path in receipts.glob(f"*/{image}.{FORM}.*"):
-        m = named.fullmatch(path.name)
-        if not m:
-            continue
-        try:
-            with path.open() as f:
-                lines = [f.readline(), f.readline()]
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        for line in lines:
-            toolchain = toolchain_named(line[10:]) if line.startswith("TOOLCHAIN ") else None
-            if toolchain is not None:
-                seen[m.group(1)].append((mtime, toolchain))
-    return {key: list(dict.fromkeys(t for _, t in sorted(rows, key=lambda r: (-r[0], r[1]))))
-            for key, rows in seen.items()}
-
 
 def keep(receipts: Path, tree: str, image: str, source: Path) -> Path:
     """Keep the receipt in `source` under its tree and the key of its fingerprint; where it lies.
@@ -632,102 +515,12 @@ def keep(receipts: Path, tree: str, image: str, source: Path) -> Path:
     return out
 
 
-# -- the next step of one image's verdict -----------------------------------------------------
-
-def other_side(side: str) -> str:
-    return "head" if side == "base" else "base"
-
+# -- the toolchain's share -----------------------------------------------------------------------
 
 def held(fingerprint: dict[str, list[str]], name: str) -> str:
     """The first line the fingerprint holds of `name`."""
     return (fingerprint.get(name) or ["absent"])[0]
 
-
-def toolchains_for(want: Kept, side: str, built: dict[str, list[str]],
-                   tried: dict[tuple[str, str], str]) -> tuple[list[str], list[str]]:
-    """The toolchains `side` can be built under to have `want`'s fingerprint, the one `want` says
-    first, and why each other one is none."""
-    named = list(dict.fromkeys(([want.toolchain] if want.toolchain else []) + built.get(want.key, [])))
-    unfit = [f"toolchain {t}: {tried[(side, t)] or f'this verdict built the {side} under it already'}"
-             for t in named if (side, t) in tried]
-    if not named:
-        unfit.append("no receipt says the toolchain bx built it under")
-    return [t for t in named if (side, t) not in tried], unfit
-
-
-def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]],
-         tried: dict[tuple[str, str], str], toolchain_moved: bool = False) -> tuple[str, ...]:
-    """The next step of one image's verdict (see "A pair is chosen, or built, under one
-    fingerprint"): `("compare", base, head)`, `("build", side, toolchain or "-", why)` or
-    `("cannot", why)`. Two receipts of different keys are never given to compare. When the toolchain
-    moved, a base receipt is never wanted for the head (see "A landing that moves the toolchain"),
-    and one whose lints were warned never is: the compiler that built it is not its tree's."""
-    head = [h for h in head if stands_for(h.fingerprint, "head") is not None]
-    pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head
-             if stands_for(b.fingerprint, "base") == h.fingerprint]
-    if pairs:
-        _, _, b, h = max(pairs, key=lambda p: (p[0], p[1]))
-        return ("compare", str(b.path), str(h.path))
-    trees = {"base": base, "head": head}
-    wanted = sorted(((k, side) for side in SIDES for k in trees[side]
-                     if side == "head" or not (toolchain_moved or LINTS_KEY in k.fingerprint)), key=lambda t: (-t[0].mtime, t[1]))
-    looked: list[str] = []
-    for want, side in wanted:
-        build = other_side(side)
-        fit, unfit = toolchains_for(want, build, built, tried)
-        if fit:
-            return ("build", build, fit[0],
-                    f"the {build} under the fingerprint {want.key} of the {side}'s receipt, by toolchain {fit[0]}")
-        tools = "; ".join(f"{n} {held(want.fingerprint, n)}" for n in NAMED)
-        looked.append(f"fingerprint {want.key} of the {side}'s receipt ({tools}), for the {build}:")
-        looked += [f"  {line}" for line in unfit]
-    # Where the toolchain moved, a base first is built for a head that can still land under another
-    # fingerprint and is never built to the base's.
-    order = sorted(reversed(SIDES) if toolchain_moved else SIDES, key=lambda s: bool(trees[s]))
-    for side in order:
-        if (side, "-") not in tried:
-            return ("build", side, "-", f"the {side} where bx places it: no toolchain is left for a "
-                    "fingerprint of the other side's receipts" if wanted else
-                    f"the {side} where bx places it: " + ("no receipt is one a head is built to" if trees["base"]
-                                                          else "neither tree has a receipt"))
-    for side in SIDES:
-        if tried[(side, "-")]:
-            looked.append(f"the {side} where bx places it: {tried[(side, '-')]}")
-    return ("cannot", "no base and head of one fingerprint can be built:\n" + "\n".join(looked))
-
-
-def tried_builds(words: list[str]) -> dict[tuple[str, str], str]:
-    """`--tried SIDE@TOOLCHAIN[=WHY]`: each build this verdict sent, with why when bx placed nothing."""
-    out: dict[tuple[str, str], str] = {}
-    for word in words:
-        where, _, why = word.partition("=")
-        side, sep, toolchain = where.partition("@")
-        if not sep or side not in SIDES or not (toolchain == "-" or TOOLCHAIN.fullmatch(toolchain)):
-            raise ValueError(f"--tried {word!r}: not SIDE@TOOLCHAIN[=WHY] with SIDE base or head")
-        out[(side, toolchain)] = why
-    return out
-
-
-def plan_main(args: argparse.Namespace) -> int:
-    notes: list[str] = []
-    try:
-        tried = tried_builds(args.tried)
-    except ValueError as err:
-        print(f"size-verdict: {err}", file=sys.stderr)
-        return 2
-    base = kept(args.receipts, args.base, args.image, notes)
-    head = kept(args.receipts, args.head, args.image, notes)
-    step = plan(base, head, toolchains(args.receipts, args.image), tried, args.toolchain_moved)
-    for note in notes:
-        print(f"size-verdict: {args.image}: {note}", file=sys.stderr)
-    if step[0] == "cannot":
-        print(f"size-verdict: {args.image}: {step[1]}", file=sys.stderr)
-        return 2
-    print("\t".join(step))
-    return 0
-
-
-# -- the toolchain's share -----------------------------------------------------------------------
 
 def toolchain_only(a: dict[str, list[str]], b: dict[str, list[str]]) -> bool:
     """Whether two fingerprints of one base differ, and only in the toolchain's lines."""
@@ -736,41 +529,27 @@ def toolchain_only(a: dict[str, list[str]], b: dict[str, list[str]]) -> bool:
     return bool(moved) and moved <= TOOLCHAIN_KEYS
 
 
-def share_step(own: list[Kept], judged: Kept, built: bool) -> tuple[str, ...]:
-    """The toolchain's share of one image (see "A landing that moves the toolchain"): `("share",
-    line)` from the newest of `own`, the base's receipts, whose fingerprint differs from `judged`'s
-    in the toolchain's lines alone; else `("build", toolchain or "-", why)`, the base by its own
-    compiler under the system tools `judged` was built with; else, once that build was made
-    (`built`), `("none", why)`."""
-    for k in own:
-        if toolchain_only(k.fingerprint, judged.fingerprint):
-            old = Receipt(k.path.read_text(), str(k.path))
-            new = Receipt(judged.path.read_text(), str(judged.path))
-            return ("share", f"toolchain share: flash {new.flash() - old.flash():+d}  "
-                             f"ram {new.ram() - old.ram():+d}  ({held(k.fingerprint, 'rustc')} -> "
-                             f"{held(judged.fingerprint, 'rustc')})")
-    if built:
-        return ("none", f"no receipt of the base by its own toolchain differs from {judged.key} in "
-                        "the toolchain alone")
-    why = f"the base by its own toolchain, beside {judged.key}"
-    if judged.toolchain is None:
-        return ("build", "-", f"{why}, where bx places it")
-    return ("build", judged.toolchain, f"{why}, by the system tools it was built with, {judged.toolchain}")
+def share_line(own: Receipt, judged: Receipt) -> tuple[str, str]:
+    """The toolchain's share of one image (see "A landing that moves the toolchain"), from `own`, the
+    base by its own compiler, and `judged`, the base by the head's: `("share", line)`, or
+    `("none", why)` when the two were built by more than another compiler."""
+    if not toolchain_only(own.fingerprint, judged.fingerprint):
+        differ = "; ".join(unlike(own, judged)) or "no line"
+        return ("none", f"the base by its own toolchain and by the head's differ in more than the "
+                        f"compiler: {differ}"[:400])
+    return ("share", f"toolchain share: flash {judged.flash() - own.flash():+d}  "
+                     f"ram {judged.ram() - own.ram():+d}  ({held(own.fingerprint, 'rustc')} -> "
+                     f"{held(judged.fingerprint, 'rustc')})")
 
 
 def share_main(args: argparse.Namespace) -> int:
-    notes: list[str] = []
     try:
-        got = Receipt(args.judged.read_text(), str(args.judged))
-        mtime = args.judged.stat().st_mtime
+        own = Receipt(args.own.read_text(), str(args.own))
+        judged = Receipt(args.judged.read_text(), str(args.judged))
     except (OSError, Unreadable) as err:
         print(f"size-verdict: {err}", file=sys.stderr)
         return 2
-    judged = Kept(args.judged, fingerprint_key(got.fingerprint), got.toolchain, mtime, dict(got.fingerprint))
-    step = share_step(kept(args.receipts, args.base, args.image, notes), judged, args.built)
-    for note in notes:
-        print(f"size-verdict: {args.image}: {note}", file=sys.stderr)
-    print("\t".join(step))
+    print("\t".join(share_line(own, judged)))
     return 0
 
 
@@ -806,45 +585,12 @@ BASE_SYMBOLS = {"T wz::step": 4000, "r wz::ENCODING_NAMES": 140, "d wz::TABLE": 
                 "D wz::CONFIG": 64, "B wz::STATE": 128}
 
 
-MANIFEST = """[workspace]
-members = ["a"]  # "deny" is a word of a member's here
-[workspace.lints.rust]
-# "deny" in a comment stays
-warnings = "deny"
-unsafe_code = { level = "forbid", priority = 1 }
-unused = "allow"
-[workspace.lints.clippy]
-all = "deny"
-[profile.release]
-panic = "deny"
-"""
-
-
 def selftest() -> int:
     failures: list[str] = []
 
     def expect(what: str, ok: bool, got: object = "") -> None:
         if not ok:
             failures.append(f"{what}: {got!r}")
-
-    changed = [(a, b) for a, b in zip(MANIFEST.splitlines(), warned(MANIFEST).splitlines()) if a != b]
-    expect("each lint denied or forbidden is warned of, in the lint tables alone",
-           len(warned(MANIFEST).splitlines()) == len(MANIFEST.splitlines())
-           and [b for _, b in changed] == ['warnings = "warn"', 'unsafe_code = { level = "warn", priority = 1 }',
-                                           'all = "warn"'], changed)
-    expect("a package's own lint table is read as the workspace's",
-           warned('[lints.rust]\nwarnings = "deny"\n') == '[lints.rust]\nwarnings = "warn"\n')
-    expect("a manifest that denies nothing stays as it is", warned("[package]\nname = \"deny\"\n")
-           == "[package]\nname = \"deny\"\n")
-    said_manifest, stdin = io.StringIO(), sys.stdin
-    sys.stdin = io.StringIO(MANIFEST)
-    try:
-        with contextlib.redirect_stdout(said_manifest):
-            warned_rc = main(["warned"])
-    finally:
-        sys.stdin = stdin
-    expect("warned prints the manifest of its stdin", warned_rc == 0 and said_manifest.getvalue() == warned(MANIFEST),
-           said_manifest.getvalue())
 
     def judge(sections: dict[str, int], symbols: dict[str, int]) -> tuple[bool, Receipt, Receipt]:
         base = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS), "base")
@@ -948,30 +694,20 @@ def selftest() -> int:
         expect("an image built by other tools is not compared, exit 2, even where it grew",
                elsewhere_rc == 2 and not (d / "diff4").exists(), elsewhere_rc)
 
-    # -- plans: a pair is chosen, or built, under one fingerprint --
+    # -- receipts: kept under their tree and the key of their fingerprint --
     fp_a = FINGERPRINT + "FP ld GNU ld (GNU Binutils for Ubuntu) 2.42\n"
     fp_b = fp_a.replace("cc (Ubuntu 13.3.0) 13.3.0", "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0")
-    ta, tb, tc = "a" * 16, "b" * 16, "c" * 16
+    ta = "a" * 16
 
     with tempfile.TemporaryDirectory() as tmp:
         store = Path(tmp) / "receipts"
         src = Path(tmp) / "src"
-        clock = [1_000_000.0]
 
         def put(tree: str, fingerprint: str, toolchain: str | None,
                 sections: dict[str, int] = BASE_SECTIONS) -> Path:
-            src.write_text("HOST pc1\n" + (f"TOOLCHAIN {toolchain}\n" if toolchain is not None else "")
+            src.write_text("HOST -\n" + (f"TOOLCHAIN {toolchain}\n" if toolchain is not None else "")
                            + _receipt(sections, BASE_SYMBOLS, fingerprint))
-            path = keep(store, tree, "x", src)
-            clock[0] += 60
-            os.utime(path, (clock[0], clock[0]))
-            return path
-
-        def step(base_tree: str, head_tree: str, tried: dict[tuple[str, str], str] | None = None,
-                 moved: bool = False) -> tuple[str, ...]:
-            notes: list[str] = []
-            return plan(kept(store, base_tree, "x", notes), kept(store, head_tree, "x", notes),
-                        toolchains(store, "x"), tried or {}, moved)
+            return keep(store, tree, "x", src)
 
         key_a = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_a), "a").fingerprint)
         key_b = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b), "b").fingerprint)
@@ -980,206 +716,62 @@ def selftest() -> int:
         a_base = put("T1", fp_a, ta)
         expect("a receipt is kept under its tree and the key of its fingerprint",
                a_base == store / "T1" / f"x.{FORM}.{key_a}"
-               and a_base.read_text().startswith(f"HOST pc1\nTOOLCHAIN {ta}\n"), a_base)
+               and a_base.read_text().startswith(f"HOST -\nTOOLCHAIN {ta}\n"), a_base)
         expect("its TOOLCHAIN is read, and is no line of its fingerprint",
-               Receipt(a_base.read_text(), "a").toolchain == ta and a_base.name.endswith(key_a))
+               Receipt(a_base.read_text(), "a").toolchain == ta and "TOOLCHAIN" not in Receipt(
+                   a_base.read_text(), "a").fingerprint)
         expect("a TOOLCHAIN that names none is none", [toolchain_named(w) for w in ("-", "", "pc1", ta + "0")]
                == [None] * 4)
+        again = put("T1", fp_a, ta, {**BASE_SECTIONS, ".text": 4100})
+        expect("a tree built again under its fingerprint keeps the newer receipt in its place",
+               again == a_base and Receipt(again.read_text(), "a").parts["text"] == 4100)
+        b_base = put("T1", fp_b, ta)
+        expect("a build under another fingerprint replaces none", b_base != a_base and a_base.is_file())
+        src.write_text("SYM 4 T f\n")
+        try:
+            keep(store, "T1", "x", src)
+            failures.append("a receipt that does not read is kept")
+        except Unreadable:
+            pass
 
-        got = step("T1", "T2")
-        expect("a head with no receipt is built under the toolchain the base's receipt says, and no "
-               "machine is named", got[:3] == ("build", "head", ta) and key_a in got[3] and "pc1" not in got[3], got)
-        b_head = put("T2", fp_b, tb)
-        got = step("T1", "T2")
-        expect("a pair with different fingerprints is never compared: the older side is built again "
-               "under the newest one, by its toolchain", got[:3] == ("build", "base", tb), got)
-        b_base = put("T1", fp_b, tb)
-        got = step("T1", "T2")
-        expect("a common fingerprint receipt pair is chosen when it exists",
-               got == ("compare", str(b_base), str(b_head)), got)
-        expect("... and the other fingerprint's receipt of the base is kept beside it",
-               a_base.exists() and len(kept(store, "T1", "x", [])) == 2)
-        a_head = put("T2", fp_a, ta)
-        got = step("T1", "T2")
-        expect("of two common fingerprints, the pair whose older receipt is newest is chosen",
-               got == ("compare", str(b_base), str(b_head)), got)
-        for base_tree, head_tree in (("T1", "T2"), ("T2", "T1")):
-            got = step(base_tree, head_tree)
-            if got[0] == "compare":
-                keys = {kept_name("x").fullmatch(Path(p).name).group(1) for p in got[1:]}
-                expect("a compared pair shares one key", len(keys) == 1, got)
-
-        put("T3", fp_a, ta)
-        away = "bx: no build machine can take it: it holds toolchain " + tb
-        got = step("T3", "T4", {("head", ta): away})
-        expect("when no machine holds the toolchain of the base's receipt, the head is built where bx "
-               "places it", got[:3] == ("build", "head", "-"), got)
-        put("T4", fp_b, tb)
-        got = step("T3", "T4", {("head", ta): away, ("head", "-"): ""})
-        expect("... and the base is built again under the toolchain that build recorded",
-               got[:3] == ("build", "base", tb) and key_b in got[3], got)
-        put("T3", fp_b, tb)
-        got = step("T3", "T4", {("head", ta): away, ("head", "-"): "", ("base", tb): ""})
-        expect("... which is kept beside the old one, and the pair compared",
-               got[0] == "compare" and len(kept(store, "T3", "x", [])) == 2, got)
-
-        put("T5a", fp_a, ta)
-        put("T5b", fp_a, tc)
-        put("T5", fp_a, ta)
-        got = step("T5", "T6", {("head", ta): away})
-        expect("another toolchain a receipt of the fingerprint says is built under before bx chooses",
-               got[:3] == ("build", "head", tc), got)
-        expect("the toolchains of a key are read off every tree's receipts, the newest first, each once",
-               toolchains(store, "x")[key_a] == [ta, tc], toolchains(store, "x"))
-
-        got = step("T9", "T10")
-        expect("when neither tree has a receipt, the base is built where bx places it",
-               got[:3] == ("build", "base", "-"), got)
-        got = step("T9", "T10", {("base", "-"): "bx: no machine can take the run now"})
-        expect("... and the head, when the base could not be placed", got[:3] == ("build", "head", "-"), got)
-
-        fp_c = fp_a.replace("rustc 1.100.0", "rustc 1.101.0")
-        key_c = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_c), "c").fingerprint)
-        put("T11", fp_c, None)
-        got = step("T11", "T12")
-        expect("a receipt of before bx recorded a toolchain leaves the other side to bx",
-               got[:3] == ("build", "head", "-"), got)
-        got = step("T11", "T12", {("head", "-"): "", ("base", "-"): "bx: no machine can take the run now"})
-        expect("when nothing that would pair can be built, the plan says so",
-               got[0] == "cannot" and key_c in got[1] and "cc (Ubuntu 13.3.0) 13.3.0" in got[1]
-               and "no receipt says the toolchain" in got[1] and "no machine can take the run now" in got[1], got)
-        put("T12", fp_a.replace("glibc 2.39", "glibc 2.40"), ta)
-        got = step("T11", "T12", {("base", ta): away, ("base", "-"): "", ("head", "-"): ""})
-        expect("... with why each toolchain was none, and two fingerprints still do not compare",
-               got[0] == "cannot" and f"toolchain {ta}: {away}" in got[1], got)
-        got = step("T11", "T12", {("base", ta): "", ("base", "-"): "", ("head", "-"): ""})
-        expect("a toolchain whose build came back under another fingerprint is not asked again",
-               got[0] == "cannot" and f"toolchain {ta}: this verdict built the base under it already" in got[1], got)
-
-        # A landing that moves the toolchain: the base is judged under the head's compiler.
+        # A landing that moves the toolchain: the base by its own compiler and by the head's.
         fp_new = fp_a.replace("rustc 1.100.0", "rustc 1.101.0").replace("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
-        key_new = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_new), "n").fingerprint)
         own_base = put("T13", fp_a, ta)
-        got = step("T13", "T14")
-        expect("a head is built under a base's fingerprint while the toolchain stays",
-               got[:3] == ("build", "head", ta), got)
-        got = step("T13", "T14", moved=True)
-        expect("when the toolchain moved, no base receipt is wanted for the head: bx places the head",
-               got[:3] == ("build", "head", "-"), got)
-        new_head = put("T14", fp_new, tb)
-        got = step("T13", "T14", moved=True)
-        expect("... and the base is built under the head's fingerprint, by the toolchain the head was built with",
-               got[:3] == ("build", "base", tb) and key_new in got[3], got)
-        new_base = put("T13", fp_new, tb, {**BASE_SECTIONS, ".text": 4160, ".bss": 120})
-        got = step("T13", "T14", moved=True)
-        expect("... and the head is judged against the base under its own compiler",
-               got == ("compare", str(new_base), str(new_head)), got)
-
-        def judged_of(path: Path) -> Kept:
-            r = Receipt(path.read_text(), str(path))
-            return Kept(path, fingerprint_key(r.fingerprint), r.toolchain, path.stat().st_mtime, dict(r.fingerprint))
-
-        got = share_step(kept(store, "T13", "x", []), judged_of(new_base), False)
+        new_base = put("T13", fp_new, ta, {**BASE_SECTIONS, ".text": 4160, ".bss": 120})
+        own, new = (Receipt(p.read_text(), str(p)) for p in (own_base, new_base))
+        got = share_line(own, new)
         expect("the toolchain's share is the base's move from its own compiler to the head's",
                got == ("share", "toolchain share: flash +64  ram -8  "
                                 "(rustc 1.100.0 (0ef1bc386 2026-11-27) -> rustc 1.101.0 (0ef1bc386 2026-11-27))"), got)
         expect("two fingerprints differ in the toolchain alone, not when one, not when another tool",
-               toolchain_only(Receipt(own_base.read_text(), "o").fingerprint, Receipt(new_base.read_text(), "n").fingerprint)
-               and not toolchain_only(Receipt(own_base.read_text(), "o").fingerprint,
-                                      Receipt(own_base.read_text(), "o").fingerprint)
+               toolchain_only(own.fingerprint, new.fingerprint)
+               and not toolchain_only(own.fingerprint, own.fingerprint)
                and not toolchain_only(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b), "b").fingerprint,
-                                      Receipt(new_base.read_text(), "n").fingerprint))
-        put("T15", fp_a.replace("cc (Ubuntu 13.3.0) 13.3.0", "cc (Ubuntu 13.3.0-9) 13.3.0"), ta)
-        new_base15 = put("T15", fp_new, tb)
-        got = share_step(kept(store, "T15", "x", []), judged_of(new_base15), False)
-        expect("a base by its own compiler under other tools gives no share: it is built under the "
-               "toolchain of the judged base", got[:2] == ("build", tb) and key_new in got[2], got)
-        got = share_step(kept(store, "T15", "x", []), judged_of(new_base15), True)
-        expect("... and once that build was made, the share is said to be none, not judged",
-               got[0] == "none" and key_new in got[1], got)
-        old_base = put("T16", fp_new, None)
-        got = share_step(kept(store, "T16", "x", []), judged_of(old_base), False)
-        expect("a judged base that says no toolchain gives a build bx places", got[:2] == ("build", "-"), got)
+                                      new.fingerprint))
+        other = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b), "b")
+        got = share_line(other, new)
+        expect("a base by its own compiler under other tools gives no share, and says the lines",
+               got[0] == "none" and "cc:" in got[1], got)
 
         # A base the head's compiler would refuse, built with its denied lints as warnings.
-        fp_warned = fp_new + f"FP {LINTS_KEY} {LINTS_WARNED}\n"
-        new_head18 = put("T18", fp_new, tb)
-        own_base17 = put("T17", fp_a, ta)
-        lax_base = put("T17", fp_warned, tb)
-        expect("a base whose lints were warned is a receipt of its own", lax_base.name != new_head18.name
-               and own_base17 != lax_base, lax_base)
-        got = step("T21", "T22", moved=True)
-        expect("with no receipt of either, the head is built first when the toolchain moved",
-               got[:3] == ("build", "head", "-") and "neither tree has a receipt" in got[3], got)
-        expect("... and the base when it stays", step("T21", "T22")[:3] == ("build", "base", "-"))
-        got = step("T17", "T22", moved=True)
-        expect("... and a base's receipt is not said to be missing", got[:3] == ("build", "head", "-")
-               and "neither" not in got[3], got)
-        got = step("T17", "T18", moved=True)
-        expect("... which the head whose every other line it shares is judged against",
-               got == ("compare", str(lax_base), str(new_head18)), got)
-        got = share_step(kept(store, "T17", "x", []), judged_of(lax_base), False)
-        expect("... and the toolchain's share is read from it", got[0] == "share", got)
-        held_base = put("T17", fp_new, tb)
-        got = share_step([k for k in kept(store, "T17", "x", []) if k.path != own_base17], judged_of(lax_base),
-                         True)
-        expect("the same base with its lints held is no base by another toolchain",
-               got[0] == "none" and held_base.exists(), got)
-        put("T19", fp_warned, tb)
-        got = step("T18", "T19", moved=True)
-        expect("a receipt whose lints were warned is never the head: the head is built as its tree states it",
-               got[:2] == ("build", "head"), got)
-        got = step("T19", "T20")
-        expect("... and, built by another toolchain than its tree's, is never wanted for a head",
-               got[0] == "build" and got[2] == "-", got)
-        lax, strict = (Receipt(p.read_text(), str(p)) for p in (lax_base, new_head18))
+        fp_warned = fp_new + f"FP {LINTS_KEY} warned\n"
+        lax_base = put("T17", fp_warned, ta)
+        new_head = put("T18", fp_new, ta)
+        expect("a base whose lints were warned is a receipt of its own", lax_base.name != new_head.name
+               and put("T17", fp_new, ta) != lax_base, lax_base)
+        lax, strict = (Receipt(p.read_text(), str(p)) for p in (lax_base, new_head))
+        expect("... whose toolchain's share is read as any base's", share_line(own, lax)[0] == "share")
         expect("compare takes the lints' line from the base alone",
                unlike(lax, strict) == [] and unlike(strict, lax) == ["lints: - | warned"]
                and unlike(lax, lax) == ["lints: warned | warned"], (unlike(strict, lax), unlike(lax, lax)))
 
-        legacy = store / "T7" / f"x.{FORM}"
-        legacy.parent.mkdir(parents=True)
-        legacy.write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b))
-        os.utime(legacy, (clock[0] + 600, clock[0] + 600))
-        got = step("T7", "T2")
-        expect("a receipt of the older name is read under the fingerprint it holds",
-               got == ("compare", str(legacy), str(b_head)), got)
-        got = step("T7", "T8")
-        expect("... and is built against under a toolchain another receipt of its key says",
-               got[:3] == ("build", "head", tb), got)
-
-        wrong = store / "T8" / f"x.{FORM}.{key_b}"
-        wrong.parent.mkdir(parents=True, exist_ok=True)
-        wrong.write_text("HOST pc9\nTOOLCHAIN " + tc + "\n" + _receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_a))
-        notes = []
-        expect("a receipt whose name holds another key is passed over, and said",
-               kept(store, "T8", "x", notes) == [] and "not the one of its name" in " ".join(notes), notes)
-        expect("--tried is read", tried_builds([f"base@{ta}=it does not answer", "head@-"])
-               == {("base", ta): "it does not answer", ("head", "-"): ""})
-        for word in (f"middle@{ta}", "head@pc1"):
-            try:
-                tried_builds([word])
-                failures.append(f"--tried {word} is read")
-            except ValueError:
-                pass
-
-        quiet = io.StringIO()
-        with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-            same_rc = main(["plan", "--receipts", str(store), "--image", "x", "T1", "T2"])
-            cannot_rc = main(["plan", "--receipts", str(store), "--image", "x", "--tried", "head@-",
-                              "--tried", "base@-=refused", "T11", "T22"])
-        expect("plan prints one tab-separated step, exit 0",
-               same_rc == 0 and quiet.getvalue().startswith(f"compare\t{b_base}\t{b_head}\n"), quiet.getvalue())
-        expect("plan exits 2 when nothing that would pair can be built", cannot_rc == 2, cannot_rc)
-        said = io.StringIO()
+        said, quiet = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(quiet):
-            share_rc = main(["share", "--receipts", str(store), "--image", "x", "T13", str(new_base)])
-            moved_rc = main(["plan", "--receipts", str(store), "--image", "x", "--toolchain-moved", "T13", "T14"])
-            unread_rc = main(["share", "--receipts", str(store), "--image", "x", "T13", str(src) + ".absent"])
-        expect("share prints one tab-separated line, exit 0, and plan reads --toolchain-moved",
-               share_rc == 0 and moved_rc == 0 and said.getvalue().startswith("share\ttoolchain share: flash +64")
-               and f"compare\t{new_base}\t{new_head}" in said.getvalue(), said.getvalue())
-        expect("share exits 2 when the judged receipt cannot be read", unread_rc == 2, unread_rc)
+            share_rc = main(["share", str(own_base), str(new_base)])
+            unread_rc = main(["share", str(own_base), str(src) + ".absent"])
+        expect("share prints one tab-separated line, exit 0",
+               share_rc == 0 and said.getvalue().startswith("share\ttoolchain share: flash +64"), said.getvalue())
+        expect("share exits 2 when a receipt cannot be read", unread_rc == 2, unread_rc)
 
     selftest_instrumented(expect)
     selftest_ship(expect)
@@ -1191,107 +783,172 @@ def selftest() -> int:
     return 1 if failures else 0
 
 
-#: A bx for a verdict of the selftest: its machines are the lines of the file fleet beside it, each
-#: an alias, the toolchain it holds and its cc's revision (`each`: another one for every build). It
-#: places a run on the first machine the run can go to, or on none, and builds an image as large as the
-#: tree's file bytes says. Each call is a line of the file calls: its label, its toolchain, its machine.
+#: A bx for a verdict of the selftest. `--explain-toolchain` says the toolchain of the file chosen beside
+#: it, when there is one. `--product` makes the product of the action it names from the commits its
+#: sources name, as the repository's file bytes says and with the compiler its rust-toolchain.toml
+#: names, the DLL's capabilities those of its file caps its peer's file caps has too; it fails when the
+#: file fail is beside it, and the cc of its fingerprint is the file cc's, or another one for every
+#: product when that file says `each`. Each call is a line of the file calls: its words but the
+#: directory it lays in, and the toolchain it is bound to.
 _BX = r'''#!/usr/bin/env python3
-import os, pathlib, sys
+import json, os, pathlib, re, subprocess, sys
 here = pathlib.Path(__file__).resolve().parent
-words = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv else ["--asked", " ".join(sys.argv[1:])]
-opts = dict(zip(words[::2], words[1::2]))
-toolchain, named = opts.get("--toolchain", "-"), opts.get("--host") or os.environ.get("BX_HOST_REASON")
+argv = sys.argv[1:]
+bound = os.environ.get("BX_TOOLCHAIN", "-")
 with (here / "calls").open("a") as calls:
-    calls.write(f"{opts.get('--label', opts.get('--asked'))} {toolchain} {'named' if named else 'bx'}\n")
-fleet = [line.split() for line in (here / "fleet").read_text().splitlines()]
-fit = [m for m in fleet if toolchain in ("-", m[1]) and opts.get("--host", m[0]) == m[0]]
-if not fit:
-    print("bx: BX_RUN_CAUSE=unplaced scope=fleet")
-    sys.exit("bx: no build machine can take it. Nothing was run.")
-alias, holds, cc = fit[0]
+    words = [w for i, w in enumerate(argv) if w != "--into" and (i == 0 or argv[i - 1] != "--into")]
+    calls.write(" ".join(words) + f" bound={bound}\n")
+if argv == ["--explain-toolchain"]:
+    if (here / "chosen").is_file():
+        print(f"chosen fingerprint={(here / 'chosen').read_text().strip()} hosts=pc2 held_by=1 of=1")
+    sys.exit(0)
+if argv[:1] != ["--product"]:
+    sys.exit("bx: this bx makes products alone")
+if (here / "fail").is_file():
+    sys.exit("bx: the run of the action failed")
+action, into = argv[1], pathlib.Path(argv[argv.index("--into") + 1])
+sources = dict(argv[i + 1].split("=", 1) for i, w in enumerate(argv) if w == "--source")
+def show(commit, path):
+    return subprocess.run(["git", "show", f"{commit}:{path}"], capture_output=True, text=True, check=False).stdout
+def channel(commit):
+    return re.search(r'channel = "([^"]+)"', show(commit, "rust-toolchain.toml")).group(1)
+measured, given = sources["measured"], sources["toolchain"]
+size = int(show(measured, "bytes"))
+lines = []
+if action == "size-ship":
+    peer = show(sources["peer"], "caps").split()
+    caps = [c for c in show(measured, "caps").split() if c in peer]
+    size += 100 * len(caps)
+    lines += [f"CAP {c}" for c in caps]
 n = len((here / "calls").read_text().splitlines())
-size = int(pathlib.Path("bytes").read_text())
-log = here / f"log{n}"
-log.write_text(f"# bx\nPSEC .text {size} 60000020\nPSEC .data 8 c0000040\nSYM {size} T f\n"
-               f"# toolchain: {holds} host={alias}\nFP rustc rustc 1\nFP cc {n if cc == 'each' else cc}\n")
-print(f"bx: WHERE=remote host={alias}  quote as: {alias}\nbx: exit=0 in 1s - full log: {log}")
+cc = (here / "cc").read_text().strip()
+lines = [f"PSEC .text {size} 60000020", "PSEC .data 8 c0000040", f"SYM {size} T f", *lines,
+         f"FP rustc rustc {channel(given)}", f"FP cc {n if cc == 'each' else cc}"]
+if channel(given) != channel(measured):
+    lines.append("FP lints warned")
+out = into / "products" / action
+out.mkdir(parents=True)
+(out / "receipt").write_text("".join(f"{line}\n" for line in lines))
+print(json.dumps({"key": "k" * 64, "digest": "d" * 64, "made": True, "runs": 1}))
 '''
 
 
-def _script_verdict(root: Path, name: str, fleet: list[str], kept_base: str | None) -> tuple[int, str, list[str], list[str]]:
-    """scripts/size-verdict.sh of the `nostd` image over the repository of `root` with a bx whose
-    machines are `fleet`, the base's receipt `kept_base` (its first lines and its fingerprint's) kept
-    before it: its exit, what it said, bx's calls without their tree, and the cc of each receipt of
-    the base after it."""
+def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", chosen: str | None = "a" * 16,
+                    fail: bool = False) -> tuple[int, str, list[str], Path]:
+    """scripts/size-verdict.sh with `words` over the repository of `root` with a bx of its own: its
+    exit, what it said, bx's calls with each commit named by its subject, and its store of receipts."""
     import git_tree
 
     bin_dir, store, repo = root / name, root / f"{name}.receipts", root / "repo"
     bin_dir.mkdir()
-    for tool, text in (("bx", _BX), ("bx-wt", "#!/bin/sh\n")):
-        (bin_dir / tool).write_text(text)
-        (bin_dir / tool).chmod(0o755)
-    (bin_dir / "fleet").write_text("".join(f"{m}\n" for m in fleet))
+    (bin_dir / "bx").write_text(_BX)
+    (bin_dir / "bx").chmod(0o755)
     (bin_dir / "calls").write_text("")
+    (bin_dir / "cc").write_text(cc)
+    if chosen is not None:
+        (bin_dir / "chosen").write_text(chosen)
+    if fail:
+        (bin_dir / "fail").write_text("")
     env = {**git_tree.clean_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-           "WZ_SIZE_RECEIPTS": str(store), "WZ_SIZE_BASE_WT": str(root / "base"), "GIT_CONFIG_GLOBAL": os.devnull}
-    env.pop("BX_HOST_REASON", None)
-    tree = subprocess.run(["git", "rev-parse", "HEAD~1^{tree}"], cwd=repo, env=env, capture_output=True, text=True,
-                          check=True).stdout.strip()
-    if kept_base is not None:
-        receipt = root / f"{name}.kept"
-        receipt.write_text(kept_base + "PSEC .text 4096 60000020\nPSEC .data 8 c0000040\nSYM 4096 T f\n")
-        keep(store, tree, "nostd", receipt)
+           "WZ_SIZE_RECEIPTS": str(store), "GIT_CONFIG_GLOBAL": os.devnull}
+    env.pop("BX_TOOLCHAIN", None)
     script = Path(__file__).resolve().parents[1] / "size-verdict.sh"
-    ran = subprocess.run(["bash", str(script), "--base", "HEAD~1", "nostd"], cwd=repo, env=env, capture_output=True,
-                         text=True, check=False)
-    calls = [re.sub(r"^size-nostd-[0-9a-f]{10} ", "", line) for line in (bin_dir / "calls").read_text().splitlines()]
-    compilers = sorted(k.fingerprint["cc"][0] for k in kept(store, tree, "nostd", []))
-    return ran.returncode, ran.stdout + ran.stderr, calls, compilers
+    ran = subprocess.run(["bash", str(script), *words], cwd=repo, env=env, capture_output=True, text=True,
+                         check=False)
+    log = subprocess.run(["git", "log", "--format=%H %s"], cwd=repo, env=env, capture_output=True, text=True,
+                         check=True).stdout.split("\n")
+    calls = (bin_dir / "calls").read_text()
+    for line in log:
+        if line:
+            sha, subject = line.split(" ", 1)
+            calls = calls.replace(sha, subject)
+    return ran.returncode, ran.stdout + ran.stderr, calls.splitlines(), store
 
 
 def selftest_script(expect: Callable[..., None]) -> None:
-    """scripts/size-verdict.sh itself: a pair needs one set of tools and no machine by name."""
+    """scripts/size-verdict.sh itself: each image a product of HEAD's action, of the commit measured,
+    every one bound to one toolchain."""
     import git_tree
 
-    ta, tb = "a" * 16, "b" * 16
-    old = f"HOST pc6\nTOOLCHAIN {ta}\nFP rustc rustc 1\nFP cc cc-a\n"
+    ta = "a" * 16
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         repo = root / "repo"
         env = {**git_tree.clean_env(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
-        def git(*words: str) -> None:
-            subprocess.run(["git", *words], cwd=repo, env=env, check=True, capture_output=True)
+        def git(*words: str) -> str:
+            return subprocess.run(["git", *words], cwd=repo, env=env, check=True, capture_output=True,
+                                  text=True).stdout.strip()
+
+        def commit(subject: str, size: int, channel: str = "1.100.0", caps: str = "a") -> None:
+            (repo / "rust-toolchain.toml").write_text(f'[toolchain]\nchannel = "{channel}"\n')
+            (repo / "bytes").write_text(f"{size}\n")
+            (repo / "caps").write_text(f"{caps}\n")
+            git("add", "bytes", "caps", "rust-toolchain.toml")
+            git("commit", "-q", "-m", subject)
 
         repo.mkdir()
         git("init", "-q", "-b", "main")
-        (repo / "rust-toolchain.toml").write_text('channel = "1.100.0"\n')
-        for size in (4096, 4000):
-            (repo / "bytes").write_text(f"{size}\n")
-            git("add", "bytes", "rust-toolchain.toml")
-            git("commit", "-q", "-m", f"{size}")
+        commit("A", 4096)
         git("clone", "-q", "--bare", ".", str(root / "origin"))
         git("remote", "add", "origin", str(root / "origin"))
-        git("worktree", "add", "-q", "--detach", str(root / "base"))
+        commit("B", 4000)
         lib = repo / "scripts" / "lib"
         lib.mkdir(parents=True)
         for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "row_table.py", "tool_memory.py"):
             (lib / tool).write_text((Path(__file__).resolve().parent / tool).read_text())
 
-        got = _script_verdict(root, "lent", [f"pc2 {ta} cc-a", f"pc3 {tb} cc-b"], old)
-        expect("a base another machine built, which the fleet has lent out, is judged with no machine named",
-               got[0] == 0 and got[2] == [f"{ta} bx"] and "delta -96" in got[1], got)
-        got = _script_verdict(root, "moved", [f"pc3 {tb} cc-b"], old)
-        expect("when no machine holds the base's tools, the base is built once again under the head's, and kept",
-               got[0] == 0 and got[2] == [f"{ta} bx", "- bx", f"{tb} bx"] and got[3] == ["cc-a", "cc-b"], got)
-        got = _script_verdict(root, "unsaid", [f"pc2 {ta} cc-a"], old.replace(f"TOOLCHAIN {ta}\n", ""))
-        expect("a receipt of before bx recorded its toolchain is judged against where the head's is its own",
-               got[0] == 0 and got[2] == ["- bx"] and got[3] == ["cc-a"], got)
-        got = _script_verdict(root, "unlike", [f"pc2 {ta} each"], old)
-        expect("images of two fingerprints are not compared, though bx says one toolchain of both",
-               got[0] == 2 and "no base and head of one fingerprint" in got[1] and "delta" not in got[1]
-               and len(got[3]) == 3 and all(c.endswith(" bx") for c in got[2]), got)
+        rc, said, calls, store = _script_verdict(root, "plain", ["--base", "HEAD~1", "nostd"])
+        expect("a base and a head are products of HEAD's action, of the commit measured, by the head's "
+               "toolchain file, every one bound to the toolchain bx would choose",
+               rc == 0 and "delta -96" in said and calls == [
+                   "--explain-toolchain bound=-",
+                   f"--product size-nostd --at B --source measured=A --source toolchain=B bound={ta}",
+                   f"--product size-nostd --at B --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
+        kept_base = list((store / git("rev-parse", "HEAD~1^{tree}")).glob(f"nostd.{FORM}.*"))
+        expect("... and each receipt is kept under its tree, with the toolchain it was bound to",
+               len(kept_base) == 1 and kept_base[0].read_text().startswith(f"HOST -\nTOOLCHAIN {ta}\n"), kept_base)
+        expect("... and the diff is written where it was",
+               any(p.name.endswith("-nostd.txt") for p in (store / "diff").iterdir()), list((store / "diff").iterdir()))
+
+        rc, said, calls, _ = _script_verdict(root, "unbound", ["--base", "HEAD~1", "nostd"], chosen=None)
+        expect("a fleet that records no toolchain leaves the builds unbound",
+               rc == 0 and calls[1].endswith("bound=-") and "every build bound to toolchain none" in said, (rc, calls))
+        rc, said, calls, _ = _script_verdict(root, "failed", ["--base", "HEAD~1", "nostd"], fail=True)
+        expect("a product bx could not make is exit 2, with what bx said",
+               rc == 2 and "could not be measured" in said and "the run of the action failed" in said
+               and len(calls) == 2, (rc, said))
+        rc, said, _, _ = _script_verdict(root, "unlike", ["--base", "HEAD~1", "nostd"], cc="each")
+        expect("images of two fingerprints are not compared, though bx bound both to one toolchain",
+               rc == 2 and "built by different tools" in said and "delta" not in said, said)
+        rc, said, _, _ = _script_verdict(root, "nothing", ["--base", "HEAD~1", "other"])
+        expect("an image the verdict does not judge is refused", rc == 2 and "no image 'other'" in said, said)
+
+        commit("C", 4000, channel="1.101.0")
+        rc, said, calls, _ = _script_verdict(root, "moved", ["--base", "HEAD~1", "nostd"])
+        expect("when the toolchain moves, the base is built by the head's and its share by its own",
+               rc == 0 and "toolchain moves (1.100.0 -> 1.101.0)" in said and "delta +0" in said
+               and "toolchain share: flash +0" in said and calls[1:] == [
+                   f"--product size-nostd --at C --source measured=B --source toolchain=C bound={ta}",
+                   f"--product size-nostd --at C --source measured=C --source toolchain=C bound={ta}",
+                   f"--product size-nostd --at C --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
+
+        commit("D", 4000, channel="1.101.0", caps="a b")
+        rc, said, calls, _ = _script_verdict(root, "ship", ["--base", "HEAD~1", "ship"])
+        expect("a capability turned on judges the DLLs of the common ones, the head's built with the base as "
+               "its peer and the base's its whole one, and asks for the row of its value",
+               rc == 1 and "share the capabilities a" in said and "turned on b: flash +100" in said
+               and '"b" = "flash 100, ram 0: <why>"' in said and calls[1:] == [
+                   f"--product size-ship --at D --source measured=C --source toolchain=D --source peer=C bound={ta}",
+                   f"--product size-ship --at D --source measured=D --source toolchain=D --source peer=D bound={ta}",
+                   f"--product size-ship --at D --source measured=D --source toolchain=D --source peer=C bound={ta}"],
+               (rc, said, calls))
+        rc, said, calls, _ = _script_verdict(root, "head", ["--base", "HEAD~2", "--head", "HEAD~1", "nostd"])
+        expect("--head measures that commit by HEAD's action", rc == 0 and calls[1:] == [
+            f"--product size-nostd --at D --source measured=B --source toolchain=C bound={ta}",
+            f"--product size-nostd --at D --source measured=C --source toolchain=C bound={ta}",
+            f"--product size-nostd --at D --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
 
 
 def selftest_instrumented(expect: Callable[..., None]) -> None:
@@ -1386,16 +1043,17 @@ def selftest_ship(expect: Callable[..., None]) -> None:
 
         b, h = put("B", base), put("H", head)
         name = common_name("ship", ["a", "b"])
+        at = store / "B" / f"{name}.{FORM}.{b.name.rsplit('.', 1)[1]}"
         expect("one set of capabilities is one pair", common_of(b, b) == (0, "same\n"), common_of(b, b))
-        expect("a capability turned on asks for the pair of the common ones",
-               common_of(b, h) == (0, f"split\t{name}\ta,b\n"), common_of(b, h))
-        expect("... whose base is the whole base, built already, and whose head is not",
-               len(kept(store, "B", name, [])) == 1 and not kept(store, "H", name, []))
-        expect("... and is no receipt of the whole image", len(kept(store, "B", "ship", [])) == 1)
+        expect("a capability turned on asks for the pair of the common ones, whose base is the whole base, "
+               "kept under its name, and whose head is to be built",
+               common_of(b, h) == (0, f"split\t{name}\ta,b\t{at}\t-\n") and at.read_text() == b.read_text()
+               and not (store / "H" / name).exists() and not list((store / "H").glob(f"{name}.*")), common_of(b, h))
+        expect("... and is no other receipt of the whole image", len(list((store / "B").glob(f"ship.{FORM}.*"))) == 1)
         away = put("B", _dll(5000, "a x"))
         expect("a capability turned off leaves both sides to build", common_of(away, h)
-               == (0, f"split\t{common_name('ship', ['a'])}\ta\n")
-               and not kept(store, "B", common_name("ship", ["a"]), []), common_of(away, h))
+               == (0, f"split\t{common_name('ship', ['a'])}\ta\t-\t-\n")
+               and not list((store / "B").glob(f"{common_name('ship', ['a'])}.*")), common_of(away, h))
         expect("two images of no common capability do not compare",
                common_of(put("B", _dll(5000, "x")), h)[0] == 2)
 
@@ -1417,19 +1075,11 @@ def main(argv: list[str]) -> int:
         return selftest()
     parser = argparse.ArgumentParser(prog="size_verdict.py")
     sub = parser.add_subparsers(dest="mode", required=True)
-    sub.add_parser("warned")
     cmp = sub.add_parser("compare")
     cmp.add_argument("--label", required=True)
     cmp.add_argument("--diff", required=True, type=Path)
     cmp.add_argument("base", type=Path)
     cmp.add_argument("head", type=Path)
-    pln = sub.add_parser("plan")
-    pln.add_argument("--receipts", required=True, type=Path)
-    pln.add_argument("--image", required=True)
-    pln.add_argument("--tried", action="append", default=[])
-    pln.add_argument("--toolchain-moved", action="store_true")
-    pln.add_argument("base")
-    pln.add_argument("head")
     cm = sub.add_parser("common")
     cm.add_argument("--receipts", required=True, type=Path)
     cm.add_argument("--image", required=True)
@@ -1449,17 +1099,9 @@ def main(argv: list[str]) -> int:
     kp.add_argument("--image", required=True)
     kp.add_argument("file", type=Path)
     sh = sub.add_parser("share")
-    sh.add_argument("--receipts", required=True, type=Path)
-    sh.add_argument("--image", required=True)
-    sh.add_argument("--built", action="store_true")
-    sh.add_argument("base")
+    sh.add_argument("own", type=Path)
     sh.add_argument("judged", type=Path)
     args = parser.parse_args(argv)
-    if args.mode == "warned":
-        sys.stdout.write(warned(sys.stdin.read()))
-        return 0
-    if args.mode == "plan":
-        return plan_main(args)
     if args.mode == "share":
         return share_main(args)
     if args.mode == "common":

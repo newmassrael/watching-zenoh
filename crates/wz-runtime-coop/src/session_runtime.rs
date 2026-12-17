@@ -687,7 +687,7 @@ mod cookie_nonce_draw_tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A frozen clock, so the bundle composes without a board.
@@ -1157,7 +1157,7 @@ mod link_place_tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A frozen clock, so the runtime names a type without a board.
@@ -1249,7 +1249,7 @@ mod link_place_tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// The face's cell of a row's link that owns the link lets it go once, after the gate is
