@@ -5505,9 +5505,10 @@ mod tests {
         undelivered: Cell<u32>,
         /// Each ask of whether the peer has every byte, and the answer.
         delivery_asks: RefCell<Vec<bool>>,
-        /// The stream holds input unread where no wait finds it, as a secure channel may.
+        /// The stream holds input unread where no wait finds it, as a secure channel or the
+        /// program's queue may.
         #[cfg(all(
-            feature = "secure-stream",
+            any(feature = "secure-stream", feature = "app-link"),
             feature = "alloc",
             not(feature = "session-slot")
         ))]
