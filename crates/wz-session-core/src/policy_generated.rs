@@ -1668,9 +1668,10 @@ impl Default for AggregateFilterMatch {
 /// zenoh's sessions do; a build without the retry-schedule capability has no schedule and
 /// waits reconnect-interval-ms each round. as-mode: a client as at-once-then-interval and a
 /// peer or a router as none, as zenoh-pico's client and peer behave. Values other than
-/// as-mode apply to a session of any mode. The cooperative engine reads it; the tokio
-/// engine dials again as zenoh does. A build without the reconnect-pace capability has only
-/// as-mode.
+/// as-mode apply to a session of any mode. The cooperative engine, which every C library
+/// runs its sessions on, reads it, and a session of the zenoh or zenoh-c ABI opens at
+/// immediate-backoff, its original's. A build without the reconnect-pace capability has
+/// only as-mode.
 /// Upstream: zenoh's sessions dial a lost session's endpoints again at once and then at the
 /// connect/retry periods, the first doubled up to the longest
 /// (`commons/zenoh-config/src/connection_retry.rs` @
@@ -2741,6 +2742,50 @@ impl Default for LeaseExpiry {
     }
 }
 
+/// `endpoint-pair-rule`: How the pairs of an endpoint's `#config` span are read, by the
+/// dial's reader of the text, the open's judgement of it and a group's or a scout's
+/// endpoint alike. `pico` is zenoh-pico's: a key written twice keeps its last value, a key
+/// the link does not read ends the reading and nothing after it is read, each key is the
+/// text up to the next `=` over the rest of the span, so a pair with no `=` joins the next
+/// pair's key, and a rest with no `=` at all refuses the endpoint. `zenoh` is zenoh's: a
+/// key written twice keeps its first value, the span is cut at each `;` and a key the link
+/// does not read is passed over.
+/// Upstream: Takes the first value of a key an endpoint's config states twice and passes
+/// over every key its link does not read (`commons/zenoh-protocol/src/core/parameters.rs` @
+/// `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointPairRule {
+    /// `pico`.
+    Pico,
+    /// `zenoh`.
+    Zenoh,
+}
+
+impl EndpointPairRule {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Pico => "pico",
+            Self::Zenoh => "zenoh",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["pico", "zenoh"];
+    const ALL: [Self; 2] = [Self::Pico, Self::Zenoh];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Pico)
+    }
+}
+
+impl Default for EndpointPairRule {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `known-peer-mismatch`: What a group does when a member it admitted sends a JOIN whose
 /// terms it can no longer read it by: which terms those are is the group's JOIN rule.
 /// `end-transport` is zenoh's: the group's session ends, its members are released and its
@@ -2886,6 +2931,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tx-expiry-keeps-session", Original::Zenoh, "off"),
     ("multicast-link-requires-iface", Original::ZenohC, "off"),
     ("multicast-link-requires-iface", Original::Zenoh, "off"),
+    ("listen-port-zero", Original::ZenohC, "on"),
+    ("listen-port-zero", Original::Zenoh, "on"),
     ("join-sn-resolution", Original::ZenohC, "default"),
     ("join-sn-resolution", Original::Zenoh, "default"),
     ("open-initial-sn", Original::ZenohC, "zid-hash"),
@@ -2919,6 +2966,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("local-queryable", Original::Zenoh, "on"),
     ("scout-wildcard-ask", Original::ZenohC, "on"),
     ("scout-wildcard-ask", Original::Zenoh, "on"),
+    ("scout-multicast-interfaces", Original::ZenohC, "on"),
+    ("scout-multicast-interfaces", Original::Zenoh, "on"),
     ("handshake-sieve", Original::ZenohC, "on"),
     ("handshake-sieve", Original::Zenoh, "on"),
     ("interest-future", Original::ZenohC, "on"),
@@ -2929,6 +2978,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("lookup-after-loss", Original::Zenoh, "off"),
     ("reconnect", Original::ZenohC, "immediate-backoff"),
     ("reconnect", Original::Zenoh, "immediate-backoff"),
+    ("client-connect-holds-endpoint", Original::ZenohC, "on"),
+    ("client-connect-holds-endpoint", Original::Zenoh, "on"),
     ("loss-close", Original::ZenohC, "never"),
     ("loss-close", Original::Zenoh, "never"),
     ("listen-in-background", Original::ZenohC, "on"),
@@ -2984,6 +3035,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ),
     ("lease-expiry", Original::ZenohC, "after-last-receipt"),
     ("lease-expiry", Original::Zenoh, "after-last-receipt"),
+    ("endpoint-pair-rule", Original::ZenohC, "zenoh"),
+    ("endpoint-pair-rule", Original::Zenoh, "zenoh"),
     ("known-peer-mismatch", Original::ZenohC, "end-transport"),
     ("known-peer-mismatch", Original::Zenoh, "end-transport"),
     ("group-join-rule", Original::ZenohC, "zenoh"),
@@ -3036,6 +3089,17 @@ pub struct SessionPolicy {
     /// kernel's choice when the host has none, so the link may sit on an interface nobody
     /// chose. zenoh-pico's listen has no link for a group that names no interface: `on`.
     multicast_link_requires_iface: MulticastLinkRequiresIfaceBound,
+    /// `connect-multicast-joins`. Upstream: Refuses a multicast endpoint in a connect list:
+    /// the connector it would start for one is refused before any link is opened
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn spawn_peer_connector(`).
+    /// zenoh-pico's open dials every connect locator over the unicast link of its scheme, a
+    /// group's address too, from the interface its iface key names: `off`.
+    connect_multicast_joins: ConnectMulticastJoinsBound,
+    /// `listen-port-zero`. Upstream: Binds a listener whose locator names port 0 on a port
+    /// the system chooses (`io/zenoh-link-commons/src/tcp.rs` @
+    /// `pub fn new_listener(&self, addr: &SocketAddr)`), and zenoh-c listens through it.
+    /// zenoh-pico's listen has no link for a locator whose port is 0: `off`.
+    listen_port_zero: ListenPortZeroBound,
     /// `reliable-gap-reconnect`. Upstream: Accepts a forward jump of the reliable channel's
     /// sequence number without a word: the frames in between are lost, the session stays
     /// open and nothing is repaired, so a peer's declaration lost that way is never
@@ -3255,6 +3319,12 @@ pub struct SessionPolicy {
     /// fails with none (`vendor/zenoh-pico/src/session/scout.c` @
     /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
     scout_wildcard_ask: ScoutWildcardAskBound,
+    /// `scout-multicast-interfaces`. Upstream: zenoh-pico's scout opens a link on every
+    /// interface its iterator walks, which takes an interface of the group's family that is
+    /// up and asks nothing of its carrier or its multicast flag
+    /// (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `((iter->_current->ifa_flags & IFF_UP) == 0U) ||`), a loopback among them.
+    scout_multicast_interfaces: ScoutMulticastInterfacesBound,
     /// `scout-rx-verdicts`. Upstream: zenoh-pico's scout answers one error code for a
     /// datagram it does not take as a Hello and logs one line
     /// (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`).
@@ -3308,6 +3378,14 @@ pub struct SessionPolicy {
     /// fails (`vendor/zenoh-pico/src/net/session.c` @
     /// `return _z_fut_fn_result_wake_up_after(1000);`).
     reconnect: ReconnectBound,
+    /// `client-connect-holds-endpoint`. Upstream: zenoh's client connect walks its
+    /// endpoints in order, each its own group, and an endpoint it retries is retried alone
+    /// until the connect's timeout ends the open (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`),
+    /// while zenoh-pico's open dials each pending connect locator in every round of its
+    /// retry (`vendor/zenoh-pico/src/net/session.c` @
+    /// `for (size_t i = 0; i < connect_len; i++) {`).
+    client_connect_holds_endpoint: ClientConnectHoldsEndpointBound,
     /// `peer-close-is-final`. Upstream: zenoh-pico's client reads its peer's Close as a
     /// failure of its read (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
     /// `// Peer will be dropped thanks to the error`), which reopens the session as every
@@ -3525,6 +3603,11 @@ pub struct SessionPolicy {
     /// expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
     lease_expiry: LeaseExpiryBound,
+    /// `endpoint-pair-rule`. Upstream: Takes the first value of a key an endpoint's config
+    /// states twice and passes over every key its link does not read
+    /// (`commons/zenoh-protocol/src/core/parameters.rs` @
+    /// `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`).
+    endpoint_pair_rule: EndpointPairRuleBound,
     /// `known-peer-mismatch`. Upstream: Ends the whole group transport when a member's JOIN
     /// states another version, zid, role, resolution, lease or offer of conduits than the
     /// one that admitted it: the JOIN's read fails
@@ -3558,6 +3641,8 @@ impl SessionPolicy {
             declaration_sync_final_in_burst: Bound::build_default(),
             datagram_fragment_pacing: Bound::build_default(),
             multicast_link_requires_iface: Bound::build_default(),
+            connect_multicast_joins: Bound::build_default(),
+            listen_port_zero: Bound::build_default(),
             reliable_gap_reconnect: Bound::build_default(),
             entity_link_restriction: Bound::build_default(),
             targeted_query: Bound::build_default(),
@@ -3606,6 +3691,7 @@ impl SessionPolicy {
             advanced_time_grammar: Bound::build_default(),
             scout_group_socket: Bound::build_default(),
             scout_wildcard_ask: Bound::build_default(),
+            scout_multicast_interfaces: Bound::build_default(),
             scout_rx_verdicts: Bound::build_default(),
             scouting_ext_read_past: Bound::build_default(),
             tx_fragment_credit: Bound::build_default(),
@@ -3617,6 +3703,7 @@ impl SessionPolicy {
             interest_answer: Bound::build_default(),
             lookup_after_loss: Bound::build_default(),
             reconnect: Bound::build_default(),
+            client_connect_holds_endpoint: Bound::build_default(),
             peer_close_is_final: Bound::build_default(),
             loss_close: Bound::build_default(),
             listen_in_background: Bound::build_default(),
@@ -3657,6 +3744,7 @@ impl SessionPolicy {
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
             lease_expiry: Bound::build_default(),
+            endpoint_pair_rule: Bound::build_default(),
             known_peer_mismatch: Bound::build_default(),
             group_join_rule: Bound::build_default(),
         }
@@ -3678,6 +3766,7 @@ impl SessionPolicy {
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
                 original,
             )),
+            listen_port_zero: Bound::inside(ListenPortZero::of_original(original)),
             join_sn_resolution: Bound::inside(JoinSnResolution::of_original(original)),
             open_initial_sn: Bound::inside(OpenInitialSn::of_original(original)),
             link_lease: Bound::inside(LinkLease::of_original(original)),
@@ -3695,11 +3784,17 @@ impl SessionPolicy {
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
+            scout_multicast_interfaces: Bound::inside(ScoutMulticastInterfaces::of_original(
+                original,
+            )),
             handshake_sieve: Bound::inside(HandshakeSieve::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             lookup_after_loss: Bound::inside(LookupAfterLoss::of_original(original)),
             reconnect: Bound::inside(Reconnect::of_original(original)),
+            client_connect_holds_endpoint: Bound::inside(ClientConnectHoldsEndpoint::of_original(
+                original,
+            )),
             loss_close: Bound::inside(LossClose::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
@@ -3724,6 +3819,7 @@ impl SessionPolicy {
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
+            endpoint_pair_rule: Bound::inside(EndpointPairRule::of_original(original)),
             known_peer_mismatch: Bound::inside(KnownPeerMismatch::of_original(original)),
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             ..Self::from_build()
@@ -3751,6 +3847,7 @@ impl SessionPolicy {
             Self::select_multicast_link_requires_iface,
             MulticastLinkRequiresIface::STATED,
         )?;
+        pick.select(self, Self::select_listen_port_zero, ListenPortZero::STATED)?;
         pick.select(
             self,
             Self::select_join_sn_resolution,
@@ -3794,6 +3891,11 @@ impl SessionPolicy {
             Self::select_scout_wildcard_ask,
             ScoutWildcardAsk::STATED,
         )?;
+        pick.select(
+            self,
+            Self::select_scout_multicast_interfaces,
+            ScoutMulticastInterfaces::STATED,
+        )?;
         pick.select(self, Self::select_handshake_sieve, HandshakeSieve::STATED)?;
         pick.select(self, Self::select_interest_future, InterestFuture::STATED)?;
         pick.select(self, Self::select_interest_answer, InterestAnswer::STATED)?;
@@ -3803,6 +3905,11 @@ impl SessionPolicy {
             LookupAfterLoss::STATED,
         )?;
         pick.select(self, Self::select_reconnect, Reconnect::STATED)?;
+        pick.select(
+            self,
+            Self::select_client_connect_holds_endpoint,
+            ClientConnectHoldsEndpoint::STATED,
+        )?;
         pick.select(self, Self::select_loss_close, LossClose::STATED)?;
         pick.select(
             self,
@@ -3883,6 +3990,11 @@ impl SessionPolicy {
             EstablishmentFailure::STATED,
         )?;
         pick.select(self, Self::select_lease_expiry, LeaseExpiry::STATED)?;
+        pick.select(
+            self,
+            Self::select_endpoint_pair_rule,
+            EndpointPairRule::STATED,
+        )?;
         pick.select(
             self,
             Self::select_known_peer_mismatch,
@@ -4001,6 +4113,34 @@ impl SessionPolicy {
         value: MulticastLinkRequiresIface,
     ) -> Result<(), OutsideDomain<MulticastLinkRequiresIface>> {
         self.multicast_link_requires_iface = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `connect-multicast-joins` as this snapshot holds it: `true` for `on`.
+    pub const fn connect_multicast_joins(&self) -> bool {
+        self.connect_multicast_joins.get().is_on()
+    }
+
+    /// Selects `connect-multicast-joins`, when the build's domain holds `value`.
+    pub fn select_connect_multicast_joins(
+        &mut self,
+        value: ConnectMulticastJoins,
+    ) -> Result<(), OutsideDomain<ConnectMulticastJoins>> {
+        self.connect_multicast_joins = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `listen-port-zero` as this snapshot holds it: `true` for `on`.
+    pub const fn listen_port_zero(&self) -> bool {
+        self.listen_port_zero.get().is_on()
+    }
+
+    /// Selects `listen-port-zero`, when the build's domain holds `value`.
+    pub fn select_listen_port_zero(
+        &mut self,
+        value: ListenPortZero,
+    ) -> Result<(), OutsideDomain<ListenPortZero>> {
+        self.listen_port_zero = Bound::select(value)?;
         Ok(())
     }
 
@@ -4667,6 +4807,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `scout-multicast-interfaces` as this snapshot holds it: `true` for `on`.
+    pub const fn scout_multicast_interfaces(&self) -> bool {
+        self.scout_multicast_interfaces.get().is_on()
+    }
+
+    /// Selects `scout-multicast-interfaces`, when the build's domain holds `value`.
+    pub fn select_scout_multicast_interfaces(
+        &mut self,
+        value: ScoutMulticastInterfaces,
+    ) -> Result<(), OutsideDomain<ScoutMulticastInterfaces>> {
+        self.scout_multicast_interfaces = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `scout-rx-verdicts` as this snapshot holds it: `true` for `on`.
     pub const fn scout_rx_verdicts(&self) -> bool {
         self.scout_rx_verdicts.get().is_on()
@@ -4815,6 +4969,20 @@ impl SessionPolicy {
     /// Selects `reconnect`, when the build's domain holds `value`.
     pub fn select_reconnect(&mut self, value: Reconnect) -> Result<(), OutsideDomain<Reconnect>> {
         self.reconnect = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `client-connect-holds-endpoint` as this snapshot holds it: `true` for `on`.
+    pub const fn client_connect_holds_endpoint(&self) -> bool {
+        self.client_connect_holds_endpoint.get().is_on()
+    }
+
+    /// Selects `client-connect-holds-endpoint`, when the build's domain holds `value`.
+    pub fn select_client_connect_holds_endpoint(
+        &mut self,
+        value: ClientConnectHoldsEndpoint,
+    ) -> Result<(), OutsideDomain<ClientConnectHoldsEndpoint>> {
+        self.client_connect_holds_endpoint = Bound::select(value)?;
         Ok(())
     }
 
@@ -5372,6 +5540,20 @@ impl SessionPolicy {
         value: LeaseExpiry,
     ) -> Result<(), OutsideDomain<LeaseExpiry>> {
         self.lease_expiry = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `endpoint-pair-rule` as this snapshot holds it.
+    pub const fn endpoint_pair_rule(&self) -> EndpointPairRule {
+        self.endpoint_pair_rule.get()
+    }
+
+    /// Selects `endpoint-pair-rule`, when the build's domain holds `value`.
+    pub fn select_endpoint_pair_rule(
+        &mut self,
+        value: EndpointPairRule,
+    ) -> Result<(), OutsideDomain<EndpointPairRule>> {
+        self.endpoint_pair_rule = Bound::select(value)?;
         Ok(())
     }
 
@@ -6301,6 +6483,267 @@ impl PolicyField for MulticastLinkRequiresIface {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.multicast_link_requires_iface.get()
+    }
+}
+
+/// `connect-multicast-joins` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectMulticastJoins {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ConnectMulticastJoins {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONNECT_MULTICAST_JOINS");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for ConnectMulticastJoins {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ConnectMulticastJoins> for bool {
+    fn from(value: ConnectMulticastJoins) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ConnectMulticastJoins {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `connect-multicast-joins` is held: in no byte when its domain is one value.
+type ConnectMulticastJoinsBound = Bound<ConnectMulticastJoins, { ConnectMulticastJoins::HELD }>;
+
+impl PolicyValue for ConnectMulticastJoins {
+    const POLICY: &'static str = "connect-multicast-joins";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "connect-multicast-joins\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONNECT_MULTICAST_JOINS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONNECT_MULTICAST_JOINS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    ConnectMulticastJoins::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ConnectMulticastJoins>(ConnectMulticastJoins::DEFAULT as usize),
+    "the default of connect-multicast-joins is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ConnectMulticastJoins {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ConnectMulticastJoins);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_connect_multicast_joins(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.connect_multicast_joins.get()
+    }
+}
+
+/// `listen-port-zero` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenPortZero {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ListenPortZero {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LISTEN_PORT_ZERO");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for ListenPortZero {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ListenPortZero> for bool {
+    fn from(value: ListenPortZero) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ListenPortZero {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `listen-port-zero` is held: in no byte when its domain is one value.
+type ListenPortZeroBound = Bound<ListenPortZero, { ListenPortZero::HELD }>;
+
+impl PolicyValue for ListenPortZero {
+    const POLICY: &'static str = "listen-port-zero";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "listen-port-zero\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ListenPortZero {
+    /// Whether the build's environment states `listen-port-zero` (`WZ_POLICY_LISTEN_PORT_ZERO`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LISTEN_PORT_ZERO").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    ListenPortZero::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ListenPortZero>(ListenPortZero::DEFAULT as usize),
+    "the default of listen-port-zero is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ListenPortZero {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ListenPortZero);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_listen_port_zero(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.listen_port_zero.get()
     }
 }
 
@@ -10790,6 +11233,159 @@ impl PolicyField for ScoutWildcardAsk {
     }
 }
 
+/// `scout-multicast-interfaces` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutMulticastInterfaces {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ScoutMulticastInterfaces {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for ScoutMulticastInterfaces {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ScoutMulticastInterfaces> for bool {
+    fn from(value: ScoutMulticastInterfaces) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ScoutMulticastInterfaces {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `scout-multicast-interfaces` is held: in no byte when its domain is one value.
+type ScoutMulticastInterfacesBound =
+    Bound<ScoutMulticastInterfaces, { ScoutMulticastInterfaces::HELD }>;
+
+impl PolicyValue for ScoutMulticastInterfaces {
+    const POLICY: &'static str = "scout-multicast-interfaces";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scout-multicast-interfaces\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ScoutMulticastInterfaces {
+    /// Whether the build's environment states `scout-multicast-interfaces` (`WZ_POLICY_SCOUT_MULTICAST_INTERFACES`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    ScoutMulticastInterfaces::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ScoutMulticastInterfaces>(ScoutMulticastInterfaces::DEFAULT as usize),
+    "the default of scout-multicast-interfaces is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ScoutMulticastInterfaces {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ScoutMulticastInterfaces);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_scout_multicast_interfaces(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.scout_multicast_interfaces.get()
+    }
+}
+
 /// `scout-rx-verdicts` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoutRxVerdicts {
@@ -12344,6 +12940,179 @@ impl PolicyField for Reconnect {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.reconnect.get()
+    }
+}
+
+/// `client-connect-holds-endpoint` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientConnectHoldsEndpoint {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ClientConnectHoldsEndpoint {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for ClientConnectHoldsEndpoint {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ClientConnectHoldsEndpoint> for bool {
+    fn from(value: ClientConnectHoldsEndpoint) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ClientConnectHoldsEndpoint {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `client-connect-holds-endpoint` is held: in no byte when its domain is one value.
+type ClientConnectHoldsEndpointBound =
+    Bound<ClientConnectHoldsEndpoint, { ClientConnectHoldsEndpoint::HELD }>;
+
+impl PolicyValue for ClientConnectHoldsEndpoint {
+    const POLICY: &'static str = "client-connect-holds-endpoint";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "client-connect-holds-endpoint\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-connect-holds-endpoint"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-connect-holds-endpoint"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-connect-holds-endpoint"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ClientConnectHoldsEndpoint {
+    /// The domain the build states of `client-connect-holds-endpoint`, read as though it carried
+    /// `carries-connect-holds-endpoint`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl ClientConnectHoldsEndpoint {
+    /// Whether the build's environment states `client-connect-holds-endpoint` (`WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    ClientConnectHoldsEndpoint::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ClientConnectHoldsEndpoint>(ClientConnectHoldsEndpoint::DEFAULT as usize),
+    "the default of client-connect-holds-endpoint is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-connect-holds-endpoint")]
+impl PolicyField for ClientConnectHoldsEndpoint {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ClientConnectHoldsEndpoint);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_client_connect_holds_endpoint(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.client_connect_holds_endpoint.get()
     }
 }
 
@@ -17034,6 +17803,102 @@ impl PolicyField for LeaseExpiry {
     }
 }
 
+/// How `endpoint-pair-rule` is held: in no byte when its domain is one value.
+type EndpointPairRuleBound = Bound<EndpointPairRule, { EndpointPairRule::HELD }>;
+
+impl PolicyValue for EndpointPairRule {
+    const POLICY: &'static str = "endpoint-pair-rule";
+    const ALL: &'static [Self] = &[Self::Pico, Self::Zenoh];
+    const IDS: &'static [&'static str] = &["pico", "zenoh"];
+    const NAMES: &'static str = "endpoint-pair-rule\0pico\0zenoh";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_PICO"),
+            option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_ZENOH"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Pico,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl EndpointPairRule {
+    /// Whether the build's environment states `endpoint-pair-rule` (`WZ_POLICY_ENDPOINT_PAIR_RULE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Zenoh,
+            Original::Zenoh => Self::Zenoh,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_ZENOH"),
+            Original::Zenoh => option_env!("WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_ZENOH"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    EndpointPairRule::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<EndpointPairRule>(EndpointPairRule::DEFAULT as usize),
+    "the default of endpoint-pair-rule is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for EndpointPairRule {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EndpointPairRule);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_endpoint_pair_rule(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.endpoint_pair_rule.get()
+    }
+}
+
 /// How `known-peer-mismatch` is held: in no byte when its domain is one value.
 type KnownPeerMismatchBound = Bound<KnownPeerMismatch, { KnownPeerMismatch::HELD }>;
 
@@ -17270,7 +18135,7 @@ impl PolicyField for GroupJoinRule {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 52] = [
+const CARRIED: [bool; 53] = [
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -17298,6 +18163,7 @@ const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-interest-future"),
     cfg!(feature = "carries-interest-answer"),
     cfg!(feature = "carries-reconnect-pace"),
+    cfg!(feature = "carries-connect-holds-endpoint"),
     cfg!(feature = "carries-peer-close-final"),
     cfg!(feature = "carries-listen-in-background"),
     cfg!(feature = "carries-accept-pending-close"),
@@ -17351,6 +18217,8 @@ pub enum SnapshotField {
     DeclarationSyncFinalInBurst,
     DatagramFragmentPacing,
     MulticastLinkRequiresIface,
+    ConnectMulticastJoins,
+    ListenPortZero,
     ReliableGapReconnect,
     #[cfg(feature = "carries-switch-doors")]
     EntityLinkRestriction,
@@ -17416,6 +18284,7 @@ pub enum SnapshotField {
     ScoutGroupSocket,
     #[cfg(feature = "carries-scout-wildcard-ask")]
     ScoutWildcardAsk,
+    ScoutMulticastInterfaces,
     #[cfg(feature = "carries-scout-rx-verdicts")]
     ScoutRxVerdicts,
     #[cfg(feature = "carries-scouting-ext-read-past")]
@@ -17437,6 +18306,8 @@ pub enum SnapshotField {
     LookupAfterLoss,
     #[cfg(feature = "carries-reconnect-pace")]
     Reconnect,
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    ClientConnectHoldsEndpoint,
     #[cfg(feature = "carries-peer-close-final")]
     PeerCloseIsFinal,
     LossClose,
@@ -17502,6 +18373,7 @@ pub enum SnapshotField {
     EstablishmentFailure,
     LinkActivation,
     LeaseExpiry,
+    EndpointPairRule,
     KnownPeerMismatch,
     GroupJoinRule,
 }
@@ -17518,6 +18390,8 @@ impl SnapshotField {
             Self::DeclarationSyncFinalInBurst => DeclarationSyncFinalInBurst::NAMES,
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
             Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
+            Self::ConnectMulticastJoins => ConnectMulticastJoins::NAMES,
+            Self::ListenPortZero => ListenPortZero::NAMES,
             Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
             #[cfg(feature = "carries-switch-doors")]
             Self::EntityLinkRestriction => EntityLinkRestriction::NAMES,
@@ -17583,6 +18457,7 @@ impl SnapshotField {
             Self::ScoutGroupSocket => ScoutGroupSocket::NAMES,
             #[cfg(feature = "carries-scout-wildcard-ask")]
             Self::ScoutWildcardAsk => ScoutWildcardAsk::NAMES,
+            Self::ScoutMulticastInterfaces => ScoutMulticastInterfaces::NAMES,
             #[cfg(feature = "carries-scout-rx-verdicts")]
             Self::ScoutRxVerdicts => ScoutRxVerdicts::NAMES,
             #[cfg(feature = "carries-scouting-ext-read-past")]
@@ -17604,6 +18479,8 @@ impl SnapshotField {
             Self::LookupAfterLoss => LookupAfterLoss::NAMES,
             #[cfg(feature = "carries-reconnect-pace")]
             Self::Reconnect => Reconnect::NAMES,
+            #[cfg(feature = "carries-connect-holds-endpoint")]
+            Self::ClientConnectHoldsEndpoint => ClientConnectHoldsEndpoint::NAMES,
             #[cfg(feature = "carries-peer-close-final")]
             Self::PeerCloseIsFinal => PeerCloseIsFinal::NAMES,
             Self::LossClose => LossClose::NAMES,
@@ -17669,6 +18546,7 @@ impl SnapshotField {
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
             Self::LeaseExpiry => LeaseExpiry::NAMES,
+            Self::EndpointPairRule => EndpointPairRule::NAMES,
             Self::KnownPeerMismatch => KnownPeerMismatch::NAMES,
             Self::GroupJoinRule => GroupJoinRule::NAMES,
         }
@@ -17693,6 +18571,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(DeclarationSyncFinalInBurst, declaration_sync_final_in_burst),
     field_held!(DatagramFragmentPacing, datagram_fragment_pacing),
     field_held!(MulticastLinkRequiresIface, multicast_link_requires_iface),
+    field_held!(ConnectMulticastJoins, connect_multicast_joins),
+    field_held!(ListenPortZero, listen_port_zero),
     field_held!(ReliableGapReconnect, reliable_gap_reconnect),
     #[cfg(feature = "carries-switch-doors")]
     field_held!(EntityLinkRestriction, entity_link_restriction),
@@ -17758,6 +18638,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(ScoutGroupSocket, scout_group_socket),
     #[cfg(feature = "carries-scout-wildcard-ask")]
     field_held!(ScoutWildcardAsk, scout_wildcard_ask),
+    field_held!(ScoutMulticastInterfaces, scout_multicast_interfaces),
     #[cfg(feature = "carries-scout-rx-verdicts")]
     field_held!(ScoutRxVerdicts, scout_rx_verdicts),
     #[cfg(feature = "carries-scouting-ext-read-past")]
@@ -17779,6 +18660,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(LookupAfterLoss, lookup_after_loss),
     #[cfg(feature = "carries-reconnect-pace")]
     field_held!(Reconnect, reconnect),
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    field_held!(ClientConnectHoldsEndpoint, client_connect_holds_endpoint),
     #[cfg(feature = "carries-peer-close-final")]
     field_held!(PeerCloseIsFinal, peer_close_is_final),
     field_held!(LossClose, loss_close),
@@ -17844,13 +18727,14 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(EstablishmentFailure, establishment_failure),
     field_held!(LinkActivation, link_activation),
     field_held!(LeaseExpiry, lease_expiry),
+    field_held!(EndpointPairRule, endpoint_pair_rule),
     field_held!(KnownPeerMismatch, known_peer_mismatch),
     field_held!(GroupJoinRule, group_join_rule),
 ];
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 61 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -17863,6 +18747,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclarationSyncFinalInBurst>(),
     PolicyEntry::of::<DatagramFragmentPacing>(),
     PolicyEntry::of::<MulticastLinkRequiresIface>(),
+    PolicyEntry::of::<ConnectMulticastJoins>(),
+    PolicyEntry::of::<ListenPortZero>(),
     PolicyEntry::of::<ReliableGapReconnect>(),
     #[cfg(feature = "carries-switch-doors")]
     PolicyEntry::of::<EntityLinkRestriction>(),
@@ -17928,6 +18814,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ScoutGroupSocket>(),
     #[cfg(feature = "carries-scout-wildcard-ask")]
     PolicyEntry::of::<ScoutWildcardAsk>(),
+    PolicyEntry::of::<ScoutMulticastInterfaces>(),
     #[cfg(feature = "carries-scout-rx-verdicts")]
     PolicyEntry::of::<ScoutRxVerdicts>(),
     #[cfg(feature = "carries-scouting-ext-read-past")]
@@ -17949,6 +18836,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<LookupAfterLoss>(),
     #[cfg(feature = "carries-reconnect-pace")]
     PolicyEntry::of::<Reconnect>(),
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    PolicyEntry::of::<ClientConnectHoldsEndpoint>(),
     #[cfg(feature = "carries-peer-close-final")]
     PolicyEntry::of::<PeerCloseIsFinal>(),
     PolicyEntry::of::<LossClose>(),
@@ -18014,6 +18903,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),
     PolicyEntry::of::<LeaseExpiry>(),
+    PolicyEntry::of::<EndpointPairRule>(),
     PolicyEntry::of::<KnownPeerMismatch>(),
     PolicyEntry::of::<GroupJoinRule>(),
 ];
@@ -18022,7 +18912,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 105] = [
+pub const STATABLE_POLICY_NAMES: [&str; 110] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -18031,6 +18921,8 @@ pub const STATABLE_POLICY_NAMES: [&str; 105] = [
     DeclarationSyncFinalInBurst::NAMES,
     DatagramFragmentPacing::NAMES,
     MulticastLinkRequiresIface::NAMES,
+    ConnectMulticastJoins::NAMES,
+    ListenPortZero::NAMES,
     ReliableGapReconnect::NAMES,
     EntityLinkRestriction::NAMES,
     TargetedQuery::NAMES,
@@ -18079,6 +18971,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 105] = [
     AdvancedTimeGrammar::NAMES,
     ScoutGroupSocket::NAMES,
     ScoutWildcardAsk::NAMES,
+    ScoutMulticastInterfaces::NAMES,
     ScoutRxVerdicts::NAMES,
     ScoutingExtReadPast::NAMES,
     TxFragmentCredit::NAMES,
@@ -18090,6 +18983,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 105] = [
     InterestAnswer::NAMES,
     LookupAfterLoss::NAMES,
     Reconnect::NAMES,
+    ClientConnectHoldsEndpoint::NAMES,
     PeerCloseIsFinal::NAMES,
     LossClose::NAMES,
     ListenInBackground::NAMES,
@@ -18128,6 +19022,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 105] = [
     LinkRefusal::NAMES,
     EstablishmentFailure::NAMES,
     LinkActivation::NAMES,
+    EndpointPairRule::NAMES,
 ];
 
 /// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
@@ -18145,6 +19040,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
+        Statement::new("connect-multicast-joins", "off"),
+        Statement::new("listen-port-zero", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
         #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
@@ -18210,6 +19107,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("scout-group-socket", "off"),
         #[cfg(feature = "carries-scout-wildcard-ask")]
         Statement::new("scout-wildcard-ask", "off"),
+        Statement::new("scout-multicast-interfaces", "off"),
         #[cfg(feature = "carries-scout-rx-verdicts")]
         Statement::new("scout-rx-verdicts", "off"),
         #[cfg(feature = "carries-scouting-ext-read-past")]
@@ -18231,6 +19129,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
+        #[cfg(feature = "carries-connect-holds-endpoint")]
+        Statement::new("client-connect-holds-endpoint", "off"),
         #[cfg(feature = "carries-peer-close-final")]
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "client-sessions"),
@@ -18294,11 +19194,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
+        Statement::new("endpoint-pair-rule", "pico"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 57 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -18314,6 +19215,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
+        Statement::new("connect-multicast-joins", "off"),
+        Statement::new("listen-port-zero", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
         #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
@@ -18379,6 +19282,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("scout-group-socket", "on"),
         #[cfg(feature = "carries-scout-wildcard-ask")]
         Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-multicast-interfaces", "off"),
         #[cfg(feature = "carries-scout-rx-verdicts")]
         Statement::new("scout-rx-verdicts", "on"),
         #[cfg(feature = "carries-scouting-ext-read-past")]
@@ -18400,6 +19304,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
+        #[cfg(feature = "carries-connect-holds-endpoint")]
+        Statement::new("client-connect-holds-endpoint", "off"),
         #[cfg(feature = "carries-peer-close-final")]
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "client-sessions"),
@@ -18463,18 +19369,19 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
+        Statement::new("endpoint-pair-rule", "pico"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 57 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 109] = [
+const OWN_ZENOH_PICO: [OwnValue; 114] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18514,6 +19421,16 @@ const OWN_ZENOH_PICO: [OwnValue; 109] = [
         "multicast-link-requires-iface",
         "on",
         <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "connect-multicast-joins",
+        "off",
+        <ConnectMulticastJoins as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-port-zero",
+        "off",
+        <ListenPortZero as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "reliable-gap-reconnect",
@@ -18752,6 +19669,11 @@ const OWN_ZENOH_PICO: [OwnValue; 109] = [
         <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "scout-multicast-interfaces",
+        "off",
+        <ScoutMulticastInterfaces as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "scout-rx-verdicts",
         "off",
         <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
@@ -18805,6 +19727,11 @@ const OWN_ZENOH_PICO: [OwnValue; 109] = [
         "reconnect",
         "as-mode",
         <Reconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "client-connect-holds-endpoint",
+        "off",
+        <ClientConnectHoldsEndpoint as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "peer-close-is-final",
@@ -19007,6 +19934,11 @@ const OWN_ZENOH_PICO: [OwnValue; 109] = [
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "endpoint-pair-rule",
+        "pico",
+        <EndpointPairRule as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "known-peer-mismatch",
         "forget-peer",
         <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
@@ -19031,6 +19963,8 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
+        Statement::new("connect-multicast-joins", "off"),
+        Statement::new("listen-port-zero", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -19079,6 +20013,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("scout-group-socket", "off"),
         Statement::new("scout-wildcard-ask", "off"),
+        Statement::new("scout-multicast-interfaces", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
@@ -19090,6 +20025,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "on"),
         Statement::new("reconnect", "as-mode"),
+        Statement::new("client-connect-holds-endpoint", "off"),
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "client-sessions"),
         Statement::new("listen-in-background", "off"),
@@ -19128,12 +20064,13 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
+        Statement::new("endpoint-pair-rule", "pico"),
     ]),
 };
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 109] = [
+const OWN_ZENOH_C: [OwnValue; 114] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19173,6 +20110,16 @@ const OWN_ZENOH_C: [OwnValue; 109] = [
         "multicast-link-requires-iface",
         "off",
         <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "connect-multicast-joins",
+        "off",
+        <ConnectMulticastJoins as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-port-zero",
+        "on",
+        <ListenPortZero as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "reliable-gap-reconnect",
@@ -19411,6 +20358,11 @@ const OWN_ZENOH_C: [OwnValue; 109] = [
         <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "scout-multicast-interfaces",
+        "on",
+        <ScoutMulticastInterfaces as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "scout-rx-verdicts",
         "off",
         <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
@@ -19464,6 +20416,11 @@ const OWN_ZENOH_C: [OwnValue; 109] = [
         "reconnect",
         "immediate-backoff",
         <Reconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "client-connect-holds-endpoint",
+        "on",
+        <ClientConnectHoldsEndpoint as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "peer-close-is-final",
@@ -19666,6 +20623,11 @@ const OWN_ZENOH_C: [OwnValue; 109] = [
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "endpoint-pair-rule",
+        "zenoh",
+        <EndpointPairRule as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "known-peer-mismatch",
         "end-transport",
         <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
@@ -19690,6 +20652,8 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("connect-multicast-joins", "off"),
+        Statement::new("listen-port-zero", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -19738,6 +20702,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("scout-group-socket", "off"),
         Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-multicast-interfaces", "on"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
@@ -19749,6 +20714,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "off"),
         Statement::new("reconnect", "immediate-backoff"),
+        Statement::new("client-connect-holds-endpoint", "on"),
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "never"),
         Statement::new("listen-in-background", "on"),
@@ -19787,12 +20753,13 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
+        Statement::new("endpoint-pair-rule", "zenoh"),
     ]),
 };
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 109] = [
+const OWN_ZENOH: [OwnValue; 114] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19832,6 +20799,16 @@ const OWN_ZENOH: [OwnValue; 109] = [
         "multicast-link-requires-iface",
         "off",
         <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "connect-multicast-joins",
+        "off",
+        <ConnectMulticastJoins as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-port-zero",
+        "on",
+        <ListenPortZero as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "reliable-gap-reconnect",
@@ -20070,6 +21047,11 @@ const OWN_ZENOH: [OwnValue; 109] = [
         <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "scout-multicast-interfaces",
+        "on",
+        <ScoutMulticastInterfaces as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "scout-rx-verdicts",
         "off",
         <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
@@ -20123,6 +21105,11 @@ const OWN_ZENOH: [OwnValue; 109] = [
         "reconnect",
         "immediate-backoff",
         <Reconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "client-connect-holds-endpoint",
+        "on",
+        <ClientConnectHoldsEndpoint as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "peer-close-is-final",
@@ -20325,6 +21312,11 @@ const OWN_ZENOH: [OwnValue; 109] = [
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "endpoint-pair-rule",
+        "zenoh",
+        <EndpointPairRule as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "known-peer-mismatch",
         "end-transport",
         <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
@@ -20349,6 +21341,8 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("connect-multicast-joins", "off"),
+        Statement::new("listen-port-zero", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -20397,6 +21391,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("scout-group-socket", "off"),
         Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-multicast-interfaces", "on"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
@@ -20408,6 +21403,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "off"),
         Statement::new("reconnect", "immediate-backoff"),
+        Statement::new("client-connect-holds-endpoint", "on"),
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "never"),
         Statement::new("listen-in-background", "on"),
@@ -20446,6 +21442,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
+        Statement::new("endpoint-pair-rule", "zenoh"),
     ]),
 };
 

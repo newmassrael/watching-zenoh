@@ -6883,18 +6883,22 @@ pub async fn open_session_at(
     connect_and_open_session(parsed, params, cfg, clock, max_iters, tick_interval_ms).await
 }
 
-/// Refuses `endpoint` by the name of a config key of wz's own it states that this engine reads
-/// on no link ([`LocatorParseError::KeyNotRead`]): the batch of an endpoint's links, which the
-/// cooperative engine states for them. The shared parse passes an unknown key over, as upstream
-/// does, and a link opened without what its endpoint asked of it would differ in silence.
+/// Refuses `endpoint` by the name of the first config key of wz's own it states that this engine
+/// reads on no link ([`LocatorParseError::KeyNotRead`]): the batch of an endpoint's links and
+/// whether they batch at all, which the cooperative engine states for them. The shared parse
+/// passes an unknown key over, as upstream does, and a link opened without what its endpoint asked
+/// of it would differ in silence.
 fn refuse_keys_not_read(endpoint: &str) -> Result<(), AnyLocatorError> {
-    use wz_session_core::locator_grammar::{config_keys, endpoint_config, BATCH_SIZE_KEY};
-    if config_keys(endpoint_config(endpoint)).any(|key| key == BATCH_SIZE_KEY) {
-        return Err(AnyLocatorError::Ip(LocatorParseError::KeyNotRead(
-            BATCH_SIZE_KEY,
-        )));
+    use wz_session_core::locator_grammar::{
+        config_keys, endpoint_config, BATCHING_KEY, BATCH_SIZE_KEY,
+    };
+    const NOT_READ: [&str; 2] = [BATCH_SIZE_KEY, BATCHING_KEY];
+    match config_keys(endpoint_config(endpoint))
+        .find_map(|key| NOT_READ.iter().find(|not| **not == key))
+    {
+        Some(key) => Err(AnyLocatorError::Ip(LocatorParseError::KeyNotRead(key))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Open a session to the first reachable peer in a static `deploy.connect[]`
@@ -7459,6 +7463,37 @@ mod tests {
             assert_eq!(
                 format!("{refused:?}"),
                 "Ip(KeyNotRead(\"batch_size\"))",
+                "{endpoint}"
+            );
+        }
+    }
+
+    /// An endpoint that says its links do not batch, a key of wz's own this engine reads on no
+    /// link, is refused by the key's name as the batch is, the first such key written being the one
+    /// named; the CONTROL is a key that holds the name inside it. Turned red by `batching` left out
+    /// of the keys `refuse_keys_not_read` names.
+    #[test]
+    fn an_endpoint_turning_its_links_batching_off_is_refused_by_the_keys_name() {
+        assert!(
+            plan_endpoint("tcp/127.0.0.1:7447#xbatching=off").is_ok(),
+            "CONTROL"
+        );
+        for (endpoint, key) in [
+            ("tcp/127.0.0.1:7447#batching=off", "batching"),
+            ("udp/127.0.0.1:7447#tout=5;batching=off", "batching"),
+            (
+                "tcp/127.0.0.1:7447#batching=off;batch_size=1024",
+                "batching",
+            ),
+            (
+                "tcp/127.0.0.1:7447#batch_size=1024;batching=off",
+                "batch_size",
+            ),
+        ] {
+            let refused = plan_endpoint(endpoint).expect_err(endpoint);
+            assert_eq!(
+                format!("{refused:?}"),
+                format!("Ip(KeyNotRead({key:?}))"),
                 "{endpoint}"
             );
         }

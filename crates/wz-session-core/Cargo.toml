@@ -220,6 +220,7 @@ carries-congestion-control-check = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
+carries-tls-psk-at-link = []
 carries-tls-empty-roots-refused = []
 carries-switch-doors = []
 

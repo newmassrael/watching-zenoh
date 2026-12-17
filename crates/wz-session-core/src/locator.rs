@@ -640,9 +640,10 @@ pub enum LocatorParseError {
     /// A separate variant from [`Self::BadConfigValue`] because the two spans
     /// are distinct namespaces and the message has to say which one was wrong.
     BadMetadataValue { key: &'static str, value: String },
-    /// A config key of wz's own that an engine reads and this one does not: today only
-    /// `batch_size` (`crate::locator_grammar::BATCH_SIZE_KEY`), the batch of an endpoint's
-    /// links the cooperative engine states for them. Named rather than passed over as an
+    /// A config key of wz's own that an engine reads and this one does not: `batch_size`
+    /// (`crate::locator_grammar::BATCH_SIZE_KEY`) and `batching`
+    /// (`crate::locator_grammar::BATCHING_KEY`), the batch of an endpoint's links and whether they
+    /// batch at all, which the cooperative engine states for them. Named rather than passed over as an
     /// unknown key is, since the endpoint asked for something its link would be made without.
     KeyNotRead(&'static str),
 }

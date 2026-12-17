@@ -8167,6 +8167,11 @@
 "wz-session-core:locator_grammar::tests:::08dba2e8 link-settings" = ""
 "wz-session-core:locator_grammar::tests:::08dba2e8 stream-socket-buffers" = ""
 
+# A link's pre-shared key read beside its material where the build has that link
+# (`carries-tls-psk-at-link`).
+"wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93" = "wz-session-core|hook|locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link|"
+"wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93 carries-tls-psk-at-link" = ""
+
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is
 # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,

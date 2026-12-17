@@ -124,6 +124,30 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
+            "connect-multicast-joins": {
+              "description": "What a session does with a connect locator whose address is a multicast group and whose iface key names an interface.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "listen-port-zero": {
+              "description": "Whether a session listens on a locator whose port is 0.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "reliable-gap-reconnect": {
               "description": "What a node does when a frame on the reliable channel of a unicast link, one it dialled to a peer or one a listener accepted, arrives with a sequence number that jumped forward, which means frames were lost on the way.",
               "enum": [
@@ -712,6 +736,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "scout-multicast-interfaces": {
+              "description": "Which interfaces a scouting window asks on when its locator or its config names none.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "scout-rx-verdicts": {
               "description": "How a scouting window accounts for a datagram it does not take as a Hello.",
               "enum": [
@@ -843,6 +879,18 @@
                 "immediate-backoff"
               ],
               "default": "as-mode",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "client-connect-holds-endpoint": {
+              "description": "How a client's open goes on past an endpoint that does not answer while the open's connect retry lasts.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1304,6 +1352,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "endpoint-pair-rule": {
+              "description": "How the pairs of an endpoint's `#config` span are read, by the dial's reader of the text, the open's judgement of it and a group's or a scout's endpoint alike.",
+              "enum": [
+                "pico",
+                "zenoh"
+              ],
+              "default": "pico",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             }
           },
           "additionalProperties": false

@@ -128,7 +128,7 @@ pub(super) const SCOUT_HELLO_LOCATORS: usize =
     limit(option_env!("WZ_LIMIT_SCOUT_HELLO_LOCATORS"), 8);
 pub(super) const SCOUT_RECORD_BYTES: usize = limit(
     option_env!("WZ_LIMIT_SCOUT_RECORD_BYTES"),
-    PICO_MULTICAST_BATCH_BYTES,
+    PICO_UNICAST_BATCH_BYTES,
 );
 pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
     limit(option_env!("WZ_LIMIT_CONFIG_DOCUMENT_DEPTH"), 16);

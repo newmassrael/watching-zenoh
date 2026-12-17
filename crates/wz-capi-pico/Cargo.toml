@@ -1861,7 +1861,12 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 # or either beside mutual TLS or a certificate or key of its own, is refused at `z_open` with
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
 # it the two keys are keys the link does not know, which end its reading as pico's does.
-link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
+link-tls-psk = [
+    "tls-mbedtls",
+    "wz-capi-coop/link-tls-psk",
+    "wz-platform/tls-psk",
+    "wz-session-core/carries-tls-psk-at-link",
+]
 # The `dtls/` link, dial and listen: a session's batches as datagrams of a DTLS 1.2 session
 # (RFC 6347) over the host's UDP sockets, one record each, under the endpoint's pre-shared key
 # (`psk` and `psk_identity`, read as a `tls/` endpoint's are, with `link-tls-psk`). The link is
