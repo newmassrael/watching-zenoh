@@ -314,7 +314,9 @@ order and one before it is a duplicate.
 `KeptAs`, `Afters` (`push`, `pop`), `keep_reentered`, `keep_lent`, `keep_for_turn`,
 `walk_reentered`, `walk_kept` and its `KEPT_VIEW_BYTES` frame, `ask_kept`'s kept key
 (`AskOn::Key`, `Kept::of_word`, `State::keep_key`), `out_ask`, `State::walk` and its
-`walking` flag, `Held::keep`, `WalkedSample::copy_whole` and `WalkedSample::keyexpr_in`.
+`walking` flag, `Held::keep` and `WalkedSample::keyexpr_in`. `WalkedSample::copy_whole` stays:
+it is the one reader of a walked sample in one slice, under the delivery's view, the hold-back's
+placing and zenoh-pico's door's hand of a kept sample, none of them the machine's.
 
 **What stays, and its zenoh-pico lines.**
 
@@ -322,12 +324,12 @@ order and one before it is a duplicate.
 |---|---|---|
 | the column's walk, an entry to its handler (`walk_machine`, its match alone) | the six callbacks' heads, `lock_mutex_if_not_cancelled` | 38-49 |
 | `State::admit` on a live sample, an ask after it | `_ze_advanced_subscriber_subscriber_callback` | 1134-1205 |
-| `handle_recovered_reply` | `_ze_advanced_subscriber_query_reply_handler` | 749-788 |
+| `walk_reply`: `WalkedSample::of_reply`, then `State::admit` | `_ze_advanced_subscriber_query_reply_handler` | 749-788 |
 | `Finish::run` (a get's end) | `_ze_advanced_subscriber_query_drop_handler` and the three drop handlers | 796-883 |
 | `walk_heartbeat` | `_ze_advanced_subscriber_heartbeat_callback` | 1509-1641 |
 | `walk_late_publisher` | `_ze_advanced_subscriber_liveliness_callback` | 1333-1499 |
-| `ask_periodic`, `source_job` | `_ze_advanced_subscriber_periodic_query_handler` | 1000-1068 |
-| `Outlet::drain`, `pass`, `drain_contiguous`, each record handed with the state let go | `deliver_and_flush`, `flush_sequenced_source`, `flush_timestamped_source` | 424-505 |
+| `State::periodic_next`, `periodic_request`, `source_job` | `_ze_advanced_subscriber_periodic_query_handler` | 1000-1068 |
+| `State::next_out` over `next_of`, each record handed by `hand_drain` with the state let go | `deliver_and_flush`, `flush_sequenced_source`, `flush_timestamped_source` | 424-505 |
 | `out_sample` | `callback(sample, ctx)` | 428, 437 |
 | `out_miss` | `trigger_miss_handler_callbacks` | 409-421 |
 | `out_job` | `__unsafe_ze_advanced_subscriber_spawn_periodic_query` | 1076-1132 |
