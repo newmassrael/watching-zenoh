@@ -8,5 +8,5 @@ owner = "session-open-s1c-1216"
 # The api case's estimate; the client's and the peer's are section 6's. Its steps are OI-1a
 # to OI-1c, one commit each; the step is judged when the last of them lands.
 estimate = [500, 900]
-deletes = ["OpenHold", "LentBeside", "open::Written", "OpenHold::vacant", "OpenHold::place", "OpenHold::runtime", "OpenHold::listen_rows"]
+deletes = ["region::OpenHold", "region::LentRows", "open::PortsLent", "Written::Lent (region form)", "OpenHold::vacant", "OpenHold::place", "OpenHold::runtime", "OpenHold::listen_rows"]
 after = ["OI-1a", "OI-1b", "OI-1c"]

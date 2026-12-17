@@ -5,7 +5,8 @@ status = "not-started"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
-# The api case's estimate.
+# The api case's estimate. The hold stays where the tables take their memory on use, and with it
+# `Written::Lent`; what the lend hands back beside the engine (`LentBeside`) stays in both forms.
 estimate = [350, 500]
-deletes = ["OpenHold", "LentBeside", "open::Written"]
+deletes = ["region::OpenHold", "region::LentRows", "open::PortsLent", "Written::Lent (region form)"]
 after = ["OI-1b"]
