@@ -190,10 +190,22 @@ fn kept_text<'a>(
             Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         };
     }
-    kept_written(&read.text("#"), kept)
+    let mut sink = PieceSink::Kept {
+        kept: &mut *kept,
+        fits: true,
+    };
+    read.text("#").write(&mut sink);
+    if matches!(sink, PieceSink::Kept { fits: true, .. }) {
+        Ok(kept.as_str())
+    } else {
+        Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    }
 }
 
-/// `text` written into `kept`, refused as one past `MAX_LOCATOR_LEN` when it does not fit.
+/// `text` written into `kept`, refused as one past `MAX_LOCATOR_LEN` when it does not fit. The
+/// `tls/` link's texts alone: the read of every other scheme writes its own in place, so a build
+/// without the link is the code it was.
+#[cfg(feature = "link-tls")]
 fn kept_written<'k>(
     text: &wz_session_core::endpoint::EndpointText<'_>,
     kept: &'k mut wz_session_core::locator_directory::LocatorText,
