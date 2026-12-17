@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+WW-ROW documents: R5 is withdrawn on the measured read by place, WW-E's first step states what it waits for in SCE, and R4 and the read divide the face's send place.
+'''
+changes = '''
+- ww-u-row.md 6 and WW-ROW.toml: R5 withdrawn with the e2d 8.7 measurement (3e925ea266); DirectPlaced leaves the deletes.
+- ww-e-chart.md 6 E1: waits on SCE model translation (ADR 0156 2a to 2c); R4 and l3 FaceSite division paragraph.
+'''
+verification = '''
+- row_table, prose_dep_graph, reason_citation and soft_job rc0; documents only.
+- Kind: structural replacement design (register WW-ROW, WW-E).
+'''
+carry = '''
+- R4 after L7b lands.
+'''
