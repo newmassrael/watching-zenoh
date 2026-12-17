@@ -9235,6 +9235,8 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 count_local: false,
                 count_peers: true,
                 ask: Some(InterestName::whole(key)),
+                routed: false,
+                named: InterestName::whole("demo/f"),
                 schema: None,
             }),
         )
@@ -14519,6 +14521,8 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         count_local: false,
         count_peers: true,
         ask: None,
+        routed: false,
+        named: InterestName::whole("demo/f"),
         schema: None,
     })
 }
@@ -14761,6 +14765,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             count_local: false,
             count_peers: true,
             ask: None,
+            routed: false,
+            named: InterestName::whole("demo/f"),
             schema: None,
         }
         .retract(),
@@ -15117,6 +15123,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             count_local: false,
             count_peers: true,
             ask,
+            routed: false,
+            named: InterestName::whole("demo/f"),
             schema: None,
         })
     };
@@ -15188,6 +15196,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             count_local,
             count_peers: true,
             ask: Some(InterestName::whole("demo/f/c")),
+            routed: false,
+            named: InterestName::whole("demo/f"),
             schema: None,
         })
     };

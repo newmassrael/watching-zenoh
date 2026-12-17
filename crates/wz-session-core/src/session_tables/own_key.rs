@@ -470,12 +470,19 @@ pub enum RowAsk<'k, 's, C> {
     Listener(&'s mut Option<ListenerAsk<C>>),
     /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
     /// session's own entities and the peers' declarations count, how its Interest is named
-    /// (`None` for none), and the schema of its entity's encoding.
+    /// (`None` for none), and the schema of its entity's encoding. Beside the row, read by the
+    /// caller, which holds the faces and the groups: whether the Interest is asked only while
+    /// some peer of the session is a router (`routed`, as zenoh-pico's peer asks it), which the
+    /// caller reads under the declaration's take and leaves `ask` `None` where none is; and how
+    /// the key the caller handed names the key (`named`), which each group is asked by where
+    /// the filter's own declaration does not name it ([`DeclareOrder::interest_name`]).
     WriteFilter {
         plane: Plane,
         count_local: bool,
         count_peers: bool,
         ask: Option<InterestName<'k>>,
+        routed: bool,
+        named: InterestName<'k>,
         schema: Option<&'k [u8]>,
     },
 }
@@ -711,6 +718,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 count_peers,
                 ask: name,
                 schema,
+                ..
             } => {
                 let rules = self.declare_rules;
                 let filter = FilterAsk {
