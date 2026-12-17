@@ -4961,22 +4961,17 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     }
 }
 
-/// End the group's session the row `read` holds, which tells the group it leaves, and let its
-/// place go, with the records its join's walks handed out: the session's close. Under the
-/// session's lock, or with the engine owned whole, its stop's own sends through `held`, the hold
-/// of the row's send place (`Session::leave_group_row`).
+/// Let go of the group the row `read` holds, with the records its join's walks handed out: its
+/// session, which a leave's walk ended (`Session::leave_group_row`) or which ended before, and
+/// its transport go, and the row's word is taken back. The pump goes before the session's state,
+/// which owns what it reads (`DirectFace::let_go_owned`).
 #[cfg(feature = "group")]
-fn leave_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &mut RowRead<L, C, Abi>,
-    held: Option<GroupRowHold<'_, L, C, Abi>>,
 ) {
     let (rx, records) = read.parts_mut();
-    if let Some(pump) = rx.column.take_group() {
-        pump.leave(
-            #[cfg(feature = "reassembly-router")]
-            rx.router.as_mut(),
-            held,
-        );
+    if let Some(mut pump) = rx.column.take_group() {
+        pump.let_go();
         *records = RowRecords::Empty;
     }
 }
@@ -6516,10 +6511,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = pump.due_ms(pump.now_ms());
     }
 
-    /// Let go of the link's receive half with the face owned whole, and leave the group whose
-    /// session the row holds: the engine's drop. The parts in the face's place stay until the
-    /// face's own drop, after the session's end of its links, which closes the link through them
-    /// and retires what its session counted through its actions.
+    /// Let go of the link's receive half with the face owned whole, and of the group the row
+    /// holds, which the session's close or its drop left first (`Session::leave_group_rows`): the
+    /// engine's drop. The parts in the face's place stay until the face's own drop, after the
+    /// session's end of its links, which closes the link through them and retires what its
+    /// session counted through its actions.
     pub(super) fn let_go_owned(&mut self) {
         // Owned whole, the face's slot is free: the take finds no holder, and lends the slot's
         // holder the row whose words it writes.
@@ -6528,11 +6524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let slot = &mut held.0;
         face.let_go_receive(slot);
         #[cfg(feature = "group")]
-        {
-            // SAFETY: the face owned whole, so is the session: no other thread reaches it.
-            let key = unsafe { PlaceKey::held() };
-            leave_group(slot, face.group_place(key));
-        }
+        let_group_go(slot);
     }
 }
 
@@ -11471,27 +11463,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller
-    /// holds: the row's send place held and the session, as a send on the row takes
-    /// them, so the stop's own sends (a batch window's open frames, then the Close) leave through
-    /// that place, behind whatever another holder sends there. Out of line: a turn that finds the
-    /// session closed before its step and one that finds it closed after, and the close's walk of
-    /// the rows, leave through this one body.
+    /// holds: a step of the row whose stop is asked, the walk every step of the row is
+    /// (`Self::step_group`), whose begin tells the group it leaves, and the group let go of after
+    /// it. A stop owes its own sends (a batch window's open frames, then the Close), so the step
+    /// waits for the row's send place before the session's lock, as every send on the row takes
+    /// them, and they leave behind whatever another holder sends there. Out of line: a turn that
+    /// finds the session closed before its step and one that finds it closed after, and the
+    /// close's walk of the rows, leave through this one body.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn leave_group_row(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         #[cfg(test)]
         self.takes.group_leave_waits.fetch_add(1, Ordering::Relaxed);
-        #[cfg(not(wz_one_lock))]
-        let held = self.group_row_place(face);
-        let _core = self.lock();
-        #[cfg(wz_one_lock)]
-        let held = face.group_place(PlaceKey::under(&_core.0));
-        leave_group(slot, held);
+        let stopped = slot
+            .rx()
+            .column
+            .group()
+            .map(super::group::GroupPump::ask_stop);
+        if let Some(now_us) = stopped {
+            let _ = self.step_group(face, slot, core::num::NonZeroUsize::MIN, now_us, now_us);
+        }
+        let_group_go(slot);
     }
 
-    /// Leave each group whose session a row holds at the session's close, before the close takes
-    /// the session's lock: each row's slot taken in the reader's seat, and the row left as its
-    /// read would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read
+    /// Leave each group whose session a row holds at the session's close, or at the drop of a
+    /// session never closed, before either takes the session's lock: each row's slot taken in the
+    /// reader's seat, and the row left as its read would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read
     /// leaves the rows, finding the session closed after its step (`Session::look`). A session a
     /// step closed and let go of already (`EngineHalf::released`) has no group to leave.
     #[cfg(feature = "group")]

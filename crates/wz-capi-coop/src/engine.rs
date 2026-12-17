@@ -26925,6 +26925,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place is given back, which a session never closed has not done yet.
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.clear();
+        // A session never closed leaves its groups as its close would, each through its row's
+        // step; a closed one left them at its close.
+        #[cfg(feature = "group")]
+        self.leave_group_rows();
         // The one link's session holds handles of the state's cells: it goes first (`direct`).
         for face in self.direct.made_mut() {
             face.let_go_owned();

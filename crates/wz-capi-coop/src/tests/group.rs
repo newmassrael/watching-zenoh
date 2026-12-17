@@ -1667,6 +1667,36 @@ fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
     }
 }
 
+/// A member dropped with no close leaves its group as a close does, with one Close, which its
+/// row's step whose stop is asked writes (`Session::leave_group_row`). CONTROL: no Close before
+/// the drop. No read task runs, so only the drop steps the row. Turned red by a drop that lets the
+/// group go with no leave (`Session::leave_group_rows` not called at the drop), or a leave that
+/// sends nothing.
+#[test]
+fn a_member_dropped_with_no_close_leaves_its_group_with_a_close() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
+    assert_eq!(closes(), 0, "CONTROL: no Close before the drop");
+    drop(member);
+    assert_eq!(closes(), 1, "the drop left the group with its Close");
+}
+
 /// A JOIN asked while another thread holds the group's row's send place waits for that place and
 /// leaves once the holder lets go of it, once, and the call takes nothing of the session: no JOIN is
 /// on the wire while the place is held, exactly one after it, and none owed behind it. CONTROL: the

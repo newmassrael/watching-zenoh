@@ -1709,9 +1709,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 .unwrap_or(core::num::NonZeroUsize::MIN);
             // SAFETY: the plane is read by the group's session in its row of the read slots'
             // table, which the session's close leaves (`Session::leave_group_rows`), a read that
-            // holds the row leaves once it finds the session closed, and the engine's drop leaves
-            // first (`DirectFace::let_go_owned`), before the session's state, which owns the plane,
-            // is dropped.
+            // holds the row leaves once it finds the session closed, and the engine's drop lets go
+            // of first (`DirectFace::let_go_owned`), before the session's state, which owns the
+            // plane, is dropped.
             #[cfg(feature = "queryable")]
             let plane = unsafe { self.plane.share() };
             let part = GroupRowPart::new(
@@ -4266,7 +4266,8 @@ impl<
 
     /// Whether a step at the reading `now_us` of the session's clock makes a send of its own, the
     /// session's beacon (its first one or one an interval after the last) or the end of its
-    /// keep-alive tick: the step whose own sends the read holds
+    /// keep-alive tick, or, where its stop is asked, the stop's (a batch window's open frames, then
+    /// the Close): the step whose own sends the read holds
     /// the group's row's send place for (`Session::step_group`). A due a member's JOIN re-armed
     /// owes no send, so the read waits behind no holder of the place for each beacon of a member.
     /// Read off the session the slot alone reaches.
@@ -4275,7 +4276,15 @@ impl<
         self.place()
             .step
             .as_ref()
-            .is_some_and(|step| step.owes_sends(now_ms))
+            .is_some_and(|step| self.row.slot.row().cells().stop.get() || step.owes_sends(now_ms))
+    }
+
+    /// Ask the session the slot holds to stop at its next step, which tells the group it leaves
+    /// (`GroupStep::begin`): what a leave asks before it walks the row. The reading of the
+    /// session's clock the leave's step is made at.
+    pub(super) fn ask_stop(&self) -> u64 {
+        self.row.slot.row().cells().stop.set(true);
+        self.clock().now_us()
     }
 
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds
@@ -4439,47 +4448,6 @@ impl<
     pub(super) unsafe fn take_lent<H>(&mut self) -> Option<H> {
         // SAFETY: by the caller.
         unsafe { self.lent.take() }
-    }
-
-    /// End the group's session by its stop, the begin of a step whose stop is asked
-    /// (`GroupStep::begin`), which tells the group it leaves, reads nothing and ends its members'
-    /// chains in `reasm`, the Router of the group's face (`reassembly-router`, its policy on), or
-    /// else in the members' own buffers in the group's row. A slot whose session ended already has
-    /// nothing to tell. The stop's own sends (a batch window's open frames, then the Close) leave
-    /// through `held`, the hold of the group's row's send place its caller took before the
-    /// session's lock; with none, the place holds no group's send part.
-    pub(super) fn leave<H: HeldRow>(
-        mut self,
-        #[cfg(feature = "reassembly-router")] mut reasm: Option<&mut SessionReassembly>,
-        held: Option<H>,
-    ) {
-        if !self.holds_session() {
-            return;
-        }
-        self.row.slot.row().cells().stop.set(true);
-        let most = self.row.most;
-        let now_us = self.clock().now_us();
-        // The stop leaves the end in the join's cells, where the face takes it
-        // (`GroupFace::take_outcome`). It reads nothing, so its hand lets every event go.
-        if let Some(now_ms) = self.walk_begins(
-            #[cfg(feature = "reassembly-router")]
-            reasm.as_deref_mut(),
-            most,
-            now_us,
-            now_us,
-        ) {
-            let _ = self.reads(
-                #[cfg(feature = "reassembly-router")]
-                reasm.as_deref_mut(),
-                held,
-                Begin(now_ms, &mut wz_session_core::driver_loop::Unread),
-            );
-            self.walk_ends(
-                #[cfg(feature = "reassembly-router")]
-                reasm,
-            );
-        }
-        self.take_due_back();
     }
 }
 
@@ -6400,7 +6368,7 @@ mod place_tests {
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
     }
 
-    /// The stop of the session a place holds (`GroupPump::leave`), a step whose stop the join's
+    /// The stop of the session a place holds (`Session::leave_group_row`), a step whose stop the join's
     /// cells ask, sends the group its Close and no beacon, reads nothing, releases the link and
     /// leaves the end in the join's cells, and a place that holds no session stops nothing. Turned
     /// red by a stop that beacons or reads (`GroupStep::begin` making its sends beside the stop),
