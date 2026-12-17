@@ -8046,6 +8046,72 @@
       "carry_forward_bullets": [
         "TB-4; the object_pool_doors and programs integration targets run with the lane."
       ]
+    },
+    "Round 6206": {
+      "decision_summary": "Repay the multi-thread integration target red: pico's no-transport code is a test constant only the one-thread tests read.",
+      "changes_bullets": [
+        "TRANSPORT_NOT_AVAILABLE in tests/it session_check.rs is gated on link-tcp and not multi-thread, as RX_FAILED and TX_FAILED are."
+      ],
+      "verification_bullets": [
+        "wz-capi-pico default form clippy --all-targets rc0 including the it target; static gates rc0.",
+        "Kind: defect fix (attributed to fdc9835674)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6207": {
+      "decision_summary": "Structural replacement T-BYTES step 4: an owned slice or string lies in its own four words as one piece, loaned as the value itself, as zenoh-pico lays them.",
+      "changes_bullets": [
+        "ByteBuf::kept, text_of and store_kept; owned bytes facts release their run; from_slice and from_string move the words into the payload; ABI meaning record.",
+        "Deleted old bodies: HeldRun (of_buf, joined, text, store_shared), payload_over, the boxed store_run, free_run."
+      ],
+      "verification_bullets": [
+        "bytes, heap refusal, owned rows and rule, string array, encoding and scout tests 113 and 111 passed; clippy default, query-off and lib forms rc0; static gates 19 rc0.",
+        "Kind: structural replacement step (register TB-4)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TB-5; the it and object_pool_doors targets."
+      ]
+    },
+    "Round 6208": {
+      "decision_summary": "Structural replacement T-BYTES step ADV-B: a held advanced sample lends its parts as a reply does, through one shared body, so the flat copies leave the C library.",
+      "changes_bullets": [
+        "bytes::lend_runs lends a one-piece part in place and lays a part spread over chunks in one block; get::lend_parts calls it; hand_adv_sample builds over view_over; ABI meaning record for the fragments policy.",
+        "Deleted from the C library: WalkedSample::flat, copy_whole, lend_area's advanced use, get::read_part (view_over stays as the one body over lent parts)."
+      ],
+      "verification_bullets": [
+        "bytes, get, pubsub and advanced tests 108, ext-pubsub walked 2 passed; clippy of three capi-pico forms and ext-pubsub rc0; static gates 19 rc0.",
+        "Kind: structural replacement step (register ADV-B)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "an integration test that hands a held sample spread over chunks through a live session."
+      ]
+    },
+    "Round 6209": {
+      "decision_summary": "Repay the multilink test build red: a departed place's sets are walked in the test only where the build walks them.",
+      "changes_bullets": [
+        "The test walks a departed place through standing, the one walk every build carries since PR-1, so the assertion holds in every form; it merges PR-1's work commit."
+      ],
+      "verification_bullets": [
+        "the test passes in a form without push and in one with it; clippy --all-targets rc0; static gates rc0.",
+        "Kind: defect fix (attributed to 927bf22436 meeting d84e5eefa3)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
