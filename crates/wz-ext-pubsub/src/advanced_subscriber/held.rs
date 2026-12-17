@@ -23,13 +23,13 @@ use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::byte_run::RunRef;
 
 use super::state::sn_follows;
-use super::walked::WalkedSample;
 use crate::advanced_cache::chunks::{
     lent_table, read_record, write_record, CacheTable, Chain, RecordRuns, CHUNK_BYTES,
 };
 #[cfg(feature = "advanced-history")]
 use crate::sample_head::Head;
 use crate::sample_head::{HeadIn, HEAD_BYTES};
+use crate::walked::WalkedSample;
 
 // A record's first chunk, at these offsets.
 /// The record after this one in its source's chain ([`Chain`]), where a cache's sample keeps its
@@ -295,13 +295,6 @@ impl Held {
         *chain = Chain::default();
     }
 
-    /// Keep `sample` apart from every chain, held by the token answered: `None` when the table
-    /// has too few chunks free.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn keep(&mut self, sample: &WalkedSample<'_>) -> Option<Kept> {
-        self.place(sample).map(Kept)
-    }
-
     /// Let the record `kept` holds go.
     pub(crate) fn let_go(&mut self, kept: Kept) {
         self.give(kept.0);
@@ -310,24 +303,18 @@ impl Held {
     /// The record of `chain` at `id`, read where it lies for as long as the chain is borrowed: a
     /// test's look at what a chain holds, as the machine reads a record only as it hands it on.
     #[cfg(test)]
-    pub(crate) fn chained<'c>(&self, _chain: &'c Chain, id: ChunkId) -> Option<HeldRuns<'c>> {
-        self.runs(id)
+    pub(crate) fn chained<'c>(&self, _chain: &'c Chain, id: ChunkId) -> Option<RecordRuns<'c>> {
+        let chunks: ChunkSpan<'c> = self.chunks;
+        let key = get_u32(chunks.bytes(id), R_KEY) as usize;
+        read_record(chunks, id, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key)
     }
 
     /// The record `kept` holds, read where it lies for as long as the token is borrowed: its
     /// holder's alone, so it is read with nothing else held.
-    pub(crate) fn read<'k>(&self, kept: &'k Kept) -> Option<HeldRuns<'k>> {
-        self.runs(kept.0)
-    }
-
-    /// The record `id`, read where it lies, for as long as its caller's borrow of what holds it.
-    // Out of line: a chain's record and a kept one are read through this one body, where the
-    // machine's walk, an outlet's pass and its drain each read one.
-    #[inline(never)]
-    fn runs<'r>(&self, id: ChunkId) -> Option<HeldRuns<'r>> {
-        let chunks: ChunkSpan<'r> = self.chunks;
-        let key = get_u32(chunks.bytes(id), R_KEY) as usize;
-        read_record(chunks, id, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key).map(HeldRuns)
+    pub(crate) fn read<'k>(&self, kept: &'k Kept) -> Option<RecordRuns<'k>> {
+        let chunks: ChunkSpan<'k> = self.chunks;
+        let key = get_u32(chunks.bytes(kept.0), R_KEY) as usize;
+        read_record(chunks, kept.0, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key)
     }
 }
 
@@ -336,69 +323,11 @@ fn word(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// A record held back, read where its chain lies: its header and where each part lies.
-pub(crate) struct HeldRuns<'r>(RecordRuns<'r>);
-
-impl HeldRuns<'_> {
-    /// The record as a sample a subscriber hands on, each part lent where it lies along its chain.
-    // Out of line: the machine's walk of a source's chain and an outlet's pass each read a held
-    // record as a sample, and the sample is laid field by field.
-    #[inline(never)]
-    pub(crate) fn sample(&self) -> WalkedSample<'_> {
-        let RecordRuns {
-            head,
-            keyexpr,
-            schema,
-            payload,
-            attachment,
-        } = &self.0;
-        WalkedSample {
-            lent: None,
-            keyexpr: keyexpr.run(),
-            payload: payload.run(),
-            kind: head.kind,
-            encoding: head
-                .encoding
-                .map(|packed_id| (packed_id, head.schema.map(|_| schema.run()))),
-            attachment: head.attachment.map(|_| attachment.run()),
-            source_info: head.source_info.as_ref(),
-            timestamp: head
-                .timestamp
-                .as_ref()
-                .map(|stamp| (stamp.time, stamp.zid_prefix())),
-            qos: head.qos,
-            reliability: head.reliability,
-        }
-    }
-}
-
-/// A record kept apart from every source's chain, held by this token alone: what an entry walked
-/// from inside a walk, a recovered reply or a token's key is kept as until its holder is done with
-/// it. Read only through it ([`Held::read`]) and let go of by giving it up ([`Held::let_go`]).
+/// A record kept apart from every source's chain, held by this token alone: what a drain took out
+/// of its source's chain, until its host handed it on. Read only through it ([`Held::read`]) and
+/// let go of by giving it up ([`Held::let_go`]).
 #[must_use = "a kept record is let go of, or its chunks stay taken"]
 pub(crate) struct Kept(ChunkId);
-
-impl Kept {
-    /// The token as the word a get's ask carries it in ([`wz_capi_port::column::AskOn::Key`]).
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn into_word(self) -> usize {
-        ChunkId::word_of(Some(self.0)) as usize
-    }
-
-    /// The token [`Self::into_word`] made `word` of.
-    ///
-    /// # Safety
-    /// `word` was made of a token by [`Self::into_word`], and is made a token again once.
-    #[cfg(feature = "engine-host")]
-    pub(crate) unsafe fn of_word(word: usize) -> Self {
-        // The word is a `u32`, as `Self::into_word` made it.
-        match ChunkId::of_word(word as u32) {
-            Some(id) => Self(id),
-            // SAFETY: the caller's: the word was made of a chunk, so it is not none's.
-            None => unsafe { core::hint::unreachable_unchecked() },
-        }
-    }
-}
 
 /// Which number of its records orders what one source holds: a sample's sequence number, or its
 /// timestamp's time.
@@ -472,7 +401,7 @@ mod tests {
     type Parts = (Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
     /// The sample `runs` reads, its parts copied whole.
-    fn parts_of(runs: &HeldRuns<'_>) -> Parts {
+    fn parts_of(runs: &RecordRuns<'_>) -> Parts {
         let sample = runs.sample();
         let mut whole = alloc::vec![0u8; sample.whole_len()];
         let view = sample.copy_whole(&mut whole);
@@ -703,7 +632,7 @@ mod tests {
         let mut span = Span::of(4);
         let mut held = span.held();
         let sample = WalkedSample::of_reply(&reply).expect("a Put reply");
-        let kept = held.keep(&sample).expect("room for the record");
+        let kept = held.place(&sample).map(Kept).expect("room for the record");
         let (key, payload, attachment, schema) =
             parts_of(&held.read(&kept).expect("the record reads back"));
         assert_eq!(key, b"demo/k");
@@ -715,32 +644,5 @@ mod tests {
             WalkedSample::of_reply(&ReplyRef::new(1, "demo/k", ReplyKind::Err, &[])).is_none(),
             "an error reply holds no sample"
         );
-    }
-
-    /// A token made a word and back holds the same record, read through it. Turned red by a word
-    /// that names another chunk than the token's.
-    #[cfg(feature = "engine-host")]
-    #[test]
-    fn a_token_made_a_word_and_back_holds_its_record() {
-        let mut span = Span::of(4);
-        let mut held = span.held();
-        // The first chunk is taken and given back, so the token below names another than the first.
-        let first = held
-            .keep(&WalkedSample::of(&numbered(2).record()))
-            .expect("room for the record");
-        let other = held
-            .keep(&WalkedSample::of(&numbered(4).record()))
-            .expect("room for the record");
-        held.let_go(first);
-        let kept = held
-            .keep(&WalkedSample::of(&numbered(3).record()))
-            .expect("room for the record");
-        // SAFETY: the word was made of the token just above, and is made a token again once.
-        let back = unsafe { Kept::of_word(kept.into_word()) };
-        let (_, payload, _, _) = parts_of(&held.read(&back).expect("the record"));
-        assert_eq!(payload, [3]);
-        held.let_go(back);
-        held.let_go(other);
-        assert_eq!(held.free(), 4);
     }
 }

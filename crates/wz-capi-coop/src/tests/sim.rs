@@ -656,11 +656,9 @@ impl NetState {
             DriveHandle::Socket { handle, room } => {
                 self.finds_ready(&held_wait(WaitOn::Socket(handle), room))
             }
-            DriveHandle::Room { handle } => self.finds_ready(&LinkWait {
-                on: WaitOn::Socket(handle),
-                input: false,
-                room: true,
-            }),
+            DriveHandle::Room { handle } => {
+                self.finds_ready(&LinkWait::room(WaitOn::Socket(handle)))
+            }
             DriveHandle::Wake { handle } => {
                 self.finds_ready(&LinkWait::input(WaitOn::Wake(handle)))
             }
@@ -1816,10 +1814,10 @@ struct SetHeld {
     not(feature = "close-scope-link")
 ))]
 fn held_wait(on: WaitOn, room: bool) -> LinkWait {
-    LinkWait {
-        on,
-        input: true,
-        room,
+    if room {
+        LinkWait::input_or_room(on)
+    } else {
+        LinkWait::input(on)
     }
 }
 

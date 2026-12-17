@@ -98,9 +98,9 @@ pub const HAS_EVENTS: u8 = 1 << 3;
 /// host sets the bits of the instruments it was built with.
 ///
 /// The bits are the declaration's (`observation_bit` of each capability in `deploy/wz-config.toml`),
-/// generated into `feature_bits_generated.rs` and bound to names here, so the layout's promise and
-/// the capability it names are one fact in one place and `wz_config.py --check` fails a bit that
-/// was changed in one and not the other.
+/// made into `feature_bits_generated.rs` of the build's output directory by the build script and
+/// bound to names here, so the layout's promise and the capability it names are one fact in one
+/// place: a bit changed in the declaration is the bit every build compiles.
 pub mod feature_bits {
     use crate::feature_bits_generated as generated;
 
@@ -1485,7 +1485,7 @@ mod tests {
     /// feature: each is in the word exactly when it is on.
     #[test]
     fn a_crates_features_word_follows_the_features_the_crate_has() {
-        let word = crate::built_feature_bits!();
+        let word = built_feature_bits!();
         assert_eq!(
             word & feature_bits::RESOURCE_SNAPSHOT != 0,
             cfg!(feature = "resource-snapshot")

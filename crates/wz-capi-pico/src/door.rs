@@ -409,6 +409,7 @@ unsafe fn declare_entity(
                     zs,
                     keyexpr,
                     crate::session::OnClosed::Refuse,
+                    crate::session::Told::of_keyed(facts.keyed),
                     #[cfg(feature = "entity-link-table")]
                     (facts.gated_kind(), &mut set),
                 )

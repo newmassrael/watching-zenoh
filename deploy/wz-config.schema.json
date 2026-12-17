@@ -74,6 +74,18 @@
               "x-zext-mutability": "hot",
               "x-zext-wire": "visible"
             },
+            "send-without-link": {
+              "description": "What a client's write tells its program where its link failed it: a put, a delete, a publisher's put or a get whose link was gone or failed the write, and the flush or the stop of a batch window whose link failed what it held, where no other link or group took it.",
+              "enum": [
+                "refuse",
+                "accept"
+              ],
+              "default": "refuse",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "declaration-sync-pacing": {
               "description": "How a node tells the peer of a link that comes up the declarations it holds.",
               "enum": [

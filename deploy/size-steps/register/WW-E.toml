@@ -1,9 +1,9 @@
 title = "one transport chart: a link and its session one machine, its deadlines its states"
-design = "docs/size/win-design/win-wire.md"
-section = "5"
+design = "docs/size/steps/ww-e-chart.md"
+section = "6"
 status = "not-started"
-families = ["transport", "platform", "peers"]
-cases = ["pico-api-coop-nostd"]
-owner = "unowned"
-estimate = [3200, 5390]
-deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "SessionActionsBinding", "HandshakeDeadlineTracker", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial"]
+families = ["transport", "peers", "lease", "platform"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "link-slots"
+estimate = [2570, 4680]
+deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "UnicastLink::input", "UnicastLink::walk_on", "FaceLife::input", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial", "LinkSupervisor::put_dial", "TransportTimers::read_due", "drive::lease_deadlines", "drive::keepalive_deadlines"]

@@ -1,10 +1,11 @@
-title = "one standing wait set: each row writes its entry, the read waits with nothing held"
-design = "docs/size/steps/peer-proportion.md"
-section = "9.9"
+title = "a link's life told where its events happen: the read looks at no life"
+design = "docs/design/read-life-by-events.md"
+section = "4"
 status = "not-started"
 families = ["read-turn"]
-cases = ["*"]
+cases = ["pico-api-coop-nostd"]
 owner = "l3-readturn"
-# l3-W1 to l3-W3 together: the gathering goes in the first, the look's split may span the next two.
-estimate = [900, 5300]
-deletes = ["link_wait", "LinkSupervisor::idle_wait", "LinkSupervisor::seen", "tell_found", "WaitRoom", "Session::look", "SessionState::look", "carry_look"]
+# Judged whole once L1 to L5 have landed; each step is a row of its own and lands as it is ready.
+estimate = [9000, 11000]
+deletes = ["Session::look", "Session::face_look", "LookOf", "LinkTurn", "Session::look_input", "Session::carry_look", "DirectFace::begin_look", "DirectFace::step_look", "SessionState::look", "Session::session_turn", "Session::tell_found"]
+after = ["l3-W1-L1", "l3-W1-L2", "l3-W1-L3", "l3-W1-L4", "l3-W1-L5"]

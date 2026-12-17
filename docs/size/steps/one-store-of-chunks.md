@@ -245,3 +245,38 @@ shared class. About 300 bytes for that RAM does not pass the judgement of a whol
 `deploy/size-steps/register/WW-H.toml` states it, and `WW-H1` and `WW-H2` carry what landed.
 The heap area of api-coop-nostd stays above 3,200 by this structure. What is left of it is read
 again, owner by owner, in `docs/size/steps/one-give-of-objects.md`.
+
+## 10. The verdict of steps 1 to 4
+
+Read on 2026-12-17 whole, the tip of step 4 (49e90ef42c) against the commit before step 1
+(dd18a6457f), no merge between, in the four images: nostd +240 (text +256, rodata -16), pdef -88,
+api +496 (text +512, rodata -16), ship -584; RAM 0 in each. nostd and api grow, so by the rule of
+a whole replacement (its cell less, no old path beside the new) the replacement fails its verdict,
+and what grew is its debt, `deploy/size-steps/register/WW-H3.toml`.
+
+The bodies, by symbol (the explain report, which counts an inlined body with its owner, was not
+read at this tip). `chunks` moved from `wz_session_core` to `wz_heap` whole, its bodies byte for
+byte, so its rows are left out.
+
+| body | nostd | api | pdef | in the heap cell |
+|---|---:|---:|---:|---|
+| `SharedChunks::take_place`, `give_place` (new) | +244 | +400 | +402 | yes |
+| `LentByteCells::claim` (now inline, a take of the class) | -147 | -148 | -148 | yes |
+| `link_cells`' `lent_head`, `heap_head`, `give_back`, `let_go`, `release` | -20 | -20 | +3 | yes |
+| `object_slot::Lender::give_back`, `lend_into` | | -149 | | yes |
+| heap cell | +77 | +83 | +257 | |
+| `drive::fragment_in_face` and its walk's closure, now out of line | +280 | +250 | | no |
+| `MemberRejoin::hand`'s walk's closure, now out of line | | +351 | | no |
+| `group_step`, `StepReads`, `RejoinPair::fragment` | | +99 | | no |
+| `bounded::Placer::cells_record`, `drop_row` | +32 | +57 | | no |
+| a link's drop (`LinkBody`), `slotted`, `place_session`, the rest | -144 | -384 | -302 | no |
+| total | +245 | +456 | -45 | |
+
+So the heap cell itself grows by the free list's take and give over the claims they deleted (+77
+nostd, +83 api), and the rest is its callers: where a rejoin claims its buffer (`fragment_in_face`
+for a face, `MemberRejoin` for a group's member), the claim's take is now inline and the walk of
+the rejoined message moved out into a closure of its own, about 280 B in nostd and 600 in api.
+Taking the claim out of line again was tried and grew the callers more (api +432 over its parent),
+so the debt is the walk's place, not the claim's. Steps 1 and 2 measured +864 nostd and +968 api
+at their tip; if that tip is read against the same base, step 3 (`WW-H2`, the link cell's
+one-word claim) took about 620 nostd and 470 api back.

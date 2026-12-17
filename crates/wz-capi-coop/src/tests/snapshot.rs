@@ -494,7 +494,8 @@ fn a_cancelled_snapshot_ends_without_a_step() {
 }
 
 /// A snapshot whose link goes ends with it, long before its deadline: the peer that owed its
-/// DeclFinal is gone.
+/// DeclFinal is gone. A client answers its peer's Close and stands closing until its closing
+/// wait ends, so the reads spend their waits on the clock and the leg ends within that wait.
 #[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_snapshot_ends_with_its_link() {
@@ -510,9 +511,16 @@ fn a_snapshot_ends_with_its_link() {
             router.seen(|s| s.interests) == before + 1
         });
         router.send(Command::Close);
+        let closed_at = sim.clock().now_us();
+        sim.spend_idle_waits();
         sim.reads_until(&engine, "the leg to end with the link", || {
             leg.lock().unwrap().ended
         });
+        let took_us = sim.clock().now_us() - closed_at;
+        assert!(
+            took_us < 1_000_000,
+            "the leg ended {took_us} us after the Close, not with the link"
+        );
         assert!(leg.lock().unwrap().replies.is_empty());
     });
 }
