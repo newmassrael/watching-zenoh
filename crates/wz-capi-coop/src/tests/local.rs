@@ -400,7 +400,7 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
                 .entity_id_of(subscriber)
                 .expect("the subscriber stands"),
         );
-        let row = wz_session_core::session_tables::DeclaredRow::from_bits(subscriber.bits())
+        let (row, _) = wz_session_core::session_tables::DeclaredRow::in_word(subscriber.bits())
             .expect("the subscriber's word names its row");
         let row_word = u64::from(row.row.get());
         let listener = engine
