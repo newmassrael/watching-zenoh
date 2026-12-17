@@ -367,7 +367,6 @@ mod tests {
                 &local,
                 acceptor_link,
                 SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
-                CoopTime::new(&runtime),
                 config(SessionRole::Acceptor),
                 |_| {},
             );
@@ -384,7 +383,6 @@ mod tests {
                 &local,
                 initiator_link,
                 SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-                CoopTime::new(&runtime),
                 config(SessionRole::Initiator),
                 |_| {},
             );

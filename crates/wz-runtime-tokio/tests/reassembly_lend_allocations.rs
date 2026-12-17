@@ -107,7 +107,7 @@ impl BoxedLinkDriver for Recorder {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 const KEY: &str = "home/reassembled";

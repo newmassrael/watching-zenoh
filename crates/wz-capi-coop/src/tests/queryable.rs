@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
+use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
@@ -59,7 +59,12 @@ pub(super) fn reply_own<L: CoopLinks + 'static>(
     payload: &[u8],
 ) -> Result<(), ReplyError> {
     let key = query.keyexpr;
-    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
+    engine.reply_query(
+        row,
+        key,
+        &AnswerParts::keyed(key, payload).into(),
+        wz_session_core::query_sink::ReplyFrom::default(),
+    )
 }
 
 /// Answer the kept query `row` names, whose key is `key`, with `payload` under it.
@@ -69,7 +74,12 @@ fn reply_kept(
     key: &str,
     payload: &[u8],
 ) -> Result<(), ReplyError> {
-    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
+    engine.reply_query(
+        row,
+        key,
+        &AnswerParts::keyed(key, payload).into(),
+        wz_session_core::query_sink::ReplyFrom::default(),
+    )
 }
 
 /// The router's query is answered by the session's queryable, and the Final follows the reply.
@@ -1915,7 +1925,12 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
                 } else {
                     AnswerParts::keyed(key, &[0x5a; 512])
                 };
-                let answer = engine.reply_query(row, key, &answer.into());
+                let answer = engine.reply_query(
+                    row,
+                    key,
+                    &answer.into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                );
                 let refused = answer.is_err();
                 made.push((unwritable, answer));
                 if refused {
@@ -2011,6 +2026,7 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
                     held,
                     "demo/k/a",
                     &AnswerParts::keyed("demo/k/a", b"later").into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
                 )
                 .expect("a reply on a link with room");
         }
@@ -2070,6 +2086,7 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
                 held,
                 "demo/out/a",
                 &AnswerParts::keyed("demo/out/a", &[0x5a_u8; 512][..]).into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
             );
             let refused = answer.is_err();
             made.push(answer);
@@ -2155,6 +2172,7 @@ fn an_answer_takes_no_slot_of_the_plans() {
                 held,
                 "demo/slot/kept",
                 &AnswerParts::keyed("demo/slot/kept", b"later").into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("a reply on a link with room");
         engine.release_query(held);
@@ -2225,6 +2243,7 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
                 held,
                 "demo/wait/a",
                 &AnswerParts::keyed("demo/wait/a", &[0x5a_u8; 512][..]).into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(
                 answer,
@@ -2439,10 +2458,13 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
             gone.upgrade().is_none(),
             "closed, the session is reached by nothing"
         );
-        let mut answered = false;
-        let refused = engine.answer_query(held, "demo/p/a", &mut |_out| answered = true);
+        let refused = engine.reply_query(
+            held,
+            "demo/p/a",
+            &wz_session_core::query_sink::AnswerParts::keyed("demo/p/a", b"late").into(),
+            wz_session_core::query_sink::ReplyFrom::default(),
+        );
         assert_eq!(refused, Ok(()), "a closed session refuses nothing");
-        assert!(!answered, "a query of a closed session answers nothing");
         assert_eq!(
             EngineHold::holders(&engine),
             1,
@@ -2751,7 +2773,14 @@ fn reply_beside<L: CoopLinks + 'static>(
 ) -> Result<(), ReplyError> {
     std::thread::scope(|scope| {
         scope
-            .spawn(|| engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into()))
+            .spawn(|| {
+                engine.reply_query(
+                    row,
+                    key,
+                    &AnswerParts::keyed(key, payload).into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                )
+            })
             .join()
             .expect("the replying thread returns")
     })
@@ -2942,7 +2971,12 @@ fn reply_under<L: CoopLinks + 'static>(
     key: &str,
     payload: &[u8],
 ) -> Result<(), ReplyError> {
-    engine.reply_query(row, query_key, &AnswerParts::keyed(key, payload).into())
+    engine.reply_query(
+        row,
+        query_key,
+        &AnswerParts::keyed(key, payload).into(),
+        wz_session_core::query_sink::ReplyFrom::default(),
+    )
 }
 
 /// The replies of one query among several, in the order the router heard them: the request id of
@@ -3103,7 +3137,12 @@ fn an_err_answer_leaves_as_its_querys_err_in_its_callback_and_by_its_keep() {
             reply_own(engine, query, row, b"put").expect("a reply on the query's own key");
             let err = wz_session_core::query_sink::ErrParts::new(None, None, b"in-turn");
             engine
-                .reply_query(row, query.keyexpr, &err.into())
+                .reply_query(
+                    row,
+                    query.keyexpr,
+                    &err.into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                )
                 .expect("an Err answer in the callback");
             *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
@@ -3117,7 +3156,12 @@ fn an_err_answer_leaves_as_its_querys_err_in_its_callback_and_by_its_keep() {
         let held = kept.lock().unwrap().take().expect("the kept query");
         let err = wz_session_core::query_sink::ErrParts::new(None, None, b"kept");
         engine
-            .reply_query(held, "demo/err/a", &err.into())
+            .reply_query(
+                held,
+                "demo/err/a",
+                &err.into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            )
             .expect("an Err answer by the keep");
         engine.release_query(held);
         sim.steps_until(&engine, 0, "the final", || {

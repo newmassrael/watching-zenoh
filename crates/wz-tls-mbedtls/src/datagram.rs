@@ -398,7 +398,7 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
 
     const LINK: DatagramLink = SEALED;
 
-    const CARRIED: bool = S::CARRIED;
+    type Carried = S::Carried;
 
     const IPV6: bool = S::IPV6;
 
@@ -839,7 +839,7 @@ where
 
     const LINK: DatagramLink = SEALED;
 
-    const CARRIED: bool = S::CARRIED;
+    type Carried = S::Carried;
 
     const IPV6: bool = S::IPV6;
 
@@ -1056,6 +1056,7 @@ mod tests {
             type Waits = wz_runtime_coop::session_drive::NoWaits;
         }
         type Net = ();
+        type Carried = wz_runtime_coop::erased_socket::Present;
 
         fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
             Err(())

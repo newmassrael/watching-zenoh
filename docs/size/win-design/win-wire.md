@@ -318,6 +318,22 @@ socket), and `LinkPlace`'s two makers, which become one that takes the framing. 
 commits: the tests of the datagram link restated over the one flow's makers (they compile on both,
 the old makers kept as wrappers); then the flow and the deletes in one commit.
 
+**As built.** The table above is what was read before the step; the flow differs from it in five parts.
+
+| part | as built | why |
+|---|---|---|
+| the kind's state | `FlowKind`, one variant a flow, in place of a `Datagram` arm of `StreamFraming`. Each variant holds its state through `Carry` (`Present`, `Absent`), which every socket type states of itself and a place composes: a flow the place carries none of is a variant of no value | a field beside the framing would be a byte of every stream link's RAM for a datagram's peer, and a framing that says `Datagram` would hold a stream's close and sieve state for it. A link over one flow lays out that flow alone, with no tag |
+| errors | one `FirstError` for both: `rx_error` and `tx_fault` went. `Lost`, the close and the handshake sieve are a stream's state alone. A datagram socket's first failure, of a receive too, ends its sends | one record of the failure a flow is ended by. A datagram the socket refuses without failing is still counted and the link sends on |
+| the link's making | one record of what a stack opens over (`Opening`: the held socket and its flow) and one `LinkPlace::link`; the datagram's bounds check, its subject and the lent receive are read off the held socket in the flow's one maker | `LinkPlace::datagram` was a body a socket type |
+| the send of a datagram | in the call, in both profiles (`send_datagram`): the base this is built on has no transmit stage, so `DatagramFlow::write_owed_now` above is not in it | the stage is the rtc lane's |
+| the name | `StreamFlow` stays the type's name | a rename deletes nothing |
+
+The RAM of a link does not grow. The two-flow `LinkBody` was 256 bytes on `thumbv7em-none-eabihf` in
+the slot profile, 456 with `link-interfaces` and 720 with `link-interfaces` and
+`transport-lowlatency`; a `size_of` assertion holds the one flow's at or under each, over a place of
+datagrams alone, of streams alone and of both (`link_body::layout_bound`), and a host test holds the
+heap profile's at the two-flow 448 (`link_body::tests`).
+
 ## 6. The codec
 
 | job (api) | wz | reference | over |
@@ -369,7 +385,9 @@ construction: the reference holds every place through one allocator of four func
 is that allocator's shape with no free list search. Per message: none on the data path (a place is taken at a
 declaration or a link's open). Estimate -2,500 to -3,800 B api in the heap and -300 to -500 B in the region
 job, client -1,000 to -1,400, **R**. The register's
-`left-heap` (unowned) and `D5-left`'s heap half (owner no longer live) fold into it.
+`left-heap` (unowned) and `D5-left`'s heap half (owner no longer live) fold into it. The step's design is
+`docs/size/steps/one-store-of-chunks.md`: read in the code, `object_slot::Lender` and
+`process_pool::Reserved` hold no store of their own and stay (its section 1).
 
 ## 8. The coverage sums
 
@@ -407,7 +425,7 @@ named in two rows is split between them, never counted twice.
 |  |  |  |  | WW-E, its life half | unowned | -700 / -1,200 |
 | handshake | 6,568 | 4,378 | +2,190 | WW-E, its handshake half | unowned | -1,500 / -2,190 |
 | region and close | 3,724 | 0 | +3,724 | OC1-OC4 | session-open | -1,000 / -1,800 |
-|  |  |  |  | WW-H, the arena's lenders | unowned | -300 / -500 |
+|  |  |  |  | WW-H, the arena's lenders | session-open-s1c-1216 | -300 / -500 |
 |  |  |  |  | the session's end a Close a face | readturn | -300 / -600 |
 | scouting and interfaces | 2,698 | 723 | +1,975 | WW-S | unowned | -800 / -1,500 |
 | lease | 1,904 | 1,812 | +92 | irb-R2 | drv-wait | -0 / -92 |
@@ -446,7 +464,7 @@ are measured, not before (**M**).
 
 | job | wz | bound | over | step | owner | estimate |
 |---|---:|---:|---:|---|---|---:|
-| heap | 5,917 | 1,521 | +4,396 | WW-H | unowned | -2,500 / -3,800 |
+| heap | 5,917 | 1,521 | +4,396 | WW-H | session-open-s1c-1216 | -2,500 / -3,800 |
 
 ### 8.4 The four areas
 

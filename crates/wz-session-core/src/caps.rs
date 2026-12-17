@@ -161,7 +161,7 @@ const _: () = assert!(
 );
 
 /// The rows of each table of a session whose memory is committed at its open, in a build that commits
-/// a reservation in two steps (`commit-rows`, [`crate::late_commit`]): the rest of each table is
+/// a reservation in two steps (`commit-rows`, [`wz_heap::late_commit`]): the rest of each table is
 /// committed a chunk at a time as its rows are first used. The default is every row. It sizes no
 /// table, and is read only by a build with that feature: a build without it that states a count does
 /// not compile.
@@ -497,6 +497,13 @@ pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS
 /// generously: the table is a linear scan on every inbound Interest and every
 /// local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
+
+/// Maximum number of a peer's Interests in key expressions one link keeps under the
+/// `south-on-interest` value of `key-declaration-demand`
+/// ([`crate::shared_key_ids::LinkKeys`]): one per publisher, querier and liveliness subscriber
+/// of the peer, which a zenoh session asks key expressions with. One past them is not kept, and
+/// the keys it would have let the link be told go whole.
+pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTERESTS;
 
 /// Maximum number of keyexpr aliases ONE peer may have declared to this session
 /// at a time (`DeclKexpr.id -> keyexpr`, the deploy `limits` key
@@ -837,7 +844,7 @@ pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 /// How long, in microseconds, a stream link's close waits for its peer once its own sending half
 /// has ended behind the last byte, for the peer to have every byte and to end its own stream; never
 /// less than the keep-alive interval, which `0` keeps alone. A link the session ends by itself waits
-/// for no end of its peer ([`crate::link::BoxedLinkDriver::close_blocking`]). A time and not a table
+/// for no end of its peer ([`crate::link::BoxedLinkDriver::close`]). A time and not a table
 /// size: it sizes no memory, and only the build decides it, as upstream's TCP link lingers a
 /// constant of its build
 /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).

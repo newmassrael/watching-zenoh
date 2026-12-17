@@ -30,7 +30,7 @@ use super::{TxLent, TxSlot, TxSlotGrant};
 use crate::bounded::Placer;
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
-use crate::tx_ring::{Clear, Reservation, Through, TxRing};
+use crate::tx_ring::{Clear, Reservation, RingBroken, Through, TxRing};
 
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 use super::lanes::TxLanes;
@@ -494,11 +494,11 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// Hand `write` what is left of the first published record, and count what it answers it
-    /// took: the bytes taken.
-    pub fn write_first(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+    /// took: the bytes taken, or [`RingBroken`] ([`TxRing::take_record_part`]).
+    pub fn write_first(&self, write: impl FnOnce(&[u8]) -> usize) -> Result<usize, RingBroken> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.write_first(write);
+            return Ok(lanes.write_first(write));
         }
         self.ring.take_record_part(write)
     }
@@ -506,11 +506,14 @@ impl<F: CellFlag> TxRegion<F> {
     /// [`Self::write_first`] for a writer that may leave the rest of the record with its stream, a
     /// write posted from where the bytes lie that completes later (`None`): the record stays the
     /// first, its bytes where they lie, so the next call hands `write` the same rest. The bytes
-    /// taken.
-    pub fn write_first_posted(&self, write: impl FnOnce(&[u8]) -> Option<usize>) -> usize {
+    /// taken, or [`RingBroken`].
+    pub fn write_first_posted(
+        &self,
+        write: impl FnOnce(&[u8]) -> Option<usize>,
+    ) -> Result<usize, RingBroken> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.write_first_posted(write);
+            return Ok(lanes.write_first_posted(write));
         }
         // The ring's first record is its oldest published, which stays first until taken whole.
         self.ring.take_record_part(|rest| write(rest).unwrap_or(0))
@@ -520,11 +523,14 @@ impl<F: CellFlag> TxRegion<F> {
     /// published one after another, oldest first ([`TxRing::take_records_part`]), and count what
     /// it answers it took across them: the bytes taken. A link whose stream takes several records
     /// in one call writes the records a window published in one write. Lanes hand their first
-    /// record alone.
-    pub fn write_published(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
+    /// record alone. [`RingBroken`] as [`TxRing::take_records_part`] answers it.
+    pub fn write_published(
+        &self,
+        write: impl FnOnce(&[&[u8]]) -> usize,
+    ) -> Result<usize, RingBroken> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.write_first(|rest| write(&[rest]));
+            return Ok(lanes.write_first(|rest| write(&[rest])));
         }
         self.ring.take_records_part(write)
     }
@@ -538,7 +544,8 @@ impl<F: CellFlag> TxRegion<F> {
             lanes.discard();
             return;
         }
-        while self.ring.take_record_part(<[u8]>::len) > 0 {}
+        // A record that does not lie in the ring is let go as it is reached, as every other is.
+        while self.ring.take_record_part(<[u8]>::len) != Ok(0) {}
     }
 }
 
@@ -1104,10 +1111,12 @@ mod tests {
     #[cfg(not(wz_ring_of_batches))]
     fn written(region: &TxRegion) -> Option<std::vec::Vec<u8>> {
         let mut seen = None;
-        region.write_first(|rest| {
-            seen = Some(rest.to_vec());
-            rest.len()
-        });
+        region
+            .write_first(|rest| {
+                seen = Some(rest.to_vec());
+                rest.len()
+            })
+            .expect("a record in the ring");
         seen
     }
 
@@ -1179,6 +1188,7 @@ mod tests {
             core::ptr::copy_nonoverlapping(b"kk".as_ptr(), meanwhile.base.add(2), 2);
             core::ptr::copy_nonoverlapping(b"open".as_ptr(), open.base.add(2), 4);
         }
+        assert_eq!(region.byte(meanwhile.grant.slot, 2), Some(b'k'));
         let led = Cell::new(None);
         let head = |bytes: &mut [u8], at: usize, end: usize, leads: bool| {
             led.set(Some(leads));
@@ -1238,21 +1248,23 @@ mod tests {
             posted = Some((rest.as_ptr(), rest.to_vec()));
             None
         });
-        assert_eq!(taken, 0, "nothing is taken while the write stands");
+        assert_eq!(taken, Ok(0), "nothing is taken while the write stands");
         assert!(region
             .publish(next.grant.slot, 0, 2, 0, whole, |_| 0)
             .is_some());
         let mut again = None;
-        region.write_first_posted(|rest| {
-            again = Some((rest.as_ptr(), rest.to_vec()));
-            None
-        });
+        region
+            .write_first_posted(|rest| {
+                again = Some((rest.as_ptr(), rest.to_vec()));
+                None
+            })
+            .expect("a record in the ring");
         assert_eq!(again, posted, "the same rest, where it lies");
         assert_eq!(
             posted.map(|(_, bytes)| bytes).as_deref(),
             Some(&b"rest"[..])
         );
-        assert_eq!(region.write_first_posted(|rest| Some(rest.len())), 4);
+        assert_eq!(region.write_first_posted(|rest| Some(rest.len())), Ok(4));
         assert_eq!(written(&region).as_deref(), Some(&b"nx"[..]));
         assert!(!region.owes());
     }
@@ -1347,7 +1359,7 @@ mod tests {
             parts.iter().map(|part| part.len()).sum()
         });
         assert_eq!(handed, [b'a', b'b', b'c'], "in the order they were lent");
-        assert_eq!(taken, 48);
+        assert_eq!(taken, Ok(48));
         region.unpark();
         assert!(!region.parked() && !region.owes());
     }
@@ -1376,7 +1388,7 @@ mod tests {
             4
         });
         assert_eq!(handed, [b"one".to_vec(), b"two".to_vec()]);
-        assert_eq!(taken, 4);
+        assert_eq!(taken, Ok(4));
         assert_eq!(
             written(&region).as_deref(),
             Some(&b"wo"[..]),
@@ -1601,7 +1613,7 @@ mod tests {
         }
         assert_eq!(left, [Some(true), Some(true), Some(false)]);
         let taken = region.write_published(|parts| parts.iter().map(|part| part.len()).sum());
-        assert_eq!(taken, 48, "the three batches in one write");
+        assert_eq!(taken, Ok(48), "the three batches in one write");
     }
 
     /// A counted table of `count` receive buffers of 16 bytes, lent from an arena of its own.

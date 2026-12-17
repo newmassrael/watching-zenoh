@@ -55,6 +55,10 @@ pub(crate) const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
 /// later (`1` it does).
 pub(crate) const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
+/// The session core's statement of whether a link's walk hands the engine the records it knows by
+/// their bytes (`1` it does): where it does not, no run of Pushes is ever kept.
+pub(crate) const WALK_REPEATS: &str = "DEP_WZ_SESSION_CORE_WALK_REPEATS";
+
 /// Every session of the engine batches, fragments, keeps its lease, reads Close and carries Put,
 /// Delete and a Put's time, whatever the build names, so a router of the engine routes them.
 const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
@@ -64,7 +68,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// built for; of the runtime, which items of a face's session and of the transport's state the
 /// engine implements and writes; of the session core, the Interests it answers and keeps; of the
 /// open plan, which capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 51] = [
+pub(crate) const STATEMENTS: [Statement; 52] = [
     // A face's session reads what its link counted, and its parts keep that count, where the
     // runtime asks it of them: another crate of the graph can ask the runtime for it while this
     // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
@@ -247,6 +251,14 @@ pub(crate) const STATEMENTS: [Statement; 51] = [
         var: INTEREST_FUTURE,
         cfg: None,
         asked_by: Asker::Feature(&["CARGO_FEATURE_INTEREST_FUTURE"]),
+    },
+    // Read by the rule of the runs of Pushes, which asks more of the build than the statement.
+    // `push-runs` asks for no feature of the core: a core that counts each record hands no run,
+    // and the engine keeps none then.
+    Statement {
+        var: WALK_REPEATS,
+        cfg: None,
+        asked_by: Asker::Nobody,
     },
     Statement {
         var: "DEP_WZ_OPEN_PLAN_ACCESS_ACL",

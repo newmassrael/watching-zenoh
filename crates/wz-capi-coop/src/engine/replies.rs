@@ -16,6 +16,7 @@
 //! which waits for this delivery; a read from a callback reads nothing; and the frame is the
 //! pump's, which the read holds through the delivery (`pinned`).
 
+use super::pinned::Walk;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
@@ -28,7 +29,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the reply of the Response `record` of face `face` lends, under `held`, to the get it
     /// answers: read where its frame lies (or into its owned projection, for one the lent form
     /// does not represent), admitted to the get's row under the lock, and handed to its callback
-    /// by the call that admission began once the lock is let go of. The face is looked up once for
+    /// by the call that admission began once the lock is let go of, by the one hand-out
+    /// (`Session::call_pinned`), a reply reaching one get's row at most. The face is looked up once for
     /// the read and the admission (`Dispatch::reply_face`). A face the face table no longer holds,
     /// and a record that is no Response, hand nothing.
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
@@ -85,24 +87,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sender,
             &reply,
         );
-        self.hand_admitted(held, call, &reply);
-    }
-
-    /// Let `held` go, then hand `reply` to the get its admission under `held` began `call` on:
-    /// the one hand-off of a peer's reply and of a token that answers a liveliness get, a reply
-    /// reaching one get's row at most. Nothing for a reply its get held back or dropped.
-    // Out of line: both kinds of reply a get is handed reach it through this one body.
-    #[inline(never)]
-    fn hand_admitted(
-        &self,
-        held: LiveCore<'_, L, C, Abi>,
-        call: Option<GetCall<Abi>>,
-        reply: &ReplyRef<'_>,
-    ) {
         drop(held);
+        // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
-            // A read a callback makes reads nothing, so no record is handed out inside the call.
-            self.make_get_call(call, reply);
+            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
@@ -127,6 +115,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..reply
         };
         let call = held.0.hand().admit_token(face, interest_id, &reply);
-        self.hand_admitted(held, call, &reply);
+        drop(held);
+        if let Some(call) = call {
+            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            #[cfg(test)]
+            self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }

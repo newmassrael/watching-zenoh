@@ -180,7 +180,7 @@ fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
 
 /// A session whose tables take their memory on use makes no place of its faces' rooms at its open,
 /// and none for a face whose link names no wait for room: with its one face up over a datagram
-/// end, which names none (`SimEnd` answers no `room_wait`, as the host's `DatagramFlow` does not),
+/// end, which names none (`SimEnd` answers no `room_wait`, as the host's datagram link does not),
 /// it holds no place of the rows its plan counts. That a link that names a wait makes its face's
 /// place, and that one alone, is
 /// `congestion::an_on_use_rooms_place_is_made_as_its_link_is_placed`'s to hold.

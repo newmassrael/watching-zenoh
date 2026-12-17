@@ -1,0 +1,8 @@
+title = "the router's egress in one form: every message it sends carried lent or written to its link"
+design = "docs/size/steps/one-declaration-writer.md"
+section = "5"
+status = "not-started"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "unowned"
+after = ["DW-B"]

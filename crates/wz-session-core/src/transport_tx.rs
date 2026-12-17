@@ -375,30 +375,11 @@ impl<R: SessionRuntime> TransportTx<R> {
             Some(slot) => slot.bytes(),
             None => bytes,
         };
-        // The keepalive asks whether the LINE spoke in its tick. A driver that writes inline
-        // spoke at the hand-over, so every frame marks it. A driver with a queue speaks later,
-        // when its writer gets to the frame, and says so itself
-        // ([`BoxedLinkDriver::ms_since_wire_write`], which `keepalive_wake_deadline` reads):
-        // only a control frame marks here, and a data frame waiting in the queue is not activity
-        // the peer can hear.
-        //
-        // A frame of a class the link carries apart ([`BoxedLinkDriver::carries_apart`]) is
-        // not the link's line speaking: the peer leases that carriage on its own, the driver
-        // reports its writes per class, and a mark here would hold the link's own keepalive
-        // back while its streams are silent.
-        #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
-        {
-            let facts = link.facts();
-            if !facts.carries_apart(reliability)
-                && (priority == crate::qos::Priority::Control || !facts.reports_wire_writes())
-            {
-                link.transmitted.mark();
-            }
+        // The keepalive asks whether the LINE spoke in its tick ([`LinkTx::speaks`]).
+        #[cfg(feature = "transport-keepalive")]
+        if link.speaks(reliability, priority) {
+            link.transmitted.mark();
         }
-        // Without `link-wire-reports` no driver has a queue or a carriage apart to report, so
-        // every frame handed over is the line speaking.
-        #[cfg(all(feature = "transport-keepalive", not(feature = "link-wire-reports")))]
-        link.transmitted.mark();
 
         // Each write handed over is charged on the side its outcome puts it
         // ([`Self::count_wire`]); without `transport-stats` nothing is charged.
@@ -774,6 +755,13 @@ pub struct LinkTx<R: SessionRuntime> {
     /// (`SessionLinkActions::send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     pub keep_alive_owed: R::Flag,
+    /// When the line last spoke, on the session's clock, where the session may pace its
+    /// keep-alives after the last send (`keep-alive-pace`): stamped by every frame that marks
+    /// [`Self::transmitted`] when a route that keeps its clock hands it over (`TxRoute::emit`), the
+    /// KeepAlive among them. A word of the
+    /// stamp form (`crate::session_actions::stamp_word`), no stamp before the first.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    sent_at: R::Word,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -895,6 +883,10 @@ impl<R: SessionRuntime> LinkTx<R> {
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
             keep_alive_owed: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            sent_at: <R::Word as crate::runtime_cell::WordCell>::new(
+                crate::session_actions::stamp_word(None),
+            ),
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]
@@ -912,6 +904,78 @@ impl<R: SessionRuntime> LinkTx<R> {
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
         }
+    }
+
+    /// Whether a frame of `reliability` and `priority` handed to this link is its line speaking,
+    /// which the keepalive reads (`TransportTx::emit_on_link` marks it, a route that paces after
+    /// the last send stamps it). A driver that writes inline spoke at the hand-over, so every
+    /// frame is. A driver with a queue speaks later, when its writer gets to the frame, and says
+    /// so itself ([`BoxedLinkDriver::ms_since_wire_write`], which `keepalive_wake_deadline`
+    /// reads): only a control frame is, and a data frame waiting in the queue is not activity the
+    /// peer can hear. A frame of a class the link carries apart
+    /// ([`BoxedLinkDriver::carries_apart`]) is not: the peer leases that carriage on its own, the
+    /// driver reports its writes per class, and a mark would hold the link's own keepalive back
+    /// while its streams are silent.
+    #[cfg(feature = "transport-keepalive")]
+    #[inline]
+    pub(crate) fn speaks(
+        &self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> bool {
+        #[cfg(feature = "link-wire-reports")]
+        {
+            let facts = self.facts();
+            !facts.carries_apart(reliability)
+                && (priority == crate::qos::Priority::Control || !facts.reports_wire_writes())
+        }
+        // Without `link-wire-reports` no driver has a queue or a carriage apart to report.
+        #[cfg(not(feature = "link-wire-reports"))]
+        {
+            let _ = (reliability, priority);
+            true
+        }
+    }
+
+    /// Stamp the line as having spoken at `now_ms`: the later of it and the stamp it holds, so a
+    /// sender that read the clock before another and stamps after it moves nothing back.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    fn stamp_sent(&self, now_ms: u64) {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering;
+        let word = crate::session_actions::stamp_word(Some(now_ms));
+        let mut seen = self.sent_at.load(Ordering::Acquire);
+        while crate::session_actions::later_word(seen, word) != seen {
+            match self
+                .sent_at
+                .compare_exchange(seen, word, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(now) => seen = now,
+            }
+        }
+    }
+
+    /// The word of the line's last speech ([`Self::stamp_sent`]).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    pub(crate) fn sent_word(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.sent_at, core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Take the keep-alive due by the line's speech a judge read in the word `read`
+    /// ([`Self::sent_word`]), stamping the line at `now_ms` for the KeepAlive about to leave:
+    /// `false`, and nothing written, when the line spoke since or another judge took it first, so
+    /// two judges of one due send one KeepAlive.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    pub(crate) fn take_sent_due(&self, read: u64, now_ms: u64) -> bool {
+        crate::runtime_cell::WordCell::compare_exchange(
+            &self.sent_at,
+            read,
+            crate::session_actions::stamp_word(Some(now_ms)),
+            core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
     }
 
     /// The frames the session handed this link that it did not write: each write the driver
@@ -1260,6 +1324,27 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// paces; `None` for every other route.
     #[cfg(feature = "fragment-pacing")]
     pub pacing: Option<RoutePacing<'a, R>>,
+    /// The session's clock, which each frame handed to a link stamps that link's last send with
+    /// where the session may pace its keep-alives after it (`keep-alive-pace`); `None` for a
+    /// route whose keep-alive is kept elsewhere (a group's).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    pub clock: Option<&'a dyn SendClock>,
+}
+
+/// The reading a send stamps its link's line with: the session's monotonic clock in milliseconds,
+/// as a receipt stamps the peer heard.
+#[cfg(feature = "carries-keep-alive-after-send")]
+pub trait SendClock {
+    /// The clock's reading now, in milliseconds.
+    fn now_ms(&self) -> u64;
+}
+
+#[cfg(feature = "carries-keep-alive-after-send")]
+impl<T: wz_runtime_core::TimeSource> SendClock for T {
+    #[inline]
+    fn now_ms(&self) -> u64 {
+        self.now_monotonic_ms()
+    }
 }
 
 /// The session's clock and its link's state, as a route tells a link that paces its fragments
@@ -1283,6 +1368,43 @@ impl<R: SessionRuntime> Clone for RoutePacing<'_, R> {
 impl<R: SessionRuntime> Copy for RoutePacing<'_, R> {}
 
 impl<R: SessionRuntime> TxRoute<'_, R> {
+    /// Hand a frame to `link` by this route ([`TransportTx::emit_on_link`]), stamping the link's
+    /// last send first where the route keeps its clock (`keep-alive-pace`'s `after-last-send`)
+    /// and the frame is the line speaking ([`LinkTx::speaks`]).
+    #[cfg(any(
+        all(
+            feature = "session-unicast",
+            any(
+                all(
+                    any(feature = "codec-init-body", feature = "codec-open-body"),
+                    any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                ),
+                feature = "codec-close",
+                feature = "transport-keepalive",
+            )
+        ),
+        wz_data_send
+    ))]
+    #[inline]
+    pub(crate) fn emit(
+        &self,
+        link: &LinkTx<R>,
+        bytes: &[u8],
+        lent: Option<&mut dyn LentFrame>,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+        hand: Handover,
+    ) -> Option<bool> {
+        #[cfg(feature = "carries-keep-alive-after-send")]
+        if let Some(clock) = self.clock {
+            if link.speaks(reliability, priority) {
+                link.stamp_sent(clock.now_ms());
+            }
+        }
+        self.tx
+            .emit_on_link(link, bytes, lent, reliability, priority, hand)
+    }
+
     /// Tell `driver`, the held driver of `link`, the time, where the route paces and the link
     /// paces its fragments: what it keeps and has come due is written first, and what is handed to
     /// it or asked of it next is judged at that time.
@@ -1578,15 +1700,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // queue by (`BoxedLinkDriver::send_prioritized`).
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
         if let Some(target) = self.select_link(reliability, priority) {
-            return self
-                .tx
-                .emit_on_link(&target.tx, bytes, None, reliability, priority, hand);
+            return self.emit(&target.tx, bytes, None, reliability, priority, hand);
         }
         #[cfg(feature = "fragment-pacing")]
         self.tell_own_time();
-        let sent = self
-            .tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, hand);
+        let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
         #[cfg(feature = "fragment-pacing")]
         self.hold_own_paced_due();
         sent
@@ -1623,9 +1741,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         };
         #[cfg(feature = "fragment-pacing")]
         self.tell_own_time();
-        let sent = self
-            .tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, hand);
+        let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
         #[cfg(feature = "fragment-pacing")]
         self.hold_own_paced_due();
         sent == Some(true)
@@ -1919,7 +2035,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             };
             slot.advance(written);
             // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
-            self.tx.emit_on_link(
+            self.emit(
                 link,
                 &[],
                 Some(slot as &mut dyn LentFrame),
@@ -1984,7 +2100,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         };
         let mut frame = ring_lend::RingFrame::new(&*driver, record, len);
         // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
-        let sent = self.tx.emit_on_link(
+        let sent = self.emit(
             link,
             &[],
             Some(&mut frame as &mut dyn LentFrame),
@@ -2000,9 +2116,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// retired under the half. A sender that holds the room (`reserved`, see
     /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
     /// promise against the lane and find it full when it is exactly full enough. Asked only where
-    /// no frame follows the answer, by a held send waiting for the conduit's lock; a frame's own
-    /// ask is its link's, made by its send place ([`LinkWire`]).
-    #[cfg(all(feature = "alloc", feature = "tx-held-wait", wz_data_send))]
+    /// no frame follows the answer: by a held send waiting for the conduit's lock, and by a
+    /// blocking sender waiting with nothing held before its send
+    /// (`SessionLinkActions::wait_for_wire_room`); a frame's own ask is its link's, made by its
+    /// send place ([`LinkWire`]).
+    #[cfg(all(
+        feature = "alloc",
+        wz_data_send,
+        any(feature = "tx-held-wait", feature = "codec-push")
+    ))]
     pub(crate) fn room_within(
         &self,
         reliability: crate::reliability::Reliability,
@@ -2874,6 +2996,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]
             pacing: None,
+            // A group's keep-alive is its own tick (`crate::transmitted`).
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            clock: None,
         }
     }
 

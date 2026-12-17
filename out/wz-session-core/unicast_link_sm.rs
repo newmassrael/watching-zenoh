@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 7d9a37a4dca1bd4727aa4759940051971cc0d774c17e95ed64252ea35935c477
+// source-hash: 39ec48e4253c7d52054ebd22fc90406c8d706856cc3ab2a49a51e9a6d95b25a9
 // source: unicast_link.scxml
 
 
@@ -3576,6 +3576,8 @@ impl<A: UnicastLinkActions + 'static> ::core::ops::DerefMut for UnicastLinkCompi
 compile_error!("feature `alloc` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "app-link", not(feature = "alloc")))]
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "carries-keep-alive-after-send", not(feature = "transport-keepalive")))]
+compile_error!("feature `carries-keep-alive-after-send` requires `transport-keepalive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
 compile_error!("feature `clock-source` requires `clock-quality`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "close-scope-link", not(feature = "codec-close")))]
@@ -3588,6 +3590,8 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-sync-lose-link", not(feature = "alloc")))]
+compile_error!("feature `declaration-sync-lose-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
 compile_error!("feature `declaration-sync-watch` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declarations-synced-event", not(feature = "alloc")))]
@@ -3666,6 +3670,8 @@ compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which th
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "face-listener-rows", not(feature = "alloc")))]
+compile_error!("feature `face-listener-rows` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "group-role", not(feature = "link-dial-walk")))]
 compile_error!("feature `group-role` requires `link-dial-walk`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "growing-chains", not(feature = "alloc")))]
@@ -3680,6 +3686,8 @@ compile_error!("feature `held-tick` requires `alloc`, which this build leaves ou
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "key-wire-forms", not(feature = "alloc")))]
 compile_error!("feature `key-wire-forms` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "keyexpr-declare-on-interest", not(feature = "keyexpr-declare-on-use")))]
+compile_error!("feature `keyexpr-declare-on-interest` requires `keyexpr-declare-on-use`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "keyexpr-declare-on-use", not(feature = "key-wire-forms")))]
 compile_error!("feature `keyexpr-declare-on-use` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]

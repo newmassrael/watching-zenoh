@@ -69,7 +69,7 @@ mod tests {
         let tcp = stack
             .bind(Locator::tcp(at))
             .expect("a stream link to the listener");
-        assert!(matches!(tcp, LinkBody::Stream(_)));
+        assert!(matches!(&tcp, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert!(
             matches!(stack.bind(Locator::udp(at)), Err(LinkOpenError::Exhausted)),
             "the one cell of each table is held by the stream link"
@@ -78,6 +78,6 @@ mod tests {
         let udp = stack
             .bind(Locator::udp(at))
             .expect("the cells came back with the stream link");
-        assert!(matches!(udp, LinkBody::Datagram(_)));
+        assert!(matches!(&udp, LinkBody::Flow(flow) if flow.is_datagram()));
     }
 }

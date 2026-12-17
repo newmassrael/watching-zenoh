@@ -8,7 +8,7 @@
 //! (`crate::entity_handle`); nor have a publisher and a querier, whose handles are their engine
 //! and their write filter's row (`crate::pubsub::PublisherHandle`, `crate::querier::QuerierHandle`),
 //! nor a transport or a link events listener, whose handle is its engine and its id on its
-//! session's hub (`crate::connectivity::ListenerHandle`).
+//! session's face plane (`crate::connectivity::ListenerHandle`).
 //!
 //! Each such object is placed with [`Slot::take`] and [`Slot::fill`] (or [`Slot::fill_in_place`]),
 //! and let go with [`release`], or held by value as a [`Placed`]; a session of the cooperative
@@ -67,7 +67,7 @@ pub(crate) enum Kind {
     // 18 was a declaration watch's, whose handle is an entity's, its engine and its row
     // (`crate::entity_handle::EntityHandle`).
     // 19 was a transport events listener's, whose handle is its engine and its id on its
-    // session's hub, whose row keeps the rest of it (`crate::connectivity::ListenerHandle`).
+    // session's face plane, whose row keeps the rest of it (`crate::connectivity::ListenerHandle`).
     /// An advanced publisher (`crate::advanced::AdvPubPlace`). Its number follows those the
     /// listeners and the watches took.
     #[cfg(feature = "advanced")]
@@ -183,7 +183,7 @@ impl<T> Drop for Slot<T> {
         if self.lent {
             // SAFETY: a place lent for an `InSession<T>`, its lender written at the take and its
             // object never written, given back once.
-            unsafe { give_back_lent_place(self.place.cast(), InSession::<T>::LENDER_AT) };
+            unsafe { give_back_lent(self.place.cast(), InSession::<T>::LENDER_AT, None) };
             return;
         }
         // SAFETY: an unfilled place this slot took, given back once.
@@ -239,19 +239,6 @@ impl Lender {
         }
         Some(base)
     }
-
-    /// Give `place`, the place this lender was written in, back to the session that lent it,
-    /// whatever it held let go of first. One body for every kind of entity, out of the line of
-    /// each release.
-    #[inline(never)]
-    fn give_back(self, place: NonNull<u8>) {
-        let Self { engine, kind } = self;
-        let given = crate::session::EngineHold::as_ref(&engine).with_places(
-            (kind, place),
-            crate::session_places::PicoPlaces::give_back_object,
-        );
-        debug_assert!(given, "a place goes back to the session that lent it");
-    }
 }
 
 /// An entity's object in a place of its session's arena, and the session that lent the place: the
@@ -270,19 +257,25 @@ impl<T> InSession<T> {
     const LENDER_AT: usize = core::mem::offset_of!(InSession<T>, lender);
 }
 
-/// Give back the place at `place` to the session that lent it, reading its lender `lender_at`
-/// bytes in: what the place held let go of first, or never written. One body for every kind of
-/// entity, so the release of an object and the drop of an unfilled slot read the lender in one
-/// place, apart from `T`.
+/// Give back the place at `place` to the session that lent it, its lender read `lender_at` bytes
+/// in, and the count of closures at `open` dropped first where the place was filled with one: what
+/// the place held let go of before, or never written. One body for every kind of entity and every
+/// way a lent place goes back: an unfilled slot's drop, the owner's release and the last hold or
+/// keep counted in it.
 ///
 /// # Safety
 /// `place` is a place [`Lender::lend_into`] lent with its lender at `lender_at`, which holds no
-/// live object and is given back once.
+/// live object and is given back once; `open` is none, or the count the place was filled with,
+/// live and read by nothing after.
 #[inline(never)]
-unsafe fn give_back_lent_place(place: NonNull<u8>, lender_at: usize) {
+unsafe fn give_back_lent(
+    place: NonNull<u8>,
+    lender_at: usize,
+    open: Option<NonNull<crate::ffi::OpenClosures>>,
+) {
     // SAFETY: the caller's: the lender was written there as the place was lent, and is read out
     // once, here.
-    let lender = core::mem::ManuallyDrop::into_inner(unsafe {
+    let Lender { engine, kind } = core::mem::ManuallyDrop::into_inner(unsafe {
         core::ptr::read(
             place
                 .as_ptr()
@@ -290,7 +283,15 @@ unsafe fn give_back_lent_place(place: NonNull<u8>, lender_at: usize) {
                 .cast::<core::mem::ManuallyDrop<Lender>>(),
         )
     });
-    lender.give_back(place);
+    if let Some(open) = open {
+        // SAFETY: the caller's: the count is live and nothing reads it after.
+        unsafe { core::ptr::drop_in_place(open.as_ptr()) };
+    }
+    let given = crate::session::EngineHold::as_ref(&engine).with_places(
+        (kind, place),
+        crate::session_places::PicoPlaces::give_back_object,
+    );
+    debug_assert!(given, "a place goes back to the session that lent it");
 }
 
 /// The engine of the session whose arena lent the place `object` lies in, as the place's lender
@@ -667,77 +668,46 @@ unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
         if K::END.is_none() {
-            let (place, open, lender) = lent_count(at);
-            retire_lent(place, open, lender);
+            retire_lent(
+                NonNull::new_unchecked(at.cast()),
+                InSession::<Answering<T, K>>::LENDER_AT,
+                open_of(at),
+            );
         } else if (*at).open.retire() {
             give_back_answering::<T, K>(NonNull::new_unchecked(at.cast()));
         }
     }
 }
 
-/// The place an `Answering<T, K>` lies in, its session's, the count in it and the lender kept
-/// beside it: the three the place's letting go reads, apart from `T` and `K`.
+/// The count of closures in the `Answering<T, K>` at `at`.
 ///
 /// # Safety
 /// `at` is an `Answering<T, K>` [`Slot::take_entity`] placed and filled.
 #[cfg(feature = "advanced")]
-unsafe fn lent_count<T, K>(
-    at: *mut Answering<T, K>,
-) -> (
-    NonNull<u8>,
-    *mut crate::ffi::OpenClosures,
-    *const core::mem::ManuallyDrop<Lender>,
-) {
-    let place = at.cast::<InSession<Answering<T, K>>>();
-    // SAFETY: the caller's: the place is an `InSession<Answering<T, K>>`, the object first, so
-    // not null.
-    unsafe {
-        (
-            NonNull::new_unchecked(at.cast::<u8>()),
-            core::ptr::addr_of_mut!((*at).open),
-            core::ptr::addr_of!((*place).lender),
-        )
-    }
+unsafe fn open_of<T, K>(at: *mut Answering<T, K>) -> NonNull<crate::ffi::OpenClosures> {
+    // SAFETY: the caller's: the count is a field of the place, so not null.
+    unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).open)) }
 }
 
-/// The owner's letting go of a lent place by its count and its lender. One body for every kind
-/// of entity whose closures are counted: each kind's own copy of the count's lock and of the
-/// place given back differed only in where the two lie.
+/// The owner's letting go of a lent place by its count: given back here when nothing counted in
+/// it is held. One body for every kind of entity whose closures are counted, the place's lender
+/// `lender_at` bytes in.
 ///
 /// # Safety
-/// As [`lent_count`]'s three, of a place whose object is dropped; called once.
+/// As [`give_back_lent`], of a place whose object is dropped and whose count is `open`; called
+/// once.
 #[inline(never)]
 #[cfg(feature = "advanced")]
 unsafe fn retire_lent(
     place: NonNull<u8>,
-    open: *mut crate::ffi::OpenClosures,
-    lender: *const core::mem::ManuallyDrop<Lender>,
+    lender_at: usize,
+    open: NonNull<crate::ffi::OpenClosures>,
 ) {
     // SAFETY: the caller's: the count stands until the place goes back.
-    if unsafe { (*open).retire() } {
+    if unsafe { open.as_ref() }.retire() {
         // SAFETY: the caller's; nothing holds the place, so it goes back here, once.
-        unsafe { give_back_lent(place, open, lender) };
+        unsafe { give_back_lent(place, lender_at, Some(open)) };
     }
-}
-
-/// Let go of the count of a lent place and give the place back to the session that lent it: the
-/// rest of an `Answering` is its object and what its closures kept, let go of before.
-///
-/// # Safety
-/// As [`lent_count`]'s three, of a place nothing holds any more; called once.
-#[inline(never)]
-#[cfg(feature = "advanced")]
-unsafe fn give_back_lent(
-    place: NonNull<u8>,
-    open: *mut crate::ffi::OpenClosures,
-    lender: *const core::mem::ManuallyDrop<Lender>,
-) {
-    // SAFETY: the caller's: the lender was written when the place was lent, and is read out
-    // once, here, as the count is dropped once.
-    let lender = core::mem::ManuallyDrop::into_inner(unsafe { core::ptr::read(lender) });
-    // SAFETY: the caller's: the count is live and nothing reads it after.
-    unsafe { core::ptr::drop_in_place(open) };
-    lender.give_back(place);
 }
 
 /// Give back the place of an entity whose owner and closures are all gone, what it keeps ended
@@ -756,21 +726,11 @@ unsafe fn give_back_answering<T, K: KeptPast>(place: NonNull<core::ffi::c_void>)
         if let Some(end) = K::END {
             end(core::ptr::addr_of_mut!((*at).kept).cast::<K>());
         }
-        give_back_place(at);
-    }
-}
-
-/// Give back the place of an `Answering<T, K>` nothing holds any more, to the session that lent
-/// it.
-///
-/// # Safety
-/// As [`give_back_answering`].
-#[cfg(feature = "advanced")]
-unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
-    // SAFETY: the caller's.
-    unsafe {
-        let (place, open, lender) = lent_count(at);
-        give_back_lent(place, open, lender);
+        give_back_lent(
+            place.cast(),
+            InSession::<Answering<T, K>>::LENDER_AT,
+            Some(open_of(at)),
+        );
     }
 }
 
@@ -853,7 +813,7 @@ unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::al
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for a `T`, and is not used
 /// again.
-// Every kind's owner gives its place back itself (`give_back_place`): the tests of a session's
+// Every kind's owner gives its place back itself (`give_back_lent`): the tests of a session's
 // places let go of one they took bare.
 #[cfg(all(test, feature = "peer", feature = "advanced"))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
@@ -874,7 +834,7 @@ unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize
     // holds no live object, goes back once.
     unsafe {
         drop_value(object);
-        give_back_lent_place(NonNull::new_unchecked(object), lender_at);
+        give_back_lent(NonNull::new_unchecked(object), lender_at, None);
     }
 }
 
@@ -1469,7 +1429,7 @@ mod tests {
     /// engine and their row ([`crate::entity_handle::EntityHandle`]), so the open lays none out
     /// for them and no kind of the build names their entity kinds; nor do a publisher and a
     /// querier, whose handles name their filter's row, nor a transport or a link events listener,
-    /// whose handles name their row of their session's hub. The CONTROL is an advanced publisher,
+    /// whose handles name their row of their session's face plane. The CONTROL is an advanced publisher,
     /// which keeps one. Turned red by a place laid out for any of the ten.
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {

@@ -1092,7 +1092,7 @@ mod tests {
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
         let form = lent.declare_form();
-        let owned = reply.owned(form).expect("a final has its owned Declare");
+        let owned = wz_session_core::declare_build::build_declare_final_reply(form, 3);
         lent.enqueue_reply(MulticastReply::Declaration(reply, form));
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());

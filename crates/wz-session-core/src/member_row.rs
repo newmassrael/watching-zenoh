@@ -14,7 +14,7 @@
 //! that holds its chains, and no second table follows the first.
 //!
 //! A row's told column ([`MemberTold`]) is what the session's watchers of its faces are still to be
-//! told of the row's member: the host's, as the stamps of those changes are. A row whose column
+//! told of the row's member: the host's, as the places of the faces' changes are. A row whose column
 //! holds it is given to no new member, as a face's place whose departure is untold is given to no
 //! face, so the member table is the one record of a member for every reader.
 

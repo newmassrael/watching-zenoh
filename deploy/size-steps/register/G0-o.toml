@@ -1,0 +1,12 @@
+title = "the group's open one body, read by line against zenoh-pico's open of a group"
+design = "docs/size/steps/group-one-face.md"
+section = "2.4"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+# The open's bodies of the cell, 12,582 B, to 5,630 or less against zenoh-pico's 4,510 (section
+# 2.4, body by body); the low end leaves the three switched bodies of section 5 where they are.
+estimate = [5200, 6950]
+deletes = ["TransportState::open_group", "Session::settle_groups", "GroupFaces::join_group", "LinkPlan::laid", "leaving_by"]
+after = ["G0-L"]

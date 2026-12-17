@@ -543,6 +543,30 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "declaration-sync-timeout": {
+              "description": "What a node does when the peer of a link has not ended its initial declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up.",
+              "enum": [
+                "give-up-interest",
+                "lose-link"
+              ],
+              "default": "give-up-interest",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "key-declaration-demand": {
+              "description": "Which links a key expression the node declares is told to.",
+              "enum": [
+                "every-link",
+                "south-on-interest"
+              ],
+              "default": "every-link",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "held-publish-drop": {
               "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in a session that holds every face under one lock.",
               "enum": [
@@ -840,7 +864,8 @@
               "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close.",
               "enum": [
                 "client-sessions",
-                "never"
+                "never",
+                "every-session"
               ],
               "default": "client-sessions",
               "x-zext-scope": "session",
@@ -1052,6 +1077,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "router-declared-key": {
+              "description": "The text under which a node that routes for others holds a declaration it received on a key not in canon form, and passes it on to its other links.",
+              "enum": [
+                "as-given",
+                "canon"
+              ],
+              "default": "as-given",
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "redeclared-key-announce": {
               "description": "What a session sends when its program declares a key the session declared already, for another publisher, subscriber, queryable or token, or for a part of an advanced publisher or subscriber.",
               "enum": [
@@ -1083,6 +1120,42 @@
                 "query"
               ],
               "default": "data-block",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "request-target": {
+              "description": "Whether the Request of a get carries the target its asker states.",
+              "enum": [
+                "omit",
+                "carry"
+              ],
+              "default": "omit",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "consolidation-numbering": {
+              "description": "How the Request of a get numbers the consolidation mode its asker states.",
+              "enum": [
+                "none-at-zero",
+                "auto-at-zero"
+              ],
+              "default": "none-at-zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "liveliness-interest-qos": {
+              "description": "Whether the Interest of a liveliness subscriber carries the QoS extension.",
+              "enum": [
+                "omit",
+                "carry"
+              ],
+              "default": "omit",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1244,6 +1317,42 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "peer-asks-peers-entities": {
+              "description": "Whether a peer session asks the other peers it links to, beside a router, for their subscribers and queryables: the Interest of a write filter, a matching listener or a querier.",
+              "enum": [
+                "never",
+                "when-a-router"
+              ],
+              "default": "when-a-router",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "peer-ends-asks-on-peers": {
+              "description": "Whether a peer session ends on the other peers it links to the Interests it asked them: a liveliness subscriber's, which asks for the tokens to come, and any other that asks for what is declared later.",
+              "enum": [
+                "never",
+                "always"
+              ],
+              "default": "always",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "keep-alive-pace": {
+              "description": "When a link sends a KeepAlive to keep its peer's lease of it.",
+              "enum": [
+                "tick",
+                "after-last-send"
+              ],
+              "default": "tick",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             }
           },
           "additionalProperties": false
@@ -1701,6 +1810,25 @@
               "x-zext-binding-heap": "open",
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
+            },
+            "MAX_INBOUND_KEY_INTERESTS": {
+              "description": "The Interests in key expressions that a link to a node this one stands north of keeps of its peer under the south-on-interest value of key-declaration-demand: one for each publisher, querier and liveliness subscriber the peer holds, as a zenoh session asks for key expressions with each.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "visible"
             },
             "MAX_PEER_KEYEXPR_ALIASES": {
               "description": "The key expressions one peer may have declared to this session at a time, to name them by a short id.",
@@ -2599,7 +2727,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
-              "default": 10,
+              "default": 1,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",

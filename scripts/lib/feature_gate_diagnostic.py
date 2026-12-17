@@ -571,6 +571,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-initial-final-every-peer-link",
             "carries-zenoh-session-rules",
             "carries-congestion-control-check",
+            "carries-declaration-sync-lose-link",
+            "carries-keyexpr-declare-on-interest",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read

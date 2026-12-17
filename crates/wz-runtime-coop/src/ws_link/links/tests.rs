@@ -32,6 +32,7 @@ struct Conn(Rc<Net>);
 
 impl StreamSocket for Conn {
     type Error = ();
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {

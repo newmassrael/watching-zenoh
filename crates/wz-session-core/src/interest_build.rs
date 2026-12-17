@@ -22,7 +22,7 @@ use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
-use crate::policy::LivelinessInterestKeyexprs;
+use crate::policy::{InterestForm, LivelinessInterestKeyexprs, LivelinessInterestQos};
 
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::InterestOwned;
@@ -103,7 +103,8 @@ pub fn build_interest_liveliness_subscriber(
 }
 
 /// [`build_interest_liveliness_subscriber`] asking for the kinds `keyexprs` names
-/// ([`InterestAsk::wire_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
+/// ([`InterestAsk::wire_kinds`]), with the QoS extension zenoh's API writes
+/// (`liveliness-interest-qos` = `carry`).
 #[cfg(feature = "alloc")]
 pub fn build_interest_liveliness_subscriber_asking(
     interest_id: u64,
@@ -118,7 +119,10 @@ pub fn build_interest_liveliness_subscriber_asking(
     build_interest_asked(
         interest_id,
         InterestAsk::tokens(/*current=*/ history, /*future=*/ true),
-        keyexprs,
+        InterestForm {
+            keyexprs,
+            qos: LivelinessInterestQos::Carry,
+        },
         keyexpr_mapping_id,
         keyexpr_suffix,
     )
@@ -163,7 +167,10 @@ pub fn build_interest_liveliness_get_asking(
     build_interest_asked(
         interest_id,
         InterestAsk::tokens(/*current=*/ true, /*future=*/ false),
-        keyexprs,
+        InterestForm {
+            keyexprs,
+            qos: LivelinessInterestQos::Carry,
+        },
         keyexpr_mapping_id,
         keyexpr_suffix,
     )
@@ -413,17 +420,36 @@ impl InterestAsk {
         !self.ends() && self.kinds.bits() & InterestKinds::TOKENS.bits() != 0
     }
 
+    /// What it sends, as its receiver's rules read it ([`crate::extbound::carries_interest`]): the
+    /// Final where it ends one, else what it asks for, subscribers and queryables being the
+    /// entities.
+    pub const fn sent(self) -> crate::extbound::InterestSent {
+        if self.ends() {
+            return crate::extbound::InterestSent::Final;
+        }
+        let entities = InterestKinds::SUBSCRIBERS.bits() | InterestKinds::QUERYABLES.bits();
+        crate::extbound::InterestSent::Ask {
+            current: self.current,
+            future: self.future,
+            entities: self.kinds.bits() & entities != 0,
+            tokens: self.kinds.bits() & InterestKinds::TOKENS.bits() != 0,
+        }
+    }
+
     /// Whether it is a liveliness get's, the tokens that stand now and no more: the one interest
     /// whose sender waits for the peer's answer, and so is told of one not sent.
     pub const fn is_snapshot(self) -> bool {
         self.asks_tokens() && self.current && !self.future
     }
 
-    /// Whether it is written with the declare `ext_qos`: a liveliness subscriber's, the one
-    /// interest of zenoh's API that carries one (`zenoh/src/api/session.rs` @
-    /// `ext_qos: interest::ext::QoSType::INTEREST`).
-    pub const fn carries_qos(self) -> bool {
-        self.asks_tokens() && self.future
+    /// Whether it is written with the declare `ext_qos` under `qos`: a liveliness subscriber's
+    /// where the session's `liveliness-interest-qos` is `carry`, the one interest of zenoh's API
+    /// that carries one (`zenoh/src/api/session.rs` @
+    /// `ext_qos: interest::ext::QoSType::INTEREST`). zenoh-pico's writes none
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+    /// `return _z_interest_encode(wbf, &interest->_interest, is_final);`).
+    pub const fn carries_qos(self, qos: LivelinessInterestQos) -> bool {
+        matches!(qos, LivelinessInterestQos::Carry) && self.asks_tokens() && self.future
     }
 
     /// The kinds written for it: the key expressions with every kind, as both originals ask, but
@@ -438,15 +464,15 @@ impl InterestAsk {
     }
 }
 
-/// The interest `ask` is on `(keyexpr_mapping_id, keyexpr_suffix)`, under the session's
-/// `liveliness-interest-keyexprs`: what a session sends of its own
+/// The interest `ask` is on `(keyexpr_mapping_id, keyexpr_suffix)`, in the session's `form`
+/// (`liveliness-interest-keyexprs`, `liveliness-interest-qos`): what a session sends of its own
 /// (`SessionLinkActions::send_interest`), its liveliness subscribers and gets among them. A Final
 /// names no key.
 #[cfg(feature = "alloc")]
 pub fn build_interest_asked(
     interest_id: u64,
     ask: InterestAsk,
-    keyexprs: LivelinessInterestKeyexprs,
+    form: InterestForm,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<InterestOwned, CodecError> {
@@ -455,7 +481,7 @@ pub fn build_interest_asked(
     }
     let mut interest = build_interest_of_kinds(
         interest_id,
-        ask.wire_kinds(keyexprs),
+        ask.wire_kinds(form.keyexprs),
         ask.current,
         ask.future,
         Some((keyexpr_mapping_id, keyexpr_suffix)),
@@ -463,7 +489,7 @@ pub fn build_interest_asked(
     if ask.aggregate {
         ask_aggregated(&mut interest);
     }
-    if ask.carries_qos() {
+    if ask.carries_qos(form.qos) {
         crate::declare_ext_qos::set_interest_qos(
             &mut interest,
             crate::declare_ext_qos::QOS_DECLARE,
@@ -1460,16 +1486,20 @@ mod tests {
     }
 
     /// What a session asks of its own is written by what its [`InterestAsk`] says: an end as the
-    /// bare Final, whatever the key; a subscriber's tokens with the declare `ext_qos` and a get's
-    /// without; the subscribers with the key expressions also under `omit`, which is of the tokens
-    /// alone. The get alone is a snapshot. Turned red by an `ends`, `carries_qos`, `is_snapshot`
-    /// or `wire_kinds` that reads another of the four fields.
+    /// bare Final, whatever the key; a subscriber's tokens with the declare `ext_qos` where the
+    /// form carries it and a get's without; the subscribers with the key expressions also under
+    /// `omit`, which is of the tokens alone. The get alone is a snapshot. Turned red by an `ends`,
+    /// `carries_qos`, `is_snapshot` or `wire_kinds` that reads another of the four fields.
     #[cfg(feature = "codec-declare")]
     #[test]
     fn an_interest_asked_is_written_by_what_it_asks() {
         use LivelinessInterestKeyexprs::{Ask, Omit};
         let wire = |ask, keyexprs| {
-            build_interest_asked(5, ask, keyexprs, 11, Some("/tail"))
+            let form = InterestForm {
+                keyexprs,
+                qos: LivelinessInterestQos::Carry,
+            };
+            build_interest_asked(5, ask, form, 11, Some("/tail"))
                 .unwrap()
                 .wire()
         };
@@ -1492,6 +1522,51 @@ mod tests {
         assert!(get.is_snapshot());
         for ask in [subscribers, history, InterestAsk::FINAL] {
             assert!(!ask.is_snapshot(), "{ask:?}");
+        }
+    }
+
+    /// A liveliness subscriber's Interest carries the QoS extension where the session's
+    /// `liveliness-interest-qos` is `carry`, zenoh's, and none where it is `omit`, zenoh-pico's:
+    /// the header's `Z` clear and the message ending at the key. The CONTROL is a get's and a
+    /// subscribers' interest, written alike in both forms. Turned red by a pico form that writes the
+    /// extension, a zenoh one that drops it, or an extension on an interest of another kind.
+    #[cfg(feature = "codec-declare")]
+    #[test]
+    fn a_liveliness_subscribers_interest_carries_its_qos_where_the_form_does() {
+        let wire = |ask, qos| {
+            let form = InterestForm {
+                keyexprs: LivelinessInterestKeyexprs::Ask,
+                qos,
+            };
+            build_interest_asked(5, ask, form, 0, Some("demo/**"))
+                .unwrap()
+                .wire()
+        };
+        for history in [false, true] {
+            let ask = InterestAsk::tokens(history, true);
+            assert!(ask.carries_qos(LivelinessInterestQos::Carry));
+            assert!(!ask.carries_qos(LivelinessInterestQos::Omit));
+            let carried = wire(ask, LivelinessInterestQos::Carry);
+            let omitted = wire(ask, LivelinessInterestQos::Omit);
+            assert!(carried.ends_with(&QOS_EXT_TAIL), "{carried:02x?}");
+            assert_eq!(carried.first().map(|h| h & 0x80), Some(0x80), "Z is set");
+            assert_eq!(omitted.first().map(|h| h & 0x80), Some(0), "Z is clear");
+            assert_eq!(omitted.len() + QOS_EXT_TAIL.len(), carried.len());
+            assert_eq!(omitted.get(1..), carried.get(1..omitted.len()));
+            assert!(omitted.ends_with(b"demo/**"), "{omitted:02x?}");
+        }
+        let subscribers = InterestAsk {
+            kinds: InterestKinds::SUBSCRIBERS,
+            current: true,
+            future: true,
+            aggregate: false,
+        };
+        for control in [InterestAsk::tokens(true, false), subscribers] {
+            assert_eq!(
+                wire(control, LivelinessInterestQos::Carry),
+                wire(control, LivelinessInterestQos::Omit),
+                "CONTROL: {control:?}"
+            );
         }
     }
 

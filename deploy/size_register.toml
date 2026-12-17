@@ -151,7 +151,7 @@ about = "the read: the session's turn, the waits and a link's receive"
 id = "links"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["StreamFlow", "DatagramFlow", "begin_initiator", "dial::", "::bind\\b", "hand_over", "erased_socket", "LinkBody", "LinkPlace", "PosixUdpSocket", "PosixTcp", "link_region", "link_storage", "udp_link", "stream_link", "ip_stack", "RawAddr", "name_of", "link_of_row", "socket_addr_at", "set_nonblocking"]
+wz = ["StreamFlow", "begin_initiator", "dial::", "::bind\\b", "hand_over", "erased_socket", "LinkBody", "LinkPlace", "PosixUdpSocket", "PosixTcp", "link_region", "link_storage", "udp_link", "stream_link", "ip_stack", "RawAddr", "name_of", "link_of_row", "socket_addr_at", "set_nonblocking"]
 pico = ["_z_open_link", "_z_listen_link", "_z_tcp_", "_z_udp_", "_z_link_", "_z_new_link", "_z_f_link_", "_z_socket", "_z_noop_link"]
 about = "a link: its sockets, its dial, its regions"
 
@@ -387,8 +387,16 @@ path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
 [[document]]
+path = "docs/size/steps/one-give-of-objects.md"
+about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
+
+[[document]]
 path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
+
+[[document]]
+path = "docs/size/steps/one-store-of-chunks.md"
+about = "WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders"
 
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
@@ -453,6 +461,10 @@ about = "which size step is taken next: the rule, what the estimates came to, th
 [[document]]
 path = "docs/size/steps/stream-read.md"
 about = "the stream carriage's read, read by line, and its steps"
+
+[[document]]
+path = "docs/size/steps/ww-u-row.md"
+about = "WW-U and WW-ROW: the read of a unit and the link's row against zenoh-pico's, by bytes"
 
 [[document]]
 path = "docs/size/win-budget/codec-scale.md"
@@ -525,3 +537,11 @@ about = "the wire layers by job against the reference, each job over its bound w
 [[document]]
 path = "docs/size/win-design/win-sessions.md"
 about = "The sessions area won by structure: every job at or under zenoh-pico's same job"
+
+[[document]]
+path = "docs/size/win-design/sessions-one-layer.md"
+about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
+
+[[document]]
+path = "docs/size/steps/one-declaration-writer.md"
+about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"

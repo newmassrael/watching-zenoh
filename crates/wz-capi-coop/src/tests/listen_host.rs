@@ -866,7 +866,7 @@ fn assert_polls_spent(arrival: &Arrival) {
 /// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
 /// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
 /// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
-/// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
+/// (`StreamFlow::waits_for_buffer`), a port that names its socket meanwhile
 /// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
 /// (`Session::pass_on_kept`): the port is then asked only once the bound is spent.
 // The seat's quiet read of an established face, which no read makes where the team's threads
