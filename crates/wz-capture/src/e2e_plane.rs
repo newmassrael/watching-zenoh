@@ -35,9 +35,9 @@
 //! that call. The plane therefore keeps an owned copy of what judging needs
 //! ([`JudgingRules`]): every rule's pattern in the order a key is tried, with
 //! the profile of each profile rule, and the segment rules. The rule a key
-//! falls to is found by the same function the declarations find it by
-//! ([`crate::payload::formats::first_covering`]), so the copy cannot win a key
-//! for another rule.
+//! falls to is found by the same list the declarations find it by
+//! ([`crate::rule_list::RuleList`]), so the copy cannot win a key for another
+//! rule.
 //!
 //! # A piece first, then a frame
 //!
@@ -65,9 +65,9 @@
 //! under, at the piece's instant.
 
 use alloc::boxed::Box;
+#[cfg(feature = "dissect")]
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use wz_session_core::sorted_chunks::SortedChunks;
 
@@ -76,9 +76,8 @@ use crate::e2e_slots::{
     read_unjudged, Outcome, Reception, SlotLedger, Unjudged, UNREADABLE_PAYLOAD,
 };
 use crate::e2e_words::E2eWords;
-use crate::payload::formats::{
-    first_covering, first_segment_covering, SegmentKey, TransferBinding,
-};
+use crate::payload::formats::{first_segment_covering, SegmentKey, TransferBinding};
+use crate::rule_list::RuleList;
 use crate::segment_chain::{Carrier, KeyRef, SegmentLedger};
 use crate::segment_profile::SegmentProfile;
 use crate::transfer_ledger::{self, TransferLedger, TransferMessage};
@@ -163,18 +162,18 @@ pub(crate) mod record_key {
 pub(crate) struct JudgingRules {
     /// Every format rule's pattern, in the order a key is tried, and the
     /// profile of each one whose target is a profile.
-    rules: Vec<(String, Option<Profile>)>,
+    rules: RuleList<Option<Profile>>,
     /// The segment rules' patterns and profiles, in the order declared.
-    segments: Vec<(String, SegmentProfile)>,
+    segments: RuleList<SegmentProfile>,
     /// The transfer rules' patterns and channels, in the order declared.
-    transfers: Vec<(String, TransferBinding)>,
+    transfers: RuleList<TransferBinding>,
 }
 
 impl JudgingRules {
     pub(crate) fn new(
-        rules: Vec<(String, Option<Profile>)>,
-        segments: Vec<(String, SegmentProfile)>,
-        transfers: Vec<(String, TransferBinding)>,
+        rules: RuleList<Option<Profile>>,
+        segments: RuleList<SegmentProfile>,
+        transfers: RuleList<TransferBinding>,
     ) -> Self {
         Self {
             rules,
@@ -185,20 +184,20 @@ impl JudgingRules {
 
     /// The channel of the transfer rule that covers `keyexpr`.
     fn transfer_for(&self, keyexpr: &str) -> Option<&TransferBinding> {
-        let at = first_covering(self.transfers.iter().map(|(p, _)| p.as_str()), keyexpr)?;
+        let at = self.transfers.first_covering(keyexpr, |_| true)?;
         Some(&self.transfers[at].1)
     }
 
     /// The profile of the rule `keyexpr` falls to, or `None` when that rule is
     /// not a profile rule or no rule covers the key.
     fn profile_for(&self, keyexpr: &str) -> Option<&Profile> {
-        let at = first_covering(self.rules.iter().map(|(p, _)| p.as_str()), keyexpr)?;
+        let at = self.rules.first_covering(keyexpr, |_| true)?;
         self.rules[at].1.as_ref()
     }
 
     /// The profile of the segment rule that covers `key`.
     fn segment_for(&self, key: SegmentKey<'_>) -> Option<&SegmentProfile> {
-        let at = first_segment_covering(self.segments.iter().map(|(p, _)| p.as_str()), key)?;
+        let at = first_segment_covering(&self.segments, key)?;
         Some(&self.segments[at].1)
     }
 

@@ -661,6 +661,12 @@ pub mod report;
 // Ungated, like [`report`] whose ceilings group it embeds: it counts lists
 // every build has and walks no tree.
 pub mod retention_json;
+// An ordered list of rules by key expression pattern, with the tree of its
+// patterns a key's rule is found through. Ungated: the declarations of every
+// build keep their rules in it.
+mod rule_list;
+#[cfg(test)]
+mod rule_list_tests;
 // The selector's `zid` term over captures that name several zids: a prefix is
 // judged against the zids THE CAPTURE holds, which no other fixture can say.
 //
