@@ -22878,7 +22878,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, Declined> {
-        self.declare_entity_on_links(keyexpr, wire, links.into(), retraction, order)
+        let links = wz_capi_port::LinksNotHonoured::carried(links)?;
+        self.declare_entity_on_links(keyexpr, wire, links, retraction, order)
     }
 
     /// Declare an entity on a set of links read by a rule ([`SessionApi::declare_entity_on_links`]).
@@ -23178,7 +23179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: wz_capi_port::FilterOrder<'_>,
         links: LinkRestriction,
     ) -> Result<Declared<FilterId>, Declined> {
-        self.declare_write_filter_on_links(filter, links.into())
+        self.declare_write_filter_on_links(filter, wz_capi_port::LinksNotHonoured::carried(links)?)
     }
 
     /// The session's [`SessionApi::declare_write_filter_on_links`]: as the set's, the row made of
@@ -24016,7 +24017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         links: LinkRestriction,
     ) -> Result<KeyHold, Declined> {
-        self.acquire_keyexpr_on_links(keyexpr, links.into())
+        self.acquire_keyexpr_on_links(keyexpr, wz_capi_port::LinksNotHonoured::carried(links)?)
     }
 
     /// The session's [`SessionApi::acquire_keyexpr_on_links`]: the key told to the faces the row

@@ -215,15 +215,19 @@ pub(super) fn refused_of_query(
     query: &QueryAsk<'_>,
     refuses_links: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
-    let stated = query.link_statement();
     #[cfg(feature = "link-sets")]
-    let links_refused = stated.is_restricted() && refuses_links();
+    let links_refused = {
+        let stated = query.link_statement();
+        (stated.is_restricted() && refuses_links()) || refuses_rule(stated)
+    };
+    // A rule is read where the rows keep a set (`entity-link-rules` is `link-sets`'), so a build
+    // that keeps none reads the set alone.
     #[cfg(not(feature = "link-sets"))]
     let links_refused = {
         let _ = refuses_links;
-        stated.is_restricted()
+        query.links.is_restricted()
     };
-    if links_refused || refuses_rule(stated) {
+    if links_refused {
         return Err(StatementNotHonoured::Links);
     }
     if cfg!(not(feature = "get-to-peer")) && query.target_peer.is_some() {

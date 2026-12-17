@@ -153,7 +153,7 @@ pub(crate) struct BlockOptions<'a> {
     /// The links the publisher and every part of it are declared on (`entity-link-restriction`):
     /// the set its session's config gives its key, or every link. The parts are one entity's, so
     /// none is told where the publisher is not.
-    pub(crate) links: LinkRestriction,
+    pub(crate) links: EntityLinks,
     /// Whether the cache reads a query's `_time` range with zenoh's whole grammar, as its
     /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
     /// zenoh-pico's cache reads it.
@@ -751,14 +751,8 @@ impl Block {
             None if cache.storage.is_some() => return Err(Z_EINVAL),
             None => {}
         }
-        let publisher = PlainPublisher::declare(
-            session,
-            keyexpr,
-            None,
-            declared,
-            EntityLinks::of(options.links),
-            None,
-        )?;
+        let publisher =
+            PlainPublisher::declare(session, keyexpr, None, declared, options.links, None)?;
         let eid = publisher.entity_id(session.engine);
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
         Ok(publisher)
@@ -869,7 +863,7 @@ impl Block {
             adv_keyexpr,
             None,
             &beacon_qos(sporadic),
-            EntityLinks::of(options.links),
+            options.links,
             None,
         )?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
@@ -1373,7 +1367,7 @@ mod tests {
                 detection: true,
                 heartbeat,
                 metadata: None,
-                links: LinkRestriction::Any,
+                links: EntityLinks::ANY,
                 time_grammar: false,
                 key_gate: OutboundKeyGate::Canon,
                 #[cfg(feature = "link-history-gate")]

@@ -123,7 +123,7 @@ pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
     existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-    links: wz_session_core::link_restriction::LinkRestriction,
+    links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
     crate::door::declare_by(
         &TOKEN_FACTS,
@@ -134,7 +134,7 @@ pub(crate) fn declare_token(
         existing,
         None,
         wz_capi_port::EntityOrder::token(),
-        wz_session_core::link_restriction::EntityLinks::of(links),
+        links,
     )
     .map(|declared| declared.id)
 }
@@ -774,7 +774,7 @@ mod tests {
             crate::write_filter::PicoSession::of(handle),
             "demo/tok/*",
             None,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            wz_session_core::link_restriction::EntityLinks::ANY,
         )
         .expect("declared");
         let held =

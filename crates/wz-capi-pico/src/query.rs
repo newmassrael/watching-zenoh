@@ -1458,7 +1458,7 @@ impl PlainQueryable {
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
         sink: crate::session::Queryable,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, existing, complete, false, sink, links)
     }
@@ -1471,7 +1471,7 @@ impl PlainQueryable {
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
         sink: crate::session::Queryable,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, None, false, true, sink, links)
     }
@@ -1485,7 +1485,7 @@ impl PlainQueryable {
         complete: bool,
         history: bool,
         sink: crate::session::Queryable,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
@@ -1503,7 +1503,7 @@ impl PlainQueryable {
                 history,
                 sink,
             ),
-            wz_session_core::link_restriction::EntityLinks::of(links),
+            links,
         )?
         .id;
         Ok(Self { row })
