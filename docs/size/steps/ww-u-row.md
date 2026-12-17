@@ -252,13 +252,17 @@ lent and nothing carried: a send writes the fields under the mutex.
 | `FaceSite::hold_send` | the hold, the change carried, whether the place holds parts (`parts_in`) | 102 / 56 | that becomes the row's mark: -10 to -20 **R** |
 | `wake_reader::<DirectParts>` | the reader, from `LinkCells::reader` or `InPlace::Gone` | 24 / **M** | one place for it: -10 **R** |
 | the drop of `Option<FaceHeld<DirectParts>>` | the session, then `PlacedActions` | inlined / 171 | kept: the row's fields drop in that order |
+| `open`, `dial_besides`, `refuse_unplaced` | R3b's growth over its base (`WW-ROW-R3b`): the link opened into the row's place, a dial beside the dial role's begun into its row, and a taken link with no row closed in the read's frame | +968, +439, +475 api / **M** | read again with the parts' fill gone, each body's growth a body R4 is to take back: **M** |
 | `carry_late` 187, `let_go_called` 58, `taken_if_free_called` 55, `taken_called` 42, `carry_after` 28, `look_after_let_go` 22 | the place's lock and its next change | 392 / inlined | the read's, kept by R4 |
 
 **Targets.** api -370 to -580 B, the sum of the R4 column. client -100 to -250 B: its three
 bodies above lose their lend's share (-60 to -100 **R**), and the lend and the fill inlined into
 its callers are **M**. The table's first figure (-500 to -900) read the whole of `FaceSite` as
 R4's; 392 B api of it is the read's half, which zenoh-pico's 463 B of holds is to be set against,
-with the holds' own bodies, in the read's lane. RAM does not grow (below).
+with the holds' own bodies, in the read's lane. RAM does not grow (below). R3b grew api by 2,288 B
+(`deploy/size-steps/register/WW-ROW-R3b.toml`), 1,882 B of it in the three bodies above: the
+replacement is judged on the whole row once R4 is built, those three included, and is not split
+into a diet of its own.
 
 **The counted handle.** Read on the parts as R3 leaves them (`direct.rs` @ `struct LinkCells<`):
 
