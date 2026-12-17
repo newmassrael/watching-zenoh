@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Derive the pure generated files at landing: the integrator writes them on the candidate, so no worker runs a generator by hand.
+'''
+changes = '''
+- bx.toml declares wz_node, wz_key_set, message_catalog and the SCE feature model (taken over from model-derive) as cached derive actions ordered by their inputs and outputs.
+- Gates that told a worker to run a generator now say the integrator derives it; determinism is bx's cached second run.
+'''
+verification = '''
+- changed modules' selftests and static gates rc0.
+- Kind: defect fix (landing flow).
+'''
+carry = '''
+- preflight applies the same derive set (bx seam); session-slot-bytes and zenoh-stats-golden after their inputs are learned.
+'''
