@@ -1,0 +1,12 @@
+title = "a link cell's head keeps a one-word claim of its table, its place the head's"
+design = "docs/size/steps/one-store-of-chunks.md"
+section = "0"
+status = "branch"
+branch = "wwh-step4b-1217"
+change = "I63b129c6855c095291f37293fb7411615372e5a8"
+families = ["heap"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "session-open-s1c-1216"
+estimate = [0, 150]
+deletes = ["link_cells::Owner::Table(ByteBuf)"]
+after = ["WW-H1"]
