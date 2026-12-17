@@ -299,6 +299,26 @@ and its safety comment); `DirectParts`, `LinkCells` and `PartsMade`; `WireParts:
 `try_lend`, `hold_send`, `try_hold_send` and `SiteSend::tx`, each becoming a hold that answers
 the row's send half.
 
+**Completion proof.** Read from the size receipts of `47f3dcb01f` (R4-2) against its merge base
+`1b7cf4ef17`, and of `5fba0f26e4` for pdef: a body's own symbol bytes; a body inlined into
+another has no symbol and is **M**. The cases are nostd (pico-client-coop-nostd), pdef
+(pico-default), api (pico-api-coop-nostd) and ship (the release DLL). The bytes of inlined bodies
+are size-explain's, which this lane cannot run; ship is not measured here.
+
+| | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| (a) deleted by R4-2: `lend_row_link` and the `OnLink` objects (`TurnOn`, `LendInto`, `ActOn`, `WriteOn`), whose vtables are api's rodata | 151 | 44 + M | 271 + 169 + 128 | not measured |
+| (b) the new path of R4-2, a try of the place that answers the parts (`FaceSite::try_hold_send` out of line, the acts read the link under it) | 64 + 122 inlined into `batch_door` | M | 134 + 112 + 88 + 77 + 51 | not measured |
+| so far, R4-1 and R4-2 (`size-verdict`) | +16 | not measured | -168 | not measured |
+| (a) left for R4-3, own symbols: the drop of `InPlace` | 193 | M | M | not measured |
+| (a) left for R4-3, inlined: `PartsMade`, `DirectParts::holding`, `LinkCells`, `LentLink` | M | M | M | not measured |
+
+`close_held` (132 / 148 / 178), `SiteSend`'s drop (71 / 172 / 172) and the holds (`hold_send`,
+`try_hold_send`) stay in any form of the row: R4-3 rewrites them to read the row's fields and
+does not delete them. The read lane's bodies (`carry_late` 366 and the lock's doors) are not R4's.
+(b) - (a) is not `<= 0` in every image: nostd is +16 after R4-2, and pdef, ship and every
+inlined body are unread. R4-3 does not start until the coordinator rules on this table.
+
 **The accepted link's take.** The accept path's take of a face (`take_face` in `faces_added.rs`,
 `take_link` and `accept_links` in `direct.rs`, `next_accepted` in `state.rs`) is folded into
 R4, the same seam: `take_face` and `take_link` become one body. The face's slot, its read row,
