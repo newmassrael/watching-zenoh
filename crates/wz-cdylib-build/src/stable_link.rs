@@ -17,8 +17,10 @@
 //! and rustc's own directory of the link ([`RUSTC_LINK_TOKEN`]) stand in a place of their own as
 //! links named by their token, the linker runs there with every path rewritten under its token
 //! ([`stable_args`]), and `/pdbsourcepath` ([`PDB_SOURCE_ROOT`]) is what the PDB makes those
-//! relative paths absolute against, and what it records as the working directory. A path under no
-//! directory of the rule refuses the link, by name: the PDB would hold it.
+//! relative paths absolute against, and what it records as the working directory. A directory the
+//! linker searches for libraries that no directory of the rule holds is the toolchain's, and stands
+//! under a token of its own ([`search_roots`]). Any other path under no directory of the rule
+//! refuses the link, by name: the PDB would hold it.
 
 use std::fmt;
 
@@ -34,6 +36,10 @@ pub const RUSTC_LINK_TOKEN: &str = "_link";
 
 /// What the PDB's paths are absolute against: a drive and a directory of none of the build's.
 pub const PDB_SOURCE_ROOT: &str = "C:\\_";
+
+/// The token a directory the linker searches for libraries stands under where no root holds it
+/// ([`search_roots`]): this, then `_libpath2`, `_libpath3`, in the order the link names them.
+pub const SEARCH_TOKEN: &str = "_libpath";
 
 /// The response file the linker reads its arguments from, in the place it runs in.
 pub const RESPONSE_FILE: &str = "link.rsp";
@@ -311,6 +317,53 @@ pub fn rustc_link_dir(args: &[String], host: Host) -> Result<Option<String>, Lin
     Ok(found)
 }
 
+/// The directories the linker searches for libraries (`/LIBPATH:`) that lie under no root of
+/// `roots`, each a root of its own under [`SEARCH_TOKEN`] (a number after it from the second), in
+/// the order `args` names them, each once; one under another of them stands under that one. They
+/// are the toolchain's, the ones the host's linker is handed (the Visual Studio installation and
+/// the Windows SDK rustc names for an MSVC target, whichever the host has), so the link's own
+/// arguments are their source and no list of installations is kept: the linker reads them where
+/// they stand and the PDB names them by the token alone, no version or place of the host's
+/// toolchain. A relative directory is the link's own and stays as it is. A root of `roots` that
+/// holds a search token already is refused.
+pub fn search_roots(args: &[String], roots: &[Root], host: Host) -> Result<Vec<Root>, LinkError> {
+    let mut found: Vec<Root> = Vec::new();
+    for arg in args {
+        let Some(path) = arg
+            .strip_prefix(['/', '-'])
+            .and_then(|body| body.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("LIBPATH"))
+            .map(|(_, path)| path.trim_end_matches(|c| host.separator(c)))
+        else {
+            continue;
+        };
+        if !host.is_absolute(path)
+            || roots
+                .iter()
+                .chain(&found)
+                .any(|root| host.under(path, &root.path).is_some())
+        {
+            continue;
+        }
+        let token = match found.len() {
+            0 => SEARCH_TOKEN.to_string(),
+            n => format!("{SEARCH_TOKEN}{}", n + 1),
+        };
+        if let Some(root) = roots.iter().find(|root| root.token == token) {
+            return refused(format!(
+                "{token} stands for {} in the ship rule, and for the directory {path} the linker \
+                 searches",
+                root.path
+            ));
+        }
+        found.push(Root {
+            token,
+            path: path.to_string(),
+        });
+    }
+    Ok(found)
+}
+
 /// `args` with the path of each under the directory of a root of `roots` (the deepest that holds
 /// it) written under that root's token, the rest of the path as it was. An absolute path under no
 /// root is refused, naming it.
@@ -378,6 +431,31 @@ pub fn linker_args() -> Vec<String> {
         "--rsp-quoting=posix".into(),
         format!("@{RESPONSE_FILE}"),
     ]
+}
+
+/// The place the link stands in: `wz-link-<id>` in `temp`, the host's directory of temporary
+/// files, `id` the program's process. It lies in no directory of `roots`, so the links stood there
+/// lie in no directory the build reads or walks, and a link cut short, which cannot clear them,
+/// leaves none that a walk of the build's tree follows back into the tree. The bytes of the link
+/// name no place (`/pdbsourcepath`, [`PDB_SOURCE_ROOT`]). A `temp` under a root is refused, by
+/// name.
+pub fn link_place(temp: &str, id: u32, roots: &[Root], host: Host) -> Result<String, LinkError> {
+    if let Some(root) = roots
+        .iter()
+        .find(|root| host.under(temp, &root.path).is_some())
+    {
+        return refused(format!(
+            "the temporary files {temp} lie in {} ({}), so the links the link stands there would \
+             lead a walk of the build back into it",
+            root.path, root.token
+        ));
+    }
+    let separator = match host {
+        Host::Windows => '\\',
+        Host::Unix => '/',
+    };
+    let temp = temp.trim_end_matches(|c| host.separator(c));
+    Ok(format!("{temp}{separator}wz-link-{id}"))
 }
 
 /// The argument that has the PDB's relative paths absolute against [`PDB_SOURCE_ROOT`].
@@ -456,6 +534,75 @@ mod tests {
             token: token.into(),
             path: path.into(),
         }
+    }
+
+    /// Turned red by a search directory of the rule's taken as a root of its own, one named twice
+    /// (by a case or a trailing separator apart) given two tokens, an input or a relative directory
+    /// taken, or a token of the rule handed out again (`search_roots`).
+    #[test]
+    fn a_search_directory_under_no_root_stands_under_a_token_of_its_own() {
+        let roots = [
+            root("_workspace", "C:\\w"),
+            root("_target", "C:\\w\\target"),
+        ];
+        let args = strings(&[
+            "/LIBPATH:C:\\VS\\18\\VC\\atlmfc\\lib\\x64",
+            "/OUT:C:\\w\\target\\wz.dll",
+            "/LIBPATH:C:\\w\\target\\deps",
+            "-libpath:c:\\vs\\18\\vc\\ATLMFC\\lib\\x64\\",
+            "/LIBPATH:C:\\VS\\18\\VC\\atlmfc\\lib\\x64\\sub",
+            "/LIBPATH:C:\\Kits\\10\\Lib\\um\\x64",
+            "/LIBPATH:relative",
+            "C:\\stray\\one.lib",
+        ]);
+        let found = search_roots(&args, &roots, Host::Windows).unwrap();
+        assert_eq!(
+            found,
+            [
+                root("_libpath", "C:\\VS\\18\\VC\\atlmfc\\lib\\x64"),
+                root("_libpath2", "C:\\Kits\\10\\Lib\\um\\x64"),
+            ]
+        );
+        let all: Vec<Root> = roots.iter().cloned().chain(found).collect();
+        assert_eq!(
+            stable_args(&args[..1], &all, Host::Windows).unwrap(),
+            strings(&["/LIBPATH:_libpath"])
+        );
+        assert_eq!(
+            stable_args(&args[4..5], &all, Host::Windows).unwrap(),
+            strings(&["/LIBPATH:_libpath\\sub"])
+        );
+        assert!(
+            stable_args(&args[7..], &all, Host::Windows).is_err(),
+            "an input stays refused"
+        );
+        let taken = [root("_libpath", "C:\\w")];
+        assert!(search_roots(&args[..1], &taken, Host::Windows).is_err());
+    }
+
+    /// Turned red by a place in a directory of the link (`link_place`'s refusal), one named by
+    /// another number than the process's, or a separator doubled after the temporary files.
+    #[test]
+    fn the_place_lies_in_the_temporary_files_and_in_no_root() {
+        let roots = [
+            root("_workspace", "C:\\w"),
+            root("_target", "C:\\w\\target"),
+        ];
+        assert_eq!(
+            link_place("C:\\Temp\\", 7, &roots, Host::Windows),
+            Ok("C:\\Temp\\wz-link-7".into())
+        );
+        assert_eq!(
+            link_place("/tmp", 7, &[root("_workspace", "/w")], Host::Unix),
+            Ok("/tmp/wz-link-7".into())
+        );
+        for temp in ["C:\\w\\target\\tmp", "c:/W/tmp", "C:\\w"] {
+            assert!(
+                link_place(temp, 7, &roots, Host::Windows).is_err(),
+                "{temp} lies in a root"
+            );
+        }
+        assert!(link_place("/w/tmp", 7, &[root("_workspace", "/w")], Host::Unix).is_err());
     }
 
     /// Turned red by a reader that takes a file's map, a map to a path rather than a token, the

@@ -850,6 +850,7 @@ pub unsafe extern "C" fn z_closure_query_drop(closure_: *mut z_moved_closure_que
         drop z_owned_closure_query_t,
         z_moved_closure_query_t,
         crate::handlers::z_internal_closure_query_null,
+        crate::handlers::z_internal_closure_query_check,
         z_closure_query_drop,
     );
     let _ = guarded(|| {
@@ -1189,6 +1190,7 @@ pub unsafe extern "C" fn z_queryable_drop(this_: *mut z_moved_queryable_t) {
         drop z_owned_queryable_t,
         z_moved_queryable_t,
         z_internal_queryable_null,
+        z_internal_queryable_check,
         z_queryable_drop,
     );
     // SAFETY: delegated — the slot is nulled there, so a double drop is a no-op.
@@ -1960,6 +1962,7 @@ pub unsafe extern "C" fn z_query_drop(this_: *mut z_moved_query_t) {
         drop z_owned_query_t,
         z_moved_query_t,
         z_internal_query_null,
+        z_internal_query_check,
         z_query_drop,
     );
     let _ = guarded(|| {

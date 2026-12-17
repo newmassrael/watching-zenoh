@@ -58,7 +58,6 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
 
     /// How many rows the table has: the fixed ones made and those grown past them, which a table
     /// grows only once every fixed one is made.
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.grown.rows().len().saturating_add(self.fixed.made())
     }

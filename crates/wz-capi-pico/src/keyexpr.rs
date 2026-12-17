@@ -444,25 +444,6 @@ struct Declaration {
     covers: usize,
 }
 
-/// One more holder of the declaration `hold` names, taken of `engine`, the session it is on,
-/// as its parts: refused with pico's code for a count past its bound
-/// (`vendor/zenoh-pico/src/collections/refcount.c` @ `_Z_ERROR_RETURN(_Z_ERR_OVERFLOW);`) when the
-/// count holds as many holders as it can, as a copy that held nothing would name a declaration its
-/// last counted holder's going retracts. `hold` is its holder's still and is given back by no one
-/// here. Out of line: a copy of a kept key and a copy of an entity's lent key each carried the
-/// count's share.
-#[inline(never)]
-fn hold_shared(
-    engine: &crate::session::EngineHold,
-    hold: KeyHold,
-    covers: usize,
-) -> Result<Declaration, ZResult> {
-    let shared = hold.share(crate::session::EngineHold::as_ref(engine));
-    let _ = hold.into_parts();
-    let (row, head) = shared.ok_or(crate::result::Z_ERR_OVERFLOW)?.into_parts();
-    Ok(Declaration { row, head, covers })
-}
-
 /// The declaration a loan's key begins with ([`Lent`]), read the same whatever lent the key:
 /// the engine it was made on, its id, its row and how many bytes it covers, which name the key on
 /// the wire, and the holder a key made of the loan takes one more hold of, when the new key still
@@ -536,14 +517,26 @@ impl<'a> Covering<'a> {
         }
     }
 
-    /// One more hold of the declaration, for a key made of the loan ([`hold_shared`]).
+    /// One more hold of the declaration, for a key made of the loan, taken at its row's count
+    /// ([`KeyHold::share`]) as its parts: refused with pico's code for a count past its bound
+    /// (`vendor/zenoh-pico/src/collections/refcount.c` @ `_Z_ERROR_RETURN(_Z_ERR_OVERFLOW);`) when
+    /// the count holds as many holders as it can, as a copy that held nothing would name a
+    /// declaration its last counted holder's going retracts. The lent hold is its holder's still and
+    /// is given back by no one here.
     fn take(self) -> Result<Declaration, ZResult> {
         let (row, head) = self.hold;
         // SAFETY: the parts are a standing holder's (the kept key's, or the record's, which the
         // loan's engine keeps), made a hold here for the share alone and kept apart again by it;
         // the engine stands while the loan is lent.
-        let hold = unsafe { KeyHold::from_parts(row, head) };
-        hold_shared(self.engine, hold, self.prefix_len)
+        let lent = unsafe { KeyHold::from_parts(row, head) };
+        let shared = lent.share(crate::session::EngineHold::as_ref(self.engine));
+        let _ = lent.into_parts();
+        let (row, head) = shared.ok_or(crate::result::Z_ERR_OVERFLOW)?.into_parts();
+        Ok(Declaration {
+            row,
+            head,
+            covers: self.prefix_len,
+        })
     }
 }
 
@@ -770,7 +763,7 @@ impl DeclaredKeyexpr {
     /// Another key sharing this one's literal and declaration — pico
     /// `_z_declared_keyexpr_copy`, which clones the refcount; refused, making nothing, as the
     /// literal's share is, or when the declaration's count holds as many holders as it can
-    /// ([`hold_shared`]): this key extended by nothing ([`Self::kept_with`]).
+    /// ([`Covering::take`]): this key extended by nothing ([`Self::kept_with`]).
     pub(crate) fn share(&self) -> Result<Self, ZResult> {
         Self::kept_with(self.lent(), self.literal())
     }

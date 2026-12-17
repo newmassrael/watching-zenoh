@@ -519,6 +519,10 @@ pub unsafe extern "C" fn zext_declaration_listener_move(
 pub unsafe extern "C" fn zext_internal_declaration_listener_null(
     listener: *mut zext_owned_declaration_listener_t,
 ) {
+    crate::abi::owned_row!(
+        null zext_owned_declaration_listener_t,
+        zext_internal_declaration_listener_null,
+    );
     crate::abi::obj_null(
         listener.cast(),
         <zext_owned_declaration_listener_t>::facts(),
@@ -533,6 +537,10 @@ pub unsafe extern "C" fn zext_internal_declaration_listener_null(
 pub unsafe extern "C" fn zext_internal_declaration_listener_check(
     listener: *const zext_owned_declaration_listener_t,
 ) -> bool {
+    crate::abi::owned_row!(
+        check zext_owned_declaration_listener_t,
+        zext_internal_declaration_listener_check,
+    );
     crate::abi::obj_check(listener.cast())
 }
 

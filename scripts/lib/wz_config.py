@@ -317,6 +317,11 @@ PROFILES = CONFIGS / "profiles"
 # path from the crate's own directory (`SESSION_PROFILES_CRATE`).
 SESSION_PROFILES_SYMBOL = "WZ_SESSION_PROFILES_FILE"
 SESSION_PROFILES_CRATE = pathlib.PurePosixPath("crates", "wz-session-core")
+# The Kconfig string that names the crate a package hands the build in the place of the slot
+# (docs/design/package-extension-points.md, section 2): a directory holding a Cargo.toml, from the
+# repository's root or absolute. `resolved_build` turns it into the cargo patch of the slot.
+PACKAGE_SLOT_SYMBOL = "WZ_PACKAGE_SLOT"
+PACKAGE_SLOT_CRATE = "wz-package-slot"
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -1225,7 +1230,8 @@ PACKAGE_FEATURE_KEYS = {"package", "feature", "os_needs", "help"}
 PARITY_KEYS = {"need", "capabilities", "runtime_features", "help"}
 PLATFORM_KEYS = {
     "id", "triple", "os", "libc", "network_stack", "std", "toolchain_env_extra",
-    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor", "help",
+    "os_provides", "system_assumed", "loader", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor",
+    "help",
 }
 # The two answers to "where does a NEEDED come from" (docs/target-build-contract.md T5). A SONAME in
 # `system_assumed` is one every device of the platform's kind has, because a process cannot start
@@ -1236,6 +1242,11 @@ PLATFORM_KEYS = {
 # such a file from the SDK into the package when an artifact needs it. A name is in at most one list,
 # and a platform with no named SDK has nothing to bundle from.
 SONAME_RE = re.compile(r"^[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$")
+# The dynamic loader of a platform (`loader`), by the path its executables name as their interpreter
+# (PT_INTERP) and the kernel starts: stated by the row and never read off a name's form, which is each
+# system's own (`ld-linux-x86-64.so.2`, `linker64`, `ldqnx-64.so.2`). It is stated with
+# `system_assumed`, what else a device of the kind has.
+LOADER_RE = re.compile(r"^(/[A-Za-z0-9_+-][A-Za-z0-9_+.-]*)+$")
 # What identifies the SDK a cross build used (docs/target-build-contract.md T2): the entry knows how
 # to read each kind, and a platform that names one the entry cannot read is refused by the entry.
 SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp", "gcc-multilib")
@@ -1352,6 +1363,11 @@ def validate_platforms(data: dict) -> list[str]:
             if key in p and (not isinstance(p[key], list) or not p[key]
                              or not all(isinstance(x, str) and x for x in p[key])):
                 out.append(f"{who}: `{key}` is not a non-empty list of names (leave it out when unassessed)")
+        if "loader" in p and (not isinstance(p["loader"], str) or not LOADER_RE.match(p["loader"])):
+            out.append(f"{who}: loader `{p['loader']}` is not the absolute path of a file")
+        if ("loader" in p) != ("system_assumed" in p):
+            out.append(f"{who}: `loader` and `system_assumed` are stated together: what a device of the kind "
+                       "has to start a program, and to load what it needs")
         bundled = p.get("bundle_from_sdk")
         if isinstance(bundled, list) and bundled and all(isinstance(x, str) and x for x in bundled):
             for name in bundled:
@@ -7135,7 +7151,10 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
     capability carries, every value but the first `depends on` the capability's symbol
     (`carrier`): a build without the code allows the value that runs none of it alone. Of a policy only the build
     decides (`BUILD_BINDING`), each allowance defaults to whether its value is the chosen one, as
-    `policy_domain` keeps that policy's default alone: nothing after the build selects another."""
+    `policy_domain` keeps that policy's default alone: nothing after the build selects another. Where
+    such a policy is carried and its carrier is off, no value of a choice is chosen (the choice
+    depends on the carrier), so the codeless value's allowance defaults on there too: the domain of a
+    build without the code is that value alone, never empty."""
     out: list[str] = []
     codeless = policy_values(pol)[0]
     build_only = pol.get("binding") == BUILD_BINDING
@@ -7148,6 +7167,8 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
         depends = [f"\tdepends on {carrier}"] if carrier is not None and value != codeless else []
         if build_only:
             default = f"\tdefault y if {chosen}"
+            if carrier is not None and value == codeless:
+                default += f" || !{carrier}"
             told = [f"\t  Whether `{value}` is allowed beside the chosen value. Nothing after the build",
                     "\t  selects this policy, so only the chosen value is allowed unless this is set here."]
         else:
@@ -7302,7 +7323,7 @@ def emit_rust_policies(decl: dict) -> str:
     # import as written.
     if pols:
         out += ["use crate::policy_binding::{",
-                "    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,",
+                "    default_is_allowed, field_held, Binding, Bound, Domain, FieldAt, HeldAt, Mutability,",
                 "    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,",
                 "};"]
     else:
@@ -7749,9 +7770,7 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
                       "impl SnapshotField {",
                       "    pub(crate) const fn names(self) -> &'static str {", "        match self {}",
                       "    }", "",
-                      "    pub(crate) fn select(self, _policy: &mut SessionPolicy, _index: usize) -> bool {",
-                      "        match self {}", "    }", "",
-                      "    pub(crate) fn held(self, _policy: &SessionPolicy) -> usize {",
+                      "    pub(crate) const fn held_at(self) -> HeldAt {",
                       "        match self {}", "    }", "}", ""]
     out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {"]
     for pol in pols:
@@ -7770,15 +7789,11 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
 
     out += arms(lambda name: f"{name}::NAMES")
     out += ["        }", "    }", "",
-            "    /// Selects the value at `index` of the policy's values in `policy`; false where the",
-            "    /// build's domain refuses it or `index` is past the last value.",
-            "    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {",
-            "        match self {"]
-    out += arms(lambda name: f"select_at::<{name}>(policy, index)")
-    out += ["        }", "    }", "",
-            "    /// The place among the policy's values of the one `policy` holds.",
-            "    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {", "        match self {"]
-    out += arms(lambda name: f"held_at::<{name}>(policy)")
+            "    /// Where the snapshot holds the policy's value, a row of numbers made when the build is",
+            "    /// compiled, which the one reader and writer of every policy's field reads.",
+            "    pub(crate) const fn held_at(self) -> HeldAt {", "        match self {"]
+    fields = {camel(pol["id"]): snake(pol["id"]) for pol in pols}
+    out += arms(lambda name: f"field_held!({name}, {fields[name]})")
     return out + ["        }", "    }", "}", ""]
 
 
@@ -8307,8 +8322,18 @@ def emit_kconfig_root(decl: dict) -> str:
         "\thelp",
         "\t  The [[profile]] rows a session opened under one of their names takes its policies and",
         "\t  limits from (zext_config_set_profile, a document's zext/profile): a path from the",
-        "\t  repository's root, or an absolute one. Empty, the build declares none. A row that states",
-        "\t  a value the build's domain leaves out fails the build by name.",
+        "\t  repository's root, or an absolute one, of a file or of a directory whose files of",
+        "\t  profiles, each whose name ends in .toml, are read in the byte order of their names.",
+        "\t  Empty, the build declares none. A row that states a value the build's domain leaves",
+        "\t  out, and a profile two files declare, fail the build by name.",
+        "",
+        f"config {PACKAGE_SLOT_SYMBOL}",
+        '\tstring "The crate a package hands the build in the place of the slot"',
+        '\tdefault ""',
+        "\thelp",
+        "\t  The directory of a package's crate that implements the face of wz-package-face and takes",
+        "\t  the place of wz-package-slot: a path from the repository's root, or an absolute one. Empty,",
+        "\t  the build links no package and every point is the preset's.",
     ]
     return "\n".join(out) + "\n"
 
@@ -9769,12 +9794,14 @@ def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None)
 
 
 def session_profiles_env(value: str) -> list[str]:
-    """The environment that hands the session core's build the file of session profiles a
-    configuration names (`SESSION_PROFILES_SYMBOL`, `value`): none where it names none, an absolute
-    path as it is, and a path from the repository's root as one from the crate's own directory,
-    which is how its build script reads it, on whichever machine the tree is built. A relative path
-    that leaves the repository, or one that is no file, is refused, so a build never declares
-    profiles from a file other than the one its configuration names."""
+    """The environment that hands the session core's build the session profiles a configuration
+    names (`SESSION_PROFILES_SYMBOL`, `value`): a file of them, or a directory whose files of them
+    are each file in it whose name ends in `.toml`, which the build reads in the byte order of the
+    names. None where it names none, an absolute path as it is, and a path from the repository's
+    root as one from the crate's own directory, which is how its build script reads it, on
+    whichever machine the tree is built. A relative path that leaves the repository, one that is
+    no file or directory, and a directory that holds no file of profiles are refused, so a build
+    never declares profiles from anything other than what its configuration names."""
     if not value:
         return []
     if pathlib.PurePosixPath(value).is_absolute() or pathlib.PureWindowsPath(value).is_absolute():
@@ -9785,9 +9812,41 @@ def session_profiles_env(value: str) -> list[str]:
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
         named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
         found = ROOT / relative
-    if not found.is_file():
-        raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file")
+    if found.is_dir():
+        if not any(entry.is_file() and entry.name.endswith(".toml") for entry in found.iterdir()):
+            raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, a directory that holds no "
+                              "`.toml` file of profiles")
+    elif not found.is_file():
+        raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file or directory")
     return [f"{SESSION_PROFILES_SYMBOL}={named}"]
+
+
+def package_slot_args(value: str) -> list[str]:
+    """The cargo arguments that put the package's crate a configuration names (`PACKAGE_SLOT_SYMBOL`,
+    `value`) in the place of the slot: none where it names none, else the patch of the slot's path
+    source, which cargo names by its `file://` URL (docs/design/package-extension-points.md,
+    section 2). Both places are this tree's on this machine, so the arguments are for a cargo run
+    here. A relative path that leaves the repository, or a directory that holds no Cargo.toml, is
+    refused."""
+    if not value:
+        return []
+    if pathlib.PurePosixPath(value).is_absolute() or pathlib.PureWindowsPath(value).is_absolute():
+        found = pathlib.Path(value)
+    else:
+        if ".." in pathlib.PurePosixPath(value).parts:
+            raise PresetError(f"{PACKAGE_SLOT_SYMBOL} names `{value}`, which leaves the repository")
+        found = ROOT / value
+    if not (found / "Cargo.toml").is_file():
+        raise PresetError(f"{PACKAGE_SLOT_SYMBOL} names `{value}`, which holds no Cargo.toml")
+    slot = (ROOT / "crates" / PACKAGE_SLOT_CRATE).as_uri()
+    return ["--config", f'patch."{slot}".{PACKAGE_SLOT_CRATE}.path="{found.as_posix()}"']
+
+
+def resolved_package_slot(kconf) -> str:
+    """The package's crate a resolved configuration names: empty where it names none, or where its
+    tree has no such symbol (an image's own Kconfig)."""
+    sym = kconf.syms.get(PACKAGE_SLOT_SYMBOL)
+    return sym.str_value if sym is not None else ""
 
 
 def resolved_session_profiles(kconf) -> str:
@@ -9806,7 +9865,7 @@ def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     that took the arguments alone would build the configuration's capabilities at the host defaults
     of every build constant."""
     features = resolved_features(decl, abi, kconf)
-    return (cargo_args_of(features).split(),
+    return (cargo_args_of(features).split() + package_slot_args(resolved_package_slot(kconf)),
             resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features)
             + session_profiles_env(resolved_session_profiles(kconf)))
 
@@ -13092,13 +13151,14 @@ Close early.
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [\n"
                "    PolicyEntry::of::<WireMode>(),\n    PolicyEntry::of::<EagerFlush>(),\n];\n"
                in rpolicies)
-    expect("each row names its field, which reads its names and its value by the policy's type",
+    expect("each row names its field, which reads its names, and where its value is held as numbers",
            "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
            and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
-           and "            Self::WireMode => select_at::<WireMode>(policy, index),\n" in rpolicies
-           and "            Self::EagerFlush => held_at::<EagerFlush>(policy),\n" in rpolicies
+           and "            Self::WireMode => field_held!(WireMode, wire_mode),\n" in rpolicies
+           and "            Self::EagerFlush => field_held!(EagerFlush, eager_flush),\n" in rpolicies
+           and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
-           and "select_at" not in nothing)
+           and "field_held" not in nothing)
     expect("a policy the build does not carry has no field, no arm and no field reader",
            '    #[cfg(feature = "carries-a")]\n    EagerFlush,\n' in crust
            and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
@@ -13418,6 +13478,14 @@ Close early.
                "!WZ_POLICY_EAGER_FLUSH\n\tdefault y if WZ_POLICY_EAGER_FLUSH\n" in kbuild
            and kbuild.count("only the chosen value is allowed unless this is set here.") == 5
            and "\tdefault y\n" not in kbuild)
+    kcarried = "\n".join(policy_domain_kconfig(bmode, "WZ_CAP_A"))
+    expect("a carried policy only the build decides allows its codeless value alone where its "
+           "carrier is off, where no value of the choice is chosen",
+           "config WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT\n\tbool \"wire-mode allows os-default\" if "
+           "!WZ_POLICY_WIRE_MODE_OS_DEFAULT\n\tdefault y if WZ_POLICY_WIRE_MODE_OS_DEFAULT || "
+           "!WZ_CAP_A\n\thelp\n" in kcarried
+           and "\tdefault y if WZ_POLICY_WIRE_MODE_ON\n\tdepends on WZ_CAP_A\n" in kcarried
+           and kcarried.count("|| !WZ_CAP_A") == 1)
     rbuild = emit_rust_policies(
         {**pdecl, "policies": [bmode if q["id"] == "wire-mode" else q for q in pdecl["policies"]]})
     expect("a policy only the build decides reads the build's rule of its unstated allowances",
@@ -14380,7 +14448,14 @@ Close early.
            any("states no floor" in f for f in validate_decl(read_decl_toml(SAMPLE.replace(
                'libc = "glibc"', 'libc = "msvc"').replace('support = "built"', 'support = "built"\nlibc_floor = "14"'))))
            and caps_refused('support = "built"', 'support = "built"\nlibc_floor = "30"', "is not a glibc release"))
-    yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
+    assumed = 'system_assumed = ["libc.so.6"]\nloader = "/lib/ld-x.so.1"'
+    yocto = f'support = "built"\nsdk_kind = "yocto"\n{assumed}'
+    expect("a platform that assumes libraries states its loader, and one that states a loader assumes libraries",
+           caps_refused('support = "built"', 'support = "built"\nsystem_assumed = ["libc.so.6"]', "stated together")
+           and caps_refused('support = "built"', 'support = "built"\nloader = "/lib/ld-x.so.1"', "stated together"))
+    for loader in ('"ld-x.so.1"', '"/lib/../ld-x.so.1"', '"/lib/"', "1"):
+        expect(f"a loader that is not the absolute path of a file is refused ({loader})",
+               caps_refused('support = "built"', yocto.replace('"/lib/ld-x.so.1"', loader), "is not the absolute path"))
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(
                'support = "built"', yocto + '\nbundle_from_sdk = ["libstdc++.so.6"]'))) == [])
@@ -14388,7 +14463,7 @@ Close early.
            caps_refused('support = "built"', yocto + '\nbundle_from_sdk = ["libc.so.6"]',
                         "both assumed on the device and bundled"))
     expect("a bundle with no SDK to take it from is refused",
-           caps_refused('support = "built"', 'support = "built"\nsystem_assumed = ["libc.so.6"]\n'
+           caps_refused('support = "built"', f'support = "built"\n{assumed}\n'
                         'bundle_from_sdk = ["libstdc++.so.6"]', "names no sdk_kind"))
     expect("a bundle on a platform that assumes nothing is refused",
            caps_refused('support = "built"', 'support = "built"\nsdk_kind = "yocto"\n'
@@ -15445,6 +15520,40 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "refused by name",
                    profiles_refused("configs/session-profiles/no-such.toml")
                    and profiles_refused("../session-profiles.toml"))
+            profiles_dir = str(pathlib.PurePosixPath(profiles_rel).parent)
+            expect("a directory of files of session profiles is handed to the build as a file is, and "
+                   "one that holds no such file is refused by name",
+                   session_profiles_env(profiles_dir)
+                   == [f"{SESSION_PROFILES_SYMBOL}=../../{profiles_dir}"]
+                   and not any(pathlib.Path(d).glob("*.toml"))
+                   and profiles_refused(str(d)))
+            slot_rel = "crates/wz-package-slot"
+            slotted = preset(d, "slotted.conf", f'CONFIG_{PACKAGE_SLOT_SYMBOL}="{slot_rel}"\n',
+                             f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")
+            slotted_args, slotted_env = build_of(decl, "pico", [slotted])
+            unslotted_args, unslotted_env = build_of(decl, "pico", [preset(
+                d, "unslotted.conf", "", f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")])
+            slot_patch = (f'patch."{(ROOT / slot_rel).as_uri()}".{PACKAGE_SLOT_CRATE}.path='
+                          f'"{(ROOT / slot_rel).as_posix()}"')
+            expect("a configuration that names a package's crate patches the slot with it by an absolute "
+                   "path, changing nothing of the environment, and one that names none patches nothing",
+                   slotted_args[-2:] == ["--config", slot_patch]
+                   and slotted_args[:-2] == unslotted_args and slotted_env == unslotted_env
+                   and "--config" not in unslotted_args and "--config" not in shipped_args)
+            expect("an absolute package crate is patched in as it is",
+                   package_slot_args(str(ROOT / slot_rel)) == ["--config", slot_patch])
+
+            def slot_refused(value: str) -> bool:
+                try:
+                    package_slot_args(value)
+                except PresetError as exc:
+                    return value in str(exc)
+                return False
+
+            expect("a package crate that holds no Cargo.toml, or that leaves the repository, is refused "
+                   "by name", slot_refused("docs") and slot_refused("../package-slot"))
+            expect("no registered profile names a package's crate: a package hands its own",
+                   all(resolved_package_slot(resolve([path])) == "" for path in sorted(PROFILES.glob("*.conf"))))
             expect("the release library names the session profiles of zenoh-pico's make build, and "
                    "its like-for-like twin, built at the numbers its sessions open at, names none",
                    resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin.conf"])) == profiles_rel

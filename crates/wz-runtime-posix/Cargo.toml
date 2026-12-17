@@ -145,6 +145,10 @@ session-slot = ["wz-runtime-coop/session-slot"]
 # wildcard and keeps the datagrams sent to its group by their destinations (`wz-dgram-dest`), so it
 # hears what a socket bound to the group hears on every other host.
 host-multicast = ["alloc", "dep:wz-dgram-dest"]
+# The host datagram sockets' measured hold (`hold_for`), which a sender waiting in place for room
+# on a link that paces its fragments is held by (`wz-runtime-coop`'s `fragment-pacing`): a sleep
+# for the time, measured on the host's monotonic clock. Off by default.
+fragment-pacing = ["wz-runtime-coop/fragment-pacing"]
 # Each datagram of a group link read with the address it was sent to and the interface it arrived
 # on, and kept only where it was sent to the link's group or a `#join=` group of it
 # (`wz-dgram-dest`): what lets several group links of one host share a port, the host handing

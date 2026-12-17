@@ -988,7 +988,7 @@ impl MulticastTxConduits {
     /// conduit has been WRITTEN ([`TxSn::written`]). A loop whose sends pass
     /// through a queue keeps a second set of conduits advanced only by this,
     /// and advertises THAT in its JOIN: a receiver re-seeds its expected SN
-    /// from every JOIN (`MulticastDispatcher::ingest_join_qos`, as zenoh-pico's
+    /// from every JOIN (`MulticastDispatcher::meet_join`, as zenoh-pico's
     /// `_z_multicast_handle_join_inner` does), so a JOIN that advertised an SN
     /// minted but still queued would make the receiver drop that message as
     /// stale when it arrives.

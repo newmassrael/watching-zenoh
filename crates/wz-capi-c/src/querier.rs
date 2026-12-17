@@ -815,6 +815,7 @@ pub unsafe extern "C" fn z_querier_drop(this_: *mut z_moved_querier_t) {
         drop z_owned_querier_t,
         z_moved_querier_t,
         z_internal_querier_null,
+        z_internal_querier_check,
         z_querier_drop,
     );
     // SAFETY: delegated — the slot is nulled, so a double drop is a no-op.

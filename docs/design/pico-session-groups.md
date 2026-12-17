@@ -350,8 +350,8 @@ session another group's datagrams, the preset does not.
   transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`
   (group links only: a unicast or stream link's datagram has no destination to state);
   `zext_transport_received` stays as it is, the door with no meta. The refusal code
-  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-31: main holds -2 to -8 and -20 to -29, the open lane of
-  the fixed-keys profile -30; checked again against the lanes in flight before it lands) is added beside the other `ZEXT_ERR_` codes. Order: these land after the size rule's item 1
+  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-31: main holds -2 to -8 and -20 to -29, an open lane then
+  in flight -30; checked again against the lanes in flight before it lands) is added beside the other `ZEXT_ERR_` codes. Order: these land after the size rule's item 1
   is on main, which rewrites `zext_transport_t` and every program that builds one.
 
 ## 6. The two engines

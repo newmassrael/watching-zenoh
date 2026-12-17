@@ -42,19 +42,19 @@ tests run against the face with no wz checkout but the face.
 
 ## 2. How a build takes the package's crate
 
-The crates that have a point declare the slot as a crates.io dependency at the workspace's version.
-The workspace root patches that source with the tree's default:
+The crates that have a point declare the slot by its path in the tree, as they declare every other
+crate of wz:
 
-    [patch.crates-io]
-    wz-package-slot = { path = "crates/wz-package-slot" }
+    wz-package-slot = { path = "../wz-package-slot" }
 
-A build that links a package's crate states one more patch on its command line, which cargo takes
-over the manifest's. The cargo book, "Configuration", `[patch]`, says: "If a given dependency is
-patched both in a cargo configuration file and a Cargo.toml file, the patch in the configuration
-file is used". "Overriding Dependencies" says: "Sources can be patched with versions of crates that
-do not exist". The command is:
+So every workspace that reaches them, in this tree or a consumer's (`examples/pinned-library`), resolves
+the slot with no row of its own, and a build that links no package is the build it was.
 
-    cargo build ... --config 'patch.crates-io.wz-package-slot.path="<the package crate>"'
+A build that links a package's crate patches that path source on its command line. A path source is
+named in `[patch]` by its `file://` URL, the absolute place of the tree's slot on the machine cargo
+runs on:
+
+    cargo build ... --config 'patch."file:///<the tree>/crates/wz-package-slot".wz-package-slot.path="<the package crate>"'
 
 The path comes from the configuration, as the session profiles a build declares do
 (`docs/design/limit-layers.md`, `CONFIG_WZ_SESSION_PROFILES_FILE`):
@@ -63,10 +63,17 @@ The path comes from the configuration, as the session profiles a build declares 
   (`--profile-file`, `scripts/lib/profile_input.py`) sets.
 - `wz_config.resolved_build`, the one place a configuration becomes a build, turns it into the
   `--config` argument. So `wz_package.py`, `pico_windows_package.py` and `ship_image.py` take it
-  with no reader of their own.
+  with no reader of their own. Both places in it are absolute, so the argument is computed on the
+  machine that runs cargo, where those scripts run.
 - A run on another machine carries the crate as it carries the profile file: a declared
   `[[untracked_input]]` of `bx.toml` under the git-ignored `profile-input/`, sent by its
   content. The run's digest names the package crate's bytes.
+
+A patch whose source is in no crate's graph is one cargo warns of and builds without, so a patch
+computed for another machine's tree would build the preset. That is a build failure, not a
+warning: the configuration that names a package hands the build the name, and a constant of the
+face compared with the linked `Selected`'s stops a build that linked the tree's slot instead. It
+comes with the first point a package fills.
 
 **The lock holds the package to the face.** `Cargo.lock` records the slot with its dependencies:
 the face, and nothing else. A build with `--locked` (every release build is one) refuses a package
@@ -77,10 +84,12 @@ crate can therefore reach no wz crate and no wz type.
 
 | Way | Why not |
 |---|---|
+| The slot as a crates.io dependency that the workspace's root patches with the tree's crate, and a build patches again with the package's | every other workspace that reaches a reader, in this tree and a consumer's, would need the same patch row or fail to resolve, since no such crate is published |
 | A Cargo feature selecting an optional path dependency on the package's crate | wz's manifest would name the package's crate and its place; the lock records optional dependencies too, so every wz build would resolve the package's checkout |
 | A table file the build script reads, as the session-profile file is read | it carries values and no behaviour, so the hooks of section 4 would need a second mechanism, and the package's values would be checked by a parser and not by the type system. The session-profile file stays what it is: the rows that choose among wz's own policies and limits when a session opens |
 | The package's source compiled into the slot by `#[path]` or `include!` | the package's code would stop being a crate: its paths would resolve against the slot, and its own tests and the library would compile two different things |
 | A symbol the package defines and wz declares (`extern "Rust"`) | a value behind a symbol is not a constant, so no code could stay a `const`; and the package crate would still have to be linked into the final library, which is the same problem |
+| `paths` overrides of a cargo configuration | the cargo book limits them to crates published to crates.io and to a graph of the same shape; a patch is the documented form |
 
 ## 3. A session chooses the package by its profile
 
@@ -114,17 +123,27 @@ exact signatures are fixed by the step that moves each, before the face's first 
 | Point | Policy, and the value that goes | `Package` item (default) | Face types it uses |
 |---|---|---|---|
 | Result numbers | `result-codes` (new): `preset` or `package` | `const RESULT_CODES: &[(ResultKind, i8)] = &[]`, the rows that differ from the preset's table | `ResultKind` |
-| Key names by a dictionary | `key-wire-form`: `shared` goes, `package` comes; `declared`, `literal` and `on-use` stay | `fn key_name(key: &str, ids: KeyIds<'_>) -> Option<KeyName>` (`None`), `const MAX_KEY_IDS: usize = 0` | `KeyIds` (a view of the dictionary the session was given, `zext/key-ids`), `KeyName` (an id, or the whole key) |
+| Key wire forms and their dictionary | `key-wire-form`: every form and the code that reads and writes it stay in wz, each on its basis (an upstream pin's file:line, or a use the protocol allows); which form a session takes is its profile's value | `const KEY_IDS: &[(u16, &str)] = &[]`, the dictionary a form that names keys by id reads; its digest for the Init is computed as a `const` | none |
 | Liveliness interest without keys | `liveliness-interest-keyexprs`: `omit` goes, `package` comes | `fn liveliness_interest_asks_keys() -> bool` (`true`) | none |
 | Link tie order | `link-tie-order`: `zid-bytes` goes, `package` comes; `zid-number` stays | `fn zid_order(own: Zid<'_>, other: Zid<'_>) -> Option<core::cmp::Ordering>` (`None`) | `Zid` (the id's wire bytes) |
 | Retraction names | `retraction-naming`: `whole` goes, `package` comes; `none` and `declared` stay | `fn retraction_name(key: RetractedKey<'_>, out: &mut KeyText<'_>) -> Option<RetractionName>` (`None`) | `RetractedKey` (the declared prefix and the rest), `KeyText` (a bounded buffer the caller owns), `RetractionName` |
 | Turn accounting of a paced sync | `declaration-sync-final-in-burst` (a bool, `on`) becomes a choice `off` or `package` | `fn final_counts_in_burst() -> bool` (`false`) | none |
 | Gap verdict and the state of a declaration sync | `reliable-gap-reconnect`: `until-declarations-synced` and `until-declarations-synced-when-begun` go, `package` comes; `off` and `always` stay; the three `DECLARATION_SYNC_*_NO_PROGRESS_MS` / `_RETRY_INTERVAL_MS` limits go with them | `fn gap_verdict(sync: DeclarationSync) -> GapVerdict` (`GapVerdict::Preset`), `const SYNC_WATCH: Option<SyncWatch> = None` | `DeclarationSync` (read-only: the link accepted or dialled, the peer's sync begun, settled, the time since its last progress), `GapVerdict`, `SyncWatch` (the three times) |
+| Takeover of a held link | `link-takeover`: `keep-held` stays, `retire-held` goes, `package` comes; the act of retiring a held link stays in wz | `fn takes_over(held: HeldLink) -> bool` (`false`) | `HeldLink` (dialled or taken, established, its node's id) |
+| A new link gated on its history | `link-history-gate` (new): `off` or `package`; the capability of that name and its limits `MAX_GATED_PUBLISHERS`, `MAX_GATED_LINKS` go | `fn link_send_admits(link: GatedLink, state: &mut GateWord) -> bool` (`true`), `fn link_query_answered(link: GatedLink, state: &mut GateWord)` (nothing), `const GATED_ROWS: usize = 0` | `GatedLink`, `GateWord` (a row of state the caller owns) |
+| Link rules of an entity's set | `entity-link-rules` (new): `set` or `package`; the capability of that name, its readings and the table of registered peers go; the entity's set of links and its door stay | `fn link_admits(entity: EntityRule, link: LinkView, peer: PeerView) -> Option<bool>` (`None`: the set alone decides) | `EntityRule`, `LinkView`, `PeerView` |
 
 Every hook is an associated function with no receiver: one `Selected` per build, named by type, so
 every call is static. A hook takes and returns face types only. A buffer it writes is the caller's,
-bounded, and nothing allocates. A size a package states (`MAX_KEY_IDS`) is a `const` that sizes a
-wz array at compile time.
+bounded, and nothing allocates. A size a package states (`KEY_IDS`'s rows, `GATED_ROWS`) is a
+`const` that sizes a wz array at compile time; at its default the point holds no byte.
+
+A hook that remembers something per link has no receiver to keep it in, so the caller keeps it: a
+row of a face type (`GateWord`) in a wz array of `GATED_ROWS` rows, handed to the hook by `&mut`.
+
+A member of a C ABI that selects a behaviour leaving wz (`link_history_ms`, the link rule of a
+publication) stays, so the family's revision does not move: wz reads no meaning into it and hands
+its value to the item, and its header comment and register row say so.
 
 The profile `fixed-keys` needs no point: it is a profile, and it moves whole to the package's
 session-profiles file.
@@ -191,7 +210,8 @@ the same rule at `dlopen`.
    the record's class (revision or major) must be the one section 6 gives the change.
 3. Every item of `Package` but the stamp has a default.
 4. The slot of this tree states the stamp and nothing else, and `Cargo.lock` lists the face as the
-   slot's only dependency.
+   slot's only dependency. Every crate that reads the slot names it by its path in the tree and
+   evaluates the stamp.
 5. Each policy value `package` names the `Package` item it selects, and each item is named by one.
 6. The Kconfig string and the `[[untracked_input]]` that carry a package crate exist together.
 

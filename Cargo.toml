@@ -45,7 +45,11 @@ resolver = "2"
 # `third-party` copies are patches of crates.io packages, not this tree's code:
 # neither is a member, and excluding them changes nothing of the keying above,
 # which reads where a package lies, not whether it is a member.
-exclude = ["vendor", "third-party"]
+#
+# `profile-input` holds what a package hands its build and git ignores (a profile file, the
+# package's crate that takes the place of `wz-package-slot`): never a member, so a package's crate
+# carried there is read only through the build's patch.
+exclude = ["vendor", "third-party", "profile-input"]
 members = [
     "crates/wz",
     # R311y657 (§1.2a) — the TLS 1.3 record layer, on the far side of the seam
@@ -202,6 +206,12 @@ members = [
     # can depend on the ABI without a session implementation behind it. no_std,
     # zero deps, all repr(C).
     "crates/wz-plugin-abi",
+    # The face a package implements to hand a build its values and behaviour, and the place its
+    # crate takes (docs/design/package-extension-points.md). The face is no_std with no
+    # dependency; the slot is the build that links no package, whose path source a build that
+    # links one patches on its command line.
+    "crates/wz-package-face",
+    "crates/wz-package-slot",
     # R311y492 — a REAL loadable plugin, cdylib-only so nothing can link it
     # directly and skip the dlopen boundary the proof is about. Depends on
     # wz-plugin-abi and nothing else, which is itself the demonstration that the

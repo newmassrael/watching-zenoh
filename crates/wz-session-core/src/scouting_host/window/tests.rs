@@ -127,6 +127,21 @@ fn the_scout_states_what_and_the_asker() {
         nobody.as_slice(),
         [wire_const::S_MID_SCOUT, wire_const::PROTOCOL_VERSION, 0x03]
     );
+    // The longest zid fills the datagram to its last byte, which the frame's length counts.
+    let longest = ScoutWindow::new(ScoutParams {
+        zid: Some([0x5A; 16].into()),
+        ..params(1_000, false)
+    })
+    .open()
+    .expect("a window opens with a Scout");
+    let mut expected = vec![
+        wire_const::S_MID_SCOUT,
+        wire_const::PROTOCOL_VERSION,
+        0x03 | 0x08 | ((16 - 1) << 4),
+    ];
+    expected.extend_from_slice(&[0x5A; 16]);
+    assert_eq!(longest.as_slice(), expected.as_slice());
+    assert_eq!(longest.as_slice().len(), super::super::SCOUT_DATAGRAM_BYTES);
 }
 
 /// A survey sends one Scout, records every answer in arrival order and stays open for its whole

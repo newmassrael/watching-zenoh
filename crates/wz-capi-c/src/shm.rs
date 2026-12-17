@@ -1430,6 +1430,7 @@ pub unsafe extern "C" fn z_precomputed_layout_drop(this_: *mut z_moved_precomput
         drop z_owned_precomputed_layout_t,
         z_moved_precomputed_layout_t,
         z_internal_precomputed_layout_null,
+        z_internal_precomputed_layout_check,
         z_precomputed_layout_drop,
     );
     guard_val((), || {
@@ -1449,6 +1450,7 @@ pub unsafe extern "C" fn z_alloc_layout_drop(this_: *mut z_moved_alloc_layout_t)
         drop z_owned_alloc_layout_t,
         z_moved_alloc_layout_t,
         z_internal_alloc_layout_null,
+        z_internal_alloc_layout_check,
         z_alloc_layout_drop,
     );
     guard_val((), || {
@@ -1738,6 +1740,7 @@ pub unsafe extern "C" fn z_shm_provider_drop(this_: *mut z_moved_shm_provider_t)
         drop z_owned_shm_provider_t,
         z_moved_shm_provider_t,
         z_internal_shm_provider_null,
+        z_internal_shm_provider_check,
         z_shm_provider_drop,
     );
     let _ = guarded(|| {
@@ -2324,6 +2327,7 @@ pub unsafe extern "C" fn z_shared_shm_provider_drop(this_: *mut z_moved_shared_s
         drop z_owned_shared_shm_provider_t,
         z_moved_shared_shm_provider_t,
         z_internal_shared_shm_provider_null,
+        z_internal_shared_shm_provider_check,
         z_shared_shm_provider_drop,
     );
     let _ = guarded(|| {
@@ -2516,6 +2520,7 @@ pub unsafe extern "C" fn z_memory_layout_drop(this_: *mut z_moved_memory_layout_
         drop z_owned_memory_layout_t,
         z_moved_memory_layout_t,
         z_internal_memory_layout_null,
+        z_internal_memory_layout_check,
         z_memory_layout_drop,
     );
     guard_val((), || {
@@ -2646,6 +2651,7 @@ pub unsafe extern "C" fn z_shm_mut_drop(this_: *mut z_moved_shm_mut_t) {
         drop z_owned_shm_mut_t,
         z_moved_shm_mut_t,
         z_internal_shm_mut_null,
+        z_internal_shm_mut_check,
         z_shm_mut_drop,
     );
     let _ = guarded(|| {
@@ -2902,7 +2908,7 @@ pub unsafe extern "C" fn z_shm_try_mut(this_: *mut z_owned_shm_t) -> *mut z_loan
 /// `this_` must be null or a valid moved buffer.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_drop(this_: *mut z_moved_shm_t) {
-    crate::abi::owned_row!(drop z_owned_shm_t, z_moved_shm_t, z_internal_shm_null, z_shm_drop);
+    crate::abi::owned_row!(drop z_owned_shm_t, z_moved_shm_t, z_internal_shm_null, z_internal_shm_check, z_shm_drop);
     let _ = guarded(|| {
         // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
         unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmChunk))) };
@@ -3732,6 +3738,7 @@ pub unsafe extern "C" fn z_ptr_in_segment_drop(this_: *mut z_moved_ptr_in_segmen
         drop z_owned_ptr_in_segment_t,
         z_moved_ptr_in_segment_t,
         z_internal_ptr_in_segment_null,
+        z_internal_ptr_in_segment_check,
         z_ptr_in_segment_drop,
     );
     let _ = guarded(|| {
@@ -3874,6 +3881,7 @@ pub unsafe extern "C" fn z_chunk_alloc_result_drop(this_: *mut z_moved_chunk_all
         drop z_owned_chunk_alloc_result_t,
         z_moved_chunk_alloc_result_t,
         z_internal_chunk_alloc_result_null,
+        z_internal_chunk_alloc_result_check,
         z_chunk_alloc_result_drop,
     );
     let _ = guarded(|| {
@@ -7656,6 +7664,7 @@ pub unsafe extern "C" fn z_shm_client_drop(this_: *mut z_moved_shm_client_t) {
         drop z_owned_shm_client_t,
         z_moved_shm_client_t,
         z_internal_shm_client_null,
+        z_internal_shm_client_check,
         z_shm_client_drop,
     );
     guard_val((), || {
@@ -7679,6 +7688,7 @@ pub unsafe extern "C" fn zc_shm_client_list_drop(this_: *mut zc_moved_shm_client
         drop zc_owned_shm_client_list_t,
         zc_moved_shm_client_list_t,
         zc_internal_shm_client_list_null,
+        zc_internal_shm_client_list_check,
         zc_shm_client_list_drop,
     );
     guard_val((), || {
@@ -7702,6 +7712,7 @@ pub unsafe extern "C" fn z_shm_client_storage_drop(this_: *mut z_moved_shm_clien
         drop z_owned_shm_client_storage_t,
         z_moved_shm_client_storage_t,
         z_internal_shm_client_storage_null,
+        z_internal_shm_client_storage_check,
         z_shm_client_storage_drop,
     );
     guard_val((), || {
