@@ -227,7 +227,8 @@ std = [
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
 # so it names itself and has a chain its link found no room for kept for it
-# (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
+# (`wz-session-core/tx-kept-chain`). A session whose one thread runs its links, as many as it
+# has, sends in place and leaves it out, unless `reader-never-waits` names it.
 threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
@@ -481,12 +482,9 @@ key-matching-listener = ["wz-session-core/key-matching-listener"]
 # below, and without it the links refuse one as a scheme they do not carry. A peer's Interest on a
 # unicast face is answered only with `interest-answer` beside it; the replay a new face is told ends
 # with the `DeclareFinal` of the initial interest either way, as zenoh-pico's push to a new peer
-# does.
-listen = [
-    "wz-runtime-coop/listen",
-    "wz-session-core/peer-row-pools",
-    "wz-session-core/tx-kept-chain",
-]
+# does. On one thread its sends are made in place, each face's as the dial role's is, and keep no
+# chain (`threads` and `reader-never-waits` name `wz-session-core/tx-kept-chain`).
+listen = ["wz-runtime-coop/listen", "wz-session-core/peer-row-pools"]
 # `udp-listen`: the listening role on `udp/` too, the runtime's `udp-listen`, which gives the
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
 # datagram came from, each a face of its own. The open gives the ports of a session that listens
@@ -1049,8 +1047,10 @@ face-send-places = ["reader-never-waits"]
 # `wz_links_wait`). On in this crate's own build and named by the pico ABI's capability of the same
 # name, which the zenoh-pico preset leaves off. A program's own transport (`app-transport`), whose
 # room the program's steps make, each face's own send place (`face-send-places`), and a publish to
-# several faces or to none (`atomic-tx`, `publish-targets`) name it.
-reader-never-waits = []
+# several faces or to none (`atomic-tx`, `publish-targets`) name it. A send that waits for no room
+# in its call comes back for a chain its link found no room for, so the chain is kept for it
+# (`wz-session-core/tx-kept-chain`).
+reader-never-waits = ["wz-session-core/tx-kept-chain"]
 # `window-joins`: a put sent after its take while the program's batch window is open appended to
 # the frame its face's link holds open, with nothing asked of the link (`build.rs`,
 # `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
@@ -1092,13 +1092,12 @@ push-runs = ["threads"]
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
 # transport object, which every C ABI over this engine shares.
-# The program's sends come back for the chains their link had no room for
-# (`wz-session-core/tx-kept-chain`), as no send of such a session waits.
+# The program's sends come back for the chains their link had no room for, as no send of such a
+# session waits (`reader-never-waits`, which keeps those chains).
 app-transport = [
     "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
-    "wz-session-core/tx-kept-chain",
 ]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
@@ -1116,7 +1115,6 @@ group = [
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
-    "wz-session-core/tx-kept-chain",
     "wz-session-core/group-role",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the

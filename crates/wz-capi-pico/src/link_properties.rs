@@ -51,6 +51,10 @@ fn pico_link_code(kind: Option<LinkKind>) -> u8 {
             | LinkKind::UnixsockStream
             | LinkKind::Vsock,
         ) => NO_PICO_LINK,
+        // wz's own DTLS link, a tag where a crate of the build carries that link
+        // (`wz_core_dtls`): pico has no link of it.
+        #[cfg(wz_core_dtls)]
+        Some(LinkKind::Dtls) => NO_PICO_LINK,
     }
 }
 

@@ -1922,7 +1922,7 @@ tx-held-wait = []
 # (`SessionLinkActions::set_chain_sender`) where a fragment past the first finds no room, and
 # goes on with it when that sender comes back with the same message, so a sender that may not wait
 # under the place sends a chain the link takes a fragment at a time. Where the one thread of the
-# session runs its one link, the link waits for its room in place and no sender comes back, so a
+# session runs its links, each link waits for its room in place and no sender comes back, so a
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]

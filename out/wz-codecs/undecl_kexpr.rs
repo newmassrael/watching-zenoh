@@ -937,10 +937,10 @@ impl<'a> UndeclKexprView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The read is the one body of the views of its set read alike with it, in
+    /// the set's module of shared bodies (docs/adr/0225, D4 and D6), handed
+    /// this view's sites; it answers the fields it read, which this view holds.
+    #[inline(always)]
     pub fn read_with<H: UndeclKexprHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
@@ -974,6 +974,23 @@ impl<'a> UndeclKexprView<'a> {
             extensions: extensions.into(),
         }
 
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
+    }
+
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view is read by the one body of the views of its set read alike
+    /// with it, in the set's module of shared bodies (docs/adr/0225, D4 and
+    /// D6), which builds it as a value.
+    #[inline(always)]
+    pub fn read_into_with<H: UndeclKexprHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
     }
 
     /// [`Self::read_into_with`] with `()` for the hook, which is shown

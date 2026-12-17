@@ -967,6 +967,23 @@ impl<'a> DeclQueryableView<'a> {
         _out.id = id;
         _out.extensions = extensions.into();
 
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
+    }
+
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view is read by the one body of the views of its set read alike
+    /// with it, in the set's module of shared bodies (docs/adr/0225, D4 and
+    /// D6), which builds it as a value.
+    #[inline(always)]
+    pub fn read_into_with<H: DeclQueryableHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
