@@ -1668,30 +1668,38 @@ pub(crate) unsafe fn session_get(
         #[cfg(feature = "liveliness-get")]
         Asks::Tokens { .. } => {}
     }
-    let ke = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
-    // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
-    // SAFETY: the caller's: `zs` was read open just above, and its handle is not let go of
-    // within this door's call.
-    let then = unsafe { crate::session::session_let_go(on.zs) };
-    let engine = crate::session::engine_held(handle);
-    let wire = match asks {
-        Asks::Query { .. } => wire_key_of(on.keyexpr, crate::session::EngineHold::as_ref(engine)),
-        #[cfg(feature = "liveliness-get")]
-        Asks::Tokens { .. } => WireKey::literal(),
-    };
-    let source = GetSource {
-        engine,
-        keyexpr: ke,
-        wire,
-        asks,
-        asked_for: GetFor {
-            target_peer,
-            node_fallback: on.fallback,
-            links,
-            ..GetFor::SESSION
-        },
-    };
-    Ok(get.ask(&source, reply_callback(closure, Some(then))))
+    let held = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
+    // A key made of a text not in canon form is asked in its canon form, and refused where it has
+    // none, before the get holds anything (`crate::keyexpr::with_sent_key`).
+    // SAFETY: the caller's: the key of `on` is a live loan, whose text `held` was read above;
+    // and `zs` was read open above, and its handle is not let go of within this door's call.
+    unsafe {
+        crate::keyexpr::with_sent_key(on.keyexpr, held, |ke, rewritten| {
+            // Held last, once nothing is left to refuse the get, so no refusal has a hold to let
+            // go of.
+            let then = crate::session::session_let_go(on.zs);
+            let engine = crate::session::engine_held(handle);
+            let wire = match asks {
+                Asks::Query { .. } if !rewritten => {
+                    wire_key_of(on.keyexpr, crate::session::EngineHold::as_ref(engine))
+                }
+                _ => WireKey::literal(),
+            };
+            let source = GetSource {
+                engine,
+                keyexpr: ke,
+                wire,
+                asks,
+                asked_for: GetFor {
+                    target_peer,
+                    node_fallback: on.fallback,
+                    links,
+                    ..GetFor::SESSION
+                },
+            };
+            get.ask(&source, reply_callback(closure, Some(then)))
+        })
+    }
 }
 
 /// Adopt a moved reply closure and null the source, exactly as pico does
@@ -2224,8 +2232,8 @@ mod tests {
     /// reply that lies whole (`whole_parts`), or a reply lent with no room for its copy.
     #[test]
     fn a_reply_lent_walked_is_read_whole_from_a_copy_held_for_the_call() {
+        use wz_heap::chunks::{ChunkId, ChunkSpan};
         use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
-        use wz_session_core::chunks::{ChunkId, ChunkSpan};
         let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
         let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
         let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");

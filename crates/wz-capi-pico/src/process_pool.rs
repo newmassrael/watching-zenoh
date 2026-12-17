@@ -60,7 +60,7 @@
 //! A host's library with `commit-rows` whose build guarantees fewer slots than a pool has
 //! (`HELD_COMMITTED_SLOTS`) reserves the region's addresses and commits the head, the tail and the
 //! guaranteed slots of each pool ([`Reserved::lay_late`]); a take that finds no slot free among the
-//! ones committed commits the next chunk of its pool's (`wz_session_core::chunks`), and one the
+//! ones committed commits the next chunk of its pool's (`wz_heap::chunks`), and one the
 //! system has no page for is refused as a full pool's take is. The slots are the pool's from the
 //! start: its count, the opens judged by it and the reports state them all, and the reports state
 //! apart how many of their bytes are committed. The counts a program reserves itself, and memory it
@@ -97,11 +97,11 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use wz_capi_coop::arena::ArenaMemory;
+use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
+#[cfg(feature = "commit-rows")]
+use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
-use wz_session_core::chunks::{ChunkClass, ChunkPlan, ChunkTable};
-#[cfg(feature = "commit-rows")]
-use wz_session_core::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
 #[cfg(any(test, feature = "object-pool"))]
@@ -3178,7 +3178,7 @@ mod tests {
         // SAFETY: the pools' memory, read through the pointer they were laid over.
         let laid = unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes) };
         for (at, &byte) in laid.iter().enumerate() {
-            let link = at % 16 < wz_session_core::chunks::LINK_BYTES;
+            let link = at % 16 < wz_heap::chunks::LINK_BYTES;
             assert_eq!(byte == 0, link, "byte {at}: a slot's link and nothing else");
         }
         let slot = |index: usize| {

@@ -1319,7 +1319,6 @@ impl<T: TransportFaces> TransportState<T> {
                 link,
                 actions,
                 entropy: entropy.clone(),
-                clock: clock.clone(),
                 config: SessionDriveConfig {
                     timeouts,
                     role,

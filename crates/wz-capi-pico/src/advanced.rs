@@ -608,63 +608,68 @@ pub(crate) unsafe fn declare_advanced_publisher(
             Ok(read) => read,
             Err(code) => return code,
         };
-        // What the publisher inside is declared with: the embedded plain
-        // options, read by the one function that reads them for a plain
-        // publisher, and consumed at the point pico's `z_declare_publisher`
-        // consumes them.
-        let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
-            core::ptr::null()
-        } else {
-            &(*options).publisher_options
-        });
-        // The publisher's own and, where it keeps one, its cache's.
-        #[cfg(feature = "congestion-control-check")]
-        if !options.is_null() {
-            let cache = &(*options).cache;
-            for stated in [
-                Some((*options).publisher_options.congestion_control),
-                cache.is_enabled.then_some(cache.congestion_control),
-            ] {
-                if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
-                    return code;
+        // A key made of a text not in canon form is published in its canon form, and refused
+        // where it has none, before anything is taken (`crate::keyexpr::with_sent_key`).
+        crate::keyexpr::with_sent_key(keyexpr, ke, |ke, _| {
+            // What the publisher inside is declared with: the embedded plain
+            // options, read by the one function that reads them for a plain
+            // publisher, and consumed at the point pico's `z_declare_publisher`
+            // consumes them.
+            let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
+                core::ptr::null()
+            } else {
+                &(*options).publisher_options
+            });
+            // The publisher's own and, where it keeps one, its cache's.
+            #[cfg(feature = "congestion-control-check")]
+            if !options.is_null() {
+                let cache = &(*options).cache;
+                for stated in [
+                    Some((*options).publisher_options.congestion_control),
+                    cache.is_enabled.then_some(cache.congestion_control),
+                ] {
+                    if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
+                        return code;
+                    }
                 }
             }
-        }
-        // The publisher lies in a place of its session's, taken before anything is declared, so a
-        // session with every place held refuses it and declares nothing, as pico answers a
-        // publisher its heap cannot hold.
-        let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
-            engine_held(handle),
-            crate::object_slot::Kind::AdvancedPublisher,
-        ) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // The cache reads a query's `_time` as its session's policy says.
-        block_options.time_grammar = handle.ext.time_grammar;
-        block_options.key_gate = handle.ext.key_gate();
-        #[cfg(feature = "link-history-gate")]
-        {
-            block_options.link_history = link_history;
-        }
-        #[cfg(feature = "entity-link-table")]
-        {
-            block_options.links = wz_session_core::link_restriction::EntityLinks::of(links);
-        }
-        match declare_advanced_in(
-            slot,
-            handle,
-            ke,
-            declared,
-            &block_options,
-            #[cfg(feature = "advanced-lent-storage")]
-            storage,
-        ) {
-            Ok(state) => {
-                (*pub_).handle = state.cast::<c_void>();
-                Z_OK
+            // The publisher lies in a place of its session's, taken before anything is declared, so a
+            // session with every place held refuses it and declares nothing, as pico answers a
+            // publisher its heap cannot hold.
+            let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
+                engine_held(handle),
+                crate::object_slot::Kind::AdvancedPublisher,
+            ) else {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            };
+            // The cache reads a query's `_time` as its session's policy says.
+            block_options.time_grammar = handle.ext.time_grammar;
+            block_options.key_gate = handle.ext.key_gate();
+            #[cfg(feature = "link-history-gate")]
+            {
+                block_options.link_history = link_history;
             }
-            Err(code) => code,
-        }
+            #[cfg(feature = "entity-link-table")]
+            {
+                block_options.links = wz_session_core::link_restriction::EntityLinks::of(links);
+            }
+            match declare_advanced_in(
+                slot,
+                handle,
+                ke,
+                declared,
+                &block_options,
+                #[cfg(feature = "advanced-lent-storage")]
+                storage,
+            ) {
+                Ok(state) => {
+                    (*pub_).handle = state.cast::<c_void>();
+                    Z_OK
+                }
+                Err(code) => code,
+            }
+        })
+        .unwrap_or_else(|code| code)
     }
 }
 

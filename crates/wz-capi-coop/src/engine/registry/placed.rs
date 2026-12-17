@@ -23,13 +23,13 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
 #[cfg(wz_rows_late)]
+use wz_heap::late_commit::{LateRef, OpenCommit};
+#[cfg(wz_rows_late)]
 use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
     laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
-#[cfg(wz_rows_late)]
-use wz_session_core::late_commit::{LateRef, OpenCommit};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;

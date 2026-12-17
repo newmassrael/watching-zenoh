@@ -498,9 +498,9 @@ mod tests {
     /// A face's buffers, two chains open at most, each in a buffer of [`CAP`] bytes.
     type Face = FaceRejoin<2, CAP, LentStaging<2, CAP>>;
 
-    /// A session's table of `N` chain buffers: its record, the flags of at most a record's bytes
-    /// of buffers and its bytes, in the test's frame.
-    #[repr(C, align(4))]
+    /// A session's table of `N` chain buffers: its record, the links of at most a record's bytes
+    /// of buffers and its bytes, in the test's frame, aligned as an arena's spans are.
+    #[repr(C, align(16))]
     struct Table<const N: usize> {
         record: [u8; LentByteCells::RECORD_BYTES],
         flags: [u8; LentByteCells::RECORD_BYTES],
@@ -524,7 +524,7 @@ mod tests {
                     "the flags fit their field"
                 )
             };
-            // SAFETY: a record, N zeroed flags and N zeroed cells of CAP bytes after it, aligned to a `u32`, all in
+            // SAFETY: a record, N zeroed links and N zeroed cells of CAP bytes after it, aligned to 16, all in
             // the test's frame, which outlives the table's handle and every buffer it lends.
             unsafe { LentByteCells::over(NonNull::from(&mut *self).cast::<u8>(), CAP, N) }
         }

@@ -1,0 +1,10 @@
+title = "one give of a lent place, whoever lets go of it last"
+design = "docs/size/steps/one-give-of-objects.md"
+section = "2"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-api-coop-nostd"]
+owner = "session-open-s1c-1216"
+estimate = [120, 220]
+deletes = ["object_slot::give_back_lent", "object_slot::give_back_place", "object_slot::give_back_lent_place", "object_slot::Lender::give_back"]
+after = ["WW-H"]
