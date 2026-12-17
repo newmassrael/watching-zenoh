@@ -95,6 +95,13 @@ The step takes the layers between the session and the place; what stays over the
 the place's own work, which OL-8d's next step (the chain, `chain_from`) and the codec lane's frame
 header take.
 
+**Measured.** The three steps together, against their merge base with main (399a0309c7, by
+`scripts/size-verdict.sh`): nostd +340 (text +328, rodata +12), pdef -1,440, api -1,576, RAM +0 on
+each; the release DLL could not be read (its action failed on the base). On nostd the route's
+write (-3,285) left the place's push (+3,066), and the one body adds its own frames: the write
+under the conduit's lock (+509), the route's send (+380) and the Push's writer (+381), which the
+session's two sends inlined as closures before.
+
 **RAM.** No static or heap byte moves: the carriers are values on the sender's stack, and the one
 body holds what they held. The stack bound (`stack_bound_gate.py --contract`) is read again on the
 step, as one frame replaces three.
