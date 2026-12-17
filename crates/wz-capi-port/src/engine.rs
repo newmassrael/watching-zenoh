@@ -1525,9 +1525,10 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
         *this
     }
 
-    /// Always a holder: by I12 the engine stands while any child that holds a reach of it does.
+    /// A holder while the session is open, as a count's reach is one: by I12 the engine stands
+    /// while any child that holds a reach of it does, so the question is the session's alone.
     fn upgrade(handle: &Self) -> Option<Self> {
-        Some(*handle)
+        (!SessionApi::is_closed(&**handle)).then_some(*handle)
     }
 
     fn ptr_eq(this: &Self, other: &Self) -> bool {
