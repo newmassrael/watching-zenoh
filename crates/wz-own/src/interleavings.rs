@@ -15,7 +15,7 @@ use loom::sync::atomic::{AtomicUsize, Ordering};
 use loom::sync::Arc;
 use loom::thread;
 
-use crate::{ClaimCell, CountLayout, DynCount, Owed};
+use crate::{ClaimCell, CountLayout, DynCount, Owed, RetiresFirst};
 
 /// A value of the heap with its count first, two cells its holders write, and the account of its
 /// ends the test reads after the value is gone.
@@ -150,6 +150,86 @@ fn a_reach_racing_the_last_release_never_holds_an_ended_value() {
         releasing.join().expect("the releasing thread");
         assert_eq!(standing.ends.load(Ordering::Relaxed), 1, "ended once");
         assert_eq!(standing.count.holders(), 0);
+    });
+}
+
+/// A parent whose place stands after its last holder, the cell of a child that reads it, which
+/// its last holder's retiring walk writes, and the account of its ends.
+#[repr(C)]
+struct Parent {
+    count: DynCount,
+    child: Tracked<usize>,
+    ends: AtomicUsize,
+}
+
+// SAFETY: the child's cell is read by a holder and written by the last, after every other
+// holder's release, which is the ordering the scenario has loom check; the rest is atomic.
+unsafe impl Sync for Parent {}
+
+// SAFETY: a `Parent` starts with its count (`repr(C)`), whose place stands as long as the test's
+// `Arc` of it.
+unsafe impl CountLayout for Parent {
+    type Target = Parent;
+
+    fn count(at: NonNull<Parent>) -> NonNull<DynCount> {
+        at.cast()
+    }
+}
+
+impl RetiresFirst for Parent {
+    fn retire_children(&self) {
+        self.child.with_mut(|child| {
+            // SAFETY: the last holder runs this, after every other holder's release.
+            unsafe { *child = 0 }
+        });
+    }
+}
+
+/// The last holder of a `Parent` let go: its children retire, then it records its end.
+unsafe fn retire_then_end(count: NonNull<DynCount>) {
+    // SAFETY: the count is the first field of a `Parent` the test keeps.
+    let parent = unsafe { count.cast::<Parent>().as_ref() };
+    parent.retire_children();
+    parent.ends.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A reach by the place races the last holder's release of a parent that retires its child
+/// first: a reach that takes a count reads the child before it is retired, and none takes one
+/// once the walk began, so the walk writes after every read and runs once. Turned red by a reach
+/// taken at no holder or a release whose order does not carry a holder's read to the walk (loom
+/// reports the race on the child's cell), or by a walk run twice.
+#[test]
+fn a_reach_racing_a_parent_that_retires_its_child_never_reads_a_retired_child() {
+    loom::model(|| {
+        let parent = Arc::new(Parent {
+            count: DynCount::new(retire_then_end),
+            child: Tracked::new(1),
+            ends: AtomicUsize::new(0),
+        });
+        let at = NonNull::from(&*parent);
+        // SAFETY: the value's count of one holder, made just above, handed over once.
+        let only = unsafe { Owed::<Parent>::from_raw(at) };
+        let releasing = thread::spawn(move || drop(only));
+        // SAFETY: the place stands while `parent` does, for the whole scenario.
+        if let Some(reached) = unsafe { Owed::<Parent>::retain_live(at) } {
+            let child = parent.child.with(|child| {
+                // SAFETY: held, so the walk, the last holder's, has not begun.
+                unsafe { *child }
+            });
+            assert_eq!(child, 1, "held, so not retired");
+            drop(reached);
+        }
+        releasing.join().expect("the releasing thread");
+        assert_eq!(
+            parent.ends.load(Ordering::Relaxed),
+            1,
+            "retired and ended once"
+        );
+        let child = parent.child.with(|child| {
+            // SAFETY: every holder let go, on threads joined above.
+            unsafe { *child }
+        });
+        assert_eq!(child, 0, "the child was retired");
     });
 }
 

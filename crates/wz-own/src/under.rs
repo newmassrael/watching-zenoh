@@ -4,7 +4,8 @@
 //! A child's reference to the value it lies under ([`Under`]), which counts nothing: what a child
 //! placed in its parent's places reads the parent by, where a count would make a cycle the parent's
 //! last holder never reaches. The parent's last holder retires every such child before the parent's
-//! value goes, so no `Under` outlives what it names (invariant I12 of docs/design/own-kernel.md).
+//! value goes, so no `Under` outlives what it names (invariant I12 of docs/design/own-kernel.md):
+//! a parent says how by [`RetiresFirst`], which its last holder runs while the value stands whole.
 
 use core::ops::Deref;
 use core::ptr::NonNull;
@@ -48,6 +49,19 @@ impl<T> Deref for Under<T> {
         // SAFETY: the parent stands while its child does, and is read shared (`Under::of`).
         unsafe { self.parent.as_ref() }
     }
+}
+
+/// A parent whose children read it through [`Under`]: its last holder runs
+/// [`Self::retire_children`] at no holder left, through a shared reference to the value, before the
+/// value is dropped. A child's reads then end while the parent stands whole and no one holds a
+/// unique reference to it, which a retiring walk run inside the parent's own drop, through its
+/// `&mut self`, would not give: a child's read through its `Under` there is a read past a unique
+/// reference the drop holds. With no holder left, no reach takes one meanwhile.
+pub trait RetiresFirst {
+    /// Retire every child that holds an [`Under`] of this value: drop it, and run nothing of it
+    /// again. Nothing it runs takes a count of this value: a reach is refused at no holder, and a
+    /// take by the count's pointer would hold a value about to go.
+    fn retire_children(&self);
 }
 
 // SAFETY: an `Under` hands out `&T` alone, so it is sent and shared where `&T` is: where `T` is

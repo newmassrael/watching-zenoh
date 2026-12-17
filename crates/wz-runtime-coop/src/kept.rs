@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 
-use wz_own::{CountLayout, Owed};
+use wz_own::{CountLayout, Owed, RetiresFirst};
 
 /// A count of the holders of something, and what the last of them does when it lets go: the
 /// ownership kernel's (`wz_own::DynCount`), taken and given back only by the holders below.
@@ -313,6 +313,39 @@ impl<T> Shared<T> {
     }
 }
 
+impl<T: RetiresFirst> Shared<T> {
+    /// `value` written at `at` as [`Self::placed`] writes it, its last holder retiring the
+    /// value's children ([`RetiresFirst`]) before the value is dropped.
+    ///
+    /// # Safety
+    /// As [`Self::placed`]'s.
+    pub unsafe fn placed_retiring_first(at: NonNull<u8>, value: T, memory: &KeptHold) -> Self {
+        // SAFETY: the caller's, as `Self::placed`'s.
+        let claim = unsafe { SharedClaim::<T>::placed_retiring_first(at, memory) };
+        // SAFETY: the claim's place holds no value yet, and is written whole once, here.
+        unsafe { claim.value().as_ptr().write(value) };
+        // SAFETY: written whole just above.
+        unsafe { claim.written() }
+    }
+
+    /// The last holder of a placed value that retires its children first let go: at no holder
+    /// left, so no reach takes one, the value retires every child that reads it through
+    /// `wz_own::Under` while it stands whole and only shared, and is dropped after, where it lies.
+    ///
+    /// # Safety
+    /// `kept` is the count of a `Held<T>` [`SharedClaim::placed_retiring_first`] wrote, which no
+    /// holder is left of.
+    unsafe fn last_placed_retiring(kept: NonNull<Kept>) {
+        // SAFETY: the caller's: the value lies `VALUE_AT` bytes in, inside its `Held<T>`.
+        let value = unsafe { kept.cast::<u8>().add(Self::VALUE_AT) }.cast::<T>();
+        // SAFETY: the value is whole; with no holder left nothing reaches it but its children's
+        // `Under`s, which read it shared too, so no unique reference to it stands while they read.
+        unsafe { value.as_ref() }.retire_children();
+        // SAFETY: the caller's, as `Self::last_placed`'s; no child is left to read the value.
+        unsafe { end_placed(kept, Self::VALUE_AT, Self::DROP) }
+    }
+}
+
 // A holder's clone and drop are its count's (`Owed`): out of line, one small body per held type.
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
@@ -402,6 +435,32 @@ impl<T> SharedClaim<T> {
     }
 }
 
+impl<T: RetiresFirst> SharedClaim<T> {
+    /// The place at `at` as [`Self::placed`] claims it, its value's last holder retiring the
+    /// value's children before the value is dropped ([`Shared::placed_retiring_first`]).
+    ///
+    /// # Safety
+    /// As [`Shared::placed`]'s.
+    pub unsafe fn placed_retiring_first(at: NonNull<u8>, memory: &KeptHold) -> Self {
+        // SAFETY: the caller's: `at` is free for the head of a `Held<T>`.
+        unsafe { place_head(at.cast(), memory, Shared::<T>::last_placed_retiring) };
+        Self { at: at.cast() }
+    }
+
+    /// The place `place` as [`Self::in_place`] claims it, its value's last holder retiring the
+    /// value's children before the value is dropped.
+    ///
+    /// # Safety
+    /// As [`Self::in_place`]'s.
+    pub unsafe fn in_place_retiring_first(
+        place: NonNull<SharedPlace<T>>,
+        memory: &KeptHold,
+    ) -> Self {
+        // SAFETY: the caller's; a `SharedPlace<T>` is a `Held<T>`'s bytes, as in `Self::in_place`.
+        unsafe { Self::placed_retiring_first(place.cast(), memory) }
+    }
+}
+
 impl<T> Drop for SharedClaim<T> {
     fn drop(&mut self) {
         // SAFETY: the claim's head is written and its value never was: the count of the memory
@@ -484,8 +543,10 @@ impl<T> Clone for SharedWeak<T> {
 mod tests {
     use super::*;
     use alloc::boxed::Box;
-    use core::cell::Cell;
+    use alloc::vec::Vec;
+    use core::cell::{Cell, RefCell};
     use core::mem::MaybeUninit;
+    use wz_own::Under;
 
     /// Counts its drops in the cell it names.
     struct Counted<'a>(&'a Cell<usize>);
@@ -900,6 +961,130 @@ mod tests {
         // SAFETY: the count of one holder made just above is the test's, handed over once; the
         // tests run its last on their own thread.
         (memory, unsafe { KeptHold::of(memory) })
+    }
+
+    /// A parent that retires its child first, and the order its ends ran in.
+    struct Parent<'a> {
+        ends: &'a RefCell<Vec<&'static str>>,
+        child: Cell<Option<Child<'a>>>,
+    }
+
+    /// A child that lies in its parent and reads it uncounted, and what a reach of its parent
+    /// answered while it retired.
+    struct Child<'a> {
+        parent: Under<Parent<'a>>,
+        reached: &'a Cell<Option<bool>>,
+    }
+
+    impl RetiresFirst for Parent<'_> {
+        fn retire_children(&self) {
+            drop(self.child.take());
+        }
+    }
+
+    impl Drop for Parent<'_> {
+        fn drop(&mut self) {
+            self.ends.borrow_mut().push("parent");
+        }
+    }
+
+    impl Drop for Child<'_> {
+        fn drop(&mut self) {
+            // SAFETY: the parent's place stands while its child does: it retires the child first.
+            let reach = unsafe { Shared::<Parent<'_>>::retain_live(self.parent.as_ptr()) };
+            self.reached.set(Some(reach.is_some()));
+            // A holder taken here would end the parent again when let go: it is kept, so the
+            // test's assertion, not a second end, reports it.
+            core::mem::forget(reach);
+            self.parent.ends.borrow_mut().push("child");
+        }
+    }
+
+    /// The parent `parent` is given a child, a second holder is let go of and then the last:
+    /// the order the ends ran in, and what the child's reach of its parent answered.
+    fn retire_then_end<'a>(parent: Shared<Parent<'a>>, reached: &'a Cell<Option<bool>>) {
+        // SAFETY: the child lies in the parent, which retires it before it goes, and reads it
+        // shared alone.
+        let under = unsafe { Under::of(Shared::as_ptr(&parent)) };
+        parent.child.set(Some(Child {
+            parent: under,
+            reached,
+        }));
+        let other = parent.clone();
+        drop(parent);
+        assert!(
+            other.ends.borrow().is_empty(),
+            "a holder is left: nothing retired"
+        );
+        assert_eq!(Shared::holders(&other), 1, "the child counts nothing");
+        drop(other);
+    }
+
+    /// A value placed to retire its children first retires them in its last holder's run, at no
+    /// holder left and before it is dropped, and a reach of it then is refused: its child reads it
+    /// whole, and no door holds it meanwhile. Turned red by a last run that drops the value first
+    /// (the ends read parent, child), by a walk run while a holder is left, or by a reach taken at
+    /// no holder.
+    #[test]
+    fn a_placed_parent_retires_its_child_at_no_holder_before_it_is_dropped() {
+        let ends = RefCell::new(Vec::new());
+        let reached = Cell::new(None);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        assert!(Shared::<Parent<'_>>::layout().size() <= core::mem::size_of_val(&room));
+        let (memory, hold) = memory_of(given_back_unseen);
+        let value = Parent {
+            ends: &ends,
+            child: Cell::new(None),
+        };
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let parent =
+            unsafe { Shared::placed_retiring_first(NonNull::from(&mut room).cast(), value, &hold) };
+        retire_then_end(parent, &reached);
+        assert_eq!(*ends.borrow(), ["child", "parent"], "the child first");
+        assert_eq!(
+            reached.get(),
+            Some(false),
+            "no reach holds a retiring parent"
+        );
+        drop(hold);
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A value claimed in a field of its owner to retire its children first, the engine's way into
+    /// its image, retires them as one placed whole does. Turned red by `in_place_retiring_first`
+    /// claiming the place with the plain last run (the child is dropped after the parent).
+    #[test]
+    fn a_parent_claimed_in_a_field_retires_its_child_before_it_is_dropped() {
+        let ends = RefCell::new(Vec::new());
+        let reached = Cell::new(None);
+        let mut place = MaybeUninit::<SharedPlace<Parent<'_>>>::zeroed();
+        let (memory, hold) = memory_of(given_back_unseen);
+        // SAFETY: the place is a `SharedPlace` of the value's type, used by nothing else while the
+        // value lives, and the memory's count is live until the end of the test.
+        let claim = unsafe {
+            SharedClaim::<Parent<'_>>::in_place_retiring_first(
+                NonNull::from(&mut place).cast(),
+                &hold,
+            )
+        };
+        let value = Parent {
+            ends: &ends,
+            child: Cell::new(None),
+        };
+        // SAFETY: the place the claim handed out, written whole once.
+        unsafe { claim.value().as_ptr().write(value) };
+        // SAFETY: written whole just above.
+        retire_then_end(unsafe { claim.written() }, &reached);
+        assert_eq!(*ends.borrow(), ["child", "parent"], "the child first");
+        assert_eq!(
+            reached.get(),
+            Some(false),
+            "no reach holds a retiring parent"
+        );
+        drop(hold);
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
     }
 
     /// A reach by the value's place refused once no holder is left leaves the count at no holder:
