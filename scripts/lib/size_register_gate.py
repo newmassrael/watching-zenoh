@@ -46,7 +46,13 @@ of work inside one area of one case, read from the explain report the size ledge
 - `[[family]]`: a family of work, named by the bodies that do it. `wz` and `zenoh-pico` bodies
   are given to the first family, in the file's order, one of whose patterns (`re.search`) finds
   the body's name, the wz name with its generic arguments taken off (`generic_key` of the ledger,
-  so `Session<..>::look` is `Session::look`); `areas` are the areas the family is read in. The
+  so `Session<..>::look` is `Session::look`); `areas` are the areas the family is read in. A
+  body's bytes another source wrote, inlined into it, are its own by name; `wz_owners` and
+  `pico_owners` name a family's sources (the report's owners: a wz module, a zenoh-pico file), and
+  each of their bodies the report lists (`owners[].symbols`) is given to the first family, in the
+  file's order, that names that owner, before the names are read, so one mechanism is one family
+  wherever its code was inlined. What an owner does not list (`symbols_rest`) stays with the
+  body's name, so the bytes of a row are the report's whatever the patterns. The
   family `rest` is last, has no patterns and every area: what no family names. `kind` is the
   structural cause as the work census reads it (P: both do the work, wz in more code; M: the
   no-heap form's work; W: work zenoh-pico does not do; PM: both; unread).
@@ -189,7 +195,8 @@ MEASURED = re.compile(r"([A-Za-z0-9_.-]+)=([+-]\d+)")
 STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 KEYS = {
-    "family": {"id": str, "kind": str, "areas": list, "wz": list, "pico": list, "about": str},
+    "family": {"id": str, "kind": str, "areas": list, "wz": list, "pico": list, "about": str,
+               "wz_owners": list, "pico_owners": list},
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
              "cases": list, "owner": str, "section": str, "branch": str,
              "estimate": list, "measured": list, "deletes": list, "after": list,
@@ -636,6 +643,14 @@ def family_of(families: list[dict], side: str, area: str, name: str) -> str:
     return REST
 
 
+def owner_family_of(families: list[dict], side: str, area: str, owner: str) -> str | None:
+    """The family that names a source (the report's owner) of one side in one area, if any."""
+    for family in families:
+        if area in family["areas"] and any(re.search(p, owner) for p in family.get(f"{side}_owners", [])):
+            return family["id"]
+    return None
+
+
 def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[int]]:
     """A case's cells from its explain report: (area, family) to the wz and zenoh-pico bytes."""
     import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
@@ -646,9 +661,24 @@ def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[in
         if area in (ledger.UNCLASSIFIED_AREA, ledger.UNATTRIBUTED_AREA):
             continue
         for index, side in enumerate(SIDES):
+            left: dict[str, int] = {}
             for body in sides[side]["symbols"]:
-                key = (area, family_of(families, side, area, body["name"]))
-                cells.setdefault(key, [0, 0])[index] += body["bytes"]
+                left[body["name"]] = left.get(body["name"], 0) + body["bytes"]
+            # A named source's listed part of a body goes to its family first, out of what the
+            # body holds, so no byte is counted twice and none is lost.
+            for owner in sides[side].get("owners", []):
+                family = owner_family_of(families, side, area, owner["owner"])
+                if family is None:
+                    continue
+                for part in owner.get("symbols", []):
+                    taken = min(part["bytes"], left.get(part["symbol"], 0))
+                    if taken:
+                        left[part["symbol"]] -= taken
+                        cells.setdefault((area, family), [0, 0])[index] += taken
+            for name, size in left.items():
+                if size:
+                    key = (area, family_of(families, side, area, name))
+                    cells.setdefault(key, [0, 0])[index] += size
     return cells
 
 
@@ -833,6 +863,7 @@ def check(text: str, root: pathlib.Path, git: Git,
         for name in sorted({i for i in ids if ids.count(i) > 1}):
             found.append(f"{kind} `{name}` is there twice")
     if not families or families[-1]["id"] != REST or families[-1]["wz"] or families[-1]["pico"] \
+            or families[-1].get("wz_owners") or families[-1].get("pico_owners") \
             or sorted(families[-1]["areas"]) != sorted(areas):
         found.append(f"the last family is `{REST}`, with no patterns and every area of the ledger")
     for family in families:
@@ -841,8 +872,8 @@ def check(text: str, root: pathlib.Path, git: Git,
         for area in family["areas"]:
             if area not in areas:
                 found.append(f"family `{family['id']}`: `{area}` is no area of the ledger")
-        for side in SIDES:
-            for pattern in family[side]:
+        for side in (*SIDES, *(f"{s}_owners" for s in SIDES)):
+            for pattern in family.get(side, []):
                 try:
                     re.compile(pattern)
                 except re.error as err:
@@ -1301,6 +1332,38 @@ def selftest() -> int:
                == [("codec", "rest", 30, 40), ("sessions", "declare", 400, 200),
                    ("sessions", "rest", 50, 70)], register.all("row"))
 
+        # A mechanism's source inlined into another body: the part its owner lists goes to the
+        # family that names the owner, the rest of the body by its name, and nothing else moves.
+        sourced = [
+            {"id": "jobs", "kind": "P", "areas": ["sessions"], "wz": ["start_job"],
+             "pico": ["_z_executor"], "wz_owners": ["^a::jobs$"],
+             "pico_owners": [r"runtime/executor\.c$"], "about": ""},
+            {"id": "declare", "kind": "P", "areas": ["sessions"], "wz": ["declare"],
+             "pico": ["_z_declare"], "about": ""},
+            {"id": REST, "kind": "unread", "areas": ["sessions"], "wz": [], "pico": [], "about": ""},
+        ]
+        inlined = {"areas": {"sessions": {
+            "wz": {"symbols": [{"name": "a::turn", "bytes": 100}, {"name": "a::start_job", "bytes": 30},
+                               {"name": "a::declare_row", "bytes": 60}],
+                   "owners": [{"owner": "a::jobs", "symbols": [{"symbol": "a::turn", "bytes": 40},
+                                                               {"symbol": "a::declare_row", "bytes": 10},
+                                                               {"symbol": "a::start_job", "bytes": 99}],
+                               "symbols_rest": 5},
+                              {"owner": "a::other", "symbols": [{"symbol": "a::turn", "bytes": 60}]}]},
+            "pico": {"symbols": [{"name": "_zp_lease_task_fn", "bytes": 50},
+                                 {"name": "_z_executor_spin", "bytes": 70}],
+                     "owners": [{"owner": "src/runtime/executor.c",
+                                 "symbols": [{"symbol": "_zp_lease_task_fn", "bytes": 20},
+                                             {"symbol": "_z_executor_spin", "bytes": 70}]}]}}}}
+        cells = rows_of(sourced, inlined)
+        # Red if the owners are not read: jobs would hold [30, 70], and turn's 40 would stay rest.
+        expect("a named owner's inlined part goes to its family, the body's rest by its name",
+               cells == {("sessions", "jobs"): [80, 90], ("sessions", "declare"): [50, 0],
+                         ("sessions", REST): [60, 30]}, cells)
+        expect("an owner's parts move no byte a body does not hold: the rows sum to the report's",
+               [sum(v[0] for v in cells.values()), sum(v[1] for v in cells.values())] == [190, 120],
+               cells)
+
         def refused(name: str, changed: str, needle: str, reports: dict | None = None) -> None:
             found_now, _ = check(changed, root, git, reports)
             expect(name, any(needle in f for f in found_now), found_now)
@@ -1377,6 +1440,13 @@ def selftest() -> int:
         accepted = accepted.replace('status = "not-started"', 'status = "withdrawn"')
         found_now, _ = check(accepted, root, git)
         expect("an accepted losing row passes", found_now == [], found_now)
+        # The families' owner patterns are read as their name patterns are, and `rest` names none.
+        refused("an owner pattern that does not compile is refused",
+                text.replace('pico = ["_z_declare"]', 'pico = ["_z_declare"]\npico_owners = ["("]'),
+                "pico_owners pattern")
+        refused("a `rest` that names an owner is refused",
+                text.replace('wz = []\npico = []', 'wz = []\npico = []\nwz_owners = ["a"]'),
+                "the last family is")
         # (b) designs, sections, commits, branches, documents.
         refused("a design that is not there is refused",
                 text.replace("docs/size/steps/s1.md\"\nsection", "docs/size/steps/s9.md\"\nsection"),

@@ -68,12 +68,22 @@ pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query", 
 about = "gets, queries, queryables and their replies"
 
 [[family]]
+id = "executor"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["start_ticker", "stop_ticker", "run_due_tickers", "wz_session_core::periodic_jobs::", "jobs_due_at"]
+pico = ["_z_executor", "background_executor", "_z_runtime", "_z_fut_", "sleeping_fut"]
+wz_owners = ["^wz_session_core::periodic_jobs\\b", "::(?:start|stop)_ticker$"]
+pico_owners = ["runtime/(?:executor|background_executor|runtime)\\.[ch]$"]
+about = "the executor of timed work, read by its sources wherever they were inlined: wz's periodic jobs, zenoh-pico's executor and its thread, which run its read, lease and keep-alive futures too (wz's counterpart, the links' dues, is read in lease and read-turn)"
+
+[[family]]
 id = "tasks"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["start_reader", "stop_reader", "start_ticker", "stop_ticker", "InCallback", "Cancellation", "cancel", "zp_start_read_task", "zp_stop_read_task", "zp_read_task_is_running", "handlers::", "_z_fifo_mt", "OpenClosures", "CountIn"]
+wz = ["start_reader", "stop_reader", "InCallback", "Cancellation", "cancel", "zp_start_read_task", "zp_stop_read_task", "zp_read_task_is_running", "handlers::", "_z_fifo_mt", "OpenClosures", "CountIn"]
 pico = ["zp_start_read_task", "zp_stop_read_task", "zp_start_lease_task", "zp_stop_lease_task", "_zp_read_task", "_zp_lease_task", "cancellation", "zp_spin_once", "zp_read", "zp_send_keep_alive", "zp_send_join"]
-about = "the reader and the ticker: their starts, stops and the callback hand-off"
+about = "the reader: its start, its stop and the callback hand-off"
 
 [[family]]
 id = "admin"
@@ -176,8 +186,8 @@ id = "platform"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
 wz = ["host_sync", "RawLock", "init_core", "::block\\b", "futex", "sleep", "executor", "runtime_impl", "wz_cdylib_runtime", "platform", "os::", "timestamp", "CoopLocks", "plane_lock", "ClockSource", "DrawsEntropy", "PosixClock", "^z_(?:mutex|condvar|task)_", "sync::destroy_", "sync::detach_task", "PosixWaits", "fd_waker", "net::call_at", "net::set_flag", "CoopTime", "\\bz_random_fill\\b", "\\bz_clock_now\\b", "\\bz_time_now", "wz_heap::", "lodge::"]
-pico = ["_z_executor", "z_sleep", "z_clock", "z_time", "_z_mutex", "_z_condvar", "_z_task", "_z_socket_set", "zp_spin", "z_random", "_z_runtime", "clock_elapsed", "_z_get_time", "background_executor", "^z_(?:mutex|condvar|task)_", "^z_internal_(?:condvar|mutex|task)_null$", "^z_(?:malloc|free|realloc)$"]
-about = "the host: locks, clocks, the executor"
+pico = ["z_sleep", "z_clock", "z_time", "_z_mutex", "_z_condvar", "_z_task", "_z_socket_set", "zp_spin", "z_random", "clock_elapsed", "_z_get_time", "^z_(?:mutex|condvar|task)_", "^z_internal_(?:condvar|mutex|task)_null$", "^z_(?:malloc|free|realloc)$"]
+about = "the host: locks, clocks, tasks and their waits"
 
 [[family]]
 id = "transport"
