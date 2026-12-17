@@ -803,11 +803,11 @@ mod tests {
             "the take wrote the rows"
         );
         let at = tail.at();
-        let (mut arena, hold) = tail.into_arena();
-        let mut lend = wz_session_core::bounded::Placer::over(&mut arena);
-        let _cells = lend.byte_cells(1024, 3);
-        lend.whole().expect("the arena holds the table");
-        assert!(arena.high_water() > 3 * 1024, "the table was lent");
+        let (arena, hold) = tail.into_arena();
+        // SAFETY: the one table made lies at the arena's start, inside its 4096 bytes.
+        let laid = unsafe { wz_session_core::bounded::Laid::over(&arena) };
+        let cells = laid.byte_cells(wz_session_core::bounded::At::START, 1024, 3);
+        assert_eq!(cells.capacity(), 3, "the table was made");
         let record = wz_session_core::byte_cells::LentByteCells::RECORD_BYTES;
         assert!(
             tail_bytes(at, 4096)[record..]

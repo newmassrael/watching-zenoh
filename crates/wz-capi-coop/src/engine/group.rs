@@ -37,9 +37,9 @@ use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
-use wz_session_core::bounded::{BoundedVec, KeyBacking};
 #[cfg(not(wz_on_use))]
-use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
+use wz_session_core::bounded::{At, Laid, Lent, UnmadeTable};
+use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
@@ -511,12 +511,10 @@ impl<
         Abi: EngineCallbacks,
     > GroupTable<K, C, G, Abi>
 {
-    /// The rows of `rows` groups, placed by `lend` in the open's one pass over the plan's rows,
-    /// none made: a table short of the arena is the pass's, which hands a table of no row here and
-    /// refuses the open once.
+    /// The rows of `rows` groups at `at` of `laid`, where the plan laid them out, none made.
     #[cfg(not(wz_on_use))]
-    pub(super) fn lent_rows(lend: &mut Placer<'_>, rows: usize) -> LentGroupRows<K, C, G, Abi> {
-        LentGroupRows(lend.unmade(rows))
+    pub(super) fn laid_rows(laid: &Laid, at: At, rows: usize) -> LentGroupRows<K, C, G, Abi> {
+        LentGroupRows(laid.unmade(at, rows))
     }
 
     /// The table over the rows `lent` holds, `rows` of them made where each lies.
@@ -6633,9 +6631,12 @@ mod place_tests {
             #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            let mut lend = Placer::over(&mut arena);
-            let rows = Table::lent_rows(&mut lend, 2);
-            lend.whole().expect("the arena holds both rows");
+            let at = wz_session_core::bounded::At::laid(arena.high_water())
+                .expect("CONTROL: the chain table's span ends on a span's alignment");
+            // SAFETY: the rows lie past the chain table, the one span lent of the arena, and
+            // inside it, as `bytes` counts them.
+            let laid = unsafe { Laid::over(&arena) };
+            let rows = Table::laid_rows(&laid, at, 2);
             Table::over(rows, 2, &chains, member_keys())
         };
         #[cfg(wz_on_use)]
@@ -6694,39 +6695,6 @@ mod place_tests {
             group_place(2).and_then(|at| table.key_at(at)).is_none(),
             "no key at a place past the config's groups"
         );
-    }
-
-    /// A table of groups over rows the open's lend refused makes no row: the lend hands a table of
-    /// no row and answers its refusal once, at its end. Turned red by a lend that hands rows past
-    /// what the arena holds (`GroupTable::lent_rows`), or a table that makes a row past the rows
-    /// lent (`GroupTable::filled`).
-    #[cfg(not(wz_on_use))]
-    #[test]
-    fn a_table_of_groups_over_rows_the_lend_refused_makes_none() {
-        type Table = GroupTable<
-            dyn wz_session_core::link::BoxedLinkDriver,
-            Frozen,
-            wz_runtime_coop::group_transport::NoGroup,
-            wz_capi_port::PortCallbacks,
-        >;
-        let mut arena = wz_session_core::bounded::Arena::empty();
-        let mut lend = Placer::over(&mut arena);
-        let rows = Table::lent_rows(&mut lend, 2);
-        #[cfg(not(feature = "grow-with-peers"))]
-        let cells = lend.byte_cells_of::<crate::arena::LinkCellFlag>(16, 1);
-        assert!(
-            lend.whole().is_err(),
-            "an arena of no bytes holds no group's row"
-        );
-        #[cfg(not(feature = "grow-with-peers"))]
-        let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(cells, 1);
-        #[cfg(feature = "grow-with-peers")]
-        let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
-            .expect("the allocator has the chain table's count");
-        let table = Table::over(rows, 2, &chains, member_keys());
-        assert!(table.slot(0).is_none(), "no row made over rows not lent");
-        assert!(table.key(0).is_none(), "no key of a row not made");
-        assert_eq!(table.joins().count(), 0);
     }
 
     /// What a test's join is: the group's first place, no waits, nothing its endpoint states.

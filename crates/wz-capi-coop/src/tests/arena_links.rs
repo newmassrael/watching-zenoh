@@ -43,11 +43,13 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     each_seed(|seed| {
         let _sim = Sim::new(seed);
-        let mut session =
+        let session =
             SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-        let mut lend = session.placer();
-        let tables = plan.transport().links_from(&mut lend).tables;
-        lend.whole().expect("the plan lays the links out");
+        // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
+        let tables = plan
+            .transport()
+            .links_from(&unsafe { session.laid() })
+            .tables;
         let (rx, tx) = tables.claim().expect("the link's buffers");
         let peer = SimUdpSocket::bind(STAND_IN_AT).expect("the peer's address is free");
         let socket =

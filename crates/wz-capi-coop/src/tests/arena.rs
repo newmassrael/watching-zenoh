@@ -766,13 +766,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
         1,
         "one record for the table of slots"
     );
-    let mut session =
+    let session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = listening.transport().links_from(&mut lend);
-    let ports = listening.transport().ports_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    // SAFETY: the arena was reserved by `listening`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let ports = listening.transport().ports_from(&laid);
     let table = ports.expect("a table for the ports").slots();
     assert_eq!(
         (table.capacity(), table.size()),
@@ -799,13 +797,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
         dialling.rows().all(|row| !PORT_PARTS.contains(&row.part())),
         "a session that listens on nothing lays out no row of the ports: {dialling:?}"
     );
-    let mut session =
+    let session =
         SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = dialling.transport().links_from(&mut lend);
-    let ports = dialling.transport().ports_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    // SAFETY: the arena was reserved by `dialling`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let ports = dialling.transport().ports_from(&laid);
     assert!(
         ports.is_none(),
         "a session that listens on nothing is lent no table for ports"
@@ -1079,13 +1075,10 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         row(&plan, "link group receive record").count,
         usize::from(asked != 0)
     );
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = plan.transport().links_from(&mut lend);
-    let groups = plan.transport().group_rx_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let groups = plan.transport().group_rx_from(&laid);
     let table = groups.expect("a table for the groups");
     assert_eq!((table.capacity(), table.size()), (asked, bytes));
 
@@ -1095,13 +1088,10 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
             .all(|row| !row.part().starts_with("link group receive")),
         "a config that names no group plans no table of them: {none:?}"
     );
-    let mut session =
-        SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = none.transport().links_from(&mut lend);
-    let groups = none.transport().group_rx_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    let session = SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
+    // SAFETY: the arena was reserved by `none`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let groups = none.transport().group_rx_from(&laid);
     assert!(groups.is_none(), "and lends none");
 }
 
@@ -2331,29 +2321,12 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
         row(&plan, "link transmit slots").entry_bytes,
         LINK_TX_SLOTS * batch
     );
-    let links: usize = plan
-        .rows()
-        .filter(|row| row.part().starts_with("link "))
-        .map(|row| row.span().expect("within the address space"))
-        .sum();
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    let tables = plan.transport().links_from(&mut lend).tables;
-    lend.whole().expect("the plan lays the links out");
-    assert_eq!(session.arena_mut().high_water(), links);
-    for row in plan.rows().filter(|row| !row.part().starts_with("link ")) {
-        let bytes = row.bytes().expect("within the address space");
-        let _span: BoundedVec<u8, { usize::MAX }, Lent> = session
-            .arena_mut()
-            .lend(bytes)
-            .expect("the arena is laid out for every row");
-    }
-    assert_eq!(
-        Some(session.arena_mut().high_water()),
-        plan.reserved_bytes(),
-        "the links' rows and the others take the whole arena and no more"
-    );
+    let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
+    let tables = plan
+        .transport()
+        .links_from(&unsafe { session.laid() })
+        .tables;
     let claimed: Vec<_> = (0..held)
         .map(|_| tables.claim().expect("a link's buffers"))
         .collect();
@@ -2395,21 +2368,23 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             (buffers.count, CELL_HEAD),
             "a head for each buffer"
         );
-        let links: usize = plan
-            .rows()
-            .filter(|row| row.part().starts_with("link "))
-            .map(|row| row.span().expect("within the address space"))
-            .sum();
-        let mut session =
-            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-        let mut lend = session.placer();
-        let _tables = plan.transport().links_from(&mut lend);
-        lend.whole().expect("the plan lays the links out");
+        let rows = plan.transport().link_rows();
+        let cells = buffers.span().zip(heads.span()).map(|(b, h)| b + h);
         assert_eq!(
-            session.arena_mut().high_water(),
-            links,
-            "the links' rows are what their lend takes, a batch of {batch}"
+            wz_session_core::bounded::Arena::counted_cells_bytes(rows.rx_len, rows.rx_buffers)
+                .and_then(wz_session_core::bounded::Arena::span),
+            cells,
+            "the receive cells take the buffers' and the heads' rows, a batch of {batch}"
         );
+        assert_eq!(
+            cells.map(|cells| rows.rx_at.past(cells)),
+            Some(rows.tx_at),
+            "the transmit rings lie past the receive cells, a batch of {batch}"
+        );
+        let session =
+            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+        // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
+        let _tables = plan.transport().links_from(&unsafe { session.laid() });
     }
 }
 
