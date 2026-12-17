@@ -3,6 +3,7 @@ design = "docs/size/steps/ww-u-row.md"
 section = "6.1"
 status = "branch"
 branch = "ww-row-r3b2"
+change = "I8105ed1396a5a55831b7cbc629822e1a86b950aa"
 families = ["peers", "links"]
 cases = ["pico-api-coop-nostd"]
 owner = "link-slots"
