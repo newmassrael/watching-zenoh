@@ -3992,11 +3992,15 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(feature = "std")]
     pub(crate) after_bring_up: AfterBringUp,
+    /// The placings of a link the read left to its face's place, their try having found the place
+    /// held by a send (`direct`).
+    #[cfg(wz_place_waits)]
+    pub(crate) placings_left: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, before it takes a face's send place ahead of
-    /// the session's lock (a look's, or a taken link's placing), a take that waits for a send
-    /// holding the place: where a test that holds the place learns, with no clock, that the read
-    /// reached that wait (`direct`).
-    #[cfg(all(feature = "std", wz_place_waits))]
+    /// the session's lock (a taken link's placing), a take that waits for a send holding the
+    /// place: where a test that holds the place learns, with no clock, that the read reached that
+    /// wait (`direct`).
+    #[cfg(all(feature = "std", feature = "listen", wz_place_waits))]
     pub(crate) before_placing_wait: AfterBringUp,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
@@ -4293,9 +4297,10 @@ impl Takes {
         }
     }
 
-    /// Run, once, what a test set to run before a look takes a face's send place for an owed
-    /// placing (`before_placing_wait`), taken out before it runs, as [`Self::brought_up`] does.
-    #[cfg(all(feature = "std", wz_place_waits))]
+    /// Run, once, what a test set to run before the read takes a face's send place for a taken
+    /// link's placing (`before_placing_wait`), taken out before it runs, as [`Self::brought_up`]
+    /// does.
+    #[cfg(all(feature = "std", feature = "listen", wz_place_waits))]
     fn before_placing_wait(&self) {
         let hook = self
             .before_placing_wait

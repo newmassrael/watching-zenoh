@@ -8309,7 +8309,7 @@ mod send_lock;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
-// A look that waits for its face's send place before the session's lock: the place is
+// A placing left to the dial role's send place, which a send holds: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
 // (`connectivity`).
@@ -8320,7 +8320,7 @@ mod ends_in_the_call;
     not(wz_one_lock),
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
-mod place_first;
+mod placing_left;
 // What a hold's let-go writes, counted through the engine's test seam.
 #[cfg(feature = "std")]
 mod let_go;

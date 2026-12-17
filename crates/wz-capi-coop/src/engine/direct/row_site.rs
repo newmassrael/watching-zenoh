@@ -69,8 +69,15 @@ pub(super) struct RowSite<L: CoopLinks + 'static, C: ClockSource + 'static, Abi:
 );
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowSite<L, C, Abi> {
-    /// A place that holds no parts yet.
+    /// A place that holds no parts yet. The reader it keeps once its parts go lies in the room
+    /// they took, so the place grows no row (`FaceSite::KEEPS_READER_IN_PLACE`).
     pub(super) fn empty() -> Self {
+        const {
+            assert!(
+                DirectSite::<L, C, Abi>::KEEPS_READER_IN_PLACE,
+                "a face's place keeps its reader in the room of its parts"
+            );
+        };
         Self(FaceSite::empty())
     }
 

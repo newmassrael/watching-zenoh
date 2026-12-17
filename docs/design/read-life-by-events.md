@@ -137,9 +137,11 @@ is armed at no time for it, and the look the wakening brings tries the place aga
 The one to wake is the place's reader, not whatever the place holds now: a send that finds the place
 empty holds it too, for an instant, and a tell left then has no parts to wake through. So the place
 keeps its reader in the room its parts left as they go (the let go a holder makes, a placing's, and the
-take as the face goes), and a row made after the open is told its reader before its first parts come
-(`FaceSite::know_reader`). The reader lies in the room of the parts: a build asserts, at compile time,
-that the place is no larger for it (`FaceSite::KEEPS_READER_IN_PLACE`), so the hand-off grows no row.
+take as the face goes), and a row is told its reader as it is first made, the dial role's at the open,
+before any other thread reaches it (`FaceSite::know_reader`). The place's value names its own empty
+state (`PlaceLock` over `Placed`), so the reader takes the room of the parts and the niche an
+`Option` of them took: a build asserts, at compile time, that the place is no larger for it
+(`FaceSite::KEEPS_READER_IN_PLACE`), so the hand-off grows no row.
 
 Before L5 a try that found the place held left the placing to the next look, armed at once, which then
 waited for the place before the session's lock: the wait the invariant forbids. L5 deletes it with the
