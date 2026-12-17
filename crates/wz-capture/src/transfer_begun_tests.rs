@@ -512,3 +512,22 @@ fn a_transfer_the_table_let_go_of_keeps_its_beginning_and_names_no_row() {
         ]
     );
 }
+
+/// A transfer the ledger let go of leaves the judge once its list lets go of
+/// the rows of it; one the ledger keeps stays.
+#[test]
+fn the_judge_lets_go_of_where_a_transfer_began_with_its_rows() {
+    let mut play = Play::keeping(Link::Udp, transfer_rules(), 4);
+    let map = play.map();
+    let mut met = 0;
+    for id in 1..=MAX_TRANSFERS as u64 + 3 {
+        play.put("demo/ctl/open", &offer(id, 257, 8));
+        let ids = Held(&play.wire.d);
+        let table = play
+            .judge
+            .advance(&play.wire.d, &map, &play.text, &ids, None)
+            .expect("judged");
+        met = table.transfers_met();
+    }
+    assert_eq!(met, MAX_TRANSFERS);
+}

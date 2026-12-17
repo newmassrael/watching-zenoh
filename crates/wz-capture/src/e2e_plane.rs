@@ -338,6 +338,8 @@ struct Met {
     opens: bool,
     /// Whether the ledger keeps it, and so a table of transfers has its row.
     kept: bool,
+    /// The produced-index of the newest row a judgement of it is kept for.
+    last: u64,
 }
 
 /// Every judgement the plane made, by the record that carried it: its list,
@@ -348,6 +350,21 @@ pub struct E2eJudgements {
     /// `none` and nothing is kept.
     judges_frames: bool,
     kept: SortedChunks<RecordKey, Judged>,
+    /// Where each transfer a kept judgement is of began, by its number.
+    #[cfg(feature = "dissect")]
+    begun: SortedChunks<u64, Met>,
+    /// The ones among them whose first row has not been asked its number.
+    #[cfg(feature = "dissect")]
+    unnumbered: Vec<u64>,
+    /// The lists a ceiling had taken rows of before a judge that keeps nothing
+    /// between documents came to read them.
+    #[cfg(feature = "dissect")]
+    cut: Vec<usize>,
+    /// The transfers of `begun` the ledger let go of, by their list, the row of
+    /// their last kept judgement and their number: each leaves when its list
+    /// lets go of that row, so a trim costs only what leaves.
+    #[cfg(feature = "dissect")]
+    ending: alloc::collections::BTreeSet<(usize, u64, u64)>,
 }
 
 /// The judgements a judge keeps, shared with the readers of one call.
@@ -398,6 +415,13 @@ impl E2eJudgements {
             + self.begun.allocated_bytes()
             + vec_bytes(&self.unnumbered)
             + vec_bytes(&self.cut)
+            + self.ending.len() * core::mem::size_of::<(usize, u64, u64)>()
+    }
+
+    /// How many transfers it keeps where they began.
+    #[cfg(all(test, feature = "network-codecs"))]
+    pub(crate) fn transfers_met(&self) -> usize {
+        self.begun.len()
     }
 
     /// Where the transfer `number` began, and the number itself while a table
@@ -426,11 +450,11 @@ impl E2eJudgements {
     /// message of it, and that the ledger let go of the one it displaced.
     #[cfg(feature = "dissect")]
     fn meet(&mut self, message: &TransferMessage, ledger: &TransferLedger) {
-        if let Some(met) = ledger
-            .displaced()
-            .and_then(|gone| self.begun.get_mut(&gone))
-        {
-            met.kept = false;
+        if let Some(gone) = ledger.displaced() {
+            if let Some(met) = self.begun.get_mut(&gone) {
+                met.kept = false;
+                let _ = self.ending.insert((met.list, met.last, gone));
+            }
         }
         let Some(transfer) = message.transfer.and_then(|number| ledger.get(number)) else {
             return;
@@ -446,6 +470,7 @@ impl E2eJudgements {
             },
             opens: message.opens(),
             kept: true,
+            last: 0,
         };
         let _ = self.begun.insert(transfer.number, met);
         self.unnumbered.push(transfer.number);
@@ -463,6 +488,15 @@ impl E2eJudgements {
     }
 
     fn keep(&mut self, sample: &Sample<'_>, judged: Judged) {
+        #[cfg(feature = "dissect")]
+        if let Some(met) = judged
+            .transfer
+            .as_ref()
+            .and_then(|message| message.transfer)
+            .and_then(|number| self.begun.get_mut(&number))
+        {
+            met.last = met.last.max(sample.produced);
+        }
         let _ = self.kept.insert(
             RecordKey::new(sample.list, sample.produced, sample.record),
             judged,
@@ -476,19 +510,16 @@ impl E2eJudgements {
         let from = RecordKey::new(list, 0, 0);
         let to = RecordKey::new(list, first_held, 0);
         let _ = self.kept.remove_range(&from..&to);
-    }
-
-    /// Let go of where the transfers began that no table has a row of and no
-    /// kept judgement is of.
-    #[cfg(feature = "dissect")]
-    fn forget_unread_transfers(&mut self) {
-        let read: alloc::collections::BTreeSet<u64> = self
-            .kept
-            .values()
-            .filter_map(|judged| judged.transfer.as_ref()?.transfer)
-            .collect();
-        self.begun
-            .retain(|number, met| met.kept || read.contains(number));
+        // A transfer the ledger let go of, none of whose judgements is kept,
+        // has nothing left to say where it began to.
+        while let Some(&(at, last, number)) = self
+            .ending
+            .range((list, 0, 0)..(list, first_held, 0))
+            .next()
+        {
+            let _ = self.ending.remove(&(at, last, number));
+            let _ = self.begun.remove(&number);
+        }
     }
 }
 
@@ -590,7 +621,6 @@ impl E2eJudging {
                 Arc::make_mut(&mut self.kept).forget_before(at, first_held);
             }
         }
-        kept.forget_unread_transfers();
     }
 
     /// Ask `ids` the numbers of the rows the transfers met since the last call
