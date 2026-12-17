@@ -2932,8 +2932,10 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             continue;
         }
         assert_eq!(
-            theirs.entry_bytes, ours.entry_bytes,
-            "a face's and a link's items are the same size on either"
+            theirs.entry_bytes,
+            ours.entry_bytes,
+            "{}: a face's and a link's items are the same size on either",
+            theirs.part()
         );
         // The peer listens and dials nothing: no link and no face of the dial role's. Its links
         // share the preset's pool of receive buffers, of which the client's one link takes one.
