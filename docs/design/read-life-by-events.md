@@ -205,12 +205,37 @@ for before it (`PlaceTurn`, `Session::send_held`). L7b takes both by a try.
 The place: a try that finds the face's place held leaves the answer where it is already kept, the
 face's owed mark (`owed::OwesMark`) or its query's row, and a tell to the place
 (`FaceSite::tell_reader_or_next`); the pass the holder's let go wakes sends it
-(`Session::send_answers_owed` at the walk's start). A refused Request's Final has no query's row
-and lies in the place's parts (`RefusedFinals`), so one whose place is held is kept in the table a
-reply with no room waits in (`owed::OwedAnswers`), as a held answer with no bytes before it, and its
-face marked; the read of that link stops until it leaves, as it does while one lies in the place.
-Nothing new is kept: the marks, the rows and the table are the ones the reader keeps for a link with
-no room, and a table that is full counts it unheld (`OwedAnswers::count_unheld`) as today.
+(`Session::send_answers_owed` at the walk's start). A refused Request's Final has no query's row, and
+the parts of the place it lay in (`RowSend::refused`) are reached only by a holder of the place, so
+it moves to the face's mark: the mark keeps a ring of `REFUSED_FINALS` (4) slots beside its word,
+whose head, tail and a ready bit a slot sit in the word's bits above its debts. The read writes a
+Final there with no lock and no wait: a compare-and-swap of the word takes the tail's slot and sets
+`FINAL`, the slot is written, and a `Release` set of its ready bit publishes it. The sender, holding
+the face's place, reads the head's slot once its ready bit reads set with `Acquire`, sends it after
+the face's held replies and before its rows' Finals (`Session::write_owed`), and only then moves
+the head by a compare-and-swap that clears the slot's ready bit, and `FINAL` with the last. The ring
+has several producers, the reads of the links joined to one face, and one consumer, the place's
+holder. A link's read stops while its face owes a Final, so a link never fills it; a group's read
+never stops, so a group's Final past the four is dropped and counted in the word (`DROPS`), and
+the sender settles that count as its congestion's drops (`GroupTx::count_reply_drop`). A
+stream's Request read after the stop goes where a kept Request already goes (`parked::KeptRequests`), no
+new store.
+
+The room, per face row (`PLACES` = `ROWS`: each `DirectFace` holds one place and one mark), with
+`F` = `size_of::<UnsentFinal>()` = 12 B (two `u32`, a `u16`, a byte):
+
+    before:  place  4 x size_of::<Option<UnsentFinal>>()  >= 4F  (RowSend::refused)
+    after:   mark   4 x size_of::<MaybeUninit<UnsentFinal>>() = 4F, the word unchanged
+    delta per row = 4F - 4 x size_of::<Option<UnsentFinal>>() <= 0, times ROWS in every build
+
+No build grows: the ring replaces the parts' four slots row for row. A link's row holds four where
+one was ever used, as the parts did; a row type of its own for links would make the face table two.
+
+Deleted by L7b: `Session::keep_refused_final` (its waited `PlaceTurn` and `hold_send_under`),
+`RowSend::refused`, `RefusedFinals`, `LINK_REFUSED_FINALS`, `OwesMark`'s `seen`, `set_final`,
+`clear_final` and its count bits, `OwedAnswers::mark_refused` and `unmark_refused`, and the waited
+`place_turn` and `hold_send_under` of `Session::send_owed_at` where places wait
+(`wz_place_waits`).
 
 The send lock: the same device. A read that finds the lock held leaves a tell and returns; the
 holder carries the tell out as it lets go (`SendHeld`'s drop), after the release, by the fence pair
@@ -228,8 +253,9 @@ build asserts at compile time that it is disjoint from the word's other bits and
 no more room than before (`size_of` and `align_of` of `FaceMarks` equal to its word's).
 
 No wake is lost, by one order on each side. The read: (1) a try of the lock fails; (2) it sets the
-bit; (3) it tries the lock once more, and, taking it, clears the bit and goes on; (4) failing again,
-it returns. The holder: it lets the lock go, then reads the bit and clears it, and wakes the reader
+bit; (3) it tries the lock once more, and, taking it, goes on; (4) failing again,
+it returns. A read whose second try takes the lock leaves the bit set: its own let go takes it, and
+a clear there could take the tell another read left. The holder: it lets the lock go, then reads the bit and clears it, and wakes the reader
 where it was set. A `SeqCst` fence stands on each side, between the read's set of the bit and its
 second try, and between the holder's let go and its read of the bit, as in `FaceSite::leave` and
 `FaceSite::after_let_go`: a failed try is a load, and the set before it orders nothing by itself.
@@ -243,7 +269,9 @@ A group's row keeps its own wait for its send half (`Session::answer_owed`,
 
 Loom targets for the own-kernel lane: (1) a read's try of the send lock against its let go, the
 bit's set and the let go crossing in every order: the reader is woken or takes the lock itself; (2) an owed answer left to a held place against the place's let go, sent once and
-in order with the replies before it.
+in order with the replies before it; (3) the mark's ring of refused Finals, two reads producing
+against the place's holder consuming: each Final read once, in the order its slot was taken, none
+read before its ready bit, and `FINAL` set exactly while a slot is taken.
 
 ## 5. The estimate
 
