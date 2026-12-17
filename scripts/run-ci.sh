@@ -12901,6 +12901,11 @@ layer_c1g_cargo_test_observer() {
     # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
     _runci_leg observer-union -- _runci_guarded_test "C1g observer union" \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --no-fail-fast --quiet
+    # The same union over a whole handshake and without `storage-profile`: a Push is read there
+    # but a Request's publication is not handed on as one, so a field, a walk or a test helper
+    # kept under a cfg wider than its reader's is dead code that this clippy refuses.
+    _runci_leg clippy-session-core-alltargets.observer-union.handshake -- \
+        _c1g_cargo clippy -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast,codec-init-body,codec-open-body,codec-close,codec-keep-alive,session-unicast-accept --all-targets --quiet -- -D warnings
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
