@@ -1960,6 +1960,19 @@ pub(crate) mod tests {
         assert_eq!(Held::with_own(&own, |value| *value), 2);
     }
 
+    /// Where one thread at a time reaches every value, a take of a value of a lock of its own runs
+    /// whether or not it was asked to wait, as a try of it does. Turned red by a take that answers
+    /// `None` for a take that does not wait (`HeldByOneTask::take_own`), which a send would read
+    /// as a conduit another sender holds and drop or retry.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn one_tasks_take_of_its_own_lock_runs_whether_or_not_it_waits() {
+        let own = Held::own_lock(1_u32);
+        assert_eq!(Held::take_own(&own, false, |value| *value), Some(1));
+        Held::take_own(&own, true, |value| *value += 1);
+        assert_eq!(Held::take_own(&own, true, |value| *value), Some(2));
+    }
+
     /// A kind whose links' cells are the heap's is the kind it wraps in all else: a value is
     /// wrapped and held as the wrapped kind holds it, its faces' places are that kind's, and its links'
     /// handles are counted as that kind counts them, each cell of the heap. Turned red by an item
@@ -2227,6 +2240,34 @@ mod held_by_threads_tests {
     }
 
     pub(super) type Kind = Confined<ThreadsOwner>;
+
+    /// A take of a value of a lock of its own that does not wait runs nothing while another thread
+    /// holds it, and one that waits runs once that thread lets go, each by one call of the take.
+    /// Turned red by a take of the threads' holders that tries where it was asked to wait
+    /// (`HeldByThreads::take_own`), or that runs its `f` while another thread holds the value.
+    #[test]
+    fn a_take_waits_for_a_held_value_only_when_asked() {
+        extern crate std;
+        let conduit = Kind::own_lock(0_u64);
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                Kind::with_own(&conduit, |frames| {
+                    held_tx.send(()).expect("the taker waits");
+                    go_rx.recv().expect("the taker lets the holder go");
+                    *frames += 1;
+                });
+            });
+            held_rx.recv().expect("the holder holds");
+            assert_eq!(
+                Kind::take_own(&conduit, false, |frames| *frames += 10),
+                None
+            );
+            go_tx.send(()).expect("the holder waits");
+            assert_eq!(Kind::take_own(&conduit, true, |frames| *frames), Some(1));
+        });
+    }
 
     /// What the faces of a session of several threads share is counted as an `Arc`'s is, and a
     /// face's own link handles are counted for one task, their cells given back to tables of
