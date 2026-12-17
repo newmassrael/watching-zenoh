@@ -36,6 +36,10 @@
 # measuring its own tip, the landing judging that tip and every landing over one base spend one build
 # of each. No tree of this machine is moved: the caller's checkout is read for its objects alone.
 #
+# The images of the cost gate are built with the C compiler HEAD pins (scripts/lib/pinned_cc.py): the
+# actions size-nostd, size-pdef and size-api declare it, so bx places both sides where it is, and
+# size_image.py gives it to the build or refuses a machine without it by name.
+#
 # Every build of a verdict is bound to one set of system tools, the one bx says it would choose
 # (`bx --explain-toolchain`), unless the caller binds one (BX_TOOLCHAIN), so a base and a head are
 # built under one wherever bx places each (bx docs/rfc/0078, 4.10). Each receipt still names the tools

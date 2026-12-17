@@ -56,12 +56,21 @@ the peer's profile has too, each tree's resolved by its own packager (`ship_imag
 capabilities`); with the same tree, or with a peer that has every one of them, the DLL is the whole
 profile's.
 
+## The C compiler
+
+The images of the cost gate are built with the C compiler this driver pins (`pinned_cc.py`, read
+with the driver's scripts/toolchain/cc/pin.json), whatever the measured tree's own scripts say, so a
+base older than the pin is built with it as the head is. The actions that build them declare the
+tool `cc` (bx.toml), so bx places them on a machine that holds it; a machine without it, or whose
+entry is another release, refuses the image by name and never builds it with its own `cc`. The DLL
+is linked by the toolchain `ship_image.py` names and is given none.
+
 ## Modes
 
 - `build <image> <out>`: in the action's copy, build `<image>` (`nostd`, `pdef`, `api`, `ship`)
   and write its receipt under `<out>`; exit 1 when it is not built.
 - `--selftest`: the manifest's lints, the channel read, the common capabilities, the repository of
-  one commit and the receipt's lines, on synthetic input.
+  one commit, the receipt's lines and the C compiler given, on synthetic input.
 """
 
 from __future__ import annotations
@@ -73,7 +82,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pinned_cc  # noqa: E402  -- the C compiler a measured build is made with
 
 #: Each image of the verdict that is a case of capability_cost_gate.py, by the verdict's name of it.
 IMAGES = {"nostd": "pico-client-coop-nostd", "pdef": "pico-default", "api": "pico-api-coop-nostd"}
@@ -279,8 +292,21 @@ def same_source(a: str, b: str) -> bool:
     return False
 
 
+def give_cc(image: str, use: Callable[[], object] = pinned_cc.use) -> bool:
+    """Give the build of `image` the C compiler this driver pins, first on PATH of every program it
+    starts (see "The C compiler"); whether it was given. Refused by name where the machine has none."""
+    if image not in IMAGES:
+        return False
+    try:
+        use()
+    except pinned_cc.Refused as err:
+        raise Unbuilt(f"not the C compiler this driver pins: {err}") from None
+    return True
+
+
 def build(image: str, out: Path, root: Path) -> list[str]:
     """The receipt of `image` built in the action's copy at `root`."""
+    give_cc(image)
     work = root / WORK / image
     tree = work / "tree"
     lay(root / SOURCE, tree)
@@ -350,6 +376,19 @@ def selftest() -> int:
     expect("only what a build prints as its receipt is kept",
            receipt_lines("noise\nRSEC  [ 1] .text\nSYM 4 T f\nSYM x\nPSEC .text 1 2\nCAP a\nFP rustc 1\nFPX\n")
            == ["RSEC  [ 1] .text", "SYM 4 T f", "PSEC .text 1 2", "CAP a", "FP rustc 1"])
+    given: list[str] = []
+    expect("an image of the cost gate is given the pinned C compiler, and the DLL none",
+           give_cc("nostd", lambda: given.append("nostd")) and not give_cc(SHIP, lambda: given.append(SHIP))
+           and given == ["nostd"], given)
+
+    def no_cc() -> None:
+        raise pinned_cc.Refused("no cc at /pinned/bin/cc")
+
+    try:
+        give_cc("pdef", no_cc)
+        failures.append("a machine without the pinned C compiler builds an image")
+    except Unbuilt as err:
+        expect("... and a machine without it refuses the image by name", "/pinned/bin/cc" in str(err), str(err))
     expect("the program names its case where the verdict asks", "__CASE__" in IMAGE_PROGRAM
            and "'pico-default'" in IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES["pdef"])))
 
@@ -439,7 +478,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tool_memory
 
     tool_memory.hold(__file__)
