@@ -455,9 +455,10 @@ pub use crate::join_decode::{decode_join, decode_join_named, decode_join_zid};
 /// (the dispatcher's documented contract: "the caller has already
 /// validated the Join"). Mirrors zenoh-pico's checks — version
 /// (`_z_multicast_handle_join_inner` proto-version guard) and the
-/// seq-num / req-id resolution + batch-size compatibility from the same
-/// pico incompatible-config guard (multicast has no negotiation, so
-/// peers must already agree; R311ko batch, R311kq req-id).
+/// seq-num / req-id resolution compatibility from the same pico
+/// incompatible-config guard (multicast has no negotiation, so peers must
+/// already agree; R311kq req-id). The batch size is told apart by
+/// [`join_batch_shared`], as the two rules read it at different JOINs.
 ///
 /// R311kq — omitted-optional semantics are pico's decode semantics: an
 /// absent `sn_res` / `batch_size` means the PROTOCOL defaults
@@ -510,10 +511,7 @@ pub fn judge_join(
     if seq_num_res != params.seq_num_res || req_id_res != params.req_id_res {
         return Err(JoinMismatch::Resolution);
     }
-    if join.s.map_or(PROTOCOL_DEFAULT_BATCH_SIZE, |s| s.batch_size) != params.batch_size {
-        return Err(JoinMismatch::BatchSize);
-    }
-    if params.join_rule == GroupJoinRule::Zenoh && peer_offers_qos && !params.is_qos {
+    if params.join_rule() == GroupJoinRule::Zenoh && peer_offers_qos && !params.is_qos {
         return Err(JoinMismatch::Qos);
     }
     Ok(JoinBaseline {
@@ -530,6 +528,15 @@ pub fn judge_join(
     })
 }
 
+/// Whether a Join states the node's own batch size, an absent one standing for the protocol's
+/// default (R311ko). Both rules admit no node of another; zenoh-pico lets a member that states
+/// another go (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+/// `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`), while zenoh reads it at a node's admission
+/// alone (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.batch_size != batch_size {`).
+pub fn join_batch_shared(join: &Join<'_>, params: &MulticastParams) -> bool {
+    join.s.map_or(PROTOCOL_DEFAULT_BATCH_SIZE, |s| s.batch_size) == params.batch_size
+}
+
 /// The term a refused Join does not share with the node that judged it ([`judge_join`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinMismatch {
@@ -539,8 +546,6 @@ pub enum JoinMismatch {
     Role,
     /// Another sequence-number or request-id resolution.
     Resolution,
-    /// Another batch size.
-    BatchSize,
     /// Per-priority conduits offered to a node of zenoh's rule that offers none.
     Qos,
 }
@@ -569,7 +574,6 @@ mod tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -582,11 +586,12 @@ mod tests {
         judge_join(join, params, false).ok()
     }
 
-    /// Both rules refuse a member whose batch size is not the node's own, and say why: zenoh's
-    /// 8,192-byte multicast batch and zenoh-pico's 2,048 are not read by each other.
+    /// A Join of another batch size than the node's own is told apart from its other terms, which
+    /// it does not move: zenoh's 8,192-byte multicast batch and zenoh-pico's 2,048 are not read by
+    /// each other. Turned red by a batch size the judge refuses, or one told shared.
     #[test]
     #[cfg(feature = "alloc")]
-    fn a_join_of_another_batch_size_is_refused_by_either_rule() {
+    fn a_join_of_another_batch_size_is_told_apart_by_either_rule() {
         let zid = [0x01, 0x02, 0x03, 0x04];
         let mut theirs = params(&zid);
         theirs.batch_size = 8_192;
@@ -596,18 +601,13 @@ mod tests {
         );
         let join = decode_join(&bytes).expect("a Join");
         for rule in [GroupJoinRule::Zenoh, GroupJoinRule::Pico] {
-            let mut ours = params(&[0xAA]);
-            ours.join_rule = rule;
-            assert_eq!(
-                judge_join(&join, &ours, false).err(),
-                Some(JoinMismatch::BatchSize),
-                "{rule:?}"
-            );
+            let Some(mut ours) = params(&[0xAA]).under_rule(rule) else {
+                continue;
+            };
+            assert!(!join_batch_shared(&join, &ours), "{rule:?}");
+            assert!(judge_join(&join, &ours, false).is_ok(), "{rule:?}");
             ours.batch_size = 8_192;
-            assert!(
-                judge_join(&join, &ours, false).is_ok(),
-                "{rule:?}, same batch"
-            );
+            assert!(join_batch_shared(&join, &ours), "{rule:?}, same batch");
         }
     }
 
@@ -623,17 +623,19 @@ mod tests {
             &MulticastTxConduits::new(sn::mask_from_res(0x02)),
         );
         let join = decode_join(&bytes).expect("a Join");
-        let mut ours = params(&[0xAA]);
-        ours.join_rule = GroupJoinRule::Zenoh;
+        if let Some(pico) = params(&[0xAA]).under_rule(GroupJoinRule::Pico) {
+            assert!(judge_join(&join, &pico, true).is_ok(), "zenoh-pico's rule");
+        }
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        let Some(mut ours) = params(&[0xAA]).under_rule(GroupJoinRule::Zenoh) else {
+            return;
+        };
         assert_eq!(
             judge_join(&join, &ours, true).err(),
             Some(JoinMismatch::Qos)
         );
         ours.is_qos = true;
         assert!(judge_join(&join, &ours, true).is_ok(), "a node with QoS");
-        ours.is_qos = false;
-        ours.join_rule = GroupJoinRule::Pico;
-        assert!(judge_join(&join, &ours, true).is_ok(), "zenoh-pico's rule");
     }
 
     /// `encode_join_into` an array of the caller's own writes the datagram
@@ -1297,16 +1299,16 @@ mod tests {
     }
 
     /// R311kq — pico omitted-optional semantics: a minimal JOIN means
-    /// the PROTOCOL defaults, so a non-default group (batch 2048) must
-    /// refuse it (`_z_multicast_handle_join_inner` compares the decoded
-    /// default 8192 against the local config).
+    /// the PROTOCOL defaults, so a non-default group (batch 2048) does not
+    /// share its batch size (`_z_multicast_handle_join_inner` compares the
+    /// decoded default 8192 against the local config).
     #[test]
-    fn validate_join_rejects_minimal_join_in_non_default_group() {
+    fn a_minimal_join_in_a_non_default_group_shares_no_batch_size() {
         let zid = [0x01, 0x02, 0x03, 0x04];
         let minimal = join0(&protocol_default_params(&zid));
         let join = decode_join(&minimal).expect("JOIN decodes");
         assert!(
-            validate_join(&join, &params(&zid)).is_none(),
+            !join_batch_shared(&join, &params(&zid)),
             "omitted batch means 8192, not the local 2048"
         );
     }

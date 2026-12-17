@@ -3541,7 +3541,8 @@ pub(crate) struct Takes {
     /// a write of what every link owes (`Session::retry_on_faces`).
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
     pub(crate) retry_pauses: core::sync::atomic::AtomicUsize,
-    /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
+    /// The groups' rows whose send place a publish's leg to the group, or a send of
+    /// `Session::on_group_rows`, held as it sent (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
     /// Set by a test: a get's issue hands out what it ended after each hold that may end the get
@@ -3607,8 +3608,8 @@ pub(crate) struct Takes {
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
-    /// The JOINs asked of a group, each of which waited for the group's row's send place, and took
-    /// nothing of the session (`direct`).
+    /// The waits of `Session::on_group_rows` for a group's row's send place, a JOIN asked of the
+    /// group's among them, with nothing of the session taken (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_join_waits: core::sync::atomic::AtomicUsize,
     /// The ends of a group's session a read took the group's row's send place for, before the
@@ -24010,7 +24011,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
             }
             #[cfg(feature = "group")]
-            let groups = self.batch_group_rows(step);
+            let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
             links.saturating_add(groups)
@@ -24044,7 +24045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .flatten()
                 .unwrap_or(0);
             #[cfg(feature = "group")]
-            let groups = self.batch_group_rows(step);
+            let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
             links.saturating_add(groups)
@@ -24947,7 +24948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send each group the session joined its JOIN now, as the tokio engine's group sends one when
     /// it is asked and zenoh-pico's `zp_send_join` does: by the walk of the face table's group rows,
     /// each through its row's send place, with the session's lock not taken
-    /// (`Session::join_group_rows`). How many groups the transport took a JOIN for, as a put is
+    /// (`Session::on_group_rows`). How many groups the transport took a JOIN for, as a put is
     /// accepted: one sent now, or one the socket had no room for, owed to the group's row and sent
     /// on the row's next turn, which the row is marked due for at once. A group whose link is not
     /// open is not counted. A session that has ended is refused, whichever way it ended: its close
@@ -24960,7 +24961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if ended() {
             return Err(Declined::Closed);
         }
-        let asked = self.join_group_rows();
+        let asked = self.on_group_rows(&mut |tx| tx.join_now());
         if ended() {
             return Err(Declined::Closed);
         }

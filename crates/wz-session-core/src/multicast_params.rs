@@ -125,10 +125,8 @@ pub struct MulticastParams {
     /// [`PROTOCOL_DEFAULT_BATCH_SIZE`] (R311kq). The unicast
     /// counterpart is the negotiated-min
     /// `SessionLinkActions::negotiated_batch_mtu`; here the budget is a
-    /// per-deploy constant. (pico additionally floors at the link MTU —
-    /// `min(link MTU, batch)`, multicast/transport.c:73; the wz UDP driver
-    /// exposes no MTU, so the budget alone governs and stays well under
-    /// the 65507-byte UDP datagram ceiling at the default.)
+    /// per-deploy constant, held to the link's datagram where a frame is cut
+    /// ([`Self::batch_on`]).
     pub batch_size: u16,
     /// R311y227 (transport-qos) — whether THIS node offers the per-priority QoS
     /// conduit on the group: its JOIN carries the `ext_qos` advertisement
@@ -183,9 +181,6 @@ pub struct MulticastParams {
     /// the manager's one `defrag_buff_size`
     /// (`io/zenoh-transport/src/multicast/transport.rs` @ `self.manager.config.defrag_buff_size,`).
     pub link_rx: crate::session_init_params::LinkRxConf,
-    /// Whose rule this node judges a member's Join by: the preset's upstream's
-    /// ([`GroupJoinRule`]).
-    pub join_rule: GroupJoinRule,
     /// `transport/multicast/max_sessions`: how many members this node holds on the group at
     /// once, or `None` for no cap of the deploy's own. zenoh reads the key into its multicast
     /// manager (`io/zenoh-transport/src/multicast/manager.rs` @
@@ -209,7 +204,8 @@ pub struct MulticastParams {
     pub limits: crate::limits::SessionLimits,
 }
 
-/// Whose rule a node judges the Join of a group member by. Both upstreams admit an unknown
+/// Whose rule a node judges the Join of a group member by: the group's `group-join-rule`, read
+/// from its snapshot ([`MulticastParams::join_rule`]). Both upstreams admit an unknown
 /// member only when its protocol version, its two resolutions and its batch size are the node's
 /// own (zenoh `io/zenoh-transport/src/multicast/rx.rs` @ `if join.batch_size != batch_size {`,
 /// zenoh-pico `src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`),
@@ -223,26 +219,26 @@ pub struct MulticastParams {
 /// * A known member's Join: zenoh-pico takes its next sequence numbers and its lease from it
 ///   (`src/transport/multicast/rx.c` @ `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`);
 ///   zenoh takes nothing, and reads its id, role, lease and QoS offer against the Join that
-///   admitted the member. Of these another id says that another node holds the address, so here
-///   the member is let go as one whose lease ran out and the node admitted in its place.
-/// * A known member whose Join changes its terms: zenoh-pico drops the member whose resolutions or
-///   batch size changed (`src/transport/multicast/rx.c` @
-///   `_z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);`);
-///   zenoh refuses the Join and keeps the member here. Upstream zenoh then ends its whole
-///   multicast transport, because the refusal is an error of its receive task
-///   (`io/zenoh-transport/src/multicast/rx.rs` @
-///   `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); wz does not.
+///   admitted the member, its batch size apart. Of these another id says that another node holds
+///   the address, whose node is admitted where the member is let go.
+/// * Which changed terms a known member can no longer be read by: zenoh-pico's, its resolutions
+///   and batch size (`src/transport/multicast/rx.c` @
+///   `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`); zenoh's, its version, id, role,
+///   resolution, lease and QoS offer (`io/zenoh-transport/src/multicast/rx.rs` @
+///   `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`). What becomes of
+///   such a member is the group's `known-peer-mismatch`, apart from the rule.
 /// * Keep-alive: zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in
 ///   ([`MulticastParams::keep_alive`]); zenoh's sends only its JOINs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupJoinRule {
-    /// zenoh's, the rule of the zenoh and zenoh-c presets and of a node opened from them.
-    Zenoh,
-    /// zenoh-pico's, the rule of the pico preset and of the MCU sessions.
-    Pico,
-}
+pub use crate::policy::GroupJoinRule;
 
 impl MulticastParams {
+    /// Whose rule the group judges its members' Joins by: its snapshot's `group-join-rule`. A
+    /// build whose domain holds one rule decides it when it is compiled, so the code of the other
+    /// rule is not in that build.
+    pub const fn join_rule(&self) -> GroupJoinRule {
+        self.policy.group_join_rule()
+    }
+
     /// How the group keeps itself alive between its JOINs, as its preset's upstream does:
     /// zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in, a tick the
     /// least lease of the group (its own and its members') divided by the factor its build states
@@ -252,7 +248,7 @@ impl MulticastParams {
     /// group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
     /// `_ = join(last_join, config.join_interval) => {`): `None`.
     pub fn keep_alive(&self) -> Option<crate::session_init_params::KeepAliveConf> {
-        match self.join_rule {
+        match self.join_rule() {
             GroupJoinRule::Zenoh => None,
             GroupJoinRule::Pico => Some(crate::session_init_params::KeepAliveConf::pico(
                 u32::try_from(self.limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX),
@@ -269,7 +265,7 @@ impl MulticastParams {
         per_lease: Option<u32>,
     ) -> Option<crate::session_init_params::KeepAliveConf> {
         use crate::session_init_params::KeepAliveConf;
-        match (per_lease, self.join_rule) {
+        match (per_lease, self.join_rule()) {
             (None, _) => self.keep_alive(),
             (Some(per_lease), GroupJoinRule::Zenoh) => Some(KeepAliveConf::zenoh(per_lease)),
             (Some(per_lease), GroupJoinRule::Pico) => Some(KeepAliveConf::pico(per_lease)),
@@ -281,16 +277,27 @@ impl MulticastParams {
     /// (`io/zenoh-transport/src/common/batch.rs` @ `let _ = writer.write_u8(h.as_u8());`).
     pub const BATCH_HEADER_BYTES: usize = 1;
 
-    /// The bytes of a message batch this group's frames may fill: [`Self::batch_size`] less the
-    /// `BatchHeader` when the group compresses, so that a frame whose batch just fits is not
-    /// sent one byte over the budget the peers read it against.
-    pub fn frame_budget(&self) -> usize {
+    /// The bytes of the batch this group sends over a link whose datagram carries `datagram`
+    /// bytes: the group's own, or the datagram's where it carries less, as zenoh-pico sizes a
+    /// group's write buffer (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+    /// `uint16_t mtu = (zl->_mtu < Z_BATCH_MULTICAST_SIZE) ? zl->_mtu : Z_BATCH_MULTICAST_SIZE;`).
+    /// The group's JOIN states [`Self::batch_size`] either way: it is what the members agree on,
+    /// and bounds what each reads.
+    pub fn batch_on(&self, datagram: u16) -> u16 {
+        self.batch_size.min(datagram)
+    }
+
+    /// The bytes of a message batch this group's frames may fill over a link whose datagram
+    /// carries `datagram` bytes: [`Self::batch_on`] less the `BatchHeader` when the group
+    /// compresses, so that a frame whose batch just fits is not sent one byte over the budget the
+    /// peers read it against.
+    pub fn frame_budget(&self, datagram: u16) -> usize {
         let header = if self.compression {
             Self::BATCH_HEADER_BYTES
         } else {
             0
         };
-        (self.batch_size as usize).saturating_sub(header)
+        usize::from(self.batch_on(datagram)).saturating_sub(header)
     }
 
     /// `datagram`, a transport message no frame carries (the JOIN, the Close), as this group sends
@@ -306,19 +313,6 @@ impl MulticastParams {
             return crate::compression::compress_batch(&datagram);
         }
         datagram
-    }
-
-    /// These parameters with their batch held to a link's `budget`, when the link's datagram
-    /// carries less than [`Self::batch_size`] (a raw Ethernet frame): what a group's pipeline
-    /// frames by over that link, while the group's JOIN still states its batch. `None` when the
-    /// link names no budget or carries the whole batch, and the group frames by these.
-    pub fn framed_to(&self, budget: Option<u16>) -> Option<Self> {
-        budget
-            .filter(|budget| *budget < self.batch_size)
-            .map(|batch_size| Self {
-                batch_size,
-                ..self.clone()
-            })
     }
 
     /// The sequence-number resolution this node's Join states: the group's own, or the protocol
@@ -339,6 +333,15 @@ impl MulticastParams {
         self.join_seq_num_res() != PROTOCOL_DEFAULT_RESOLUTION
             || self.req_id_res != PROTOCOL_DEFAULT_RESOLUTION
             || self.batch_size != PROTOCOL_DEFAULT_BATCH_SIZE
+    }
+}
+
+impl MulticastParams {
+    /// These parameters under `rule`, or `None` where the build's domain of `group-join-rule`
+    /// leaves it out: a group whose other terms are one preset's and whose rule is another's.
+    pub fn under_rule(mut self, rule: GroupJoinRule) -> Option<Self> {
+        self.policy.select_group_join_rule(rule).ok()?;
+        Some(self)
     }
 }
 
