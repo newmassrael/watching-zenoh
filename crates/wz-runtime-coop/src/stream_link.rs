@@ -11553,7 +11553,9 @@ mod tests {
                     .expect("a literal Put encodes");
                 wz_session_core::declare_ext_qos::set_push_qos(
                     &mut push,
-                    QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+                    QosLevel::DEFAULT
+                        .with_congestion(CongestionControl::Block)
+                        .with_express(express),
                 )
                 .expect("a message's extension chain takes its QoS");
                 actions

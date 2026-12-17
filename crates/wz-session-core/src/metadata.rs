@@ -92,8 +92,8 @@ impl PushMetadata<'_> {
     /// `true` when the QoS layer requests express delivery (the
     /// [`QosLevel::is_express`] projection of the optional `qos` slot).
     /// The single source for the "is this Push express" derivation the
-    /// publish paths feed to the send seam's `express` arm (the
-    /// `flush_if_express` batch-window drain). R311mv (session
+    /// publish paths hand the send seam, the same bit the transport drains
+    /// an express Push by (`TxRoute::send`). R311mv (session
     /// review) — both `Session::publish` and
     /// `Session::publish_aliased` consulted an inline copy of this
     /// derivation (introduced at R311ms / R311mt); centralised here so

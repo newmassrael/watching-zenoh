@@ -6393,7 +6393,7 @@ mod batch_tx_tests {
     /// keeps the express Data message behind the RealTime one staged before it.
     /// A drain of every conduit sends the Background frame too (three frames);
     /// a drain of the express conduit alone lets Data overtake RealTime.
-    #[cfg(feature = "transport-qos")]
+    #[cfg(all(feature = "transport-qos", feature = "pubsub-qos"))]
     #[test]
     fn an_express_message_drains_through_its_own_band_and_no_further() {
         use wz_session_core::qos::Priority;
@@ -6413,7 +6413,7 @@ mod batch_tx_tests {
             .send_plain_put_qos(
                 wz_session_core::named_key::NamedKey::literal("home/ex").expect("a key"),
                 b"EXEXEXEX",
-                None,
+                Some(wz_session_core::sample::QosLevel::DEFAULT.with_express(true)),
                 wz_session_core::session_actions::SendAs {
                     reliable: true,
                     express: true,

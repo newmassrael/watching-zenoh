@@ -1119,6 +1119,68 @@ fn a_client_answers_each_write_its_link_failed() {
     }
 }
 
+/// An express put under a window leaves at once (`TxRoute::send`), so a client under `refuse`
+/// answers the loss of the frame its drain handed a failing link. The CONTROLS are the same put
+/// that is not express, which waits in the window and answers as sent on the same link, and the
+/// express put on a link that takes it, which is written at once. Turned red by an express put
+/// that waits in the window, or by a drain whose loss the put does not answer.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "pubsub-qos",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn an_express_put_answers_the_loss_of_the_frame_its_drain_sends() {
+    use crate::policy::SendWithoutLink;
+    use crate::qos::Priority;
+    use crate::send_wire_error::SendWireError;
+    let put = |express: bool, fails: bool| {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params.whatami = WhatAmI::Client;
+        params
+            .policy
+            .select_send_without_link(SendWithoutLink::Refuse)
+            .expect("a test build's domain holds both values");
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.open_without_handshake();
+        actions.batch_start().expect("a window opens");
+        link.oversize.store(fails, Ordering::SeqCst);
+        let sent = actions.send_plain_put_qos(
+            crate::named_key::NamedKey::literal("a/b").expect("a key"),
+            b"x",
+            Some(crate::sample::QosLevel::DEFAULT.with_express(express)),
+            super::SendAs {
+                reliable: true,
+                express,
+                priority: Priority::DEFAULT,
+            },
+        );
+        (sent, link.written.load(Ordering::SeqCst))
+    };
+    assert_eq!(
+        put(false, true),
+        (Some(Ok(())), 0),
+        "CONTROL: it waits in the window"
+    );
+    assert_eq!(
+        put(true, false),
+        (Some(Ok(())), 1),
+        "CONTROL: it leaves at once"
+    );
+    assert_eq!(
+        put(true, true),
+        (Some(Err(SendWireError::TransportUnavailable)), 0),
+        "the frame its drain sent was lost"
+    );
+}
+
 /// A message the session answered as sent and its link did not carry is counted lost on the link
 /// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
 /// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
@@ -2618,7 +2680,7 @@ mod egress_gate {
 
     const SEND: SendAs = SendAs {
         reliable: true,
-        express: true,
+        express: false,
         priority: Priority::DEFAULT,
     };
 
@@ -3086,7 +3148,7 @@ mod egress_gate {
                     .try_send_network_message_asked(
                         &owned(),
                         true,
-                        true,
+                        false,
                         Priority::DEFAULT,
                         EgressAsk::Qos
                     )
@@ -3097,7 +3159,7 @@ mod egress_gate {
                     actions.send_network_message_asked(
                         owned(),
                         true,
-                        true,
+                        false,
                         Priority::DEFAULT,
                         EgressAsk::Qos
                     ),
@@ -3528,7 +3590,7 @@ mod egress_gate {
         fn owned_put(actions: &Actions, qos: Option<QosLevel>) {
             let send = sent_as(qos);
             assert_eq!(
-                actions.send_network_message_qos(owned(qos), true, true, send.priority),
+                actions.send_network_message_qos(owned(qos), true, send.express, send.priority),
                 Ok(())
             );
         }
@@ -3536,7 +3598,7 @@ mod egress_gate {
         fn offered_put(actions: &Actions, qos: Option<QosLevel>) {
             let send = sent_as(qos);
             assert!(actions
-                .try_send_network_message_qos(&owned(qos), true, true, send.priority)
+                .try_send_network_message_qos(&owned(qos), true, send.express, send.priority)
                 .is_ok());
         }
 
@@ -11514,6 +11576,68 @@ mod group_tx_tests {
         assert_eq!(frames, [(Priority::RealTime, 7), (Priority::DEFAULT, 7)]);
     }
 
+    /// `PUT` on `priority`'s conduit, express where `express`.
+    #[cfg(all(feature = "transport-qos", feature = "transport-batching"))]
+    fn put_on(priority: Priority, express: bool) -> Outbound {
+        Outbound {
+            conduit: Conduit {
+                priority,
+                ..PUT.conduit
+            },
+            qos: crate::sample::QosLevel::from_parts(
+                priority,
+                crate::qos::CongestionControl::Block,
+                express,
+            ),
+            ..PUT
+        }
+    }
+
+    /// Under a window an express message leaves at once with what its conduit and the more
+    /// urgent ones hold, the more urgent first, and a less urgent conduit keeps its frame; the
+    /// drain is the transport's own send's, so a message that is not express leaves nothing.
+    /// Turned red by a send that drains nothing after an express message, that drains a less
+    /// urgent conduit or walks the conduits out of their bands' order, or that drains after a
+    /// message that is not express.
+    #[cfg(all(feature = "transport-qos", feature = "transport-batching"))]
+    #[test]
+    fn an_express_message_drains_its_conduit_and_the_more_urgent_ones() {
+        use crate::inbound::{parse_inbound, InboundFrame};
+
+        let (group, socket) = group_of(GroupTxLimits {
+            qos: true,
+            ..limits()
+        });
+        group.route().tx.conduits.set_active(true);
+        for priority in [Priority::Background, Priority::RealTime, Priority::DEFAULT] {
+            assert!(matches!(
+                group.send(put_on(priority, false), &body),
+                Ok(PushOutcome::Pushed)
+            ));
+        }
+        assert!(
+            socket.sent().is_empty(),
+            "CONTROL: a message that is not express leaves its frame open"
+        );
+        assert!(matches!(
+            group.send(put_on(Priority::DEFAULT, true), &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        let frames: Vec<_> = socket
+            .sent()
+            .iter()
+            .map(|datagram| match parse_inbound(datagram) {
+                Ok(InboundFrame::Frame { priority, sn, .. }) => (priority, sn),
+                _ => panic!("a Frame"),
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [(Priority::RealTime, 7), (Priority::DEFAULT, 7)],
+            "the express message's conduit and the more urgent one, the Background frame kept"
+        );
+    }
+
     /// On a group that runs QoS a message of another priority than the default leaves in a frame
     /// whose `ext_qos` names its band, numbered on that band's conduit, the default conduit
     /// untouched; on a group that does not, the same message is clamped to the one default
@@ -12222,7 +12346,7 @@ mod offered_push {
             },
             SendAs {
                 reliable: false,
-                express: true,
+                express: false,
                 priority: Priority::DEFAULT,
             },
             crate::session_actions::EgressAsk::Admission,
