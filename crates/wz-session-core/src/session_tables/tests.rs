@@ -9216,27 +9216,19 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
 #[test]
 fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{OwnKey, RetractAs};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
-    let mut asked = |key: &'static str, prefix: &'static str, rest: &'static str| {
+    let mut asked = |key: &'static str, cut: OwnPrefix| {
         let made = declare_in(
             &mut tables,
             Asked {
                 key,
-                own: OwnKey::Own {
-                    prefix,
-                    rest,
-                    named: None,
-                    retracts: false,
-                },
+                stated: own_stated(cut, None, false),
                 given: KeyexprRef::default(),
                 given_own: KeyexprRef::default(),
                 given_hands: false,
-                announced: false,
                 links: RowLinks::ANY,
                 restricted: false,
-                gate: None,
-                retract: RetractAs::ById,
             },
             Entity::Filter(own_key::RowAsk::WriteFilter {
                 plane: Plane::Subscribers,
@@ -9261,13 +9253,13 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
             });
         (mine.id, interest)
     };
-    let (id, interest) = asked("demo/g/**", "demo/g", "/**");
+    let (id, interest) = asked("demo/g/**", OwnPrefix::NonWild);
     assert_eq!(
         interest,
         Some((id, Some(std::string::String::from("/**")))),
         "CONTROL: the rest past the declaration"
     );
-    let (id, interest) = asked("demo/h", "demo/h", "");
+    let (id, interest) = asked("demo/h", OwnPrefix::Whole);
     assert_eq!(
         interest,
         Some((id, None)),
@@ -14443,43 +14435,48 @@ fn own_declared<F: RowCallbacks, P: Storage>(
 }
 
 /// What a declaration in the tables' tests asks of its key step, its naming among it, as the
-/// helpers hand it to the tables ([`own_key::DeclareOrder`]).
+/// helpers hand it to the tables ([`own_key::DeclareOrder`]), on a session that holds a key of
+/// any length.
 #[derive(Clone, Copy)]
 struct Asked<'k> {
     key: &'k str,
-    own: own_key::OwnKey<'k>,
+    stated: own_key::KeyStated,
     given: KeyexprRef,
     given_own: KeyexprRef,
     given_hands: bool,
-    announced: bool,
     links: RowLinks,
     restricted: bool,
-    gate: Option<crate::key_gate::EntityKind>,
-    retract: own_key::RetractAs,
 }
 
 impl<'k> Asked<'k> {
-    /// How the key is named.
-    fn naming(&self) -> own_key::KeyNaming<'k> {
-        own_key::KeyNaming {
-            own: self.own,
-            announced: self.announced,
-            gate: self.gate,
-        }
-    }
-
     /// The ask as the tables take it.
     fn ask(&self) -> own_key::DeclareOrder<'k> {
         own_key::DeclareOrder {
             key: self.key,
-            naming: self.naming(),
+            stated: self.stated,
+            longest: crate::limit_binding::Quota::UNBOUNDED,
             given: self.given,
             given_own: self.given_own,
             given_hands: self.given_hands,
             links: self.links,
             restricted: self.restricted,
-            retract: self.retract,
         }
+    }
+}
+
+/// A key named by the entity's own declaration up to `cut`, the caller holding `held`, announced
+/// on that declaration and asked of no key gate, its retraction naming the key where `retracts`.
+fn own_stated(
+    cut: own_key::OwnPrefix,
+    held: Option<own_key::HeldDeclaration>,
+    retracts: bool,
+) -> own_key::KeyStated {
+    own_key::KeyStated::Own {
+        cut,
+        held,
+        retracts,
+        announced: false,
+        gate: None,
     }
 }
 
@@ -14556,45 +14553,25 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
         })
 }
 
-/// A stated naming is read once into the step's: the entity's own key cut where its declaration
-/// ends, named by the caller's declaration where that covers exactly the cut, by none for an empty
-/// cut, and refused at the key past the session's bound; a key the caller declared is not measured.
-/// Turned red by the bound read on a given key, by a cut at the wrong chunk, or by a held
-/// declaration of another length taken for the cut (`OwnCut::of`, `StatedNaming::name`).
+/// The entity's own key is cut where its declaration ends, named by the caller's declaration
+/// where that covers exactly the cut and by none for an empty cut. Turned red by a cut at the
+/// wrong chunk, or by a held declaration of another length taken for the cut (`OwnCut::of`).
 #[test]
-fn a_stated_naming_is_cut_measured_and_named_once() {
+fn an_own_key_is_cut_where_its_declaration_ends() {
     use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::{
-        HeldDeclaration, KeyStated, OwnCut, OwnKey, OwnPrefix, StatedNaming,
-    };
+    use crate::session_tables::own_key::{HeldDeclaration, OwnCut, OwnPrefix};
     let held = |prefix_len| HeldDeclaration {
         declaration: KeyexprRef::by_id(7),
         prefix_len,
     };
-    let own = |cut, held| StatedNaming {
-        key: KeyStated::Own {
-            cut,
-            held,
-            retracts: true,
-        },
-        announced: false,
-        gate: Some(crate::key_gate::EntityKind::Subscriber),
-    };
-    let named = own(OwnPrefix::NonWild, None)
-        .name("demo/a/**", Quota::UNBOUNDED)
-        .unwrap();
     assert_eq!(
-        named.own,
-        OwnKey::Own {
+        OwnCut::of(Quota::UNBOUNDED, "demo/a/**", OwnPrefix::NonWild, None),
+        Ok(OwnCut {
             prefix: "demo/a",
             rest: "/**",
             named: None,
-            retracts: true,
-        }
+        })
     );
-    assert!(named.declares_key());
-    assert_eq!(named.gate, Some(crate::key_gate::EntityKind::Subscriber));
-    assert!(!named.announced);
     assert_eq!(
         OwnCut::of(
             Quota::UNBOUNDED,
@@ -14629,27 +14606,73 @@ fn a_stated_naming_is_cut_measured_and_named_once() {
         "a key that opens wild declares nothing"
     );
     assert_eq!(
-        own(OwnPrefix::Whole, None).name("demo/long", Quota::at_most(4)),
+        OwnCut::of(Quota::at_most(4), "demo/long", OwnPrefix::Whole, None),
         Err(RegisterError::KeyexprTooLong)
     );
+}
+
+/// A refusal before the key step is read at the step the key step would answer it at: a key the
+/// entity's own declaration names past the session's bound at the key, whatever refused; a kind
+/// the build keeps no row of at the entity; any other at the key where the step would declare
+/// one, and at the entity where the caller declared the key or a declaration names it already,
+/// a key the caller declared not measured. Turned red by a refusal read at the wrong step
+/// (`DeclareOrder::refused`).
+#[test]
+fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
+    use crate::limit_binding::Quota;
+    use crate::session_tables::own_key::{
+        HeldDeclaration, KeyStated, OwnPrefix, RefusedAt, Unnamed,
+    };
+    let order = |key, stated, longest| own_key::DeclareOrder {
+        key,
+        stated,
+        longest,
+        given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        links: RowLinks::ANY,
+        restricted: false,
+    };
+    let unnamed = own_stated(OwnPrefix::Whole, None, false);
+    let named = own_stated(
+        OwnPrefix::Whole,
+        Some(HeldDeclaration {
+            declaration: KeyexprRef::by_id(3),
+            prefix_len: "demo".len(),
+        }),
+        false,
+    );
+    let given = KeyStated::Given { retraction: None };
+    let wide = Quota::UNBOUNDED;
     assert_eq!(
-        own(OwnPrefix::Whole, None).measure("demo/long", Quota::at_most(4)),
-        Err(RegisterError::KeyexprTooLong),
-        "the key's refusal read alone is the naming's"
+        order("demo", unnamed, wide).refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Closed)
     );
     assert_eq!(
-        own(OwnPrefix::Whole, None).measure("demo", Quota::at_most(4)),
-        Ok(())
+        order("demo", named, wide).refused(Unnamed::Closed),
+        RefusedAt::Entity(Unnamed::Closed)
     );
     assert_eq!(
-        StatedNaming::given(None).measure("demo/long", Quota::at_most(4)),
-        Ok(()),
-        "a key the caller declared is not measured"
+        order("demo", given, wide).refused(Unnamed::SetNotHonoured),
+        RefusedAt::Entity(Unnamed::SetNotHonoured)
     );
-    let given = StatedNaming::given(None)
-        .name("demo/long", Quota::at_most(4))
-        .unwrap();
-    assert_eq!(given.own, OwnKey::Given { retraction: None });
+    assert_eq!(
+        order("demo", unnamed, wide).refused(Unnamed::NotBuilt),
+        RefusedAt::Entity(Unnamed::NotBuilt),
+        "a kind the build keeps no row of is the entity's"
+    );
+    for why in [Unnamed::Closed, Unnamed::NotBuilt] {
+        assert_eq!(
+            order("demo/long", named, Quota::at_most(4)).refused(why),
+            RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
+            "the key's refusal first: {why:?}"
+        );
+        assert_eq!(
+            order("demo/long", given, Quota::at_most(4)).refused(why),
+            RefusedAt::Entity(why),
+            "a key the caller declared is not measured: {why:?}"
+        );
+    }
 }
 
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
@@ -14714,32 +14737,64 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
     }
 }
 
-/// A naming declares its key only where the step names no declaration of it already: not one the
-/// caller declared itself, nor one a declaration covers already. Turned red by a refusal before the
-/// row read at the key for a key it does not declare (`KeyNaming::declares_key`).
+/// What an entity's retraction names beside its id is read off its kind: a token's names its key
+/// as its announcement does, a liveliness subscriber's and a write filter's their id alone, a
+/// subscriber's and a queryable's their key; an order of a kind this build keeps no row of is
+/// refused at its kind, and the tables' one declaration refuses it at the entity with nothing
+/// taken. Turned red by any kind read as another's (`RowAsk::retract`, `SessionTables::declare`).
 #[test]
-fn a_naming_declares_its_key_only_where_none_names_it() {
-    use crate::session_tables::own_key::{KeyNaming, OwnKey, StatedNaming};
-    let own = |named| KeyNaming {
-        own: OwnKey::Own {
-            prefix: "demo/n",
-            rest: "",
-            named,
-            retracts: false,
-        },
-        announced: false,
-        gate: None,
-    };
-    assert!(own(None).declares_key());
-    assert!(!own(Some(KeyexprRef::by_id(3))).declares_key());
-    let given = StatedNaming::given(None)
-        .name("demo/n", crate::limit_binding::Quota::UNBOUNDED)
-        .unwrap();
-    assert!(!given.declares_key());
-    assert!(
-        given.announced,
-        "a key the caller declared is the one it is announced on"
+fn an_entitys_retraction_is_read_off_its_kind() {
+    use crate::session_tables::own_key::{RefusedAt, RetractAs, RowAsk, Unnamed};
+    let of = |ask: ListenerAsk<OrderOf<Calls>>| RowAsk::Listener(&mut Some(ask)).retract();
+    assert_eq!(of(ListenerAsk::token(())), Ok(RetractAs::AsAnnounced));
+    assert_eq!(
+        of(ListenerAsk::liveliness_subscriber(false, 3)),
+        Ok(RetractAs::ById)
     );
+    assert_eq!(
+        of(ListenerAsk::subscriber(Locality::Any, 1)),
+        Ok(RetractAs::Named)
+    );
+    assert_eq!(
+        RowAsk::<OrderOf<Calls>>::WriteFilter {
+            plane: Plane::Subscribers,
+            count_local: false,
+            count_peers: true,
+            ask: None,
+            schema: None,
+        }
+        .retract(),
+        Ok(RetractAs::ById)
+    );
+    assert_eq!(
+        RowAsk::<OrderOf<Calls>>::Listener(&mut None).retract(),
+        Err(Unnamed::NotBuilt)
+    );
+
+    let mut tables = of_build::<Calls>();
+    let next = tables.next_entity_id();
+    let refused = tables
+        .declare(
+            &Asked {
+                key: "demo/n",
+                stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+                given: KeyexprRef::default(),
+                given_own: KeyexprRef::default(),
+                given_hands: false,
+                links: RowLinks::ANY,
+                restricted: false,
+            }
+            .ask(),
+            RowAsk::<OrderOf<Calls>>::Listener(&mut None),
+            |_| unreachable!("no row is made of no order"),
+            |_| true,
+        )
+        .map(|_| ())
+        .expect_err("a kind with no row");
+    assert_eq!(refused.at, RefusedAt::Entity(Unnamed::NotBuilt));
+    assert!(refused.gone.iter().all(Option::is_none));
+    assert!(tables.keyexprs().is_empty(), "nothing declared");
+    assert_eq!(tables.next_entity_id(), next, "no id taken");
 }
 
 /// The key step refuses a set of links the session honours none of, at the key where it would
@@ -14750,38 +14805,32 @@ fn a_naming_declares_its_key_only_where_none_names_it() {
 #[test]
 fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs, Unnamed};
+    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix, RefusedAt, Unnamed};
     let mut tables = of_build::<Calls>();
     let subscriber = || Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
-    let ask = |own, restricted| Asked {
+    let ask = |stated, restricted| Asked {
         key: "demo/a/**",
-        own,
+        stated,
         given: KeyexprRef::default(),
         given_own: KeyexprRef::default(),
         given_hands: false,
-        announced: false,
         links: RowLinks::ANY,
         restricted,
-        gate: None,
-        retract: RetractAs::Named,
     };
-    let own = OwnKey::Own {
-        prefix: "demo/a",
-        rest: "/**",
-        named: None,
-        retracts: true,
-    };
+    let own = own_stated(OwnPrefix::NonWild, None, true);
     let refused = declare_in(&mut tables, ask(own, true), subscriber());
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Key(Unnamed::SetNotHonoured))
     );
-    let named_already = OwnKey::Own {
-        prefix: "demo/a",
-        rest: "/**",
-        named: Some(KeyexprRef::by_id(0)),
-        retracts: true,
-    };
+    let named_already = own_stated(
+        OwnPrefix::NonWild,
+        Some(HeldDeclaration {
+            declaration: KeyexprRef::by_id(3),
+            prefix_len: "demo/a".len(),
+        }),
+        true,
+    );
     let refused = declare_in(&mut tables, ask(named_already, true), subscriber());
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
@@ -14821,7 +14870,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
 fn a_refused_id_retires_a_revived_declaration_again() {
     use crate::link_restriction::RowLinks;
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs};
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt};
     let mut tables = of_build::<Calls>();
     tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
@@ -14840,22 +14889,14 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
     assert_eq!(stage(&tables), Some(KeyexprStage::Retired));
 
-    let ask = |prefix| Asked {
-        key: prefix,
-        own: OwnKey::Own {
-            prefix,
-            rest: "",
-            named: None,
-            retracts: false,
-        },
+    let ask = |key| Asked {
+        key,
+        stated: own_stated(OwnPrefix::Whole, None, false),
         given: KeyexprRef::default(),
         given_own: KeyexprRef::default(),
         given_hands: false,
-        announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        gate: None,
-        retract: RetractAs::ById,
     };
     tables.entity_ids_from(None);
     let refused = declare_in(&mut tables, ask("demo/r"), numbered())
@@ -14886,24 +14927,15 @@ fn a_refused_id_retires_a_revived_declaration_again() {
 #[test]
 fn a_key_step_gives_back_what_no_peer_was_told() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
     let ask = Asked {
         key: "demo/b",
-        own: OwnKey::Own {
-            prefix: "demo/b",
-            rest: "",
-            named: None,
-            retracts: false,
-        },
+        stated: own_stated(own_key::OwnPrefix::Whole, None, false),
         given: KeyexprRef::default(),
         given_own: KeyexprRef::default(),
         given_hands: false,
-        announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        gate: None,
-        retract: RetractAs::ById,
     };
     let next = tables.next_entity_id();
     tables.limit_to(&TableRows {
@@ -14951,24 +14983,16 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
 #[test]
 fn a_declaration_takes_its_key_and_row_in_one_step() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs, Unnamed};
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
     let mut tables = of_build::<Calls>();
     let ask = Asked {
         key: "demo/c/**",
-        own: OwnKey::Own {
-            prefix: "demo/c",
-            rest: "/**",
-            named: None,
-            retracts: true,
-        },
+        stated: own_stated(OwnPrefix::NonWild, None, true),
         given: KeyexprRef::default(),
         given_own: KeyexprRef::default(),
         given_hands: false,
-        announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        gate: None,
-        retract: RetractAs::Named,
     };
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     tables.limit_to(&TableRows {
@@ -15025,7 +15049,6 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
 fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     use crate::link_restriction::RowLinks;
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    use crate::session_tables::own_key::{OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
     tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtFirstEntity,
@@ -15043,18 +15066,15 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
     let ask = Asked {
         key: "demo/g",
-        own: OwnKey::Given { retraction: None },
+        stated: own_key::KeyStated::Given { retraction: None },
         given: KeyexprRef {
             id: held.id,
             row: Some(handle),
         },
         given_own: KeyexprRef::default(),
         given_hands: false,
-        announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        gate: None,
-        retract: RetractAs::Named,
     };
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     tables.limit_to(&TableRows {
@@ -15089,7 +15109,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 #[test]
 fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{OwnKey, RetractAs};
+    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
     let mut tables = of_build::<Calls>();
     let filter = |ask| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
@@ -15100,24 +15120,16 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             schema: None,
         })
     };
-    let ask = |key, own, given| Asked {
+    let ask = |key, stated, given| Asked {
         key,
-        own,
+        stated,
         given,
         given_own: KeyexprRef::default(),
         given_hands: false,
-        announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        gate: None,
-        retract: RetractAs::ById,
     };
-    let own = OwnKey::Own {
-        prefix: "demo/f",
-        rest: "/**",
-        named: None,
-        retracts: false,
-    };
+    let own = own_stated(OwnPrefix::NonWild, None, false);
     let asked = InterestName {
         aggregate: true,
         ..InterestName::whole("demo/f/**")
@@ -15143,7 +15155,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/f/b", OwnKey::Given { retraction: None }, given),
+        ask("demo/f/b", KeyStated::Given { retraction: None }, given),
         filter(Some(InterestName::whole("demo/f/b"))),
     )
     .expect("a second filter with room");
@@ -15179,7 +15191,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             schema: None,
         })
     };
-    let given = || ask("demo/f/c", OwnKey::Given { retraction: None }, given);
+    let given = || ask("demo/f/c", KeyStated::Given { retraction: None }, given);
     let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();

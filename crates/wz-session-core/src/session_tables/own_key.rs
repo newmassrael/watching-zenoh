@@ -19,6 +19,7 @@ use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
 use crate::policy::EntityKeyDeclaration;
 use crate::registry_error::RegisterError;
+use crate::row_callback::ListenerKind;
 use crate::wire_id::EntityId;
 
 #[cfg(doc)]
@@ -35,24 +36,6 @@ use crate::policy::{
     WriteFilterScope,
 };
 use crate::policy_binding::{Bound, PolicyValue};
-
-/// How an order's key is named on the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnKey<'k> {
-    /// By the declaration the caller named it by, which goes on the wire with its first entity,
-    /// its retraction naming `retraction`, `None` for none.
-    Given { retraction: Option<RetractionKey> },
-    /// By the entity's own declaration, of `prefix`, the part of the key it covers, `rest` the
-    /// key past it: `named` when one covers it already (the id `0` for an empty prefix, which
-    /// declares nothing), made or held once more here otherwise. Its retraction names its own key
-    /// where `retracts`.
-    Own {
-        prefix: &'k str,
-        rest: &'k str,
-        named: Option<KeyexprRef>,
-        retracts: bool,
-    },
-}
 
 /// What a kind's retraction names beside its id, where its declaration states a key for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,27 +134,6 @@ impl DeclareRules {
         } else {
             OutboundKeyGate::AsHeld
         }
-    }
-}
-
-/// How a declaration's key goes on the wire and in its retraction: as its key step names it
-/// (`own`), by the caller's declaration or by the entity's own, as zenoh-pico's declaration of an
-/// entity declares its key first (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`); announced on the key the
-/// caller handed where `announced`, or on the entity's own declaration. The session's key gate
-/// admits the key in the role `gate` names first, `None` for one it does not ask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyNaming<'k> {
-    pub own: OwnKey<'k>,
-    pub announced: bool,
-    pub gate: Option<EntityKind>,
-}
-
-impl KeyNaming<'_> {
-    /// Whether the key step declares the entity's own key: a refusal before the entity's row is
-    /// the key's then, and the entity's where the key is the caller's or named already.
-    pub fn declares_key(&self) -> bool {
-        matches!(self.own, OwnKey::Own { named: None, .. })
     }
 }
 
@@ -329,93 +291,41 @@ fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
     }
 }
 
-/// How a declaration's key is named, as its caller states it before the key is read
-/// ([`StatedNaming::name`]).
+/// How a declaration's key is named, as its caller states it: by the caller's declaration, or by
+/// the entity's own, as zenoh-pico's declaration of an entity declares its key first
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`). What the key step reads of
+/// the key is read where it runs ([`DeclareOrder::cut`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStated {
-    /// By the declaration the caller named it by, its retraction naming `retraction`.
+    /// By the declaration the caller named it by, which goes on the wire with its first entity,
+    /// its retraction naming `retraction`, `None` for none.
     Given { retraction: Option<RetractionKey> },
     /// By the entity's own declaration of the key up to `cut`, the caller holding `held`, its
-    /// retraction naming its own key where `retracts`.
+    /// retraction naming its own key where `retracts`; announced on the key the caller handed
+    /// where `announced`, or on that declaration. The session's key gate admits the key in the
+    /// role `gate` names first, `None` for one it does not ask.
     Own {
         cut: OwnPrefix,
         held: Option<HeldDeclaration>,
         retracts: bool,
+        announced: bool,
+        gate: Option<EntityKind>,
     },
 }
 
-/// A declaration's [`KeyNaming`] as its caller states it: what the key step reads of the key is
-/// read once, by [`Self::name`], where the declaration's one body begins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StatedNaming {
-    pub key: KeyStated,
-    pub announced: bool,
-    pub gate: Option<EntityKind>,
-}
-
-impl StatedNaming {
-    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none:
-    /// announced on that key, and asked of no key gate.
-    pub fn given(retraction: Option<RetractionKey>) -> Self {
-        Self {
-            key: KeyStated::Given { retraction },
-            announced: true,
-            gate: None,
-        }
-    }
-
-    /// The refusal [`Self::name`] answers at the key, read alone: a key the entity's own
-    /// declaration names, longer than `longest`. A door that refuses the entity before its
-    /// naming is read asks this first, so that the key's refusal comes first whatever refuses.
-    pub fn measure(&self, key: &str, longest: Quota) -> Result<(), RegisterError> {
-        match self.key {
-            KeyStated::Own { .. } => measured(longest, key),
-            KeyStated::Given { .. } => Ok(()),
-        }
-    }
-
-    /// The naming of `key`: the caller's declaration as stated, or the entity's own cut of it
-    /// ([`OwnCut::of`]), refused for a key longer than `longest`. A key the caller declared is
-    /// not measured here: its declaration measured it.
-    #[inline]
-    pub fn name(self, key: &str, longest: Quota) -> Result<KeyNaming<'_>, RegisterError> {
-        let own = match self.key {
-            KeyStated::Given { retraction } => OwnKey::Given { retraction },
-            KeyStated::Own {
-                cut,
-                held,
-                retracts,
-            } => {
-                let OwnCut {
-                    prefix,
-                    rest,
-                    named,
-                } = OwnCut::of(longest, key, cut, held)?;
-                OwnKey::Own {
-                    prefix,
-                    rest,
-                    named,
-                    retracts,
-                }
-            }
-        };
-        Ok(KeyNaming {
-            own,
-            announced: self.announced,
-            gate: self.gate,
-        })
-    }
-}
-
 /// A declaration of the session's own as its door orders it, handed whole to the tables' one
-/// declaration ([`SessionTables::declare`]): its key and how the key is named, what the key the
-/// caller handed names, the links it is limited to and what its retraction names.
+/// declaration ([`SessionTables::declare`]): its key and how its caller states the key is named,
+/// what the key the caller handed names, and the links it is limited to.
 #[derive(Clone, Copy, Debug)]
 pub struct DeclareOrder<'k> {
     /// The entity's key.
     pub key: &'k str,
     /// How the key is named.
-    pub naming: KeyNaming<'k>,
+    pub stated: KeyStated,
+    /// The longest key the session holds: a key the entity's own declaration names past it is
+    /// refused at the key, before anything is declared.
+    pub longest: Quota,
     /// The declaration the key the caller handed names, the id `0` for none.
     pub given: KeyexprRef,
     /// What that key states as the entity's own declaration, and whether it hands the row its
@@ -426,21 +336,54 @@ pub struct DeclareOrder<'k> {
     pub links: RowLinks,
     /// Whether the entity is limited to a set at all.
     pub restricted: bool,
-    /// What its retraction names beside its id.
-    pub retract: RetractAs,
 }
 
 impl<'k> DeclareOrder<'k> {
-    /// The retraction of the entity whose own declaration the key step left as `own`.
-    fn retraction(&self, own: Option<KeyexprRef>) -> Retraction {
-        let named = match self.naming.own {
-            OwnKey::Given { retraction } => retraction,
-            OwnKey::Own { rest, retracts, .. } => retracts.then(|| match own {
-                Some(own) if own.id != 0 => RetractionKey::declared(own.id, rest),
+    /// The part of the key the entity's own declaration covers ([`OwnCut::of`]), `None` for a
+    /// key the caller named, whose declaration measured it; refused for a key longer than the
+    /// session holds.
+    fn cut(&self) -> Result<Option<OwnCut<'k>>, RegisterError> {
+        match self.stated {
+            KeyStated::Given { .. } => Ok(None),
+            KeyStated::Own { cut, held, .. } => {
+                OwnCut::of(self.longest, self.key, cut, held).map(Some)
+            }
+        }
+    }
+
+    /// `why`, a refusal before the key step, at the step the key step answers it at: a key the
+    /// entity's own declaration names past the session's bound first, at the key; a kind this
+    /// build keeps no row of at the entity; any other at the key where the step would declare
+    /// one, and at the entity where the key is the caller's or named already.
+    pub fn refused(&self, why: Unnamed) -> RefusedAt {
+        match self.cut() {
+            Err(long) => RefusedAt::Key(Unnamed::Table(long)),
+            Ok(Some(OwnCut { named: None, .. })) if !matches!(why, Unnamed::NotBuilt) => {
+                RefusedAt::Key(why)
+            }
+            Ok(_) => RefusedAt::Entity(why),
+        }
+    }
+
+    /// The key past the entity's own declaration.
+    fn rest(&self) -> &'k str {
+        match self.stated {
+            KeyStated::Own { cut, .. } => cut.split(self.key).1,
+            KeyStated::Given { .. } => self.key,
+        }
+    }
+
+    /// The retraction of the entity whose kind's retraction names `retract` beside its id, and
+    /// whose own declaration the key step left as `own`.
+    fn retraction(&self, retract: RetractAs, own: Option<KeyexprRef>) -> Retraction {
+        let named = match self.stated {
+            KeyStated::Given { retraction } => retraction,
+            KeyStated::Own { retracts, .. } => retracts.then(|| match own {
+                Some(own) if own.id != 0 => RetractionKey::declared(own.id, self.rest()),
                 _ => RetractionKey::literal(),
             }),
         };
-        match (self.retract, named) {
+        match (retract, named) {
             (RetractAs::Named, Some(key)) => Retraction::Named(key),
             (RetractAs::AsAnnounced, Some(_)) => Retraction::AsAnnounced,
             _ => Retraction::ById,
@@ -451,15 +394,11 @@ impl<'k> DeclareOrder<'k> {
     /// takes the step's hold of it: the step's own declaration where it names the key, unless the
     /// entity is announced on the caller's key, which it then owns all the same.
     fn row_keys(&self, named: &Step) -> (KeyexprRef, (KeyexprRef, bool)) {
-        match self.naming.own {
-            OwnKey::Given { .. } => (self.given, (self.given_own, self.given_hands)),
-            OwnKey::Own { .. } => {
+        match self.stated {
+            KeyStated::Given { .. } => (self.given, (self.given_own, self.given_hands)),
+            KeyStated::Own { announced, .. } => {
                 let own = named.own.unwrap_or_default();
-                let declared = if self.naming.announced {
-                    self.given
-                } else {
-                    own
-                };
+                let declared = if announced { self.given } else { own };
                 (declared, (own, named.handed))
             }
         }
@@ -473,10 +412,12 @@ impl<'k> DeclareOrder<'k> {
         own: Option<KeyexprRef>,
         name: InterestName<'k>,
     ) -> InterestName<'k> {
-        match self.naming.own {
-            OwnKey::Own { rest, .. } if !self.naming.announced => {
+        match self.stated {
+            KeyStated::Own {
+                announced: false, ..
+            } => {
                 let (mapping_id, suffix) = match own {
-                    Some(own) if own.id != 0 => (own.id, rest),
+                    Some(own) if own.id != 0 => (own.id, self.rest()),
                     _ => (0, self.key),
                 };
                 InterestName {
@@ -514,6 +455,11 @@ pub enum Unnamed {
     Outbound,
     /// The telling: a client's one link refused a row of it.
     Untold,
+    /// The entity's kind: one this build keeps no row of, which another crate of the build
+    /// turned on in the port.
+    NotBuilt,
+    /// The session: its close has begun.
+    Closed,
 }
 
 /// What a declaration's row keeps beside its key ([`SessionTables::declare`]).
@@ -532,6 +478,27 @@ pub enum RowAsk<'k, 's, C> {
         ask: Option<InterestName<'k>>,
         schema: Option<&'k [u8]>,
     },
+}
+
+impl<C> RowAsk<'_, '_, C> {
+    /// What the entity's retraction names beside its id, by its kind: [`Unnamed::NotBuilt`] for
+    /// an entity's order of a kind this build keeps no row of, which its door left out.
+    pub(super) fn retract(&self) -> Result<RetractAs, Unnamed> {
+        match self {
+            Self::Listener(place) => match place.as_ref().map(ListenerAsk::kind) {
+                None => Err(Unnamed::NotBuilt),
+                // zenoh-pico's token takes the session's next entity id
+                // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
+                // A token's retraction names its key as its announcement does, and no door lends
+                // its key.
+                Some(ListenerKind::Token) => Ok(RetractAs::AsAnnounced),
+                // Its Interest names no key when it ends: its id alone does.
+                Some(ListenerKind::Tokens) => Ok(RetractAs::ById),
+                Some(_) => Ok(RetractAs::Named),
+            },
+            Self::WriteFilter { .. } => Ok(RetractAs::ById),
+        }
+    }
 }
 
 /// What the peers are told of a key step, in the order it is told ([`SessionTables::declare_own`],
@@ -649,11 +616,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         step: &mut Step,
         usable: impl KeyIdRule,
     ) -> Result<(), RefusedAt> {
-        if let OwnKey::Own {
-            prefix,
-            named: held,
-            ..
-        } = order.naming.own
+        let cut = order
+            .cut()
+            .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
+        if let (
+            Some(OwnCut {
+                prefix,
+                named: held,
+                ..
+            }),
+            KeyStated::Own { gate, .. },
+        ) = (cut, order.stated)
         {
             if order.restricted && !self.declare_rules.honours() {
                 return Err(match held {
@@ -661,7 +634,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     Some(_) => RefusedAt::Entity(Unnamed::SetNotHonoured),
                 });
             }
-            if let (true, Some(kind)) = (CLOSED_BUILT, order.naming.gate) {
+            if let (true, Some(kind)) = (CLOSED_BUILT, gate) {
                 self.admit_declared(order.key, kind)
                     .map_err(|why| RefusedAt::Entity(Unnamed::Gate(why)))?;
             }
@@ -711,6 +684,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
     ) -> Result<Made, NotDeclared> {
+        let retract = entity.retract().map_err(|why| NotDeclared {
+            at: order.refused(why),
+            gone: [None, None, None, None],
+        })?;
         let mut step = Step::default();
         let numbered = matches!(entity, RowAsk::WriteFilter { .. });
         if let Err(at) = self.name_key(order, numbered, &mut step, usable) {
@@ -718,7 +695,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let (declared, (own, handed)) = order.row_keys(&step);
         let form = self
-            .key_form_at(declared, order.retraction(step.own))
+            .key_form_at(declared, order.retraction(retract, step.own))
             .owning(self.own_at(own, handed));
         let written = match entity {
             // Taken out of the caller's place once the table admits the row, and left there when
