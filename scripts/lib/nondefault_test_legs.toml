@@ -3835,6 +3835,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 config-policy" = ""
 "wz-capi-pico:--test-target=it:80ccec16 conformance-digest" = ""
 "wz-capi-pico:--test-target=it:80ccec16 congestion-control-check" = ""
+"wz-capi-pico:--test-target=it:80ccec16 connect-joins-group" = ""
 "wz-capi-pico:--test-target=it:80ccec16 connectivity" = ""
 "wz-capi-pico:--test-target=it:80ccec16 declaration-refusal-excludes" = ""
 "wz-capi-pico:--test-target=it:80ccec16 device-requires" = ""
