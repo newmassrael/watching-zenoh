@@ -2195,24 +2195,33 @@ implies = ["link-tls"]
 help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
 # A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates,
-# stated on the endpoint alone; a wz extension, off by default.
+# stated on the endpoint alone; a wz extension, off by default. It asks the operating system for
+# nothing of its own: the key is the endpoint's bytes, not a file
+# (`crates/wz-capi-coop/src/tls/mbedtls.rs` @ `fn psk(key: &[u8], identity: &[u8])`), and a key
+# has no validity a clock is read for. The file system and the wall clock are `tls-mbedtls`'s, which
+# it implies, for the certificate material that channel reads where a config names it.
 [[capability]]
 id = "link-tls-psk"
 kconfig = "WZ_CAP_LINK_TLS_PSK"
 default = "off"
-os_needs = ["filesystem", "wall-clock"]
+os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["tls-mbedtls"]
 help = "A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
 
 # A `dtls/` endpoint: the session's batches as the datagrams of a DTLS session over UDP, sealed
-# with the endpoint's pre-shared key; a wz extension, off by default.
+# with the endpoint's pre-shared key; a wz extension, off by default. Of its own it asks for the
+# UDP sockets it binds alone: its key is the endpoint's, as `link-tls-psk`'s, and its handshake's
+# timer and its cookies' lifetime are read on the engine's clock
+# (`crates/wz-tls-mbedtls/src/datagram.rs` @ `impl<S: DatagramSocket, C: ClockSource, const HELD: usize> Datagrams for Below<S, C, HELD>`),
+# not the wall clock. The file system and the wall clock a build with it may ask for are
+# `tls-mbedtls`'s, which it implies.
 [[capability]]
 id = "link-dtls"
 kconfig = "WZ_CAP_LINK_DTLS"
 default = "off"
-os_needs = ["sockets-udp", "filesystem", "wall-clock"]
+os_needs = ["sockets-udp"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls-psk", "udp-listen"]
