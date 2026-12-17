@@ -298,7 +298,7 @@ impl ArenaRow {
 /// A count or a size as a list of rows keeps it ([`ListedRows`]): as it is, where a config states
 /// the limits of a plan.
 #[cfg(feature = "runtime-plan")]
-mod listed_word {
+mod listed_word_planned {
     pub(super) type ListedWord = usize;
 
     /// `value` as a list keeps it.
@@ -315,7 +315,7 @@ mod listed_word {
 /// A count or a size as a list of rows keeps it ([`ListedRows`]): in 32 bits, where the build states
 /// the limits, whose regions each carry a list of their own in the image.
 #[cfg(all(any(wz_rows_held, test), not(feature = "runtime-plan")))]
-mod listed_word {
+mod listed_word_built {
     pub(super) type ListedWord = u32;
 
     /// `value` as a list keeps it, `None` past what it can state.
@@ -333,8 +333,10 @@ mod listed_word {
         word as usize
     }
 }
-#[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-use listed_word::{kept, stated, ListedWord};
+#[cfg(all(any(wz_rows_held, test), not(feature = "runtime-plan")))]
+use listed_word_built::{kept, stated, ListedWord};
+#[cfg(feature = "runtime-plan")]
+use listed_word_planned::{kept, stated, ListedWord};
 
 /// The rows a plan lists, a column for each of their parts, so a row takes no padding: a build that
 /// reports its sessions' memory carries a list for each region it lays out. A table's record and

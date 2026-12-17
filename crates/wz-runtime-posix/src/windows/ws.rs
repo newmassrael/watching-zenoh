@@ -16,7 +16,7 @@ wz_runtime_coop::with_heap_link_seams! {
 
     /// Winsock's TCP connections, the performance counter and the system's generator as a
     /// stack's WebSocket links open them.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct WindowsWsOpen {
         /// The dial each `ws/` connection and port is opened with.
         dial: WindowsTcpDial,
