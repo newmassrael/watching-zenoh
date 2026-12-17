@@ -4024,6 +4024,11 @@ fn the_earliest_due_moves_when_a_row_goes() {
         let (listener, endpoint) = world_listening(&sim, |_| {});
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("CONTROL: the first face", || listener.faces_up() == 1);
+        // A link paces its keep-alive after its last send, and a client's first tick after its
+        // establishment sends: moved past here, so the first face is due by what it sent before the
+        // gap and not again as the second comes.
+        sim.advance_ms(1);
+        sim.turns_to_rest();
         sim.advance_ms(GAP_MS);
         let second = world_client(&sim, &endpoint, 5, 0xc2);
         sim.turns_until("CONTROL: the second face, its due read by its step", || {
