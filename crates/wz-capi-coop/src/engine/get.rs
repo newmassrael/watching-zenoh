@@ -4,17 +4,16 @@
 //! The requesting end of a query on the cooperative engine: a get is a row of the session's
 //! tables (`PendingGetRow`: its request id, gate, consolidation, legs, deadline and end), and its
 //! callback that row's record ([`ReplyRow`]), whose life is the row's latch (P11), as a
-//! subscriber's is. A reply let through to the get, what the get held back and its timeout are
-//! each handed to the callback by a call begun on the latch under the session's lock and made
-//! after it ([`GetCall`]); the call that ends last of a get retired while it ran lets its row go
-//! where it lies (`SessionTables::release_get_over`).
+//! subscriber's is. A reply let through to the get is handed to the callback by a call begun on the
+//! latch under the session's lock and made after it ([`GetCall`]); the call that ends last of a get
+//! retired while it ran lets its row go where it lies (`SessionTables::release_get_over`).
 //!
 //! A get ends in one of two ways, and its calls tell them apart. Ended by its answer or its
-//! deadline, it still hands what it held back and its timeout, by calls the deliveries begin before
-//! they retire its row. Cancelled by its asker, or by the session's close, it hands nothing more:
-//! a call begun before the cancellation and made after it hands nothing, and the cancellation
-//! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
-//! asker undeclares it.
+//! deadline, it still hands what it held back and its timeout, by the hand-out that took its row
+//! out of the tables, from the row in hand. Cancelled by its asker, or by the session's close, it
+//! hands nothing more: a call begun before the cancellation and made after it hands nothing, and
+//! the cancellation returns only once no call of it runs, as zenoh and zenoh-pico end a get's
+//! delivery when its asker undeclares it.
 
 use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
@@ -134,6 +133,20 @@ impl<R: PortReply> RowRecord<R, GetShown, ()> {
         }
     }
 
+    /// Hand `reply` to the get's callback, its timestamp left out unless the get shows it, unless
+    /// the get was cancelled: what a call begun on the row makes ([`GetCall::hand`]), and what the
+    /// hand-out of an ended get makes of the row it took out of the tables.
+    pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
+        if self.shown.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if self.shown.expose {
+            self.sink.hand(reply);
+        } else {
+            self.sink.hand(&reply.without_timestamp());
+        }
+    }
+
     /// Mark the get cancelled, with the session held, before its row is retired: no call of its
     /// callback hands anything from here, whenever it was begun.
     pub(crate) fn cancel(&self) {
@@ -181,24 +194,19 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
         Self { call }
     }
 
-    /// Hand `reply` to the get's callback, its timestamp left out unless the get shows it, unless
-    /// the get was cancelled since the call was begun. A call begun before an end by answer or by
-    /// deadline still hands it: the deliveries begin the calls of what the get held and of its
-    /// timeout before they retire its row, and the callback is dropped only once the last of them
-    /// ended.
+    /// Hand `reply` to the get's callback ([`ReplyRow`]'s `hand`), unless the get was cancelled
+    /// since the call was begun. A call begun before an end by answer or by deadline still hands it,
+    /// and the callback is dropped only once the last call ended.
     pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
+        self.row().hand(reply);
+    }
+
+    /// The get's record, read where its row lies.
+    pub(crate) fn row(&self) -> &ReplyRow<Abi> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a get's callback or what it is shown after it is begun but its
         // cancellation, which is atomic.
-        let row = unsafe { self.call.row() }.callback();
-        if row.shown.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        if row.shown.expose {
-            row.sink.hand(reply);
-        } else {
-            row.sink.hand(&reply.without_timestamp());
-        }
+        unsafe { self.call.row() }.callback()
     }
 
     /// End the call: what its ender does of the get's row, the last call of a retired get letting

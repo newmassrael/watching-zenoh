@@ -626,8 +626,7 @@ use {
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        EndsGets, GetEnd, GetEndStep, GetEndWalk, GetKind, GetsPicked, LegEnded, PendingGetAsk,
-        PendingGetHandle,
+        EndsGets, GetEnd, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
     wz_session_core::slot_map::Removal,
 };
@@ -18979,15 +18978,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.retire_gets_by(GetsEnder::One(get), self.joins());
     }
 
-    /// End the gets `ender` picks, one walk of the tables carried across the holds of the
-    /// session, one step of it a hold (`SessionTables::get_end_step`): where its answer or its
-    /// deadline ended a get, the step hands it what it held back, one reply a hold, unless the
-    /// session's policy lets that go at its deadline; then marks it with `ender`'s end and retires
-    /// it, a call begun for its timeout where its deadline ended it, and finds the next get to end in
-    /// that same hold, so a walk that finds none left ends there with no take of the session of its
-    /// own. With no lock held the calls are made and the row dropped, or, while a call of it runs,
-    /// waited for where `joins` (as zenoh-pico's close waits for the callbacks in flight) or left to
-    /// the call that ends last. What a get held, then its timeout, as upstream's querier hands them.
+    /// End the gets `ender` picks, one get a take of the session (`SessionTables::take_get`): each
+    /// marked with `ender`'s end and retired under the hold that takes it; then, with no lock held,
+    /// a get its answer or its deadline ended is handed what it held back, unless the session's
+    /// policy lets that go at its deadline, then its timeout where its deadline ended it, from its
+    /// row in hand, and the row dropped; a get a call of which runs is waited for where `joins` (as
+    /// zenoh-pico's close waits for the callbacks in flight) or left to the call that ends last. The
+    /// take that finds no get after its own ends the walk, so it takes no hold of the session only
+    /// to find none. What a get held, then its timeout, as upstream's querier hands them.
     ///
     /// A session a step ended holds its gets, each holding the program's callback, until the
     /// program ends them or its close does ([`Self::unreleased`]), as zenoh-pico's cancellation and
@@ -19014,8 +19012,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             joins,
             joined: None,
         };
-        let mut walk = GetEndWalk::new(ending.picked());
-        while walk.goes_on() {
+        let picked = ending.picked();
+        let mut cursor = 0;
+        // What the last get handed held, given back under the next hold the walk takes.
+        let mut lent = None;
+        loop {
             let mut core = match ender {
                 GetsEnder::Close => self.lock_called(),
                 GetsEnder::Owner(_) | GetsEnder::One(_) | GetsEnder::Ended(_) => {
@@ -19030,75 +19031,83 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
-            let step =
-                tables_mut(&mut core.0.app).get_end_step(&mut walk, at_deadline, &mut ending);
-            let joined = ending.joined.take();
-            let retired = match step {
-                None => break,
-                Some(GetEndStep::Held(call)) => {
-                    // Owed from its begin to its end: a canceller that finds the get retired after
-                    // waits for the call (`Self::join_owed`).
-                    let call = call.map(|call| (GetCall::<Abi>::new(call), self.deliveries.owe()));
-                    drop(core);
-                    if let (Some((call, _owed)), Some(lent)) = (call, walk.lent()) {
-                        // SAFETY: the tables stand, as the row of the get the call runs on does,
-                        // and keep their rows apart from themselves (`ROWS_STAY_APART`).
-                        let reply = unsafe { lent.reply() };
-                        self.make_get_call(call, &reply.record());
-                    }
-                    continue;
-                }
-                Some(GetEndStep::Retired(retired)) => retired,
+            let tables = tables_mut(&mut core.0.app);
+            if let Some(held) = lent.take() {
+                tables.give_held_back(held);
+            }
+            let Some(taken) = tables.take_get(picked, &mut cursor, at_deadline, &mut ending) else {
+                break;
             };
+            let joined = ending.joined.take();
             // A snapshot the session's wait for a current interest ended tells its caller nothing
             // of it, so the log does, where upstream's runtime warns
             // (`zenoh/src/net/routing/dispatcher/interests.rs` @
             // `"{}:{} Didn't receive DeclareFinal for interest {:?}:{}: Timeout({:#?})!",`). In a
             // session whose interests are bound no other get is told silently of its deadline.
             #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
-            if let (true, GetEnd::TimedOut, Some(DeadlineTold::Silent), Some(bound)) = (
+            if let (true, GetEnd::TimedOut, DeadlineTold::Silent, Some(bound)) = (
                 ended_walk,
-                retired.end,
-                retired.told,
+                taken.end,
+                taken.told,
                 core.0.engine.config.interest_timeout,
             ) {
                 wz_session_core::diag_warn!(
                     "a peer sent no DeclareFinal for the liveliness get {} within {} ms",
-                    wz_session_core::session_tables::request_of(retired.handle),
+                    wz_session_core::session_tables::request_of(taken.handle),
                     bound.ms
                 );
             }
-            let timeout = retired
-                .timeout
-                .map(|(reply, call)| (reply, GetCall::<Abi>::new(call)));
+            // A get the hand-out took left the tables, what it held, its timeout and its drop still
+            // to come with no lock held: owed until they are over, so a cancellation of its owner's
+            // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
+            let _owed = ended_walk.then(|| self.deliveries.owe());
+            drop(core);
+            // What it held, then its timeout, from its row in hand or through the call begun
+            // where one of it ran.
+            let hand_out = |row: &ReplyRow<Abi>| {
+                self.deliveries.within(|_| {
+                    // SAFETY: the tables stand and keep their rows apart from themselves
+                    // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
+                    unsafe { taken.held.each(|reply| row.hand(&reply.record())) };
+                    if let Some(reply) = &taken.timeout {
+                        row.hand(reply);
+                    }
+                });
+            };
             // The row's key is the key arena's, let go of under the session's lock: only its
             // callback leaves it.
-            let removal = retired
-                .removal
-                .map(|removal| removal.map(get_callback::<Abi>));
-            // A get the hand-out retired left the tables, its timeout's call and its drop still to
-            // come with no lock held: owed until both are over, so a cancellation of its owner's
-            // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
-            let _owed = (ended_walk && (timeout.is_some() || removal.is_some()))
-                .then(|| self.deliveries.owe());
-            drop(core);
-            if let Some((reply, call)) = timeout {
-                self.make_get_call(call, &reply);
+            match taken.removal.map(get_callback::<Abi>) {
+                Removal::Taken(row) => {
+                    hand_out(&row);
+                    // The callback is dropped here, with no lock held.
+                    drop(row);
+                }
+                Removal::AfterCalls => {
+                    if let Some(call) = taken.call.map(GetCall::new) {
+                        hand_out(call.row());
+                        self.end_get_call(call);
+                    }
+                    // Unjoined, the call that ends last lets the row go.
+                    self.let_go_when_joined(joined, |tables| {
+                        tables.release_get(taken.handle).map(get_callback::<Abi>)
+                    });
+                }
             }
-            match removal {
-                // The callback of a row no call held is handed back here and dropped with no lock
-                // held.
-                Some(Removal::Taken(callback)) => drop(callback),
-                // Unjoined, the call that ends last lets the row go.
-                Some(Removal::AfterCalls) => self.let_go_when_joined(joined, |tables| {
-                    tables.release_get(retired.handle).map(get_callback::<Abi>)
-                }),
-                None => {}
+            if !taken.held.is_empty() {
+                lent = Some(taken.held);
+            }
+            if !taken.more {
+                break;
             }
         }
-        // A session closed while the call ran: its tables stand still, and take the row back.
-        if let Some(lent) = walk.take_lent() {
-            tables_mut(&mut self.lock().0.app).give_held_back(lent);
+        // What the last get handed held goes back under a hold of its own; a session closed
+        // meanwhile keeps its tables standing still, and takes the rows back.
+        if let Some(held) = lent {
+            #[cfg(test)]
+            if ended_walk {
+                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
+            }
+            tables_mut(&mut self.lock().0.app).give_held_back(held);
         }
     }
 
